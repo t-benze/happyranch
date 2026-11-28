@@ -559,8 +559,10 @@ export function SecretsSection(): JSX.Element {
                     >
                       <span className="text-text-primary min-w-0 font-mono text-sm font-semibold break-all select-text md:flex-1">{row.name}</span>
                       <span className="text-text-secondary min-w-0 text-sm md:w-44 md:shrink-0">
-                        <span className="text-text-muted md:hidden">{t('settings.secrets.col.updated')}: </span>
-                        <time dateTime={row.updated_at} title={when}>{when}</time>
+                        <time dateTime={row.updated_at} title={when}>
+                          <span className="md:hidden">{t('settings.secrets.row.updatedAt', { time: when })}</span>
+                          <span className="hidden md:inline">{when}</span>
+                        </time>
                       </span>
                       <span className="flex flex-wrap items-center gap-2 md:w-52 md:shrink-0 md:justify-end">
                         <Button
