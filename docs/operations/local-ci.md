@@ -338,14 +338,12 @@ Unresolved native recovery receipts on terminal tasks install byte-identically;
 pending, in-progress and escalated tasks refuse with fallback on both boots.
 The live-producer negative holds a real mounted preparation and original SH
 while startup refuses EX and loads the old layout. No executor is launched.
-The `test_installed_legacy_*` cases run the actual A4 worker/registration on
-the private legacy DB before exercising ordinary point/cascade cancellation,
-Coding's retained writer COMMIT, compatibility/ownership reopens and settings
-reads. Partial, foreign, altered and row-corrupt sequential storage must refuse
-and roll back a changed target. A malformed installed definition checks that
-formatted cancellation warnings retain categorical exception classes without
-stored private inputs or tracebacks. The cancellation module checks categorical
-logging at all five opaque reconciliation conversions. The historical
+The remaining `test_installed_legacy_writers` case runs the actual A4
+worker/registration on the private legacy DB before exercising Coding's retained
+writer COMMIT, compatibility/ownership reopens and settings reads. Current
+cancellation, corruption and privacy assertions now live in
+`scripts/test_task_cancel.py`, initialized directly at final v2 without A4.
+The historical
 no-sequential branch checks SQL exhaustion under injected retained-reader work
 with the original L meter/deadline. These are standalone no-lifespan
 checks, outside retired units and general integration.
@@ -617,7 +615,18 @@ without daemon lifespan, listeners, workers or executors. They cover post-commit
 parent wake outside DB locks, cascade/point stops, root stops, live siblings,
 terminal races and mixed-owner delivery/refusal. Mixed-owner delivery is isolated
 at its existing return boundary; these checks do not prove workflow history or
-native containment. This standalone script venue stays outside retired Python
+native containment. The reused fixture creates final-v2 storage with the real
+fresh-org initializer before attachment and checks the complete layout, foreign
+keys, marker and all three current registered definitions. The existing subtree
+table retains native status/audit outcomes for point/cascade cancellation. The
+categorical log table includes a real malformed definition: exact 409/body,
+unchanged DB/task, one warning with exception classes, no private value,
+`input_value`, traceback or stack. Partial/foreign/altered storage and bad-marker
+cases retain structural/reader refusal and changed-target rollback before route
+refusal. These cases replace their A4-fixture counterparts without deleting
+assertions. The shell's current SQL-exhaustion, cancellation-close, launch-refusal,
+U1/U2 settlement, recovery-lineage, scoped-task history, control-conflict and
+initiator-join cases remain in place. This standalone script venue stays outside retired Python
 units and adds no required CI check or E2E trigger. General integration remains
 SKIPPED under THR-243 seq42.
 

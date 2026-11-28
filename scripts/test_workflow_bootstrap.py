@@ -653,53 +653,6 @@ def installed_org_client(runtime: RuntimeDir) -> Iterator[tuple[OrgState, httpx.
         state.metrics_store.close()
 
 
-@pytest.mark.parametrize('cascade', [True, False])
-async def test_installed_legacy_cancel(installed_org_client: tuple[OrgState, httpx.AsyncClient], cascade: bool) -> None:
-    org, client = installed_org_client
-    org.db.insert_task(TaskRecord(id='TASK-child', parent_task_id='TASK-retained', brief='Synthetic child'))
-    response = await client.post('/api/v1/orgs/scratch/tasks/TASK-retained/cancel',
-                                 json={'cascade': cascade, 'rationale': 'synthetic stop'})
-    assert response.status_code == 200, response.text
-    assert set(response.json()['cancelled']) == ({'TASK-retained', 'TASK-child'} if cascade else {'TASK-retained'})
-    assert org.db.get_task('TASK-retained').status.value == 'cancelled'
-    assert org.db.get_task('TASK-child').status.value == ('cancelled' if cascade else 'pending')
-    assert any(row['action'] == 'task_cancelled' for row in org.db.get_audit_logs('TASK-retained'))
-
-
-async def test_installed_legacy_cancel_private_validation(
-    installed_org_client: tuple[OrgState, httpx.AsyncClient], caplog: pytest.LogCaptureFixture,
-) -> None:
-    org, client = installed_org_client
-    conn = org.db._conn
-    private = 'synthetic-private-definition-value'
-    row = conn.execute('SELECT id,definition_bytes FROM workflow_seq_definitions').fetchone()
-    definition = json.loads(row['definition_bytes'])
-    definition['unexpected_private_field'] = private
-    raw = json.dumps(definition, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
-    triggers = conn.execute("SELECT name,sql FROM sqlite_schema WHERE type='trigger' "
-                            "AND tbl_name='workflow_seq_definitions'").fetchall()
-    # Corrupt only the disposable fixture's row; restore canonical guards before
-    # exercising the actual cancellation/complete-reader validation path.
-    for trigger in triggers:
-        conn.execute('DROP TRIGGER "' + trigger['name'].replace('"', '""') + '"')
-    conn.execute('UPDATE workflow_seq_definitions SET definition_bytes=?,definition_digest=? WHERE id=?',
-                 (raw, hashlib.sha256(raw).hexdigest(), row['id']))
-    for trigger in triggers:
-        conn.execute(trigger['sql'])
-    conn.commit()
-    before = tuple(conn.iterdump())
-    response = await client.post('/api/v1/orgs/scratch/tasks/TASK-retained/cancel', json={})
-    code = 'coding_cancellation_reconciliation_required'
-    assert response.status_code == 409 and response.json()['detail'] == {'code': code}
-    assert private not in caplog.text and 'input_value=' not in caplog.text
-    assert 'SequentialContractError' in caplog.text and 'ValidationError' in caplog.text
-    records = [record for record in caplog.records if code in record.getMessage()]
-    assert len(records) == 1 and records[0].exc_info is None and records[0].stack_info is None
-    assert 'TASK-retained' in records[0].getMessage()
-    assert org.db.get_task('TASK-retained').status.value == 'pending'
-    assert tuple(conn.iterdump()) == before
-
-
 def test_legacy_history_sql_budget(runtime: RuntimeDir, monkeypatch: pytest.MonkeyPatch) -> None:
     from runtime.infrastructure import workflow_schema
     from runtime.workflows._read_exhaustion import ReadExhaustion
@@ -772,44 +725,3 @@ async def test_installed_legacy_writers(installed_org_client: tuple[OrgState, ht
     with org.db.coherent_read_view() as conn:
         layout, coding = _read_workflow_schema(conn, expected_org_slug=org.slug)
         assert layout == 'J' and coding is not None
-
-
-@pytest.mark.parametrize('corruption', ['partial', 'foreign', 'layout', 'row'])
-async def test_installed_legacy_refuses_corruption(
-    installed_org_client: tuple[OrgState, httpx.AsyncClient], corruption: str, caplog: pytest.LogCaptureFixture,
-) -> None:
-    from runtime.infrastructure.workflow_schema import _read_workflow_schema, _coding_document_exclusions
-
-    org, client = installed_org_client
-    conn = org.db._conn
-    if corruption == 'partial':
-        conn.execute('DROP TABLE workflow_seq_outbox')
-    elif corruption == 'foreign':
-        conn.execute('CREATE TABLE workflow_seq_foreign (value TEXT)')
-    elif corruption == 'layout':
-        conn.execute('ALTER TABLE workflow_seq_runs ADD COLUMN foreign_value TEXT')
-    else:
-        conn.execute('DELETE FROM workflow_seq_schema_versions')
-    conn.commit()
-    before = tuple(conn.iterdump())
-    with org.db.coherent_read_view() as reader:
-        if corruption == 'row':
-            assert 'workflow_draft_dispatch_intents' in _coding_document_exclusions(reader)
-        else:
-            structural = 'layout' if corruption == 'layout' else 'object_set'
-            with pytest.raises(ValueError, match='^workflow_schema_' + structural + '_mismatch$'):
-                _coding_document_exclusions(reader)
-    cause = 'workflow_seq_schema_marker_invalid' if corruption == 'row' else 'workflow_seq_complete_layout_mismatch'
-    with pytest.raises(ValueError, match='^' + cause + '$'):
-        _read_workflow_schema(conn, expected_org_slug=org.slug)
-    with pytest.raises(ValueError, match='^' + cause + '$'):
-        with org.workflow_coding_dispatch._writer() as (writer, _):
-            writer.execute("UPDATE tasks SET note='must roll back' WHERE id='TASK-retained'")
-    assert tuple(conn.iterdump()) == before
-    response = await client.post('/api/v1/orgs/scratch/tasks/TASK-retained/cancel', json={})
-    assert response.status_code == 409, response.text
-    assert response.json()['detail']['code'] == 'coding_cancellation_reconciliation_required'
-    records = [record for record in caplog.records if 'coding_cancellation_reconciliation_required' in record.getMessage()]
-    assert len(records) == 1 and records[0].exc_info is None
-    assert 'ValueError' in records[0].getMessage()
-    assert tuple(conn.iterdump()) == before
