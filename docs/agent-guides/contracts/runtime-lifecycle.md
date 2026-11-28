@@ -20,116 +20,27 @@ and identity/close work; normal readers keep five seconds and all existing
 caps. Nested SQL hooks restore their enclosing scope. No history, backup or
 upgrade evidence scan determines readiness; attempt/backup fields are null.
 Unavailable/busy/drifting storage fails closed. Daily integrity remains separate.
-This unit leaves the A4/S2b startup paths below intact until later cleanup units.
+P02 disconnects the existing-org A4 startup upgrade as described below.
 
 ### A4 startup attachment custody
 
-`__main__._build_state` mounts `BootstrapStartup` before writable ordinary org
-attachment and serving; runtime switching retains its separate ordinary path.
-Founder THR-336 msg250/251 (A4:2) amends R2: predecessor proof is not required.
-Normal one-daemon startup-migration trust combines with original A1 EX, full I1a
-integrity, verified SHA-256 backup before source writes, complete schema
-validation and startup ownership checks, repeated in
-the target transaction before COMMIT. A concurrent pre-A1/old-code daemon remains
-a documented cooperative limitation; no per-org closure receipt is introduced.
-`writer_exclusion_unproven` applies to unavailable/lost EX, never missing
-predecessor proof. Retained history is neither reconciled nor rewritten.
+P02 (Founder THR-336 msg331/msg467 cleanup B) disconnects the A4 startup
+upgrade. `__main__._build_state` uses ordinary SH org attachment directly;
+`OrgState.load` validates existing workflow storage without installing/adopting
+missing old storage or accepting a bootstrap-only EX registration fence. An
+invalid or absent required layout stays held under the ordinary per-org boundary.
+Startup creates no upgrade backup, attempt, helper or registration phase, and
+never replays prior A4 evidence. Retained files/rows are unchanged. New-org
+creation, current bundled-preset registration and complete load validation keep
+their existing owners. Dormant builtin Coding v1 seed rows remain intact.
 
-The source/frozen private helper retains original subprocess/socket/inherited EX
-custody. Already-schema2 SH discovery performs no install/backup/inventory work.
-Absent storage and schema1 upgrade candidates are rediscovered under EX before
-intent; validated zero-run, zero-history schema1 upgrades through the S2a installer.
-Full source/backup/target checks,
-actual writable FIRST/NEXT rehearsal, one parent permit and independent reopen
-precede the actual A2 qualified source registrar. Source checkpoint occurs only
-after known COMMIT. The never-served registrar uses a duplicate of the same EX;
-positive original close and the empty-task/daemon runtime registration audit
-precede final registered publication. Only then does normal SH attachment start.
-
-A refused setup with proven no source effect is `not_installed` for absent storage
-or `installed_unverified` for schema1: discovery is absent/held and the worker is
-absent or positively closed without a COMMIT permit.
-Positive original discovery/descriptor closure permits ordinary current-layout
-loading under a fresh SH fence, without entering `broken_orgs`. The existing
-startup evidence and daemon log report the refusal reason. P01 advisory
-workflow-setup status instead observes current final layout and reviewed presets.
-A validated prior
-no-effect hold or `not_upgraded` refusal selects held and falls back without
-retrying or rewriting the latch. Unknown effects/close, in-flight workers, permit
-sent and registration mismatch remain broken. Pre-intent holds may publish private
-external latches; existing phases are never overwritten. The writer predicate reuses only the
-historical UNKNOWN empty-scope disk-sweep exemption with an empty live-owner set
-under startup EX.
-
-Founder Option A, THR-380 (2026-11-18), carries forward producer UNKNOWN attempts,
-nonempty Pause journals, unresolved/orphan thread lifecycle, open repository
-preparation and native coding source owners without settling or rewriting them.
-Missing thread lifecycle is pre-instrumentation legacy at this startup gate;
-shared strict replay and offline `_validate_coding_source_idle` are unchanged.
-Original A1 EX/current source observations and native-writer/publication/profile/
-dispatch/recovery/remote/team-move owner refusals remain. Cooperating live SH
-owners prevent EX; no new PID or timestamp inference replaces that exclusion.
-
-EM R7/R8 permits unresolved native `task_completion_recoveries` only when the
-referenced task is in existing `run_step.TERMINAL_STATES`. Non-terminal or missing
-tasks retain `workflow_setup_history_not_idle`; receipts are never settled,
-expired or rewritten. This is native-history carry-forward, not sequential
-source adoption, and the shared offline validator is unchanged. On private
-copies, source-daemon running rows are prior-boot evidence relative to that copy;
-the unchanged ordinary `OrgState.load` recovery owns them as on fallback.
-Original A1 EX and existing native-writer/workflow owner predicates remain the
-live-owner proof, without an added live reader.
-
-Full typed inventory, schema/Pause validation and integrity checks still run.
-The installer copies ownership rowids/types/bytes exactly, creates no runs and
-checks every retained table before COMMIT; registration adds definition only.
-Existing native callback/session/result admission and the old-fresh fence prevent
-installation from adopting native source owners. Unneeded native history replays
-and their aggregate acquisition cap are removed; required native writer replay
-keeps its category bounds, and current-domain scans return at most one row.
-The 5s read, cumulative SQL, 120s/org and 180s total windows are unchanged.
-
-The required registrar native-writer census uses one advancing rowid lower
-bound instead of two equivalent bounds, so SQLite cannot repeatedly rescan the
-original prefix. Its singleton whole-row gate is materialized once instead of
-being flattened into every projected cell. Strict validation, live safety checks
-and the default SQL, time, row and byte limits are unchanged.
-Rehearsal's loader affects private copies only; registration/normal load preserve
-the ordinary Pause boot recovery behavior. Compare every Pause row to an identical
-old-layout boot, and all other retained tables to preboot source, excluding only
-intended sequential additions. Observe this at loader return, before later
-daemon selector initialization appends its ordinary native-writer audits.
-No supported automatic-latch reset/fresh-attempt
-mechanism exists; prior holds keep their meaning.
-A last pre_commit remains unknown/commit_uncertain; committed/verified without
-registered remains installed_unverified. Failed/unknown records never replay or
-auto-restore. Parent EOF/cancellation withdraws permission before bounded cleanup,
-terminate/kill and original reap. Unknown closure retains EX and prevents a
-successful shutdown claim. A dedicated retained original loop preserves pending
-spawn/reap and late-child kill callbacks instead of cancelling them on return.
-Late success never becomes readiness; native filesystem calls remain cooperative.
-
-A worker refused before admission to the startup's owned-worker ledger has
-opened no worker sockets or subprocess. Its discovery closes through the normal
-one-shot cleanup path, including when another org's original spawn is pending.
-That other worker's unresolved custody and EX remain retained; reap alone grants
-no release, replay or automatic restore. Both orgs keep their visible HOLD.
-
-Startup selection/final-registration reads and schema1 hold reconciliation use
-the same complete attempt-evidence reader with their respective retained directory
-custody. Each newly opened child is retained before the fallible parent close. A close fault retains the
-FIRST error and original EX, visibly holds the org and refuses repeated shutdown
-without retrying the failed close. A committed installation and its registration
-remain intact; this fault grants no restore, undo or new attempt. The advisory
-status route now uses an independent current-layout/preset observation; the
-startup parser and its custody remain in place for later cleanup units.
-
-The one-time pre-serving upgrade window remains 120s/org, 180s total, 20s reserve,
->=60s before another attempt, 0.5s cumulative admission and 100s pre-COMMIT.
-Ordinary all-org load/listener remains <=10s, with 32M SQL, separate A/B/C and
-5s complete readers. Diagnostics separate actual upgrade work from ordinary
-startup; focused private shells establish neither live-org nor whole-listener
-timing acceptance. See the [current R2 amendment](../../specs/2026-11-14-automatic-workflow-setup.md#a4-startup-and-r2-amendment--thr-336-msg250251-a42).
+`startup_total`, `normal_startup` and launcher-to-serving diagnostics include the
+whole ordinary startup interval; there is no upgrade-time subtraction or
+`workflow_upgrade` partition. The ordinary <=10s load/listener target and bounded
+32M SQL, separate A/B/C and five-second complete readers remain unchanged.
+`bash scripts/test-daemon-startup-timing.sh --no-upgrade` drives the actual build
+on private bare, legacy, schema1 and current orgs, observing unchanged workflow schema/rows
+and no upgrade artifacts without starting listeners, workers or providers.
 
 `DaemonState.from_runtime` contains each org's construction and post-load binding
 before adding it to the runnable map. Expected SQLite/filesystem/data refusals
@@ -156,7 +67,7 @@ cancellation still propagates to `_build_state`'s original cleanup owner.
 The entry tail resets SQLite busy waiting to zero before any of this work and
 restores the normal five-second timeout only for still-runnable attachments after
 its final profile pass. Held connections retain zero waiting. These operations
-do not replace the automatic integrity/history gates or whole-listener timing proof.
+retain ordinary complete validation and supply no whole-listener timing proof.
 
 The optional `Database` construction owner receives the instance immediately
 after connect and before PRAGMA/DDL. Constructor failure attempts one close,
@@ -180,11 +91,10 @@ profile errors and failure to acquire the profile inventory itself. A4-C4's
 `main_success` and `main_restore` rows extend the same table through the actual
 entry tail. They observe native SQLite denial, original handle/error retention, later real tails,
 zero startup busy waiting, serving-time restoration and process cancellation.
-Unknown classification never retries that failed reader. Cold/listener timing and
-backup/install acceptance remain unverified by these cases. The following A4
-checkpoint descriptions are historical: their unmounted status, absent automatic
-caller and incomplete integration is superseded by the current A4 startup attachment
-contract above. Whole-startup/listener timing acceptance remains separate.
+Unknown classification never retries that failed reader. Cold/listener timing
+remains unverified by these cases. The following A4 checkpoint descriptions are
+historical; P02 removes their startup caller and private daemon helper entry.
+They grant no upgrade or fallback behavior to current startup.
 At the source/backup checkpoint, `BootstrapSource` retained coherent RO source
 and independent verified-backup connections before PRAGMA and attempted each
 original close once. Its focused
@@ -247,9 +157,9 @@ SH-to-EX rediscovery, zero busy wait/deadline and backend/TS hold-reason parity.
 Ordinary complete validation, original-owner qualification, actual writable
 rehearsal, supervised installation and startup/listener acceptance remain required.
 
-`BootstrapStartup`/`BootstrapDiscovery` now compose the original SH/EX routing
-and cumulative admission ledger. At that discovery checkpoint there was no
-automatic runtime caller; the current A4 contract above supersedes that status.
+At the historical discovery checkpoint, `BootstrapStartup`/`BootstrapDiscovery`
+composed the original SH/EX routing and cumulative admission ledger. P02 removes
+the later automatic runtime caller; the attachment contract above is current.
 Discovery owns every selector and returned fence before fallible observations.
 SH closes positively before EX; EX always selects again, and an arriving install
 returns through a new SH selection. The common at-most-0.5-second wait debits

@@ -28,6 +28,34 @@ loads. The approved design is TASK-16078 design v6 (SHA256
 reviewed in TASK-16087. Root TASK-16061's `i1-split-ruling.md` separates the
 install gates (I1a) from the daily read-only advisory report (I1b).
 
+## P02 existing-org startup upgrade disconnected
+
+Founder THR-336 msg331/msg467 cleanup B removes the A4 `BootstrapStartup` mount
+and its private daemon helper entry. Startup attaches existing orgs through the
+ordinary SH fence and complete reader, without installing/adopting missing old
+workflow storage, performing S2b upgrades or consulting prior setup attempts.
+Required-layout failures stay contained in the ordinary per-org held state.
+There is no automatic backup, helper, registration attempt, fallback install or
+migration warning. Existing backups, evidence, dormant old tables and bundled
+Coding v1 seeds remain untouched. Positively fresh org creation remains direct
+schema2, with current definition-only bundled-preset registration.
+
+Startup diagnostics measure the full ordinary interval without upgrade-time
+subtraction; `workflow_upgrade` is no longer emitted. PR1925's pre-worker
+nonpublishing sequential settlement, publication after wiring with
+`diagnostics=False`, timing spans, first normal-interval reaper delay and
+`StartupPublication.tla` remain unchanged. The lifecycle contract owns current
+[attachment custody](../agent-guides/contracts/runtime-lifecycle.md#a4-startup-attachment-custody).
+The focused no-upgrade proof is
+`bash scripts/test-daemon-startup-timing.sh --no-upgrade`; it observes private
+bare/legacy/schema1/current org storage and startup attachment without listeners/workers.
+The former `--bootstrap-startup`, `--automatic-schema2` and timing
+`--startup_budget` selections are retired with their startup behavior.
+
+The A4/S2b sections below describe historical delivery only. They do not mount
+an upgrade or grant live operations; deploy/restart and live mutation remain
+Founder-reserved, and PR1252 remains held.
+
 ## S9 final reader checkpoint
 
 S9 defers `sequential_acquisition.py`: current generic consumers beyond the
@@ -39,16 +67,18 @@ and once-per-caller reuse accounting are unchanged. See the
 [final reader map](../agent-guides/contracts/reusable-workflows.md#s9-final-reader-parity-and-naming-deferral).
 
 This is a source/doc parity checkpoint, not a new bootstrap phase or installer.
-S2b's schema2 target, nonempty schema1 refusal, verified backup/preservation,
-unchanged-on-failure, full installation integrity and all-org startup limits
-remain. Registration adds generic Coding v3 data only; public @2 admission/continuation
+The historical S2b schema2 upgrade and backup/preservation contract below
+is disconnected from current startup by P02. Current reader/install budgets
+and integrity contracts retain their separate owners. Registration adds generic Coding v3 data only; public @2 admission/continuation
 is supported by R2 unit (b) above. Coding defaults stay Disabled/unset until explicit
 Founder setup/Allow. Live qualification, setup/roles/Allow,
 deployment/restart and pilot remain separately authorized operations.
 
-## S2b automatic schema2 qualification
+<a id="s2b-automatic-schema2-qualification"></a>
 
-The existing A4 startup owner now targets schema2 through the S2a installer.
+## Historical S2b automatic schema2 qualification
+
+Before P02, the A4 startup owner targeted schema2 through the S2a installer.
 Absent sequential storage creates schema2 directly. Validated schema1 with zero
 runs and zero history first receives a new verified backup, then upgrades inside
 the original owning transaction. Definitions, settings and original-save
@@ -56,8 +86,8 @@ operations/evidence retain their exact SQL, typed cells and rowids. Any @1 run,
 including finished history, refuses upgrade visibly and stays on its original
 reader; no historical run is adopted, repaired or completed. Already-schema2
 selection performs no installation, backup, setup audit or registration DML.
-P01 now makes positively fresh POST `/orgs` create schema2 directly; the
-historical offline default and existing A4/S2b paths remain until later cleanup units.
+P01 makes positively fresh POST `/orgs` create schema2 directly. P02 disconnects
+the A4/S2b startup paths; the historical offline default belongs to later cleanup.
 
 New `workflow-setup-event@2` records target version 2. When a registered schema1
 attempt exists, every new phase pins that attempt ID and final-record SHA-256
@@ -82,22 +112,15 @@ cap, FK/authority/history predicate, 5s read deadline or startup window changes.
 Coding remains Disabled by default; public @2 admission/continuation is supported
 by R2 unit (b) above after explicit Founder setup/Allow.
 
-Focused private proof uses
-`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --automatic-schema2=CASE`
-with `absent_schema2`, `installed_empty`, `installed_history`,
-`qualification_failure`, `next_load`, `startup_budget`, `unknown_close_registered`,
-or `unknown_close_unregistered`; Python3.12 uses the same command with
-`WORKFLOW_SCHEMA_PYTHON=3.12`.
-`bash scripts/test-daemon-startup-timing.sh --startup_budget` selects the same
-three-org production-shaped first/next load case. The existing SQL observer
-records actual A/B/C/L and logical charges, full FK checks and zero physical
-load scans. This private org-load timing does not certify a serving listener or
-live-org acceptance. Full verification runs once at the final reviewed head.
+The historical A4/S2b shell blocks are retired by P02. Current status/direct-v2,
+startup isolation, publication and timing checks retain their existing venues.
 No live install, deploy, restart, setup/Allow or pilot run is authorized.
 
-## A4 startup and R2 amendment — THR-336 msg250/251 (A4:2)
+<a id="a4-startup-and-r2-amendment--thr-336-msg250251-a42"></a>
 
-This is the current A4 contract and amends design v2 **R2**, retained by v6.
+## Historical A4 startup and R2 amendment — THR-336 msg250/251 (A4:2)
+
+This was the A4 contract before P02 and amended design v2 **R2**, retained by v6.
 Positive previous-owner proof is **not required**. Existing org upgrades use the
 same one-daemon-at-a-time trust as the ordinary startup `ALTER TABLE` migrations
 in `runtime/infrastructure/db/schema.py`, together with the original A1 EX lock,
@@ -426,7 +449,7 @@ existing 32768/65536 traversal and SQL/byte limits stay unchanged. The original
 org fence, no-follow file identity and one `mode=ro`, `query_only` snapshot remain
 held through close. Historical attempt directories are untouched and do not
 determine current readiness. No upgrade proof is projected: `attempt_time` and
-`backup_path` are null. The A4 parser and startup evidence remain for later units.
+`backup_path` are null. The dormant A4 parser/evidence code remains for later cleanup units; startup no longer calls it.
 Daily integrity reporting remains independent and grants no admission authority.
 Unknown slugs return a closed 404, unexpected query/body is 422, idle is 409,
 and success uses no-store. Existing authentication and DTO fields are unchanged.

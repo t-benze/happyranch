@@ -41,20 +41,6 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--job-guardian']:
 
 # Frozen repository children must reach their resource limits/Git exec before
 # importing the daemon. This is the existing fixed helper dispatch, not serve.
-if __name__ == '__main__' and sys.argv[1:2] == ['--workflow-sequential-bootstrap-helper']:
-    try:
-        # Config validation can fail during import, before the helper's own
-        # sanitized result boundary. Never print its values or traceback.
-        from runtime.infrastructure.workflow_sequential_bootstrap import bootstrap_helper_main
-        helper_result = bootstrap_helper_main(sys.argv[2:])
-    except BaseException as error:
-        helper_result = 1
-        try:
-            print(f'workflow setup helper failed: exception={type(error).__name__}', file=sys.stderr)
-        except BaseException:
-            pass  # A failed diagnostic sink must not expose the original cause.
-    raise SystemExit(helper_result)
-
 if __name__ == '__main__' and sys.argv[1:2] == ['--workflow-integrity-helper']:
     from runtime.daemon.org_integrity_monitor import helper_main as integrity_helper_main
     raise SystemExit(integrity_helper_main(sys.argv[2:]))
@@ -761,7 +747,7 @@ def _build_state(settings: Settings, *, lock_proof: LockProof | None = None) -> 
     owner = {"runtime": runtime, "candidate": None}
     try:
         state = DaemonState.from_runtime(runtime, settings,
-                                         construction_owner=owner, automatic_workflow_setup=True,
+                                         construction_owner=owner,
                                          startup_lock_proof=lock_proof)
     except BaseException as primary:
         # The original exception carries its original candidate/close owner
@@ -1080,10 +1066,7 @@ class _DiagnosticServer(uvicorn.Server):
         _startup_log("server_startup", "complete", started)
         # This is the actual same-app ASGI + listener endpoint, before signals.
         total_elapsed = _startup_log("startup_total", "serving", self._startup_origin)
-        bootstrap = self._diagnostic_app.state.daemon._workflow_bootstrap
-        upgrade = 0.0 if bootstrap is None else bootstrap.upgrade_seconds
-        ordinary_origin = None if self._startup_origin is None else self._startup_origin + upgrade
-        elapsed = _startup_log("normal_startup", "serving", ordinary_origin)
+        elapsed = _startup_log("normal_startup", "serving", self._startup_origin)
         try:
             totals = _STARTUP_PARTITION.get()
             if totals is not None:
@@ -1093,7 +1076,6 @@ class _DiagnosticServer(uvicorn.Server):
                     partition = {phase: totals[phase] for phase in _STARTUP_PHASES}
                     partition["remaining_startup"] = max(0.0, elapsed - sum(partition.values()))
                     partition.update(launcher=totals.get("launcher"), imports=totals.get("imports"))
-                    partition["workflow_upgrade"] = upgrade
                     partition["startup_total"] = total_elapsed
                     partition["launcher_to_serving"] = (
                         partition["launcher"] + partition["imports"] + elapsed
