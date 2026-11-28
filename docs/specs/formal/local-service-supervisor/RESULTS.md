@@ -82,7 +82,19 @@ The revised foreground config completed with exit 0: 152 generated / 16 distinct
 states, depth 4, empty queue and temporal checks complete (TLC 2.19, pinned jar).
 A deliberate `RepairRemove` regression retaining the boot link exited 12 at
 `RepairSavedNeedsGraphical`; the source was restored byte-exactly. These receipts
-are in TASK-19859 output (`close-model-proof.json`). The extended positive
-service-local/service-remote checks are pending durable-job receipts; the older
-results above do not qualify the new repair state space. No native/systemd or
-login/logout proof follows from this finite model.
+are in TASK-19859 output (`close-model-proof.json`).
+
+The extended positive service checks completed in durable JOB-10108 on
+implementation commit `41598b16c4d14a799dea86530d6b109a3f6e1729`, using the same
+verified jar and sequential invocation above with task-private TMPDIR/metadirs:
+
+| Config | Exit | Generated | Distinct | Queue left | Depth | Outcome |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| service-local | 0 | 4558593 | 901421 | 0 | 22 | All configured invariants and temporal properties; no error |
+| service-remote | 0 | 4558593 | 901421 | 0 | 22 | Same checks with remote selected; no error |
+
+Runs took 70 and 74 seconds respectively. The authenticated terminal receipt,
+including exact commands, source SHA, runtime and complete streams, is retained
+in dev_agent `output/TASK-19859/lint-model-receipt.json`. The older results above
+describe their original state spaces. No native/systemd or login/logout proof
+follows from this finite model.
