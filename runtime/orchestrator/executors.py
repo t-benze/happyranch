@@ -1017,16 +1017,46 @@ def _parse_pi_usage(stdout: str) -> TokenUsage | None:
 def is_rate_limit_signature(text: str) -> bool:
     """True when ``text`` matches a known provider rate-limit signature.
 
-    The single source of truth for rate-limit detection (issue #85). Used by
+    The legacy string fallback for rate-limit detection (issue #85). Used by
     ``_run_command`` to set ``ExecutorResult.rate_limited`` across all executors
     and by the opaque-failure completion path as the back-compat string
     fallback — keeping both layers in lock-step. Intentionally matches the
     exact patterns the classifier has always used (Claude's
     "hit your limit · resets at HH:MM" and the generic "rate limit") so the
-    normalized field and the legacy heuristic never disagree.
+    normalized field and the legacy heuristic agree for unstructured output.
+    OpenCode v2 structured errors take precedence at the result boundary.
     """
     haystack = (text or "").lower()
     return ("hit your limit" in haystack and "reset" in haystack) or "rate limit" in haystack
+
+
+def _is_opencode_rate_limit(stdout: str, stderr: str) -> bool:
+    """Prefer the last v2 error event to legacy message matching.
+
+    Quota/auth/no-route are not transient throttles, even with a misleading
+    message or HTTP status. Other v2 errors carry the type and optional status
+    independently of the provider's wording (which may be Too Many Requests).
+    """
+    for line in reversed(stdout.splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "error":
+            continue
+        error = event.get("error")
+        if not isinstance(error, dict):
+            continue
+        kind = error.get("type")
+        if kind in ("provider.quota", "provider.auth", "provider.no-route"):
+            return False
+        message = error.get("message")
+        return (
+            kind == "provider.rate-limit"
+            or error.get("status") == 429
+            or (isinstance(message, str) and is_rate_limit_signature(message))
+        )
+    return is_rate_limit_signature(stdout + "\n" + stderr)
 
 
 _BENIGN_LAUNCHER_STDERR_LINES = (
@@ -1298,7 +1328,11 @@ def _run_command(
         # Normalize the rate-limit signal centrally so every provider sets the
         # same field (issue #85). Sniff both streams — providers vary on whether
         # the limit message lands on stdout (Claude, rc=0) or stderr.
-        rate_limited = is_rate_limit_signature(full_stdout + "\n" + full_stderr)
+        rate_limited = (
+            _is_opencode_rate_limit(full_stdout, full_stderr)
+            if provider == "opencode"
+            else is_rate_limit_signature(full_stdout + "\n" + full_stderr)
+        )
         if proc.returncode != 0:
             # Subprocess failed → no token_usage row, per spec §4.3.
             error_summary = (_meaningful_stderr(full_stderr) or full_stdout or "").strip()

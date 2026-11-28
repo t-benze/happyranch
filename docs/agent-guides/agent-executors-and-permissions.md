@@ -1402,8 +1402,13 @@ session emits rc=1, empty stderr and a sole stdout error event with empty
 `sessionID`, integer `timestamp`, and exactly
 `error: {type: "unknown", message: "Session not found"}`. Only that complete
 envelope (or the retained exact v1 stderr signature) permits eviction fallback.
-Provider/no-route/auth errors and mixed output do not. Throttling still recognizes
-`rate limit`; a real upstream 429 was not induced. Native evidence is in
+Provider/no-route/auth errors and mixed output do not. At the executor-result
+boundary, the last v2 stdout error event recognizes `provider.rate-limit` or
+HTTP status 429, with legacy `rate limit` message matching as a fallback.
+`provider.quota`, `provider.auth` and `provider.no-route` take precedence over
+status/message and never classify as throttles. Successful results still never
+replay; existing backoff schedules and supervisor guards are unchanged.
+A real upstream 429 was not induced. Native evidence is in
 `output/TASK-19821/opencode-explicit-provider-probe.json` and
 `opencode-resume-probe.json`; the tool returned `True` although the model's final
 text incorrectly said `False`, so the tool result is the env/cwd evidence.

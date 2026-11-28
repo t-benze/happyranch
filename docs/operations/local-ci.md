@@ -11,6 +11,9 @@ observations and the existing synthetic-org thread fixture, without daemon
 lifespan/listeners or real providers. Covers adapter/fallback fresh/resume argv,
 large Unicode stdin, actual cwd/PWD/env, v2 usage/session extraction and persisted
 eviction invalidation before one full-context retry, including near-match errors.
+The deterministic child also checks v2 typed/status-429 results through
+`OpencodeExecutor.run`, bounded backoff, quota/auth/no-route exclusions and
+successful-result non-replay with the shipping throttle guard.
 This adds no required check, E2E trigger or integration run. The independently
 pinned OpenCode oracle in `scripts/verify_reasoning_effort.py` uses the same v2 flags.
 Real-provider evidence remains separate in TASK-19821 output.
