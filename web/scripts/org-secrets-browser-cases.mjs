@@ -1265,7 +1265,9 @@ async function main() {
     S6_urlOrHeaders: LEDGER.filter((r) => r.urlOrHeaderSentinel).length,
     S6_nonMutationBodies: LEDGER.filter((r) => r.reqBodySentinel && !(['POST', 'PUT'].includes(r.method) && /\/secrets/.test(r.path))).length,
     S8_daemonLogs: daemonLogHits,
-    S3_shapeViolations: LEDGER.filter((r) => r.shapeOk === false).length,
+    // Real responses only; a fixture that deliberately sends a malformed receipt (C42) is excluded.
+    S3_shapeViolations: LEDGER.filter((r) => r.shapeOk === false && !r.fixture).length,
+    S3_intentionalMalformedFixtures: LEDGER.filter((r) => r.shapeOk === false && r.fixture).length,
     secretsResponsesChecked: LEDGER.filter((r) => r.shapeOk !== null).length,
   };
   const receipt = {
