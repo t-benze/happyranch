@@ -1108,7 +1108,7 @@ async function main() {
       }
 
       if (want('C21')) {
-        begin('C21', 'Pending save holds nav/org switch; on release the result lands, then the transition completes', 'fixture');
+        begin('C21', 'Pending save holds same-org settings navigation (Organization link); on release the result lands, then the navigation completes', 'fixture');
         for (const [view, locale] of [['V1', 'en'], ['V1', 'zh-CN'], ['V4', 'en'], ['V4', 'zh-CN']]) {
           const page = await openSecrets({ view, locale });
           const name = `EXAMPLE_PENDING_${view}_${locale.replace('-', '')}`.toUpperCase();
