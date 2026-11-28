@@ -11,11 +11,15 @@
  * and are labelled `evidence: "fixture"`; there is no app seam.
  *
  *   node web/scripts/org-secrets-browser-cases.mjs --dist <dist> --daemon-home <dir> \
- *     --out <dir> --head <sha> --phase AV|FX|LK|RC|RL [--chrome google-chrome]
+ *     --out <dir> --head <sha> --phase AV|FX|LK|RC|RL [--chrome google-chrome] \
+ *     [--daemon-out <file>] [--runtime-root <dir>] [--sentinel-carry <task-tmp file>]
  *
  * Privacy: values are synthetic sentinels (hrsyn-*); bodies, values and the
- * daemon token are never written out. Receipts hold booleans, counts,
- * statuses, codes and paths only.
+ * daemon token are never written to the output dir. Receipts hold booleans,
+ * counts, statuses, codes and paths only. The optional sentinel-carry file
+ * (task-private scratch, mode 0600) holds only synthetic hrsyn-* strings so a
+ * later phase scans for the values earlier phases stored; a phase with zero
+ * sentinels reports `vacuous: true` and exits nonzero.
  */
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -35,6 +39,13 @@ const head = arg('head', 'unknown');
 const phase = arg('phase', 'AV');
 const chromeBin = arg('chrome', process.env.CHROME_BIN || 'google-chrome');
 const onlyCases = arg('cases') ? new Set(arg('cases').split(',')) : null;
+// S8 boundary: the daemon's stdout/stderr file (the venue redirects it) and the
+// synthetic runtime root, in addition to daemon-home *.log.
+const daemonOut = arg('daemon-out');
+const runtimeRoot = arg('runtime-root');
+// Task-private file (never under output/) carrying earlier phases' synthetic
+// sentinels, so LK/RC/RL scan for the values actually stored in the daemon.
+const sentinelCarry = arg('sentinel-carry');
 if (!dist || !daemonHome || !outDir) throw new Error('usage: --dist --daemon-home --out --head --phase');
 mkdirSync(outDir, { recursive: true });
 
@@ -55,6 +66,9 @@ const VIEW = {
 const sentinel = (kind) => `hrsyn-${kind}-${randomBytes(4).toString('hex')}`;
 const SENTINELS = [];
 const track = (value) => { SENTINELS.push(value); return value; };
+const carried = sentinelCarry && existsSync(sentinelCarry) ? JSON.parse(readFileSync(sentinelCarry, 'utf8')) : [];
+for (const v of carried) if (typeof v === 'string' && v.startsWith('hrsyn-')) SENTINELS.push(v);
+const sentinelsCarried = SENTINELS.length;
 
 // ------------------------------------------------------------------ direct daemon API (seeding only)
 async function api(method, path, body, headers = {}) {
@@ -1169,8 +1183,7 @@ async function main() {
         check('one key-status request; stays locked', [LEDGER.slice(from).filter((r) => /key-status/.test(r.path)).length, await ev(page, `!!${q('[data-testid=secrets-locked]')}`)], [1, true]);
         state = 'fail';
         await click(page, `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Check secrets status')`);
-        await waitTrue(page, `document.body.innerText.includes('Couldn’t check secrets status. Try again.')`, 'fail copy');
-        check('failure copy', true, true);
+        check('failure copy', await waitTrue(page, `document.body.innerText.includes('Couldn’t check secrets status. Try again.')`, 'fail copy'), true);
         state = 'available';
         await click(page, `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Check secrets status')`);
         await waitTrue(page, `!${q('[data-testid=secrets-locked]')}`, 'available');
@@ -1256,15 +1269,30 @@ async function main() {
 
   // S8: daemon logs (scan in memory; booleans only).
   let daemonLogHits = 0;
-  const scanDir = (dir) => { for (const n of readdirSync(dir)) { const p = join(dir, n); const st = statSync(p); if (st.isDirectory()) scanDir(p); else if (/\.log/.test(n) && st.size < 50e6) { const s = readFileSync(p, 'utf8'); if (SENTINELS.some((v) => s.includes(v))) daemonLogHits++; } } };
-  try { scanDir(daemonHome); } catch { /* */ }
+  const s8 = { filesScanned: 0, bytesScanned: 0, skippedOver50MB: 0, roots: [] };
+  const scanFile = (p, st) => {
+    if (st.size >= 50e6) { s8.skippedOver50MB++; return; }
+    const s = readFileSync(p, 'utf8'); s8.filesScanned++; s8.bytesScanned += st.size;
+    if (SENTINELS.some((v) => s.includes(v))) daemonLogHits++;
+  };
+  const scanDir = (dir, pattern) => { for (const n of readdirSync(dir)) { const p = join(dir, n); const st = statSync(p); if (st.isDirectory()) scanDir(p, pattern); else if (pattern.test(n)) scanFile(p, st); } };
+  const LOGISH = /\.(log|out|jsonl)(\.\d+)?$/;
+  for (const [root, label] of [[daemonHome, 'daemon-home *.log|*.out|*.jsonl'], [runtimeRoot, 'runtime-root *.log|*.out|*.jsonl']]) {
+    if (root && existsSync(root)) { scanDir(root, LOGISH); s8.roots.push(label); }
+  }
+  if (daemonOut && existsSync(daemonOut)) { scanFile(daemonOut, statSync(daemonOut)); s8.roots.push('daemon stdout/stderr file'); }
+  if (sentinelCarry) writeFileSync(sentinelCarry, JSON.stringify(SENTINELS), { mode: 0o600 });
   const leakSummary = {
     sentinelsUsed: SENTINELS.length,
+    sentinelsCarried,
+    // Zero sentinels make every count below vacuous (nothing to find).
+    vacuous: SENTINELS.length === 0,
     S4_console: consoleHits.console, S4_exceptions: consoleHits.exceptions,
     S5_responses: LEDGER.filter((r) => r.resSentinel).length,
     S6_urlOrHeaders: LEDGER.filter((r) => r.urlOrHeaderSentinel).length,
     S6_nonMutationBodies: LEDGER.filter((r) => r.reqBodySentinel && !(['POST', 'PUT'].includes(r.method) && /\/secrets/.test(r.path))).length,
     S8_daemonLogs: daemonLogHits,
+    S8_scope: s8,
     // Real responses only; a fixture that deliberately sends a malformed receipt (C42) is excluded.
     S3_shapeViolations: LEDGER.filter((r) => r.shapeOk === false && !r.fixture).length,
     S3_intentionalMalformedFixtures: LEDGER.filter((r) => r.shapeOk === false && r.fixture).length,
@@ -1279,7 +1307,7 @@ async function main() {
   };
   writeFileSync(join(outDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
   console.log(`\nphase ${phase}: ${cases.filter((c) => c.pass).length}/${cases.length} cases pass; leak ${JSON.stringify(leakSummary)}`);
-  process.exitCode = receipt.pass && leakSummary.S4_console + leakSummary.S5_responses + leakSummary.S6_urlOrHeaders + leakSummary.S6_nonMutationBodies + leakSummary.S8_daemonLogs + leakSummary.S3_shapeViolations === 0 ? 0 : 1;
+  process.exitCode = receipt.pass && !leakSummary.vacuous && leakSummary.S4_console + leakSummary.S4_exceptions + leakSummary.S5_responses + leakSummary.S6_urlOrHeaders + leakSummary.S6_nonMutationBodies + leakSummary.S8_daemonLogs + leakSummary.S3_shapeViolations === 0 ? 0 : 1;
 }
 
 main().catch((error) => { console.error(error.stack || String(error)); process.exitCode = 2; });

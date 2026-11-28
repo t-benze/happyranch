@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const model = await import('../src/features/settings/secrets/secretsModel.ts');
-const { secretsAccess, classifyMutationError, matchesDirectReply, matchesReceipt, ownerDraft, formDirty, requiredErrors, sameContext, isOperationId } = model;
+const { secretsAccess, classifyMutationError, matchesDirectReply, matchesReceipt, ownerDraft, formDirty, requiredErrors, sameContext, contextComputer } = model;
 const dialog = await import('../src/features/desktop-dialogs/dialogModel.ts');
 
 const OP = '0f8b3c1e-2a4d-4b6f-8c9d-1e2f3a4b5c6d';
@@ -121,10 +121,10 @@ test('S1: access decision for remote, pending target, locked, conceal and busy o
   assert.deepEqual([unread.canCreate, unread.canDelete], [false, false]);
 });
 
-test('operation ids are canonical lower-case UUIDs', () => {
-  assert.equal(isOperationId(OP), true);
-  assert.equal(isOperationId(OP.toUpperCase()), false);
-  assert.equal(isOperationId('not-a-uuid'), false);
+test('F1: the context names the selected remote Host, else the local label', () => {
+  assert.equal(typeof contextComputer, 'function', 'contextComputer export');
+  assert.equal(contextComputer('Example Remote Host', 'This computer'), 'Example Remote Host');
+  assert.equal(contextComputer(null, '此电脑'), '此电脑');
 });
 
 test('AS1: Secrets is a dialog page after Organization and a routed Settings page', () => {

@@ -81,6 +81,15 @@ export function secretsAccess(input: SecretsAccessInput): SecretsAccess {
   };
 }
 
+/**
+ * The computer the selected org is on, for the heading chip and screen-reader
+ * context: the selected remote Host's label when remote, else the caller's
+ * localized "This computer" (handoff §3 / OS19).
+ */
+export function contextComputer(remoteHost: string | null, thisComputer: string): string {
+  return remoteHost ?? thisComputer;
+}
+
 // ---------------------------------------------------------------- errors
 
 /** Copy for a confirmed no-save outcome. */
@@ -134,13 +143,6 @@ export function classifyMutationError(error: unknown): SecretErrorClass {
 }
 
 // ---------------------------------------------------------------- O-MATCH
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-/** True for a canonical lower-case UUID (the `X-Secret-Operation` form). */
-export function isOperationId(value: string): boolean {
-  return UUID.test(value);
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);

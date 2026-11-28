@@ -34,6 +34,7 @@ import { useConfigOwner, useOwnerGate } from '@/shared/owners';
 import { Callout, formatWhen } from '../task-attributes/parts';
 import {
   classifyMutationError,
+  contextComputer,
   formDirty,
   matchesDirectReply,
   matchesReceipt,
@@ -147,7 +148,7 @@ export function SecretsSection(): JSX.Element {
     ownerBusy,
   });
 
-  const computer = t('owners.computer.thisComputer');
+  const computer = contextComputer(remoteHost, t('owners.computer.thisComputer'));
   const ctx = { org: slug, computer };
 
   // ---- owner registration (one owner: the open form or confirmation)

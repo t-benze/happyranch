@@ -74,7 +74,7 @@ daemon_down() {
   for _ in $(seq 1 50); do kill -0 "$DPID" 2>/dev/null || break; sleep 0.2; done
   DPID=
 }
-runner() { node "$WT/web/scripts/org-secrets-browser-cases.mjs" --dist "$DIST" --daemon-home "$DH" --out "$OUT/$1" --head "$(git -C "$WT" rev-parse HEAD)" --phase "$1" ${HROS_CASES:+--cases "$HROS_CASES"}; }
+runner() { node "$WT/web/scripts/org-secrets-browser-cases.mjs" --dist "$DIST" --daemon-home "$DH" --out "$OUT/$1" --head "$(git -C "$WT" rev-parse HEAD)" --phase "$1" --daemon-out "$T/daemon.out" --runtime-root "$T/vhome/rt" --sentinel-carry "$T/sentinels.json" ${HROS_CASES:+--cases "$HROS_CASES"}; }
 trap 'daemon_down; keyring_down' EXIT
 
 log "step1 keyring"; keyring_up || { log "NO AVAILABLE STORE (keyring)"; exit 3; }

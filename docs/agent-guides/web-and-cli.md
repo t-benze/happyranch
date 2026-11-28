@@ -228,7 +228,8 @@ lists names and updated times only, creates/replaces through a concealed
 value field (no reveal or copy; writes fail closed where the renderer cannot
 conceal), deletes with an inline confirmation, keeps Delete while the key is
 locked, holds an unknown result for Check result without resending, and shows
-named unavailability with no Secrets request on a remote Host. Sidebar and the AppBar Language
+named unavailability (its context names the selected remote Host, not this
+computer) with no Secrets request on a remote Host. Sidebar and the AppBar Language
 selector stay reachable, and the index route does not redirect to onboarding.
 A recovery state met before any org is known (startup on `/`) has no org for
 the Sidebar's Settings link, so only while a state is active AND no org is
