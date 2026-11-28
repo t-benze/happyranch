@@ -19,7 +19,7 @@
  * Notices (intro, lifecycle, trust) render once at page level (D4). Remote
  * targets show named unavailability and send no Secrets request.
  */
-import { KeyRound, Plus } from 'lucide-react';
+import { Info, KeyRound, Plus } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { useParams } from 'react-router-dom';
 import { Button } from '@/design-system/primitives/Button';
@@ -368,8 +368,9 @@ export function SecretsSection(): JSX.Element {
       <Callout tone="info" testId="secrets-lifecycle">
         <strong className="font-semibold">{t('settings.secrets.lifecycle')}</strong>
       </Callout>
-      <div className="border-border-default bg-surface-raised text-text-secondary rounded-md border px-3 py-2.5 text-xs break-words" data-testid="secrets-trust">
-        {t('settings.secrets.trust')}
+      <div className="border-border-default bg-surface-raised text-text-secondary flex min-w-0 gap-2 rounded-md border px-3 py-2.5 text-xs" data-testid="secrets-trust">
+        <Info size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
+        <p className="min-w-0 break-words">{t('settings.secrets.trust')}</p>
       </div>
     </div>
   );
