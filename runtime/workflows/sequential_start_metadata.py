@@ -364,7 +364,7 @@ def _recognized_plural(value: dict, raw: object, result_id: int, sequential: dic
         _require(row['definition_id'] == definition['id'] and row['settings_id'] == setting['id']
             and _original(item, row['start_bytes'], len(raw), budget))
         resolved = _json(row['assignment_snapshot_bytes'], budget)
-        validate_assignment_snapshot(resolved, compiled, command, defaults=snapshot.bindings, org_slug=row['org_slug'])
+        validate_assignment_snapshot(resolved, compiled, command, org_slug=row['org_slug'])
         members = []
         for member in sequential.get('workflow_seq_source_memberships', ()):
             _step(budget)

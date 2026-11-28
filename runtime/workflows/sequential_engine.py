@@ -686,13 +686,15 @@ def _prepare_generic_admission(conn: sqlite3.Connection, db: Database, *, org_sl
     # Final authority/profile validation above binds the same current inputs.
     budget.reserve(48 * len(capture.ready.snapshot_bytes) + 512)
     from runtime.workflows.sequential_history import _decode
-    from runtime.workflows.sequential_assignments import validate_assignment_snapshot
+    from runtime.workflows.sequential_assignments import require_explicit_roles, validate_assignment_snapshot
+    require_explicit_roles(stored, command)
     raw = assignments.snapshot_bytes
     budget.reserve(48 * len(raw) + 512)
     resolved = _decode(raw, budget)
     _require(resolved['authority'] == generic_assignment_authority(capture, org_slug=org_slug)
              and resolved['team'] == source.team, 'assignment_capture_conflict')
-    validate_assignment_snapshot(resolved, stored, command, defaults=snapshot.bindings, org_slug=org_slug)
+    validate_assignment_snapshot(resolved, stored, command, org_slug=org_slug)
+    _require(all(item['origin'] == 'run' for item in resolved['roles']), 'assignment_capture_conflict')
     _result(conn, source.result_row_id, source.task_id, source.assigned_agent, source.current_session_id, budget)
     owner = selected_owner(conn, source.task_id, org_slug)
     _require(db._retry_claim_matches(source) and (owner == ('legacy', None, None)

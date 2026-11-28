@@ -879,8 +879,13 @@ Compose with `happyranch workflows sequential start-compose --org ORG --session-
 and explicit `workflow-sequential-start-compose@2`, containing 1–8 workflows.
 Concurrent capacity is bounded by existing cancellation reservations (currently
 three unfinished runs); larger batches refuse finitely, all-or-none.
-Keep exact definition/settings pins, stable member keys, request/inputs, role/step
-overrides and explicit lower_limits, including omitted/value/null options.
+Supply `role_overrides` with exactly one explicit eligible permanent principal
+for every definition role. Discovery advertises `assignments: explicit-required`
+and `eligible_agent_ids`, without preselection. Saved bindings and bundled
+role defaults never fill a role. Missing/empty/partial lists refuse the whole
+batch with HTTP409 `sequential_assignment_role_required` and zero allocation.
+Keep exact definition/settings pins, stable member keys, request/inputs, complete
+role assignments and explicit lower_limits, including omitted/value/null step options.
 The composer only reads. Copy its closed plural decision unchanged into your
 OWN genuine FINAL completion.
 The callback requires your exact active org/task/agent session context and

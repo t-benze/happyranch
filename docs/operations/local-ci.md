@@ -203,7 +203,7 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | Cases | Observable boundary / retained keeper |
 | --- | --- |
 | C01–C03 | Literal source resource/LF/size/SHA256/ABI/data contract, real qualified registration and zero-write repetition, corruption/conflict refusal. Source imports prove no installed-wheel/frozen availability. |
-| C04–C05 | Full real two-entry and exact-selected v2 catalog, registration/unsaved/Disabled/Allowed/team-unusable matrix, composer and fresh callback refusal, advisory compose-then-Disable. Coding remains independently eligible. |
+| C04–C05 | Full real two-entry and exact-selected v2 catalog, registration/unsaved/Disabled/Allowed/required-candidate matrix, composer and fresh callback refusal, advisory compose-then-Disable. Coding remains independently eligible. |
 | C06 | Actual released Draft source audience refusals plus the existing full `--start2=audience` keeper (thread/wake/dream/recovery/foreign/native ownership), with no policy changes. |
 | C07–C08 | Two-worker Founder setup, first Save Disabled, explicit admission, operation recovery and role/pin/bounds/CAS negatives. |
 | C09–C12 | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and four/eight capacity refusal. |
@@ -1435,13 +1435,19 @@ Full schema-load/local_ci all remain the manager's final-head work. This adds no
 CI trigger, live install, @2 admission, Product E2E, V3 or automatic setup behavior.
 
 S3 assignment proof uses the same private schema-shell venue:
+`default_precedence` is a THR-336 msg472 ruling-driven replacement: saved bindings
+never fill missing fresh roles and definition `default_agent` is rejected.
+`--setup-admission=pinned_assignment_history` reopens baseline-produced immutable
+Coding/Draft gen1/gen2 settings and four finished runs (two cancelled), checking
+complete/selected/detail/native readers, exact committed replay and unchanged
+bytes/digests/origins. Setup Save retains bindings until PR B.
 
 ```bash
 WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --assignments=all
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --assignments=all
 ```
 
-Individual selectors are `role_override`, `default_precedence`, `independence`,
+Individual selectors are `role_override`, `default_precedence`, `required_roles`, `independence`,
 `model_omit`, `model_null`, `invalid_pair`, `executor_drift`. Real authority,
 selection and native task owners observe persisted assignment snapshots/digests,
 field presence, native overrides/audits, replay and zero allocation on invalid
@@ -4716,6 +4722,20 @@ queue IDs. They do not establish live provider or deployment acceptance. Run
 required long selections through durable jobs and inspect their actual receipts.
 
 ## Start2 public admission and continuation cases
+
+THR-336 explicit-launch-role regressions extend the existing owners:
+`--assignments=required_roles` requires complete run-origin assignments, refuses
+empty/partial fresh lists even with saved bindings, keeps duplicate/unknown-key
+priority, and preserves historical empty-array syntax parsing. `--start2=discovery`
+asserts `explicit-required`, required roles with independently expected eligible
+principal sets, and settings pins without embedded defaults. `--start2=compose`
+requires a full role list and preserves it byte-for-byte through composition.
+`--start2=admission` sends omitted, empty and partial role arrays at members 1, 2
+and 8 through the real callback; every refusal must be HTTP409
+`sequential_assignment_role_required` with unchanged database, live-owner and
+queue inventories. Member 8 tests validation order, not eight-run capacity.
+Setup Save still accepts bindings until PR B; these cases concern fresh launch
+inputs. They use the same private venue and add no CI trigger or execution lane.
 
 `--start2=populated_long_batch` adds 18817 ordinary tasks and 33940 results,
 composes a mixed Draft/Coding batch with a 4096-byte request and requires the

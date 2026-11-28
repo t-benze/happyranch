@@ -43,7 +43,7 @@ Raw discovery includes unavailable entries: unregistered →
 `sequential_definition_not_registered`; registered unsaved →
 `sequential_settings_absent`; first Save/Disabled →
 `sequential_settings_disabled`. Valid Saved+Allowed entries are eligible;
-Allowed defaults unusable for the source team report
+a required role with no eligible source-team candidates reports
 `sequential_assignments_unavailable`. Unavailable Draft metadata does not hide
 eligible Coding. Composition is advisory; fresh callback admission rechecks
 latest settings and assignments atomically. Committed replay preserves original
@@ -151,8 +151,14 @@ pins. It exposes `availability: admission-supported`, `unavailable_cause: null`,
 `remaining: null`, `remaining_cause: native-per-run-bounds`; discovery reserves
 nothing. It lists only the SID's stored delivered IDs, without resnapshotting.
 The closed context preserves full package/registration pins, roles/responsibilities,
-required inputs, defaults and finite definition-unavailability causes. Missing or
-old-version settings never become @2 defaults implicitly. Browser/bearer, foreign,
+required inputs and finite definition-unavailability causes. `assignments` is
+`explicit-required`; each role has `role`, `required: true`, `requirement`,
+`responsibilities` and `eligible_agent_ids` from the same captured authority/team
+predicates as admission. There is no default or preferred principal. `settings`
+contains only `id`, `generation`, `snapshot_digest`; no definition-level defaults
+or settings snapshot is disclosed. Empty candidate sets report
+`sequential_assignments_unavailable`; byte exhaustion refuses without truncation.
+Browser/bearer, foreign,
 ended, recovery, worker, carrier, visit and direct thread sessions are refused;
 responses/refusals remain `Cache-Control: no-store` and bounded to 262,144 bytes.
 
@@ -166,8 +172,17 @@ ordinary sources. Exact committed callback replay remains read-only after SID
 cleanup. No bearer flow or existing @1 route changes accompany this @2 refusal.
 
 The existing CLI start-compose accepts explicit workflow-sequential-start-compose@2
-and 1–8 workflows with selector/settings, stable key, request/inputs, role/step
-overrides and explicit lower_limits. Omission/value/null and omitted/empty
+and 1–8 workflows with selector/settings, stable key, request/inputs, complete
+`role_overrides`, step overrides and explicit lower_limits. Each definition role
+requires exactly one explicit eligible permanent principal. Coding needs four
+distinct principals; Draft needs both author and reviewer. Composer checks candidate
+membership and independence; fresh capture and the final writer recheck current
+eligibility. Saved bindings and bundled agents never fill roles. Absent, empty or
+partial role arrays return HTTP409 `sequential_assignment_role_required` through
+the genuine callback, before any result/attempt, wait set, membership, receipt,
+run, task or queue allocation. Duplicate/unknown keys retain their existing codes
+and take precedence over completeness. Composer omission is invalid input.
+Omission/value/null and omitted/empty
 consumption remain distinct. Copy its closed plural GenericStartCommand decision
 unchanged into your own genuine FINAL completion. Concurrent capacity is bounded
 by existing cancellation reservations (currently three unfinished runs); larger
@@ -212,6 +227,12 @@ pilot and then/fanout retirement remain outside this delivery. See the
 [existing venue and cases](../../operations/local-ci.md#start2-public-admission-and-continuation-cases).
 
 ## R2 unit (a): saved defaults and new-run admission
+
+THR-336 msg472 current precedence: PR A requires explicit assignments at every
+fresh Start@2 and ignores saved bindings for role selection. Setup UI and Save
+still use bindings in this intermediate release; their removal belongs to PR B.
+The setup storage/API details below remain current until that change. No live
+settings operation or workflow run is performed by source delivery.
 
 Workflows → Setup supports the shipped Coding v3/@2 definition and its four
 roles (`developer`, `reviewer`, `qa`, `final_manager`). Save is explicit and
@@ -896,8 +917,8 @@ discovery/compose above. Coding defaults require explicit Founder Save/Allow. @1
 
 ## S3: resolved assignments @2 (inert)
 
-`sequential_assignments.py` resolves each role in this order: explicit run
-choice, saved org role default, bundled default, then `missing_assignment`.
+`sequential_assignments.py` selects roles only from explicit run claims: exactly one principal per definition role. THR-336 msg472 supersedes
+the earlier saved/bundled fallback rule; `role_required` refuses omission.
 Unknown/duplicate role or node keys, unavailable permanent principals, wrong
 role/manager registration, foreign team membership and declared independence
 conflicts refuse before graph/task allocation, naming the offending key and a
@@ -1154,8 +1175,9 @@ maps/arrays remain immutable tuples; the saved wire bytes own the pin, not a
 canonical encoding, 1 MiB definition/start bound, depth 24, duplicate-key refusal,
 strict integers and 16 KiB text fields.
 
-A role retains executable-agent eligibility/independence syntax and adds optional
-nullable permanent `default_agent`. A node has `id`, `role`, `responsibilities`,
+A role retains executable-agent eligibility/independence syntax. `default_agent`
+is forbidden; released bundle bytes and definition/source/ABI pins are unchanged.
+A node has `id`, `role`, `responsibilities`,
 `inputs`, `output_contract`, `limits`, and `outcomes`. There is no
 `completion_checks` field or domain registry in @2. Output contracts are exactly
 `{slot,type}`, with type `canonical-json-object@1` (48 KiB / 49,152 bytes) or
@@ -1195,11 +1217,16 @@ reduction yield no successor intent; no retry/reassignment is implemented here.
 
 Start@2 contains exactly `format`, `operation_key`, full `definition`/`settings`
 pins, `request`, `inputs`, `role_overrides`, `step_overrides`, `lower_limits`.
-Role overrides are partial `{role,principal}` claims; step overrides name a node
+Fresh role assignments are complete `{role,principal}` claims; step overrides name a node
 and optional nullable `model`/`reasoning_effort`. Field presence is retained for
 the inert S3 resolver: omission and explicit null differ. Pure validation checks
-keys/pins/required inputs/limits; it neither resolves defaults nor checks current
-agent/executor eligibility. The original Start@1 parser refuses @2.
+keys/pins/required inputs/limits and still accepts historical empty arrays. Fresh
+completeness is checked only at composition/capture/final admission, never in the
+historical parser or `_batch_decision`. Historical validators authenticate the
+recorded complete role/node assignments, explicit-claim equality, origin labels,
+eligibility/team/independence and selections against pinned authority, without
+resolving settings defaults. Stored bytes, digests, generations and exact committed
+replay stay unchanged. The original Start@1 parser refuses @2.
 
 Callback@2 is a canonical UTF8 JSON string containing exactly `format`, `outcome`,
 `content_base64`, `findings`. Findings are own text, at most 32 strings; metadata
