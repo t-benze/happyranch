@@ -225,9 +225,17 @@ While a state is active, `NativeRecoveryFence` (in
 `shared/connection/NativeRecoveryPanel`) shows the panel in place of runtime
 content, which stays mounted but hidden so drafts and page state survive. The
 AppShell fences every routed page except `/orgs/:slug/settings/*`; Settings
-fences only its target-backed sections (Capacity, Organization, Task
+fences only its target-backed sections (Capacity, Organization, Secrets, Task
 attributes, Executors) inside the page, so the Settings sub-nav and the client-only
-Preferences section stay visible and usable. Sidebar and the AppBar Language
+Preferences section stay visible and usable. Settings → Secrets
+(`/orgs/:slug/settings/secrets`, org secrets v1, `features/settings/secrets/`)
+is a flat sibling after Organization in the page sub-nav and the dialog: it
+lists names and updated times only, creates/replaces through a concealed
+value field (no reveal or copy; writes fail closed where the renderer cannot
+conceal), deletes with an inline confirmation, keeps Delete while the key is
+locked, holds an unknown result for Check result without resending, and shows
+named unavailability (its context names the selected remote Host, not this
+computer) with no Secrets request on a remote Host. Sidebar and the AppBar Language
 selector stay reachable, and the index route does not redirect to onboarding.
 A recovery state met before any org is known (startup on `/`) has no org for
 the Sidebar's Settings link, so only while a state is active AND no org is
@@ -458,7 +466,7 @@ The Settings dialog body is `features/settings/SettingsDialogBody.tsx`,
 composed by `routes.tsx` so neither feature imports the other. Its nav follows
 v2.4 §2: This app → Language; This computer → HappyRanch on this computer;
 Runtime settings (with the current org named in full) → Capacity, Executors,
-Organization, Coding; Open Connection. Panes are
+Organization, Secrets, Coding; Open Connection. Panes are
 the existing sections through `SettingsPane` (same loading/error/recovery
 gates as the page), so there is one Settings editor. Runtime pages with no
 org in Main show the recovery panel during a recovery state, otherwise an
