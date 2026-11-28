@@ -454,6 +454,9 @@ def _callee_env(
     env["HAPPYRANCH_RUNTIME_SESSION_ID"] = ""
     if workspace is not None:
         env.update(_prepare_workspace_cache_dirs(workspace))
+        # OpenCode 2.0.12 prefers PWD over process.cwd(). Match the cwd
+        # used by direct and supervised launches rather than the daemon's.
+        env["PWD"] = str(workspace.resolve())
     if org_slug is not None:
         env["HAPPYRANCH_ORG_SLUG"] = org_slug
     if session_id is not None:
@@ -670,13 +673,13 @@ def _parse_pi_terminal_error_notice(stdout: str, stderr: str) -> str | None:
 
 
 def _parse_opencode_session_id(stdout: str) -> str | None:
-    """Extract the top-level ``sessionID`` from opencode 1.18.25
+    """Extract the top-level ``sessionID`` from opencode 1.18.25 / 2.0.12
     `--format json` NDJSON events.
 
     Verified live on opencode 1.18.25: EVERY JSON event (``step_start``,
     ``text``, ``step_finish``) carries the top-level ``"sessionID"`` field
-    (``ses_``-prefixed); a fresh ``opencode run --dir <ws> --format json`` and
-    a resumed ``opencode run -s <id> --dir <ws> --format json`` both emit the
+    (``ses_``-prefixed). On v2, fresh and resumed ``run --standalone
+    --format json`` (``-s <id>`` for resume, cwd/PWD set to workspace) emit the
     SAME sessionID (stable across continuation, like codex/pi). Best-effort:
     returns None on empty/malformed/no-match output so a parse failure
     degrades to a fresh invocation, never a wrong answer.
@@ -934,12 +937,16 @@ def _parse_opencode_usage(stdout: str) -> TokenUsage | None:
 
     if isinstance(step_finish_tokens, dict):
         tokens = step_finish_tokens
+        # 2.0.12 (also observed in 1.14.31) uses short names and nested cache.
+        # Retain the older mapped names when that is the emitted shape.
+        cache = tokens.get("cache")
+        cache = cache if isinstance(cache, dict) else {}
         return TokenUsage(
-            input_tokens=tokens.get("input_tokens"),
-            output_tokens=tokens.get("output_tokens"),
-            cache_read_tokens=tokens.get("cache_read_tokens"),
-            cache_creation_tokens=tokens.get("cache_write_tokens"),
-            reasoning_tokens=tokens.get("reasoning_tokens"),
+            input_tokens=tokens.get("input", tokens.get("input_tokens")),
+            output_tokens=tokens.get("output", tokens.get("output_tokens")),
+            cache_read_tokens=cache.get("read", tokens.get("cache_read_tokens")),
+            cache_creation_tokens=cache.get("write", tokens.get("cache_write_tokens")),
+            reasoning_tokens=tokens.get("reasoning", tokens.get("reasoning_tokens")),
             model=last_model,
             usage_raw_json=json.dumps(tokens),
         )
@@ -1010,16 +1017,46 @@ def _parse_pi_usage(stdout: str) -> TokenUsage | None:
 def is_rate_limit_signature(text: str) -> bool:
     """True when ``text`` matches a known provider rate-limit signature.
 
-    The single source of truth for rate-limit detection (issue #85). Used by
+    The legacy string fallback for rate-limit detection (issue #85). Used by
     ``_run_command`` to set ``ExecutorResult.rate_limited`` across all executors
     and by the opaque-failure completion path as the back-compat string
     fallback — keeping both layers in lock-step. Intentionally matches the
     exact patterns the classifier has always used (Claude's
     "hit your limit · resets at HH:MM" and the generic "rate limit") so the
-    normalized field and the legacy heuristic never disagree.
+    normalized field and the legacy heuristic agree for unstructured output.
+    OpenCode v2 structured errors take precedence at the result boundary.
     """
     haystack = (text or "").lower()
     return ("hit your limit" in haystack and "reset" in haystack) or "rate limit" in haystack
+
+
+def _is_opencode_rate_limit(stdout: str, stderr: str) -> bool:
+    """Prefer the last v2 error event to legacy message matching.
+
+    Quota/auth/no-route are not transient throttles, even with a misleading
+    message or HTTP status. Other v2 errors carry the type and optional status
+    independently of the provider's wording (which may be Too Many Requests).
+    """
+    for line in reversed(stdout.splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "error":
+            continue
+        error = event.get("error")
+        if not isinstance(error, dict):
+            continue
+        kind = error.get("type")
+        if kind in ("provider.quota", "provider.auth", "provider.no-route"):
+            return False
+        message = error.get("message")
+        return (
+            kind == "provider.rate-limit"
+            or error.get("status") == 429
+            or (isinstance(message, str) and is_rate_limit_signature(message))
+        )
+    return is_rate_limit_signature(stdout + "\n" + stderr)
 
 
 _BENIGN_LAUNCHER_STDERR_LINES = (
@@ -1291,7 +1328,11 @@ def _run_command(
         # Normalize the rate-limit signal centrally so every provider sets the
         # same field (issue #85). Sniff both streams — providers vary on whether
         # the limit message lands on stdout (Claude, rc=0) or stderr.
-        rate_limited = is_rate_limit_signature(full_stdout + "\n" + full_stderr)
+        rate_limited = (
+            _is_opencode_rate_limit(full_stdout, full_stderr)
+            if provider == "opencode"
+            else is_rate_limit_signature(full_stdout + "\n" + full_stderr)
+        )
         if proc.returncode != 0:
             # Subprocess failed → no token_usage row, per spec §4.3.
             error_summary = (_meaningful_stderr(full_stderr) or full_stdout or "").strip()
@@ -1835,7 +1876,7 @@ class OpencodeExecutor:
         falls back to the D2-inline compatibility construction (producing
         bit-identical argv). The prompt is NOT an argv element — the caller
         delivers it via stdin (THR-200); ``opencode run`` with no positional
-        message reads the sole user prompt from stdin (verified 1.18.25).
+        message reads the sole user prompt from stdin (verified 1.18.25/2.0.12).
         """
         if self._adapter is not None:
             return self._adapter.build_argv(
@@ -1861,8 +1902,7 @@ class OpencodeExecutor:
             # non-empty id.
             cmd += ["-s", resume_session_id]
         cmd += [
-            "--dir",
-            workspace,
+            "--standalone",
             "--format",
             "json",
         ]

@@ -3200,8 +3200,12 @@ Traps:
   `Error: Session not found` after ANSI-SGR stripping (the id is NOT echoed;
   unrelated physical lines may coexist, but same-line prefix/suffix and
   cross-line assembly never match; no global auth/quota/transport token veto
-  is applied). Generic legacy substrings, cross-provider text,
-  stdout-only text, wrong rc, wrong/missing id, prefix/suffix near-matches,
+  is applied). OpenCode 2.0.12 additionally accepts its exact sole JSON stdout
+  lookup-error envelope with empty stderr/sessionID, integer timestamp and
+  `error: {type: "unknown", message: "Session not found"}` (TASK-19821).
+  Mixed events, additional fields and other error types do not match. Generic
+  legacy substrings, cross-provider text, unrecognized stdout text, wrong rc,
+  wrong/missing id, prefix/suffix near-matches,
   a marker embedded in auth/quota/transport output, and generic failure /
   auth / quota / transport / ambiguous output never trigger the fresh retry.
 - **Resume eligibility (<=0 watermark).** A stored provider id whose

@@ -886,7 +886,7 @@ earned receipt remains dormant: no runner reads it in PR 2, built-ins and
 registered kimi/codebuddy ordinary behavior are unchanged, and custom profiles
 still receive fresh/full SQLite-canonical thread prompts.
 
-**Optional reasoning effort (THR298).** The static catalog supplies literal mappings and historical metadata; shared token/composition validation covers the factory, adapters, compatibility fallback argv and saves. Claude uses `--effort`, Codex a literal `-c model_reasoning_effort="<level>"`, Pi `--thinking`, and OpenCode `-m provider/model#variant`. Unset adds no override, including when the saved model already contains a suffix. Equal explicit/embedded variants work; conflicts refuse; OpenCode explicit effort without `provider/model` refuses. The independent OpenCode 2.0.12 `--dir`/transport mismatch remains outside this change. Exact stub argv proves transport, not native provider behavior.
+**Optional reasoning effort (THR298).** The static catalog supplies literal mappings and historical metadata; shared token/composition validation covers the factory, adapters, compatibility fallback argv and saves. Claude uses `--effort`, Codex a literal `-c model_reasoning_effort="<level>"`, Pi `--thinking`, and OpenCode `-m provider/model#variant`. Unset adds no override, including when the saved model already contains a suffix. Equal explicit/embedded variants work; conflicts refuse; OpenCode explicit effort without `provider/model` refuses. OpenCode 2.0.12 uses `--standalone` and workspace cwd/PWD; see the native transport contract below. Exact stub argv proves transport, not native provider behavior.
 
 Built-ins accept case-preserving fullmatch `[A-Za-z][A-Za-z0-9_-]{0,31}` through shared `model_effort_args` validation; historical catalog values are metadata, not a membership gate. UI uses plain text: blank on explicit Save maps to null/default, without trimming or truncation. Explicit wire/direct empty strings refuse; CLI clear retains its existing meaning. Custom adapters still require approved declared-value membership (at most16 lowercase identifiers); legacy/model-only effort controls remain disabled with saved values visible. Token acceptance proves syntax/transport only, not native model/account support.
 
@@ -1376,6 +1376,43 @@ unsigned/native callback boundaries and lifecycle audit payloads remain intact.
 Codex: `CodexExecutor.run` passes `-c sandbox_workspace_write.network_access=true` on every invocation. The workspace-write sandbox blocks localhost by default, which would prevent `happyranch report-completion` callbacks to `127.0.0.1`.
 
 opencode: `OpencodeWorkspaceAdapter.write_opencode_json` writes a strict default denying `*` and allowing `happyranch *` plus per-agent allow rules. Do not pass `--dangerously-skip-permissions`; it bypasses `opencode.json`.
+
+OpenCode worker launches target **2.0.12**: `opencode run [-m provider/model#variant]
+[-s sessionID] --standalone --format json`, with the prompt on stdin and both
+subprocess cwd and `PWD` set to the workspace. v2 rejects `--dir` and prefers
+`PWD` over the process cwd, so cwd alone is insufficient. The shared child-env
+builder aligns `PWD` for direct and supervised launches. `--standalone` creates
+a private server inheriting this invocation's environment; this avoids relying
+on the lifetime/environment of a shared service. `--server`, `--auto` and
+permission bypass flags are not added. The generated permission map is unchanged.
+1.x launch compatibility is not retained (`--standalone` is v2-only); cheap legacy
+usage/error parsing remains.
+
+TASK-19821's real 2.0.12 scratch session ran an already-allowed command whose
+boolean output confirmed workspace cwd and synthetic launch-env delivery, with
+no permission override. The existing DeepSeek API key was supplied only in the
+child environment; the scratch provider declaration used the installed public
+catalog's endpoint/model because standalone catalog discovery returned no models.
+No login or ambient configuration change was made. `-s` retained the same
+`sessionID` and recalled prior context; both turns read stdin. JSON events retain
+top-level `sessionID`; observed `step_finish.part.tokens` uses `input`, `output`,
+`reasoning`, and nested `cache.read`/`cache.write`. The parser retains the last
+reported step's counters, without inventing absent terminal usage. A missing
+session emits rc=1, empty stderr and a sole stdout error event with empty
+`sessionID`, integer `timestamp`, and exactly
+`error: {type: "unknown", message: "Session not found"}`. Only that complete
+envelope (or the retained exact v1 stderr signature) permits eviction fallback.
+Provider/no-route/auth errors and mixed output do not. At the executor-result
+boundary, the last v2 stdout error event recognizes `provider.rate-limit` or
+HTTP status 429, with legacy `rate limit` message matching as a fallback.
+`provider.quota`, `provider.auth` and `provider.no-route` take precedence over
+status/message and never classify as throttles. Successful results still never
+replay; existing backoff schedules and supervisor guards are unchanged.
+A real upstream 429 was not induced. Native evidence is in
+`output/TASK-19821/opencode-explicit-provider-probe.json` and
+`opencode-resume-probe.json`; the tool returned `True` although the model's final
+text incorrectly said `False`, so the tool result is the env/cwd evidence.
+
 
 Pi: `PiExecutor.run` invokes `pi -p ... --mode json` from the agent workspace. Use external containment when command/tool restriction matters.
 
