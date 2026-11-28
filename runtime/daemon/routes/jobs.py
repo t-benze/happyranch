@@ -1,6 +1,8 @@
 """Automatic job admission, history and nonexecuting legacy disposition."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_async, fields
+
 from runtime.infrastructure.memory_collection import CensusReadUnavailable
 
 from runtime.orchestrator.producer_move import owner_for
@@ -245,6 +247,7 @@ async def submit_job(slug: str, body: SubmitBody, org: OrgDep) -> dict:
     from runtime.workflows.recovery import classify_task
     if classify_task(org.db, body.task_id, org_slug=org.slug).kind != "legacy":
         raise HTTPException(status_code=403, detail={"code": "workflow_document_only"})
+    await admit_async(org.root, *fields(body, "title", "rationale", "script", "cwd_hint"))
     scope_id = body.task_id
 
     # 4. Title.
@@ -279,7 +282,7 @@ async def submit_job(slug: str, body: SubmitBody, org: OrgDep) -> dict:
     if body.interpreter not in _VALID_INTERPRETERS:
         raise HTTPException(
             status_code=422,
-            detail={"code": "unknown_interpreter", "got": body.interpreter},
+            detail={"code": "unknown_interpreter"},
         )
 
     # 8. cwd_hint shape (resolves under workspace root — existence not checked here).
@@ -419,6 +422,7 @@ async def reject_job_from_notification(
             detail={"code": "not_pending", "status": record.status.value},
         )
 
+    await admit_async(org.root, reason, reason_stripped)
     reviewed_at = _now_iso()
     try:
         org.db.transition_job_to_rejected(

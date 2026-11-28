@@ -21,6 +21,8 @@ import re
 import shutil
 from pathlib import Path
 
+from runtime.org_secrets.content import admit, command_scope
+
 from runtime.infrastructure.learnings_store import (
     CANONICAL_ID_PREFIX,
     LEGACY_ID_PREFIX,
@@ -49,6 +51,31 @@ def _rewrite_entry_file(store: MemoryStore, text: str) -> tuple[str, str]:
     return store._serialize(entry), f"{entry.id}-{entry.slug}.md"
 
 
+def check_workspace_content(workspace: Path) -> None:
+    """Check a pending migration without mkdir, rename, copy or index writes."""
+    if (workspace / 'memory').exists() or not (workspace / 'learnings').exists():
+        return
+    learnings_dir = workspace / 'learnings'
+    # No mkdir/rename/copy occurs before the whole migration is admitted.
+    # Parsing and rewriting use the same native parser as the actual migration.
+    reader = MemoryStore(learnings_dir)
+    proposed = []
+    for source in sorted(learnings_dir.iterdir()):
+        if source.is_file() and source.name != '_index.md':
+            if source.suffix == '.md' and source.name.startswith((CANONICAL_ID_PREFIX + '-', LEGACY_ID_PREFIX + '-')):
+                original = source.read_text()
+                rewritten, filename = _rewrite_entry_file(reader, original)
+                proposed.extend((reader._parse(original).__dict__, reader._parse(rewritten).__dict__, filename))
+            else:
+                proposed.extend((source.name, source.read_bytes()))
+    admit(workspace.parents[1], proposed)
+    summaries = reader.list_entries()
+    for summary in summaries:
+        summary.id = _rewrite_ids(summary.id)
+    admit(workspace.parents[1], reader._index_content(summaries))
+
+
+@command_scope()
 def migrate_workspace(workspace: Path) -> dict:
     """Migrate ``<workspace>/learnings/`` -> ``<workspace>/memory/`` in place.
 
@@ -76,6 +103,7 @@ def migrate_workspace(workspace: Path) -> dict:
             "count": 0,
         }
 
+    check_workspace_content(workspace)
     memory_dir.mkdir(parents=True, exist_ok=True)
     store = MemoryStore(memory_dir)
     entry_prefixes = (CANONICAL_ID_PREFIX, LEGACY_ID_PREFIX)

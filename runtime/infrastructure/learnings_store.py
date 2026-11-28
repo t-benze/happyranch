@@ -5,6 +5,8 @@ Per-entry markdown under ``<workspace>/learnings/``; filename is
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, command_scope
+
 import logging
 import os
 import re
@@ -300,7 +302,6 @@ class MemoryStore:
         *, on_auto_compaction: Callable[[MemoryCompactionResult], None] | None = None,
     ) -> None:
         self._root = root
-        self._root.mkdir(parents=True, exist_ok=True)
         self._compaction_config: "MemoryCompactionConfig | None" = compaction_config
         self._on_auto_compaction = on_auto_compaction
 
@@ -391,6 +392,7 @@ class MemoryStore:
         elif entry.inherited_from is not None or entry.imported_at is not None:
             raise InvalidLearningEntry("invalid_inherited_from", "inherited provenance required")
 
+    @command_scope()
     def write_inherited_entry(self, entry: MemoryItem, expected_content: str) -> MemoryItem:
         """Write a durably reserved Instill intent, exclusively, without compaction.
 
@@ -398,6 +400,7 @@ class MemoryStore:
         and allocation locks. No ordinary write/supersede/compaction path runs.
         A failed write may have created bytes: the owner must retain uncertainty.
         """
+        self.check_proposed(entry)
         self.validate_id(entry.id)
         self._validate_entry_structure(entry)
         if (entry.provenance != "inherited" or entry.supersedes is not None
@@ -472,7 +475,9 @@ class MemoryStore:
                     "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
                 )
 
+    @command_scope()
     def write_entry(self, entry: MemoryItem, agent: str) -> MemoryItem:
+        self.check_proposed(entry)
         self.validate_id(entry.id)
         self._validate_entry_structure(entry)
         self._validate_cross_refs(entry)
@@ -524,6 +529,7 @@ class MemoryStore:
 
         return stamped
 
+    @command_scope()
     def update_entry(
         self, id: str, entry: MemoryItem, agent: str,
         *, salience: int | None = None,
@@ -551,6 +557,7 @@ class MemoryStore:
         entry.last_verified = existing.last_verified
         entry.inherited_from = deepcopy(existing.inherited_from)
         entry.imported_at = existing.imported_at
+        self.check_proposed(entry)
         self._validate_entry_structure(entry)
         self._validate_cross_refs(entry)
         # Reject slug collision with a DIFFERENT entry
@@ -737,6 +744,7 @@ class MemoryStore:
         end = min(len(body), idx + width // 2)
         return body[start:end].replace("\n", " ")
 
+    @command_scope()
     def promote(self, id: str, kb_slug: str, agent: str) -> MemoryItem:
         self.validate_id(id)
         if not kb_slug:
@@ -759,13 +767,37 @@ class MemoryStore:
         stamped.body = stub_body
         stamped.updated_by = agent
         stamped.updated_at = now
+        self.check_proposed(stamped)
         target = self.path_for(stamped.id, stamped.slug)
         self._atomic_write(target, self._serialize(stamped))
         return stamped
 
+    def _content(self, *content: object) -> None:
+        admit(self._root.parents[2], *content)
+
+    def check_proposed(self, entry: MemoryItem | None = None) -> None:
+        self.check_batch([] if entry is None else [entry])
+
+    def check_batch(self, entries: list[MemoryItem]) -> None:
+        """Admit a complete compound write and its derived index before effects."""
+        replacements = {entry.id for entry in entries}
+        summaries = [item for item in self.list_entries() if item.id not in replacements]
+        for entry in entries:
+            self._content({key: value for key, value in entry.__dict__.items()
+                           if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
+            summaries.append(LearningSummary(**{key: getattr(entry, key)
+                for key in LearningSummary.__dataclass_fields__}))
+            if entry.supersedes is not None:
+                self._content(self.read_entry(entry.supersedes).__dict__)
+        self._content(self._index_content([item for item in summaries if item.lifecycle != 'evicted']))
+
+    @command_scope()
     def regenerate_index(self) -> None:
-        # THR-032: evicted items stay on disk for audit/undo but leave the index.
+        self.check_proposed()
         summaries = [s for s in self.list_entries() if s.lifecycle != "evicted"]
+        self._atomic_write(self._root / '_index.md', self._index_content(summaries))
+
+    def _index_content(self, summaries: list[LearningSummary]) -> str:
         groups: dict[str, list[LearningSummary]] = {}
         for s in summaries:
             groups.setdefault(s.topic, []).append(s)
@@ -795,8 +827,7 @@ class MemoryStore:
                     lines.append(f"  Inherited from `{origin['source_id']}`; archive `{origin['archive_id']}` "
                                  f"v{origin['archive_version']} item `{origin['archive_item_id']}`; imported {s.imported_at}.")
             lines.append("")
-        index_path = self._root / "_index.md"
-        self._atomic_write(index_path, "\n".join(lines).rstrip() + "\n")
+        return "\n".join(lines).rstrip() + "\n"
 
     # ── THR-032 Phase 2: PUSH memory digest (mechanism A) ──
 
@@ -1053,6 +1084,7 @@ class MemoryStore:
         return MemoryDigestRender(result, tuple(pointer_ids), tuple(full_body_ids))
 
     def _atomic_write(self, target: Path, content: str) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_path = tempfile.mkstemp(
             prefix=target.stem + ".", suffix=".tmp", dir=str(target.parent)
         )
@@ -1069,6 +1101,7 @@ class MemoryStore:
 
     # ── THR-032 P3a: explicit lifecycle transitions ──
 
+    @command_scope()
     def set_lifecycle(
         self,
         id: str,
@@ -1090,6 +1123,7 @@ class MemoryStore:
             raise InvalidLearningEntry(
                 "reason_required", "reason must be non-empty"
             )
+        self._content(reason)
         reason = reason.strip()
         if lifecycle not in LIFECYCLE_VALUES:
             raise InvalidLearningEntry(
@@ -1120,6 +1154,7 @@ class MemoryStore:
         stamped.updated_by = agent
         stamped.updated_at = now
         # Write to the canonical on-disk id file (never resurrect LRN)
+        self.check_proposed(stamped)
         target = self.path_for(existing.id, existing.slug)
         self._atomic_write(target, self._serialize(stamped))
         return stamped, prior
@@ -1256,6 +1291,7 @@ class MemoryStore:
 
         return None
 
+    @command_scope()
     def compact(
         self,
         *,
@@ -1325,6 +1361,10 @@ class MemoryStore:
                 skipped=skipped,
             )
 
+        self.check_proposed()
+        selected_paths = set(candidate_paths)
+        self._content([entry.__dict__ for path, entry in entries
+                       if path in selected_paths and entry is not None])
         # Phase 2: apply — recompute under same conditions and evict
         evicted: list[str] = []
         errors: list[str] = []

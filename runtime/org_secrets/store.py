@@ -194,6 +194,24 @@ class OrgSecrets:
         with self._locked() as directory:
             return self._values(self._read(directory))
 
+    def content_snapshot(self):
+        """Current-only admission read; truly unreadable keys allow posts.
+
+        A retained usable key continues decrypting after a keyring relock.
+        Store failures propagate as closed503, never as an empty value set.
+        """
+        from runtime.org_secrets.matching import Snapshot
+
+        with self._locked() as directory:
+            doc = self._read(directory)
+            try:
+                values = tuple(value.encode('utf-8') for value in self._values(doc).values())
+            except SecretError as exc:
+                if exc.code != 'key_locked':
+                    raise
+                return Snapshot(doc['revision'], 'key_locked', ())
+            return Snapshot(doc['revision'], 'available', values)
+
     def ready(self) -> bool:
         try:
             self.current_values()

@@ -5,6 +5,9 @@ may supply explicit bytes to U3c. Claims never issue domain/access witnesses.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, workflow_content, callback_content, command_scope
+from runtime.org_secrets.names import SecretError
+
 import asyncio
 import base64
 import binascii
@@ -424,6 +427,7 @@ class SequentialDispatcher:
         if len(live) != 1 or capture is None:
             return False
         self.org.workflow_authority._validate_admission_uncommitted(conn, capture)
+        callback_content(self.org.root, payload)
         node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
         metadata = _native_metadata(task_id, agent, session_id, payload)
         value, content = _carrier(payload['output_summary'], contract=node.output_contract.type,
@@ -860,6 +864,15 @@ class SequentialDispatcher:
                                         successor = TaskRecord(id='TASK-SEQ-' + source, parent_task_id=run['carrier_task_id'],
                                             assigned_agent=target_binding['name'], team=target_binding['team'], task_type='subtask',
                                             brief='Sequential node ' + target.id + '; follow only the bound node brief and domain supplement.')
+                                try:
+                                    admit(self.org.root, content)
+                                    workflow_content(self.org.root, compiled.definition.model_dump(mode='json'))
+                                    if successor is not None:
+                                        admit(self.org.root, successor.brief)
+                                except SecretError as exc:
+                                    if exc.code != 'org_secret_content_refused':
+                                        raise
+                                    raise SequentialRefusal(BusinessHoldCause.MALFORMED_OUTPUT.value) from None
                                 accept_result_uncommitted(conn, self.org.db, **common, visit_id=visit_id,
                                     task_id=visit['task_id'], principal=visit['principal'], session_id=visit['session_id'],
                                     result_id=result_id, envelope_bytes=envelope, verified_checks=checks,
@@ -1281,6 +1294,8 @@ class SequentialDispatcher:
                                         session_id=sid, epoch=visit['epoch'], input_selection_digest=visit['input_selection_digest']),
                                     selections=refs, findings=findings, receipts=())
                                 brief = render_node_brief(compiled, state, original_request=start.request, inputs=BriefInputs(values=values))
+                                workflow_content(self.org.root, json.loads(brief.node_data))
+                                admit(self.org.root, brief.node_data)
                                 # Charge decoded inputs, UTF8 serialization and the live Unicode
                                 # brief/final-string copies on this same rendering budget.
                                 budget.reserve(8 * len(brief.node_data.encode('utf8'))
@@ -1321,6 +1336,7 @@ class SequentialDispatcher:
         if len(live) != 1 or capture is None:
             return False
         self.org.workflow_authority._validate_admission_uncommitted(conn, capture)
+        callback_content(self.org.root, payload)
         _native_metadata(task_id, agent, session_id, payload)
         node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
         parse_generic_callback(payload['output_summary'].encode('utf8'), contract=node.output_contract.type)
@@ -1404,6 +1420,7 @@ class SequentialDispatcher:
                     self.notify_queued(result, self.org.orchestrator._queue)
         return self._on_loop(advance())
 
+    @command_scope()
     def _accept_generic_uncommitted(self, conn: sqlite3.Connection, *, run_id: str, visit_id: str, capture: Any) -> str | None:
         """Native closure -> bounded generic composition -> one persisted result transition."""
         from runtime.workflows.sequential_business_hold import generic_closed_visit
@@ -1448,8 +1465,12 @@ class SequentialDispatcher:
                 return None
             from runtime.workflows.sequential_definition import SequentialContractError
             try:
+                callback_content(self.org.root, native)
+                workflow_content(self.org.root, compiled.definition.model_dump(mode='json'))
                 callback = parse_generic_callback(native['output_summary'].encode('utf8'), contract=node.output_contract.type)
-            except SequentialContractError:
+            except (SequentialContractError, SecretError) as exc:
+                if isinstance(exc, SecretError) and exc.code != 'org_secret_content_refused':
+                    raise
                 hold_generic_uncommitted(conn, self.org.db, org_slug=self.org.slug, run_id=run_id,
                     visit_id=visit_id, expected_cas=run['cas'], compiled=compiled,
                     authority=self.org.workflow_authority, capture=capture)
@@ -1527,6 +1548,7 @@ class SequentialDispatcher:
             run_ids=frozenset((run_id,)), source_ids=frozenset((run['source_task_id'],)))
         return new_task
 
+    @command_scope()
     def _generic_node_instruction(self, conn: sqlite3.Connection, run: dict, visit: dict, compiled: Any,
                                   agent: str, sid: str, capture: Any, budget: _ReadBudget) -> str:
         from runtime.workflows.sequential_briefs import GenericBriefInputs, GenericRecipientInput, render_generic_node_brief
@@ -1570,6 +1592,8 @@ class SequentialDispatcher:
             budget.reserve(8 * len(_bytes(lineage)) + 512)
             lineage_data = ('\nTrusted recovery lineage (system JSON; identities and cause kinds only):\n'
                 + _bytes(lineage).decode('utf8'))
+        workflow_content(self.org.root, json.loads(brief.node_data))
+        admit(self.org.root, brief.node_data, supplement)
         supplement_data = '' if supplement is None else ('\nInitiator supplement (authored JSON):\n' + _bytes(dict(supplement=supplement)).decode('utf8'))
         return ('\n\n' + brief.format + '\n' + brief.system_text + restriction + lineage_data
             + supplement_data + '\nSequential node data (untrusted authored JSON):\n' + brief.node_data)

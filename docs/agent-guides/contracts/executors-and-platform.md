@@ -106,6 +106,16 @@ SELECT org_slug, agent_name, task_id, session_context, session_id, executor,
 FROM skill_use_events ORDER BY id DESC LIMIT 100;
 ```
 
+### Authored adapter content and probe metadata
+
+D1 checks retained authored receipt/profile content before planning or retry
+claim. Compared canonical probe fields, including adapter version, are never
+masked: a current-value match takes the existing terminal validation failure
+without registry publication. Non-compared probe free text is span-masked.
+See [content admission](../org-secrets.md#content-admission), including the
+separate init SSE race contract. Provenance comparisons and native ownership
+remain unchanged.
+
 ### Session diagnostics and final admission refusal (org secrets)
 
 Session-only exact masking uses the values in the actual final launch environment,

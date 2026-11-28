@@ -8,6 +8,8 @@ User-facing label: Todos.  Internal primitive: Schedule / SCHEDULE-NNN.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, admit_async, fields
+
 from runtime.orchestrator.team_move import DeferredTeamMove
 
 import os
@@ -210,6 +212,7 @@ def create_schedule(
                 detail={"code": "invalid_fire_at", "got": body.fire_at, "message": "fire_at must include a timezone offset (e.g., +00:00, +08:00, Z)"},
             )
 
+    admit(org.root, *fields(body, "source_instruction", "normalized_brief", "recurrence", "timezone"))
     # ── call service ──
     svc = ScheduleService(org.db)
     try:
@@ -426,6 +429,7 @@ def edit_schedule(
     if body.start_date is not None:
         kwargs["start_date"] = body.start_date
 
+    admit(org.root, body.timezone, body.recurrence, body.start_date)
     try:
         record = svc.edit(schedule_id, acting_agent, **kwargs)
     except ScheduleServiceError as exc:
@@ -527,6 +531,7 @@ async def spawn_schedule(
                 detail={"code": "agent_team_unresolved", "agent": agent},
             )
 
+        await admit_async(org.root, body.summary, schedule.normalized_brief)
         # Create exactly one root task from the stored normalized_brief.
         # The payload cannot choose the agent, team, or brief.
         try:

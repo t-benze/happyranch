@@ -86,6 +86,757 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
         root.mkdir(exist_ok=True)
         return store_for(root)
 
+    async def test_content_exact_snapshot_and_span_unions(self) -> None:
+        from runtime.org_secrets.content import admit, command_scope
+        from runtime.org_secrets.matching import BLOCK_BYTES, MARKER, Snapshot, replace_spans, utf8_chunks
+        for length in (1, 2, 7, 8, 65536):
+            with self.subTest(length=length):
+                needle = b"z" * length
+                snapshot = Snapshot(1, "available", (needle,))
+                self.assertTrue(snapshot.contains((b"x" * (BLOCK_BYTES - 1), needle)))
+                self.assertFalse(snapshot.contains((b"x" * BLOCK_BYTES,)))
+        for value in ('"\\\n', ' 空白\r\n ', 'é'):
+            snapshot = Snapshot(1, "available", (value.encode(),))
+            self.assertTrue(snapshot.contains(utf8_chunks('prefix' + value + 'suffix')))
+        snapshot = Snapshot(1, "available", (b"aba", b"bab"))
+        self.assertEqual(replace_spans('!ababa?', snapshot), '!' + MARKER + '?')
+        self.assertEqual(replace_spans('!abaaba?', snapshot), '!' + MARKER + MARKER + '?')
+        store = self.store()
+        value = self.sentinels[0]
+        store.mutate('create', 'SYNTH_NAME', value, operation())
+        with command_scope():
+            with self.assertRaises(SecretError):
+                admit(store.root, value)
+            store.mutate('delete', 'SYNTH_NAME', None, operation())
+            with self.assertRaises(SecretError):
+                admit(store.root, value)
+        self.assertEqual(admit(store.root, value).values, ())
+        store.mutate('create', 'SYNTH_NAME', value, operation())
+        self.backend.locked = True
+        self.assertEqual(store.content_snapshot().availability, 'available')
+        restarted = OrgSecrets(store.root)
+        self.assertEqual(restarted.content_snapshot().availability, 'key_locked')
+        self.backend.locked = False
+        restarted.probe()
+        self.assertTrue(restarted.content_snapshot().contains((value.encode(),)))
+        with patch.object(store, '_read', side_effect=SecretError('store_unavailable', 503)):
+            with self.assertRaises(SecretError) as caught:
+                store.content_snapshot()
+        self.assertEqual((caught.exception.code, caught.exception.status), ('store_unavailable', 503))
+
+    async def test_content_kb_route_atomic_refusal_and_clean_success(self) -> None:
+        from scripts.test_agent_retirement import fixture, files, rows
+        from runtime.org_secrets.content import REFUSAL_CODE, REFUSAL_MESSAGE
+        async with fixture(self.root / 'content-fixture') as (org, client):
+            store_for(org.root).mutate('create', 'SYNTH_NAME', self.sentinels[0], operation())
+            body = dict(agent='worker', slug='content-case', title='Synthetic title',
+                        type='reference', topic='synthetic', tags=[], body='Synthetic clean text.')
+            before = (files(org.root / 'kb'), rows(org, 'audit_log'))
+            for length in (1, 2, 7, 8, 65536):
+                with self.subTest(length=length):
+                    value = 'z' * length
+                    store_for(org.root).mutate('replace', 'SYNTH_NAME', value, operation())
+                    response = await client.post('/api/v1/orgs/alpha/kb', json={**body, 'title': value})
+                    self.assertEqual(response.status_code, 409)
+                    self.assertTrue(response.json() == {'detail': {'code': REFUSAL_CODE, 'message': REFUSAL_MESSAGE}})
+                    self.assertTrue((files(org.root / 'kb'), rows(org, 'audit_log')) == before)
+            store_for(org.root).mutate('replace', 'SYNTH_NAME', self.sentinels[0], operation())
+            for field in ('title', 'topic', 'body'):
+                with self.subTest(field=field):
+                    response = await client.post('/api/v1/orgs/alpha/kb', json={**body, field: self.sentinels[0]})
+                    self.assertEqual(response.status_code, 409)
+                    self.assertTrue(response.json() == {'detail': {'code': REFUSAL_CODE, 'message': REFUSAL_MESSAGE}})
+                    self.assertEqual(response.headers.get('cache-control'), 'no-store')
+                    self.assertTrue((files(org.root / 'kb'), rows(org, 'audit_log')) == before)
+            response = await client.post('/api/v1/orgs/alpha/kb', json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue((org.root / 'kb/content-case.md').exists())
+            secret_store = store_for(org.root)
+            secret_store.mutate('replace', 'SYNTH_NAME', body['title'], operation())
+            before = (files(org.root / 'kb'), rows(org, 'audit_log'))
+            for candidate, expected in (({**body, 'title': 'Other clean title'}, 'slug_exists'),
+                                        ({**body, 'slug': 'nearby-entry', 'title': 'Synthetic titlf'}, 'near_duplicate')):
+                response = await client.post('/api/v1/orgs/alpha/kb', json=candidate)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()['detail']['code'], expected)
+                self.assertFalse(body['title'] in response.text)
+                self.assertTrue((files(org.root / 'kb'), rows(org, 'audit_log')) == before)
+
+    async def test_content_thread_multipart_pre_spool_and_authority(self) -> None:
+        from scripts.test_agent_retirement import fixture, files, rows
+        from runtime.org_secrets.content import REFUSAL_CODE, REFUSAL_MESSAGE
+        async with fixture(self.root / 'content-thread') as (org, client):
+            store_for(org.root).mutate('create', 'SYNTH_NAME', self.sentinels[0], operation())
+            base = dict(subject='Synthetic subject', recipients=['worker'], body_markdown='Synthetic clean message')
+            def effects():
+                return (files(org.root / 'threads'), rows(org, 'threads'), rows(org, 'thread_messages'),
+                        rows(org, 'audit_log'), org.thread_queue.size)
+            before = effects()
+            for field in ('subject', 'body_markdown'):
+                response = await client.post('/api/v1/orgs/alpha/threads', json={**base, field: self.sentinels[0]})
+                self.assertEqual(response.status_code, 409)
+                self.assertTrue(response.json() == {'detail': {'code': REFUSAL_CODE, 'message': REFUSAL_MESSAGE}})
+                self.assertTrue(effects() == before)
+            # A matching last opaque attachment refuses the entire compound.
+            # Both files exceed Starlette's ordinary 1MiB rollover threshold.
+            rolled = []
+            def rollover(_):
+                rolled.append(True)
+                raise AssertionError('raw multipart disk spool attempted')
+            with patch.object(tempfile.SpooledTemporaryFile, 'rollover', rollover):
+                response = await client.post('/api/v1/orgs/alpha/threads', data={'body': json.dumps(base)},
+                    files=[('files', ('first.bin', b'x' * (1100 * 1024), 'application/octet-stream')),
+                           ('files', ('last.bin', b'y' * (1100 * 1024) + self.sentinels[0].encode(), 'application/octet-stream'))])
+            self.assertEqual(response.status_code, 409)
+            self.assertTrue(response.json() == {'detail': {'code': REFUSAL_CODE, 'message': REFUSAL_MESSAGE}})
+            self.assertEqual(rolled, [])
+            self.assertTrue(effects() == before)
+            response = await client.post('/api/v1/orgs/alpha/threads', json=base)
+            self.assertEqual(response.status_code, 200)
+            thread_id = response.json()['thread_id']
+            before = effects()
+            for field in ('content_type', 'display_name'):
+                bad = {'artifact_name': 'synthetic.bin', field: self.sentinels[0] + '/'}
+                response = await client.post('/api/v1/orgs/alpha/threads', json={**base, 'attachments': [bad]})
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json()['detail']['code'], 'invalid_attachment_' + field)
+                self.assertTrue(effects() == before)
+            before = effects()
+            response = await client.post(f'/api/v1/orgs/alpha/threads/{thread_id}/reply', json=dict(
+                thread_id=thread_id, invocation_token='synthetic-invalid', speaker='worker',
+                body_markdown=self.sentinels[0], in_response_to_seq=1))
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response.json()['detail']['code'], 'invocation_token_invalid')
+            self.assertTrue(effects() == before)
+            response = await client.post(f'/api/v1/orgs/alpha/threads/{thread_id}/send', json=dict(
+                body_markdown=self.sentinels[0]))
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['detail']['code'], REFUSAL_CODE)
+            self.assertTrue(effects() == before)
+
+    async def test_content_memory_and_completion_atomic_nested_refusal(self) -> None:
+        from scripts.test_agent_retirement import fixture, files, rows
+        from runtime.org_secrets.content import REFUSAL_CODE
+        from runtime.models import TaskRecord, TaskStatus
+        async with fixture(self.root / 'content-memory') as (org, client):
+            secret_store = store_for(org.root)
+            secret_store.mutate('create', 'SYNTH_NAME', self.sentinels[0], operation())
+            memory = org.root / 'workspaces/worker/memory'
+            before = (files(memory), rows(org, 'audit_log'))
+            entry = dict(slug='synthetic-entry', title='Synthetic memory title', topic='synthetic',
+                         body='Synthetic clean memory', tags=[])
+            response = await client.post('/api/v1/orgs/alpha/agents/worker/memory/entries/',
+                                         json={**entry, 'body': self.sentinels[0]})
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['detail']['code'], REFUSAL_CODE)
+            self.assertTrue((files(memory), rows(org, 'audit_log')) == before)
+            response = await client.post('/api/v1/orgs/alpha/agents/worker/memory/entries/', json=entry)
+            self.assertEqual(response.status_code, 201)
+            # This retained title becomes current only after its original save.
+            secret_store.mutate('replace', 'SYNTH_NAME', entry['title'], operation())
+            before = (files(memory), rows(org, 'audit_log'))
+            response = await client.post('/api/v1/orgs/alpha/agents/worker/memory/entries/',
+                json={**entry, 'slug': 'second-entry', 'title': 'A different clean title'})
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['detail']['code'], REFUSAL_CODE)
+            self.assertTrue((files(memory), rows(org, 'audit_log')) == before)
+            secret_store.mutate('replace', 'SYNTH_NAME', self.sentinels[0], operation())
+            sid = 'synthetic-completion-session'
+            org.db.insert_task(TaskRecord(id='TASK-content', brief='Synthetic brief', assigned_agent='worker',
+                team='retiring', status=TaskStatus.IN_PROGRESS, current_session_id=sid))
+            org.sessions.set_active('TASK-content', 'worker', sid, org_slug=org.slug)
+            completion = dict(agent='worker', session_id=sid, status='completed', confidence=80,
+                output_summary='Synthetic clean completion', decision=dict(action='delegate', agent='worker',
+                prompt='Synthetic clean first prompt', then=[dict(agent='worker', prompt=self.sentinels[0])]))
+            before = (rows(org, 'tasks'), rows(org, 'task_results'), rows(org, 'audit_log'))
+            response = await client.post('/api/v1/orgs/alpha/tasks/TASK-content/completion', json=completion)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['detail']['code'], REFUSAL_CODE)
+            self.assertTrue((rows(org, 'tasks'), rows(org, 'task_results'), rows(org, 'audit_log')) == before)
+            self.assertEqual(org.sessions.get_active('TASK-content', 'worker'), sid)
+            completion['decision'] = dict(action='done', summary='Synthetic done')
+            response = await client.post('/api/v1/orgs/alpha/tasks/TASK-content/completion', json=completion)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(len(rows(org, 'task_results')), len(before[1]) + 1)
+
+    async def test_content_retained_native_writer_refusal_zero_effect(self) -> None:
+        from scripts.test_agent_retirement import fixture, files, rows
+        from runtime.org_secrets.content import REFUSAL_CODE
+        from runtime.models import TaskRecord, TaskStatus
+        async with fixture(self.root / 'content-native-writer') as (org, client):
+            secret_store = store_for(org.root)
+            # Each owner supplies its own native refusal in this same fixture.
+            # M2 permits precisely the existing reservation/settlement actions.
+            prefix = '/api/v1/orgs/alpha/agents'
+            sid = 'synthetic-manager-session'
+            org.db.insert_task(TaskRecord(id='TASK-manager', assigned_agent='manager', team='retiring',
+                brief='Synthetic management', status=TaskStatus.IN_PROGRESS, current_session_id=sid))
+            org.sessions.set_active('TASK-manager', 'manager', sid, org_slug=org.slug)
+            revision = hashlib.sha256((org.root / 'org/agents/worker.md').read_bytes()).hexdigest()
+            management = dict(action='update', name='worker', task_id='TASK-manager', session_id=sid,
+                              expected_revision=revision, description='Synthetic updated description')
+            # Missing canonical definition with an existing workspace reaches
+            # manage_repo's in-interval 404, rather than its outer workspace gate.
+            (org.root / 'workspaces/missing').mkdir()
+            cases = [
+                ('R008', 'POST', prefix + '/missing/repos', dict(action='add', repo_name='synthetic', url='https://example.invalid/repo'),
+                 prefix + '/worker/repos', dict(action='add', repo_name='synthetic', url='https://example.invalid/repo'), 'Synthetic role.', 404),
+                ('R009', 'POST', prefix + '/manage', {**management, 'expected_revision': '0' * 64},
+                 prefix + '/manage', management, 'Synthetic role.', 409),
+                ('R012', 'PUT', prefix + '/worker/system-prompt', dict(system_prompt='Synthetic replacement', expected_revision='0' * 64),
+                 prefix + '/worker/system-prompt', dict(system_prompt='Synthetic replacement', expected_revision=revision), 'Synthetic role.', 409),
+                ('R013', 'PUT', prefix + '/missing/executor', dict(executor='claude'),
+                 prefix + '/worker/executor', dict(executor='claude'), 'Synthetic role.', 404),
+                ('R014', 'PUT', prefix + '/worker/model', dict(model=None, expected_executor='codex'),
+                 prefix + '/worker/model', dict(model=None), 'Synthetic role.', 409),
+                ('R015', 'POST', prefix + '/worker/approve', {},
+                 prefix + '/worker/approve', {}, 'Synthetic role.', 409),
+            ]
+            # Approval needs the real pending source for its retained refusal.
+            pending = org.root / 'org/agents/_pending'
+            pending.mkdir(exist_ok=True)
+            for case, method, baseline_url, baseline_body, url, body, value, baseline_status in cases:
+                with self.subTest(owner=case):
+                    secret_store.mutate('create', 'SYNTH_NAME', self.sentinels[0], operation())
+                    count = len(rows(org, 'audit_log'))
+                    baseline = await client.request(method, baseline_url, json=baseline_body)
+                    self.assertEqual(baseline.status_code, baseline_status)
+                    baseline_code = {'R009': 'stale_agent_revision', 'R012': 'stale_agent_revision',
+                                     'R013': 'agent_not_found', 'R014': 'reasoning_executor_changed'}.get(case)
+                    if baseline_code is not None:
+                        self.assertEqual(baseline.json()['detail']['code'], baseline_code)
+                    baseline_delta = org.db.execute('SELECT action, payload FROM audit_log ORDER BY id').fetchall()[count:]
+                    baseline_actions = [r['action'] for r in baseline_delta]
+                    baseline_states = [json.loads(r['payload']).get('state') for r in baseline_delta]
+                    self.assertEqual(baseline_states, ['active', 'settled'])
+                    if case == 'R015':
+                        (org.root / 'org/agents/worker.md').rename(pending / 'worker.md')
+                    if case == 'R012':
+                        # The new body replaces the old prompt; retain a different
+                        # authored field that the complete definition republishes.
+                        value = 'Synthetic description retained'
+                        target = org.root / 'org/agents/worker.md'
+                        target.write_text(target.read_text().replace('executor: claude', 'executor: claude\ndescription: ' + value))
+                        body = {**body, 'expected_revision': hashlib.sha256(target.read_bytes()).hexdigest()}
+                    secret_store.mutate('replace', 'SYNTH_NAME', value, operation())
+                    before = (files(org.root / 'org'), files(org.root / 'workspaces'),
+                              rows(org, 'tasks'), rows(org, 'task_results'))
+                    count = len(rows(org, 'audit_log'))
+                    response = await client.request(method, url, json=body)
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(response.json()['detail']['code'], REFUSAL_CODE)
+                    after = (files(org.root / 'org'), files(org.root / 'workspaces'),
+                             rows(org, 'tasks'), rows(org, 'task_results'))
+                    self.assertTrue(after == before, 'retained refusal changed business state')
+                    delta = org.db.execute('SELECT action, payload FROM audit_log ORDER BY id').fetchall()[count:]
+                    self.assertEqual([r['action'] for r in delta], baseline_actions, 'native refusal audit delta differs')
+                    self.assertFalse(any(value in r['payload'] for r in delta))
+                    self.assertEqual([json.loads(r['payload']).get('state') for r in delta], baseline_states)
+                    print(json.dumps(dict(case=case, baseline_actions=baseline_actions, content_actions=[r['action'] for r in delta], business_unchanged=True)))
+                    secret_store.mutate('delete', 'SYNTH_NAME', None, operation())
+                    if case == 'R012':
+                        target.write_text(target.read_text().replace('\ndescription: ' + value, ''))
+                    if case == 'R015':
+                        (pending / 'worker.md').rename(org.root / 'org/agents/worker.md')
+
+            # Authored-only refusals happen before any native reservation.
+            secret_store.mutate('create', 'SYNTH_NAME', 'Synthetic authored value', operation())
+            for suffix, body in [('model', {'model': 'Synthetic authored value'}),
+                                 ('system-prompt', {'system_prompt': 'Synthetic authored value', 'expected_revision': revision})]:
+                before = rows(org, 'audit_log')
+                response = await client.put(prefix + '/worker/' + suffix, json=body)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()['detail']['code'], REFUSAL_CODE)
+                self.assertTrue(rows(org, 'audit_log') == before)
+
+    async def test_content_init_fresh_retained_refusal_before_business_write(self) -> None:
+        from contextlib import asynccontextmanager
+        from scripts.test_agent_retirement import fixture, files, rows
+        from runtime.daemon.routes import agents
+        from runtime.org_secrets.content import REFUSAL_CODE
+
+        deltas = {}
+        for case in ('admission', 'admission-bulk', 'fresh-baseline', 'fresh-content', 'fresh-replaced', 'clone-baseline', 'clone-content'):
+            with self.subTest(case=case):
+                async with fixture(self.root / case) as (org, client):
+                    value = 'Synthetic fresh retained initialization role'
+                    store_for(org.root).mutate('create', 'SYNTH_NAME', value, operation())
+                    definition = org.root / 'org/agents/worker.md'
+                    original = definition.read_text()
+                    if case.startswith('clone'):
+                        original = original.replace('executor: claude',
+                            'executor: claude\nrepos:\n  sample: https://synthetic.invalid/repo')
+                        definition.write_text(original)
+                    workspace = org.root / 'workspaces/worker'
+                    workspace.rename(org.root / 'workspaces/retained-worker')
+                    before = (files(workspace), rows(org, 'audit_log'))
+                    interval = agents._consumer_writer_interval
+                    load_agent = agents.prompt_loader.load_agent
+                    fresh_read = [False]
+                    reached = []
+
+                    def load(*args, **kwargs):
+                        if case == 'fresh-baseline' and fresh_read[0]:
+                            return None
+                        return load_agent(*args, **kwargs)
+
+                    def change_source():
+                        if case.endswith('baseline'):
+                            definition.unlink()
+                        else:
+                            definition.write_text(original.replace('Synthetic role.', value))
+
+                    @asynccontextmanager
+                    async def change_before_interval(*args, **kwargs):
+                        if case in {'fresh-content', 'fresh-replaced'}:
+                            change_source()
+                            if case == 'fresh-replaced':
+                                store_for(org.root).mutate('replace', 'SYNTH_NAME', self.sentinels[0], operation())
+                        async with interval(*args, **kwargs) as owner:
+                            fresh_read[0] = True
+                            yield owner
+
+                    def clone(*args, **kwargs):
+                        reached.append('clone')
+                        change_source()
+                        return True
+
+                    def bootstrap(*args, **kwargs):
+                        reached.append('bootstrap')
+                        raise RuntimeError('synthetic bootstrap tripwire')
+
+                    if case.startswith('admission'):
+                        change_source()
+                    with patch.object(agents, '_consumer_writer_interval', change_before_interval), \
+                            patch.object(agents.prompt_loader, 'load_agent', load), \
+                            patch.object(agents.ContextBuilder, 'clone_repo', clone), \
+                            patch.object(agents.ContextBuilder, 'ensure_workspace_ready', bootstrap):
+                        response = await client.post('/api/v1/orgs/alpha/agents/init',
+                            json={} if case == 'admission-bulk' else {'agent': 'worker'})
+                    definition.write_text(original)
+                    delta = rows(org, 'audit_log')[len(before[1]):]
+                    audit = org.db.execute('SELECT action, payload FROM audit_log ORDER BY id').fetchall()[len(before[1]):]
+                    deltas[case] = [(row['action'], json.loads(row['payload']).get('state')) for row in audit]
+                    self.assertFalse(any(value in row['payload'] for row in audit))
+                    self.assertFalse(value in response.text)
+                    self.assertFalse('bootstrap' in reached)
+                    self.assertTrue(files(workspace) == before[0])
+                    if case.startswith('admission'):
+                        self.assertEqual(response.status_code, 409)
+                        self.assertEqual(response.json()['detail']['code'], REFUSAL_CODE)
+                        self.assertEqual(delta, [])
+                        self.assertFalse(workspace.exists())
+                    else:
+                        self.assertEqual(response.status_code, 200)
+                        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+                        self.assertEqual(events[-1]['phase'], 'error')
+                        self.assertFalse(any(event['phase'] in {'done', 'all_done'} for event in events))
+                        if case.endswith('content') or case == 'fresh-replaced':
+                            self.assertEqual(events[-1]['detail'], REFUSAL_CODE)
+                        self.assertEqual(workspace.exists(), case.startswith('clone'))
+                        self.assertEqual([state for _, state in deltas[case]],
+                                         ['active', 'unknown' if case.startswith('clone') else 'settled'])
+        self.assertEqual(deltas['fresh-content'], deltas['fresh-baseline'])
+        self.assertEqual(deltas['fresh-replaced'], deltas['fresh-baseline'])
+        self.assertEqual(deltas['clone-content'], deltas['clone-baseline'])
+
+    async def test_content_dream_compound_retained_memory_before_thread(self) -> None:
+        from scripts.test_agent_retirement import fixture, files, rows
+        from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
+        from runtime.models import DreamRecord, DreamStatus
+        from datetime import datetime, timezone, timedelta
+        async with fixture(self.root / 'content-dream-compound') as (org, client):
+            memory = org.root / 'workspaces/worker/memory'
+            entry = MemoryItem(id='MEM-001', slug='retained', title='Synthetic retained index title',
+                               topic='synthetic', body='Clean retained body')
+            MemoryStore(memory).write_entry(entry, agent='worker')
+            store = store_for(org.root)
+            store.mutate('create', 'SYNTH_NAME', entry.title, operation())
+            now = datetime.now(timezone.utc)
+            org.db.insert_dream(DreamRecord(id='DRM-content', agent_name='worker', local_date=now.date().isoformat(),
+                scheduled_for=now, window_end=now + timedelta(hours=1), status=DreamStatus.RUNNING))
+            body = dict(summary='Synthetic clean dream summary', learnings=[dict(slug='next-entry',
+                title='Clean new reflection', topic='synthetic', body='Clean new reflection body')],
+                founder_thread=dict(needed=True, subject='Synthetic founder subject', body_markdown='Clean founder message'))
+            before = (files(memory), files(org.root / 'threads'), rows(org, 'threads'),
+                      rows(org, 'dreams'), rows(org, 'audit_log'))
+            response = await client.post('/api/v1/orgs/alpha/dreams/DRM-content/complete', json=body)
+            self.assertEqual(response.status_code, 409)
+            self.assertTrue((files(memory), files(org.root / 'threads'), rows(org, 'threads'),
+                             rows(org, 'dreams'), rows(org, 'audit_log')) == before)
+            # A derived index can join constant formatting with clean fields.
+            store.mutate('replace', 'SYNTH_NAME', ' — Clean new reflection', operation())
+            response = await client.post('/api/v1/orgs/alpha/dreams/DRM-content/complete', json=body)
+            self.assertEqual(response.status_code, 409)
+            self.assertTrue((files(memory), files(org.root / 'threads'), rows(org, 'threads'),
+                             rows(org, 'dreams'), rows(org, 'audit_log')) == before)
+            store.mutate('replace', 'SYNTH_NAME', self.sentinels[0], operation())
+            response = await client.post('/api/v1/orgs/alpha/dreams/DRM-content/complete', json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(org.db.get_dream('DRM-content').status, DreamStatus.COMPLETED)
+            self.assertEqual(len(rows(org, 'threads')), len(before[2]) + 1)
+
+    async def test_content_migration_preflight_before_destination(self) -> None:
+        from scripts.test_agent_retirement import files
+        from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
+        from runtime.infrastructure.memory_migration import migrate_workspace
+        root = self.root / 'content-migration'
+        workspace = root / 'workspaces/worker'
+        legacy = workspace / 'learnings'
+        legacy.mkdir(parents=True)
+        entry = MemoryItem(id='LRN-001', slug='retained', title='Synthetic migration retained title',
+                           topic='synthetic', body='Clean historical memory body')
+        (legacy / 'LRN-001-retained.md').write_text(MemoryStore(legacy)._serialize(entry))
+        store = store_for(root)
+        store.mutate('create', 'SYNTH_NAME', entry.title, operation())
+        before = files(workspace)
+        for value in (entry.title, ' — ' + entry.title):
+            store.mutate('replace', 'SYNTH_NAME', value, operation())
+            with self.subTest(source='entry' if value == entry.title else 'derived-index'):
+                with self.assertRaises(SecretError) as caught:
+                    migrate_workspace(workspace)
+                self.assertEqual(caught.exception.code, 'org_secret_content_refused')
+                self.assertTrue(files(workspace) == before)
+                self.assertFalse((workspace / 'memory').exists())
+        store.mutate('delete', 'SYNTH_NAME', None, operation())
+        result = migrate_workspace(workspace)
+        self.assertTrue(result['migrated'])
+        self.assertEqual(result['count'], 1)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(MemoryStore(workspace / 'memory').read_entry('MEM-001').title, entry.title)
+
+    async def test_content_instill_batch_before_operation(self) -> None:
+        from scripts.verify_knowledge_instill import fixture, confirmation, snapshot
+        with fixture() as f:
+            store = store_for(f.org.root)
+            selected = f.archive['items'][1]['content']
+            store.mutate('create', 'SYNTH_NAME', selected, operation())
+            body = confirmation(f)
+            def effects():
+                counts = tuple(f.db._conn.execute('SELECT (SELECT COUNT(*) FROM knowledge_import_operations),'
+                    '(SELECT COUNT(*) FROM knowledge_import_items),(SELECT COUNT(*) FROM audit_log)').fetchone())
+                return snapshot(f), counts
+            before = effects()
+            # The second selected item refuses the entire batch, including the
+            # operation reservation and the otherwise-clean first memory item.
+            with self.assertRaises(SecretError) as caught:
+                await f.owner.submit('recipient', body)
+            self.assertEqual(caught.exception.code, 'org_secret_content_refused')
+            self.assertTrue(effects() == before)
+            # Native formatting joins clean title/body into the future index.
+            store.mutate('replace', 'SYNTH_NAME', ' — Synthetic lesson 1', operation())
+            with self.assertRaises(SecretError) as caught:
+                await f.owner.submit('recipient', body)
+            self.assertEqual(caught.exception.code, 'org_secret_content_refused')
+            self.assertTrue(effects() == before)
+            store.mutate('delete', 'SYNTH_NAME', None, operation())
+            result = await f.owner.submit('recipient', body)
+            self.assertEqual((result.state, result.imported, result.failed, result.pending), ('Succeeded', 2, 0, 0))
+            self.assertEqual(len(f.memory.list_entries()), 2)
+            repeated = await f.owner.submit('recipient', body)
+            self.assertEqual(repeated.operation_id, result.operation_id)
+            self.assertEqual(effects()[1][0], before[1][0] + 1)
+
+    async def test_content_authored_skill_and_settings_before_native_reservation(self) -> None:
+        from scripts.test_agent_retirement import fixture, files, rows
+        async with fixture(self.root / 'content-native-authored') as (org, client):
+            value = self.sentinels[0]
+            store_for(org.root).mutate('create', 'SYNTH_NAME', value, operation())
+            cases = [
+                ('POST', '/custom-skills', dict(slug='synthetic-skill', name='Synthetic', skill_md=value)),
+                ('PATCH', '/custom-skills/99999', dict(name=value)),
+                ('POST', '/custom-skills/99999/versions', dict(skill_md=value)),
+                ('POST', '/custom-skills/99999/retire', dict(reason=value)),
+                ('PUT', '/custom-skills/99999/eligibility', [dict(scope_type='org', scope_target=value)]),
+                ('PUT', '/settings/org', dict(dreaming=dict(schedule=dict(timezone='UTC')))),
+            ]
+            for method, path, body in cases:
+                with self.subTest(path=path):
+                    if path == '/settings/org':
+                        store_for(org.root).mutate('replace', 'SYNTH_NAME', 'UTC', operation())
+                    before = (rows(org, 'audit_log'), files(org.root / 'org'), rows(org, 'custom_skills'))
+                    response = await client.request(method, '/api/v1/orgs/alpha' + path, json=body)
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(response.json()['detail']['code'], 'org_secret_content_refused')
+                    self.assertTrue((rows(org, 'audit_log'), files(org.root / 'org'), rows(org, 'custom_skills')) == before)
+
+    async def test_content_saved_todo_current_snapshot_before_task_creation(self) -> None:
+        from scripts.test_agent_retirement import fixture, files, rows
+        from runtime.models import ScheduleRecord, ScheduleKind, ScheduleStatus
+        from datetime import datetime, timezone
+        async with fixture(self.root / 'content-todo-retained') as (org, client):
+            value = 'Synthetic saved future brief'
+            now = datetime.now(timezone.utc)
+            org.db.schedules.insert(ScheduleRecord(id='SCH-content', agent_name='worker', team='retiring',
+                kind=ScheduleKind.ONE_SHOT, fire_at=now, normalized_brief=value,
+                source_instruction='Synthetic operator instruction', status=ScheduleStatus.FIRING))
+            store = store_for(org.root)
+            store.mutate('create', 'SYNTH_NAME', value, operation())
+            before = (rows(org, 'tasks'), rows(org, 'schedules'), rows(org, 'audit_log'), files(org.root / 'schedules'))
+            response = await client.post('/api/v1/orgs/alpha/schedules/SCH-content/spawn', json=dict(summary='Clean spawn summary'))
+            self.assertEqual(response.status_code, 409)
+            self.assertTrue((rows(org, 'tasks'), rows(org, 'schedules'), rows(org, 'audit_log'), files(org.root / 'schedules')) == before)
+            store.mutate('delete', 'SYNTH_NAME', None, operation())
+            with patch('runtime.daemon.routes.schedules.enqueue_task'):
+                response = await client.post('/api/v1/orgs/alpha/schedules/SCH-content/spawn', json=dict(summary='Clean spawn summary'))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(len(rows(org, 'tasks')), len(before[0]) + 1)
+
+    async def test_content_handwritten_and_validation_errors_are_input_free(self) -> None:
+        from scripts.test_agent_retirement import fixture, rows
+        async with fixture(self.root / 'content-closed-errors') as (org, client):
+            value = 'SyntheticClosedErrorSentinel'
+            state = client._transport.app.state.daemon
+            tokens = state.registration_token_store
+            for scope in ('org', 'runtime'):
+                if scope == 'org':
+                    token, _ = tokens.mint('alpha', 'synthetic-profile')
+                    path = '/api/v1/orgs/alpha/executors/conformance-checkin'
+                    pending = lambda: tokens.get_pending_steps(token, 'alpha')
+                else:
+                    token, _ = tokens.mint_runtime('synthetic-profile', 'binary')
+                    path = '/api/v1/executors/runtime/conformance-checkin'
+                    pending = lambda: tokens.get_pending_steps_runtime(token)
+                cases = [
+                    (dict(step_id=value), 'unknown_step'),
+                    (dict(step_id='emit_envelope', envelope=dict(envelope_version=value)), 'invalid_envelope_version'),
+                    (dict(step_id='emit_envelope', envelope=dict(envelope_version=1, token_usage={value: 1})), 'invalid_token_usage'),
+                ]
+                for body, code in cases:
+                    with self.subTest(scope=scope, code=code):
+                        before = pending()
+                        response = await client.post(path, json=body, headers={'Authorization': 'Bearer ' + token})
+                        self.assertEqual(response.status_code, 400)
+                        self.assertEqual(response.json()['detail']['code'], code)
+                        self.assertFalse(value in response.text)
+                        self.assertEqual(pending(), before)
+                response = await client.post(path, json=dict(step_id='emit_envelope',
+                    envelope=dict(envelope_version=1, token_usage=dict(input_tokens=1))),
+                    headers={'Authorization': 'Bearer ' + token})
+                self.assertEqual(response.status_code, 200)
+            # This valid DTO reaches the domain constraint validator. Dynamic
+            # keys must not be reflected as error paths by the private wrapper.
+            before = rows(org, 'audit_log')
+            response = await client.post('/api/v1/orgs/alpha/task-attributes/definitions', json=dict(
+                expected_version=0, type='string', name='Synthetic attribute', constraints={value: True}))
+            self.assertEqual(response.status_code, 422)
+            self.assertFalse(value in response.text)
+            self.assertEqual(rows(org, 'audit_log'), before)
+            from runtime.infrastructure.kb_store import KBStore
+            with patch.object(KBStore, 'search', side_effect=ValueError(value)):
+                response = await client.post('/api/v1/orgs/alpha/agents/worker/memory/entries/search',
+                    json=dict(query='Synthetic query', include_kb=True))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['warnings'], ['kb_search_unavailable'])
+            self.assertFalse(value in response.text)
+            from runtime.orchestrator.teams import TeamsRegistry
+            with patch.object(TeamsRegistry, 'needs_empty_default', side_effect=ValueError(value)):
+                response = await client.post('/api/v1/orgs/alpha/teams/ensure-default')
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['detail']['committed'], False)
+            self.assertFalse(value in response.text)
+            with patch.object(org.workflow_authority, 'verify_admission_ready', side_effect=ValueError(value)):
+                response = await client.post('/api/v1/orgs/alpha/teams/ensure-default')
+            self.assertEqual(response.status_code, 202)
+            self.assertFalse(response.json()['authority']['ready'])
+            self.assertFalse(value in response.text)
+
+    async def test_content_saved_chain_rechecks_before_child_and_settles_failure(self) -> None:
+        from scripts.test_agent_retirement import fixture, rows
+        from runtime.models import BlockKind, ChainLeg, CompletionReport, TaskRecord, TaskStatus
+        from runtime.orchestrator.chain import ChainState
+        from runtime.orchestrator import run_step
+        async with fixture(self.root / 'content-chain-retained') as (org, client):
+            value = 'Synthetic saved chain prompt'
+            chain = ChainState(0, None, [ChainLeg(agent='worker', prompt=value)], 1).serialize()
+            org.db.insert_task(TaskRecord(id='TASK-content-parent', assigned_agent='manager', team='retiring',
+                brief='Synthetic parent brief', status=TaskStatus.IN_PROGRESS, block_kind=BlockKind.DELEGATED,
+                active_chain=chain))
+            org.db.update_task_active_chain('TASK-content-parent', chain)
+            org.db.insert_task(TaskRecord(id='TASK-content-child', parent_task_id='TASK-content-parent',
+                assigned_agent='worker', team='retiring', brief='Synthetic earlier brief', status=TaskStatus.COMPLETED,
+                task_type='subtask'))
+            report = CompletionReport(task_id='TASK-content-child', agent='worker', status='completed', confidence=80,
+                output_summary='Synthetic prior completion')
+            store = store_for(org.root)
+            store.mutate('create', 'SYNTH_NAME', value, operation())
+            before_count = len(rows(org, 'tasks'))
+            outcome = run_step._advance_chain_for_completed_child(orch=org.orchestrator, parent_task_id='TASK-content-parent',
+                child_task_id='TASK-content-child', expected_active_chain_json=chain, report=report)
+            self.assertEqual(outcome, 'admission_failed')
+            self.assertEqual(len(rows(org, 'tasks')), before_count)
+            self.assertIsNone(org.db.get_task('TASK-content-parent').active_chain)
+            self.assertFalse(value in json.dumps(rows(org, 'audit_log')))
+            store.mutate('delete', 'SYNTH_NAME', None, operation())
+            org.db.update_task_active_chain('TASK-content-parent', chain)
+            with patch.object(run_step, '_enqueue_task_generation_aware'):
+                outcome = run_step._advance_chain_for_completed_child(orch=org.orchestrator, parent_task_id='TASK-content-parent',
+                    child_task_id='TASK-content-child', expected_active_chain_json=chain, report=report)
+            self.assertEqual(outcome, 'advance')
+            self.assertEqual(len(rows(org, 'tasks')), before_count + 1)
+
+    async def test_content_task_attachment_reread_and_completion(self) -> None:
+        from scripts.test_agent_retirement import fixture, files, rows
+        from runtime.models import TaskRecord, TaskStatus
+        async with fixture(self.root / 'content-task-attachment') as (org, client):
+            value = 'Synthetic retained attachment body'
+            response = await client.post('/api/v1/orgs/alpha/tasks/attachments',
+                files={'file': ('synthetic.txt', value.encode(), 'text/plain')})
+            self.assertEqual(response.status_code, 200)
+            ref = dict(storage_key=response.json()['storage_key'], display_name='synthetic.txt')
+            store = store_for(org.root)
+            store.mutate('create', 'SYNTH_NAME', value, operation())
+            before = (rows(org, 'tasks'), rows(org, 'task_attachments'), rows(org, 'audit_log'),
+                      files(org.root / 'task-attachments'))
+            response = await client.post('/api/v1/orgs/alpha/tasks',
+                json=dict(owner='worker', brief='Synthetic clean task', attachments=[ref]))
+            self.assertEqual(response.status_code, 409)
+            self.assertTrue((rows(org, 'tasks'), rows(org, 'task_attachments'), rows(org, 'audit_log'),
+                             files(org.root / 'task-attachments')) == before)
+            sid = 'synthetic-attachment-completion'
+            org.db.insert_task(TaskRecord(id='TASK-attachment', assigned_agent='manager', team='retiring',
+                brief='Synthetic manager task', status=TaskStatus.IN_PROGRESS, current_session_id=sid))
+            org.sessions.set_active('TASK-attachment', 'manager', sid, org_slug=org.slug)
+            before = (rows(org, 'tasks'), rows(org, 'task_results'), rows(org, 'task_attachments'), rows(org, 'audit_log'))
+            response = await client.post('/api/v1/orgs/alpha/tasks/TASK-attachment/completion', json=dict(
+                agent='manager', session_id=sid, status='completed', confidence=80, output_summary='Clean summary',
+                decision=dict(action='delegate', agent='worker', prompt='Clean delegated work', attachments=[ref])))
+            self.assertEqual(response.status_code, 409)
+            self.assertTrue((rows(org, 'tasks'), rows(org, 'task_results'), rows(org, 'task_attachments'), rows(org, 'audit_log')) == before)
+            self.assertEqual(org.sessions.get_active('TASK-attachment', 'manager'), sid)
+            store.mutate('delete', 'SYNTH_NAME', None, operation())
+            with patch('runtime.daemon.routes.tasks.enqueue_task'):
+                response = await client.post('/api/v1/orgs/alpha/tasks',
+                    json=dict(owner='worker', brief='Synthetic clean task', attachments=[ref]))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(len(rows(org, 'task_attachments')), len(before[2]) + 1)
+
+    async def test_content_document_decode_and_many_value_budget(self) -> None:
+        import base64
+        import time
+        import tracemalloc
+        from runtime.org_secrets.content import workflow_content, command_scope
+        from runtime.org_secrets.matching import Snapshot, utf8_chunks, BLOCK_BYTES
+        store = self.store()
+        store.mutate('create', 'SYNTH_NAME', self.sentinels[0], operation())
+        raw = json.dumps({'document': self.sentinels[0]}).encode()
+        with command_scope(), self.assertRaises(SecretError):
+            workflow_content(store.root, dict(format='workflow-author-handoff@1',
+                submission_bytes_base64=base64.b64encode(raw).decode()))
+        nested = self.sentinels[0]
+        for _ in range(600):
+            nested = {'content': [nested]}
+        with command_scope(), self.assertRaises(SecretError):
+            workflow_content(store.root, nested)
+        # Proof/reference text is never treated as authored command prose.
+        workflow_content(store.root, dict(task_id=self.sentinels[0], authority={'proof': self.sentinels[0]},
+                                         brief='Synthetic clean brief'))
+        values = tuple(('synthetic-pattern-%03d' % i).encode() for i in range(127)) + (b'z' * 65536,)
+        self.assertTrue(sum(map(len, values)) <= 131072)
+        snapshot = Snapshot(1, 'available', values)
+        text = 'x' * (16 * 1024 * 1024)
+        tracemalloc.start()
+        started = time.perf_counter()
+        self.assertFalse(snapshot.contains(utf8_chunks(text)))
+        elapsed = time.perf_counter() - started
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        self.assertTrue(snapshot.contains((b'x' * (BLOCK_BYTES - 9) + values[-1][:9], values[-1][9:])))
+        print(json.dumps(dict(case='C20-D1', authored_bytes=len(text), values=len(values),
+                             elapsed_seconds=round(elapsed, 4), peak_extra_bytes=peak)))
+
+    async def test_content_direct_probe_owner_terminal_and_retained_zero_effect(self) -> None:
+        from runtime.daemon.direct_connect_store import DirectConnectAuthorityStore
+        from runtime.daemon.direct_connect_projection import project
+        from runtime.daemon.direct_connect_retry import retry_validate
+        from runtime.daemon.direct_connect_projection_sweep import _sweep_once
+        from runtime.orchestrator.adapter_contract import AdapterMetadata, AdapterOutput, ResultText
+        from runtime.org_secrets.content import probe_content
+        from runtime.org_secrets.matching import MARKER
+        value = self.sentinels[0]
+        secrets = self.store()
+        secrets.mutate('create', 'SYNTH_NAME', value, operation())
+        snapshot = secrets.content_snapshot()
+        wrapper = self.root / 'wrapper'
+        child = self.root / 'child'
+        for path in (wrapper, child):
+            path.write_text('#!/bin/sh\nexit 0\n')
+            path.chmod(0o700)
+        digest = hashlib.sha256(wrapper.read_bytes()).hexdigest()
+        authority = DirectConnectAuthorityStore(self.root / 'direct.db', runtime_root=self.root)
+        try:
+            authority.mint_authority(token_plaintext='synthetic-registration', name='synthetic',
+                intended_profile_name='synthetic-profile', workspace_adapter_id='pi', issued_at=1, expires_at=1000)
+            op = authority.reserve('synthetic-registration', identity_hash='a' * 64, identity_blob='{}', now=2)
+            self.assertIsNotNone(op)
+            authority.receive('synthetic-registration', op, wrapper_sha256=digest, wrapper_facts={},
+                wrapper_path=wrapper, children=[dict(slot='provider', path=str(child), sha256=digest, facts={})],
+                workspace_adapter_id='pi', identity_hash='a' * 64, identity_blob='{}', now=3)
+            calls = []
+            version = [value]
+            def probe(executable, adapter_id, **kwargs):
+                calls.append(True)
+                return AdapterOutput(success=True, duration_seconds=0, session_id='synthetic-invocation',
+                    stdout_tail=value, stderr_tail=value, result=ResultText(text=value),
+                    adapter_metadata=AdapterMetadata(adapter=adapter_id, adapter_version=version[0], contract_version=1))
+            def rows_before():
+                return tuple(tuple(row) for row in authority._conn.execute(
+                    'SELECT operation_id,state,reason FROM direct_connect_projections ORDER BY operation_id'))
+            with patch('runtime.orchestrator.custom_adapter_registry.generate_adapter_id', return_value='synthetic-adapter'), \
+                 patch('runtime.orchestrator.custom_adapter_registry.run_conformance_probe', side_effect=probe), \
+                 patch('runtime.daemon.direct_connect_projection.bind_direct_connect_adapter', return_value={'profile_name': 'synthetic-profile'}) as bind, \
+                 patch('runtime.daemon.direct_connect_retry.bind_direct_connect_adapter', return_value={'profile_name': 'synthetic-profile'}) as retry_bind:
+                # Retained authored refusal precedes even the durable plan.
+                retained = secrets.content_snapshot()
+                from runtime.org_secrets.matching import Snapshot
+                retained = Snapshot(retained.revision, 'available', (str(wrapper).encode(),))
+                before = (authority.counts(), rows_before())
+                with self.assertRaises(SecretError):
+                    project(authority, op, now=4, content_snapshot=retained)
+                self.assertTrue((authority.counts(), rows_before()) == before)
+                self.assertEqual(len(calls), 0)
+                outcome = project(authority, op, now=5, content_snapshot=snapshot)
+                self.assertEqual(outcome.state, 'failed')
+                self.assertEqual(outcome.reason, 'org_secret_content_refused')
+                self.assertEqual(len(calls), 1)
+                bind.assert_not_called()
+                # Failed projection is terminal for both route and shared sweep.
+                self.assertEqual(project(authority, op, now=6, content_snapshot=snapshot).state, 'failed')
+                _sweep_once(authority, content_snapshot=lambda: snapshot)
+                self.assertEqual(len(calls), 1)
+                # A genuinely pending receipt uses the same post-probe failure
+                # through the shared sweep; it never reaches adapter binding.
+                authority.mint_authority(token_plaintext='synthetic-sweep-registration', name='synthetic',
+                    intended_profile_name='sweep-profile', workspace_adapter_id='pi', issued_at=1, expires_at=1000)
+                sweep_op = authority.reserve('synthetic-sweep-registration', identity_hash='b' * 64, identity_blob='{}', now=2)
+                authority.receive('synthetic-sweep-registration', sweep_op, wrapper_sha256=digest, wrapper_facts={},
+                    wrapper_path=wrapper, children=[dict(slot='provider', path=str(child), sha256=digest, facts={})],
+                    workspace_adapter_id='pi', identity_hash='b' * 64, identity_blob='{}', now=3)
+                _sweep_once(authority, content_snapshot=lambda: snapshot)
+                self.assertEqual(authority.get_projection(sweep_op).state, 'failed')
+                self.assertEqual(len(calls), 2)
+                bind.assert_not_called()
+                before = (authority.counts(), rows_before())
+                with self.assertRaises(SecretError):
+                    retry_validate(authority, op, now=7, content_snapshot=retained)
+                self.assertTrue((authority.counts(), rows_before()) == before)
+                self.assertEqual(authority._conn.execute('SELECT COUNT(*) FROM direct_connect_retry_attempts').fetchone()[0], 0)
+                outcome = retry_validate(authority, op, now=8, content_snapshot=snapshot)
+                self.assertEqual((outcome.state, outcome.reason), ('failed', 'org_secret_content_refused'))
+                self.assertEqual(authority._conn.execute("SELECT COUNT(*) FROM direct_connect_retry_attempts WHERE state='running'").fetchone()[0], 0)
+                retry_bind.assert_not_called()
+                version[0] = '2.0.0'
+                clean = probe(str(wrapper), 'synthetic-adapter')
+                masked = probe_content(snapshot, clean)
+                self.assertEqual(masked.adapter_metadata.adapter_version, '2.0.0')
+                self.assertTrue(masked.stdout_tail == MARKER and masked.stderr_tail == MARKER and masked.result.text == MARKER)
+                outcome = retry_validate(authority, op, now=9, content_snapshot=snapshot)
+                self.assertEqual(outcome.state, 'committed')
+                retry_bind.assert_called_once()
+                self.assertEqual(retry_bind.call_args.args[0].version, '2.0.0')
+        finally:
+            authority.close()
+
     async def test_s01_s02_k01_k02_k03_storage_and_key_lifecycle(self) -> None:
         store = self.store()
         self.assertFalse(store.directory.exists())

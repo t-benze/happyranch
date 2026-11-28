@@ -14,6 +14,15 @@ All code under the shared OS account can read them; this is no isolation or
 use-only guarantee. Standalone local jobs receive no additional org-store
 injection, and inherited environment is not stripped or isolated by this policy.
 
+Authored runtime posts, callbacks, job scripts and uploaded bytes containing a
+currently stored org-secret value are refused with HTTP 409
+`org_secret_content_refused`; the error never repeats the content. Remove the
+sensitive text before deliberately submitting a correction. Every nonempty
+length matches, so short/common values can block ordinary text; use Replace in
+Settings > Secrets. Replace/Delete changes future admissions only. An unreadable
+locked key allows posts without matching; a usable retained key still matches.
+Other store failures return closed 503. See [org secrets](../../../../docs/agent-guides/org-secrets.md).
+
 ## When to use
 
 Use a job for a command that does not return (a dev server or watcher), takes

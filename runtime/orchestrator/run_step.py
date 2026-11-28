@@ -17,6 +17,8 @@ escalated}.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, command_scope, workflow_content, decision_attachments, completion_content
+
 import asyncio
 from concurrent.futures import Future
 from contextlib import contextmanager
@@ -2818,6 +2820,7 @@ def _v2_decision_dispatch_gate(
     return skip
 
 
+@command_scope()
 def _consume_completion_report(
     orch: "Orchestrator", task_id: str, report,
     *, result_row_id: int | None = None, recovery_reentry: bool = False,
@@ -2859,6 +2862,10 @@ def _consume_completion_report(
     # K3a is selected before any existing v2 result-action spending. The
     # production owner refuses missing downstream readiness with zero mutation.
     decision = orch._parse_next_step(report) if task.task_type == "task" else None
+    if report is not None:
+        completion_content(orch._paths.root, report)
+        decision_attachments(orch._paths.root, orch._db,
+            None if report.decision is None else report.decision.model_dump(mode='json'))
     continuation = getattr(orch, '_workflow_continuation', None)
     workflow_result = report is not None and report.status == 'completed' and decision is not None and decision.action in (
         'workflow_start', 'workflow_control', 'workflow_wait')
@@ -5294,6 +5301,7 @@ def _log_verdict_if_delegated(
 from runtime.orchestrator.task_terminal_readers import _verdict_for_delegated
 
 
+@command_scope()
 def _advance_chain_for_completed_child(
     *,
     orch: "Orchestrator",
@@ -5385,6 +5393,12 @@ def _advance_chain_for_completed_child(
     )
     full_brief = action.next_leg.prompt + prior_context
 
+    from runtime.org_secrets.names import SecretError
+    try:
+        admit(orch._paths.root, action.next_leg.prompt, full_brief, action.next_leg.attributes)
+        decision_attachments(orch._paths.root, orch._db, action.next_leg.model_dump(mode='json'))
+    except SecretError:
+        return clear_chain("admission_failed")
     chain_att_params: list[dict] | None = None
     if action.next_leg.attachments:
         from runtime.infrastructure.task_attachment_store import (
@@ -6519,6 +6533,7 @@ def _validate_handoff_selections(orch: "Orchestrator", decision) -> list[dict]:
     return selections
 
 
+@command_scope()
 def _spawn_fanout_children(
     orch: "Orchestrator",
     parent: "TaskRecord",
@@ -6550,6 +6565,9 @@ def _spawn_fanout_children(
     from runtime.models import TaskRecord
     from runtime.orchestrator.fanout import FanoutState
 
+    workflow_content(orch._paths.root, children)
+    admit(orch._paths.root, join_summary)
+    decision_attachments(orch._paths.root, orch._db, children)
     db = orch._db
 
     # THR-109: validate attachment refs per-child (count limit, per-child
@@ -6831,6 +6849,7 @@ def _spawn_fanout_children(
     return outcome
 
 
+@command_scope()
 def _prepare_fanout_join_payload(
     orch: "Orchestrator", task_id: str, active_fanout_json: str,
 ) -> dict | None:
@@ -6869,10 +6888,12 @@ def _prepare_fanout_join_payload(
         child_results=join_infos,
     )
 
+    admit(orch._paths.root, join_context)
     return {"width": fanout.width, "children_ids": fanout.children_ids,
             "context_markdown": join_context}
 
 
+@command_scope()
 def _inject_fanout_join_context(
     orch: "Orchestrator", task_id: str, active_fanout_json: str,
 ) -> None:
@@ -6920,6 +6941,7 @@ def _inject_fanout_join_context(
         child_results=join_infos,
     )
 
+    admit(orch._paths.root, join_context)
     # Write a fanout_join audit row that the prompt builder reads.
     orch._audit.log_fanout_join(
         task_id=task_id,

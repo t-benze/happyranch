@@ -16,6 +16,8 @@ from typing import Optional
 
 import yaml
 
+from runtime.org_secrets.content import admit, command_scope
+
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MAX_BODY_BYTES = 32 * 1024
@@ -92,7 +94,6 @@ class KBSearchHit:
 class KBStore:
     def __init__(self, root: Path) -> None:
         self._root = root
-        self._root.mkdir(parents=True, exist_ok=True)
 
     @property
     def root(self) -> Path:
@@ -116,13 +117,16 @@ class KBStore:
             if not SLUG_RE.match(entry.supersedes) or not self.path_for(entry.supersedes).exists():
                 raise InvalidEntry("invalid_supersedes", f"unknown slug {entry.supersedes!r}")
 
+    @command_scope()
     def write_entry(self, entry: KBEntry, agent: str) -> KBEntry:
+        admit(self._root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.body)
         self.validate_slug(entry.slug)
         self._validate_entry_structure(entry)
         target = self.path_for(entry.slug)
         if target.exists():
             existing = self.read_entry(entry.slug)
             raise SlugExists(entry.slug, existing.title)
+        self.check_proposed(entry)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         stamped = KBEntry(**{**entry.__dict__})
         stamped.authored_by = agent
@@ -244,7 +248,9 @@ class KBStore:
         out.sort(key=lambda c: c.similarity, reverse=True)
         return out
 
+    @command_scope()
     def update_entry(self, entry: KBEntry, agent: str) -> KBEntry:
+        self.check_proposed(entry)
         self.validate_slug(entry.slug)
         self._validate_entry_structure(entry)
         target = self.path_for(entry.slug)
@@ -260,11 +266,13 @@ class KBStore:
         self._atomic_write(target, self._serialize(stamped))
         return stamped
 
+    @command_scope()
     def delete_entry(self, slug: str) -> None:
         self.validate_slug(slug)
         path = self.path_for(slug)
         if not path.exists():
             raise NotFound(slug)
+        self.check_proposed(remove=slug)
         path.unlink()
 
     def search(self, query: str, limit: int = 20) -> list[KBSearchHit]:
@@ -306,8 +314,12 @@ class KBStore:
         end = min(len(body), idx + width // 2)
         return body[start:end].replace("\n", " ")
 
+    @command_scope()
     def regenerate_index(self) -> None:
-        summaries = self.list_entries()
+        self.check_proposed()
+        self._atomic_write(self._root / '_index.md', self._index_content(self.list_entries()))
+
+    def _index_content(self, summaries: list[KBSummary]) -> str:
         groups: dict[str, list[KBSummary]] = {}
         for s in summaries:
             groups.setdefault(s.topic, []).append(s)
@@ -320,8 +332,20 @@ class KBStore:
             for s in groups[topic]:
                 lines.append(f"- `{s.slug}` — {s.title}")
             lines.append("")
-        index_path = self._root / "_index.md"
-        self._atomic_write(index_path, "\n".join(lines).rstrip() + "\n")
+        return "\n".join(lines).rstrip() + "\n"
+
+    def check_proposed(self, entry: KBEntry | None = None, *, remove: str | None = None) -> None:
+        """Preflight the complete proposed entry and newly published index.
+
+        Run before an entry write/delete too: discovering a secret in a retained
+        index title after that first mutation would leave a partial command.
+        """
+        omitted = {remove, entry.slug if entry is not None else None}
+        summaries = [item for item in self.list_entries() if item.slug not in omitted]
+        if entry is not None:
+            admit(self._root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.body)
+            summaries.append(KBSummary(entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.updated_at))
+        admit(self._root.parent, self._index_content(summaries))
 
     def _serialize(self, entry: KBEntry) -> str:
         fm: dict = {
@@ -383,6 +407,7 @@ class KBStore:
         )
 
     def _atomic_write(self, target: Path, content: str) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_path = tempfile.mkstemp(
             prefix=target.stem + ".", suffix=".tmp", dir=str(target.parent)
         )
