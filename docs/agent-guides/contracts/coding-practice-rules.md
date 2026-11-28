@@ -25,6 +25,8 @@ Existing model: [Mac app-owned local controls](../../specs/formal/mac-local-cont
 
 Existing model: [Shared Artifacts transition journal](../../specs/formal/shared-artifacts/README.md).
 
+Existing model: [Executor classification and bounded throttle retry](../../specs/formal/executor-throttle-retry/README.md) (PR #1938).
+
 Model checks are review evidence and **NOT a CI gate** (founder test policy
 THR-291: required checks stay lint/static only; no new scheduled runs).
 
