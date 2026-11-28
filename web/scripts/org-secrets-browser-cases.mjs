@@ -137,7 +137,7 @@ async function startServer() {
       const body = Buffer.concat(chunks);
       const op = req.headers['x-secret-operation'];
       const row = {
-        t: Date.now(), method: req.method, path: url.pathname, opHeader: op === undefined ? null : /^[0-9a-f-]{36}$/.test(String(op)) ? 'uuid' : 'invalid',
+        t: Date.now(), method: req.method, path: url.pathname, opId: op === undefined ? null : sha256(String(op)).slice(0, 12), opHeader: op === undefined ? null : /^[0-9a-f-]{36}$/.test(String(op)) ? 'uuid' : 'invalid',
         urlOrHeaderSentinel: SENTINELS.some((v) => req.url.includes(v) || JSON.stringify(req.headers).includes(v)),
         reqBodySentinel: scanBuf(body), reqValueBytes: null, status: null, resSentinel: false, shapeOk: null, code: null, fixture: null,
       };
@@ -318,6 +318,8 @@ async function main() {
     const noLeak = { text: 0, attrs: 0, inputs: 0, storage: 0, url: 0, editor: 0 };
     const editorOnly = { ...noLeak, editor: 1 };
     const muts = (from) => LEDGER.slice(from).filter((r) => ['POST', 'PUT', 'DELETE'].includes(r.method) && /\/secrets/.test(r.path) && !/key-status/.test(r.path));
+    /** Distinct UI attempts (operation ids); a browser-level resend reuses the id. */
+    const attempts = (from) => new Set(muts(from).map((r) => r.opId)).size;
     const gets = (from, re) => LEDGER.slice(from).filter((r) => r.method === 'GET' && re.test(r.path));
     async function openSecrets(opts = {}) {
       const page = await openPage(`/orgs/${opts.org || ORG}/settings/secrets`, opts);
@@ -471,7 +473,7 @@ async function main() {
         await click(page, byText('[data-testid=secrets-form] button', 'Replace value'));
         await sleep(300);
         check('draft gate prompt shown', await gateOpen(page), true);
-        await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^Discard/.test(b.textContent.trim()))`);
+        await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^(Discard|放弃)/.test(b.textContent.trim()))`);
         await waitTrue(page, `${q('[data-testid=secrets-form]')}?.dataset.mode === 'replace'`, 'replace form');
         check('replace opened with blank value', await value(page), '');
         check('no PUT sent', muts(from).filter((r) => r.method === 'PUT').length, 0);
@@ -497,7 +499,7 @@ async function main() {
         const closeForm = async () => {
           await click(page, byText('[data-testid=secrets-form] button', 'Cancel'));
           await sleep(300);
-          if (await gateOpen(page)) await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^Discard/.test(b.textContent.trim()))`);
+          if (await gateOpen(page)) await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^(Discard|放弃)/.test(b.textContent.trim()))`);
           await waitTrue(page, `!${q('[data-testid=secrets-form]')}`, 'closed');
         };
         for (const [id, name, code, copy] of [
@@ -691,7 +693,7 @@ async function main() {
         check('submit disabled (no retry for removed name)', await ev(page, `${q('[data-testid=secrets-form] button[type=submit]')}.disabled`), true);
         check('no recreate', (await listMeta(ORG)).secrets.some((r) => r.name === 'EXAMPLE_GONE'), false);
         await click(page, byText('[data-testid=secrets-form] button', 'Cancel'));
-        if (await gateOpen(page)) await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^Discard/.test(b.textContent.trim()))`);
+        if (await gateOpen(page)) await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^(Discard|放弃)/.test(b.textContent.trim()))`);
         await closePage(page); end();
       }
 
@@ -776,7 +778,7 @@ async function main() {
         await click(page, byText('[data-testid=secrets-form] button', 'Cancel'));
         await sleep(300);
         check('Cancel after a new edit → prompt again', await gateOpen(page), true);
-        await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^Discard/.test(b.textContent.trim()))`);
+        await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^(Discard|放弃)/.test(b.textContent.trim()))`);
         await sleep(300);
         check('C18b discard: form gone, P5', [await ev(page, `!!${q('[data-testid=secrets-form]')}`), await leak(page)], [false, noLeak]);
         await clickNew(page);
@@ -805,7 +807,7 @@ async function main() {
           check(`${theme} (iii) no reveal/copy control`, await ev(page, `!Array.from(${q('[data-testid=secrets-form]')}.querySelectorAll('button')).some(b => /show|reveal|copy|显示|复制/i.test(b.textContent + (b.getAttribute('aria-label')||'')))`), true);
           check(`${theme} (iv) copy/cut/dragstart prevented`, await ev(page, `['copy','cut','dragstart'].map(t => { const e = new Event(t, {bubbles:true,cancelable:true}); ${q('[data-secret-value]')}.dispatchEvent(e); return e.defaultPrevented; })`), [true, true, true]);
           await click(page, byText('[data-testid=secrets-form] button', 'Cancel'));
-          if (await gateOpen(page)) await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^Discard/.test(b.textContent.trim()))`);
+          if (await gateOpen(page)) await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^(Discard|放弃)/.test(b.textContent.trim()))`);
           await closePage(page);
         }
         end();
@@ -845,7 +847,7 @@ async function main() {
       const LONG = 'EXAMPLE_VERY_LONG_INTEGRATION_CREDENTIAL_NAME_FOR_WRAPPING_CHECKS_PRIMARY_REGION';
       const isMut = (ctx, method) => ctx.method === method && /\/secrets/.test(ctx.path) && !/key-status|operations/.test(ctx.path);
       const once = (pred, fn) => { let used = false; return async (ctx) => { if (used || !pred(ctx)) return 'forward'; used = true; return fn(ctx); }; };
-      const discardIfPrompt = async (page) => { if (await gateOpen(page)) await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^Discard/.test(b.textContent.trim()))`); };
+      const discardIfPrompt = async (page) => { if (await gateOpen(page)) await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^(Discard|放弃)/.test(b.textContent.trim()))`); };
       const lostAfterCommit = (method) => once((c) => isMut(c, method), async (ctx) => { const up = await ctx.forward(); ctx.row.status = up.status; ctx.destroy('FX-LOST'); return 'handled'; });
 
       if (want('C03')) {
@@ -904,17 +906,19 @@ async function main() {
             await click(page, q('[data-secret-value]')); await enter(page);
             await click(page, byText('aside a', 'Organization'));
             await sleep(400);
-            check('C21b nav held (hold panel, no discard)', [await holdOpen(page), await ev(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).some(b => /^Discard/.test(b.textContent.trim()))`), await ev(page, 'location.pathname')], [true, false, `/orgs/${ORG}/settings/secrets`]);
+            check('C21b nav held (hold panel, no discard)', [await holdOpen(page), await ev(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).some(b => /^(Discard|放弃)/.test(b.textContent.trim()))`), await ev(page, 'location.pathname')], [true, false, `/orgs/${ORG}/settings/secrets`]);
             await capture(page, '9-held-nav-unknown-P-V1-L-en', { state: 'unknown hold panel on nav', view, theme, locale, evidence: 'fixture FX-LOST' });
             await click(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).find(b => /^Back to/.test(b.textContent.trim()))`);
             await sleep(300);
-            check('mutations so far = 1', muts(from).length, 1);
+            check('one UI attempt (one operation id) so far', attempts(from), 1);
+            check('any browser resend reused the id and was refused (operation_reused), never a second write', muts(from).slice(1).every((r) => r.code === 'operation_reused' || r.status === 'destroyed'), true);
             await capture(page, `11-unknown-P-${view}-L-en`, { state: 'OS13 unknown (create)', view, theme, locale, evidence: 'fixture FX-LOST' });
             await click(page, byText('button', 'Check result'));
             await waitTrue(page, `!${q('[data-testid=secrets-form]')}`, 'resolved');
             await sleep(300);
             check('committed → success copy, row present', [(await notice(page)).includes('Secret saved.'), (await rows(page)).includes(name)], [true, true]);
-            check('no second POST; one GET operations', [muts(from).length, gets(from, /\/operations\//).length], [1, 1]);
+            check('no second attempt; one GET operations', [attempts(from), gets(from, /\/operations\//).length], [1, 1]);
+            check('daemon committed exactly once', (await listMeta(ORG)).secrets.filter((r) => r.name === name).length, 1);
             check('P5 leak none', await leak(page), noLeak);
           } else {
             await capture(page, `11-unknown-P-${view}-${theme === 'light' ? 'L' : 'D'}-${locale}`, { state: 'OS13 unknown (create)', view, theme, locale, evidence: 'fixture FX-LOST' });
@@ -930,7 +934,8 @@ async function main() {
         begin('C15', 'Never arrived (FX-PRE) → unknown stays held across 3 checks; no release; no "not saved"', 'fixture');
         const page = await openSecrets();
         await clickNew(page); await fillNew(page, 'EXAMPLE_NEVER_ARRIVED', track(sentinel('A')));
-        fixture = once((c) => isMut(c, 'POST'), async (ctx) => { ctx.destroy('FX-PRE'); return 'handled'; });
+        // Every send of this attempt (incl. a browser-level resend) is dropped before forwarding.
+        fixture = async (ctx) => { if (isMut(ctx, 'POST')) { ctx.destroy('FX-PRE'); return 'handled'; } return 'forward'; };
         const from = LEDGER.length;
         await submit(page);
         await waitTrue(page, `${q('[data-testid=secrets-form]')}?.dataset.phase === 'unknown'`, 'unknown');
@@ -945,7 +950,7 @@ async function main() {
         check('still held, read-only, no success, no "not saved"', await ev(page, `[${q('[data-testid=secrets-form]')}.dataset.phase, ${q('[data-secret-value]')}.readOnly, document.body.innerText.includes('Secret saved'), /hasn’t been saved|not saved/.test(document.body.innerText)]`), ['unknown', true, false, false]);
         check('no release/acknowledge control', await ev(page, `Array.from(document.querySelectorAll('button')).some(b => /release|acknowledge|discard|dismiss/i.test(b.textContent))`), false);
         check('daemon saw no write', (await listMeta(ORG)).secrets.some((r) => r.name === 'EXAMPLE_NEVER_ARRIVED'), false);
-        check('UI sent exactly 1 mutation attempt', muts(from).length, 1);
+        check('UI sent exactly 1 mutation attempt (one operation id)', attempts(from), 1);
         await capture(page, '12-still-unknown-P-V1-L-en', { state: 'C15 still unknown', view: 'V1', theme: 'light', locale: 'en', evidence: 'fixture FX-PRE' });
         await closePage(page); end();
       }
@@ -1068,6 +1073,10 @@ async function main() {
         check('copy, draft kept, no success', [(await text(page)).includes('Secrets are locked, so this hasn’t been saved.'), (await value(page)) === VA, (await notice(page)).includes('saved')], [true, true, false]);
         check('P3 leak editor only', await leak(page), editorOnly);
         await capture(page, '5-error-locked-P-V1-L-en', { state: 'invalid/error (423)', view: 'V1', theme: 'light', locale: 'en', evidence: 'fixture FX-423' });
+        await click(page, byText('[data-testid=secrets-form] button', 'Cancel'));
+        await sleep(300);
+        await discardIfPrompt(page);
+        await closePage(page);
         for (const [view, locale] of [['V1', 'zh-CN'], ['V4', 'en'], ['V4', 'zh-CN']]) {
           const p = await openSecrets({ view, locale });
           await clickNew(p); await fillNew(p, 'EXAMPLE_LOCKED_423', VA);
@@ -1077,12 +1086,11 @@ async function main() {
           fixture = null;
           await capture(p, `5-error-locked-P-${view}-L-${locale}`, { state: 'invalid/error (423)', view, theme: 'light', locale, evidence: 'fixture FX-423' });
           await click(p, `Array.from(document.querySelectorAll('[data-testid=secrets-form] button')).find(b => /Cancel|取消/.test(b.textContent))`);
+          await sleep(300);
           await discardIfPrompt(p);
           await closePage(p);
         }
-        await click(page, byText('[data-testid=secrets-form] button', 'Cancel'));
-        await discardIfPrompt(page);
-        await closePage(page); end();
+        end();
       }
 
       if (want('C21')) {
@@ -1100,7 +1108,7 @@ async function main() {
             check('Saving… shown; no Cancel', [(await text(page)).includes('Saving…'), await ev(page, `Array.from(${q('[data-testid=secrets-form]')}.querySelectorAll('button')).some(b => b.textContent.trim() === 'Cancel')`)], [true, false]);
             await click(page, byText('aside a', 'Organization'));
             await sleep(400);
-            check('nav held with no Discard', [await holdOpen(page), await ev(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).some(b => /^Discard/.test(b.textContent.trim()))`)], [true, false]);
+            check('nav held with no Discard', [await holdOpen(page), await ev(page, `Array.from(document.querySelectorAll('[role=dialog] button,[role=alertdialog] button')).some(b => /^(Discard|放弃)/.test(b.textContent.trim()))`)], [true, false]);
             release(); fixture = null;
             await waitTrue(page, `location.pathname.endsWith('/settings/organization')`, 'transition completed after result', 15000);
             check('transition completed after the result', await ev(page, 'location.pathname'), `/orgs/${ORG}/settings/organization`);
