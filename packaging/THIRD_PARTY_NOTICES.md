@@ -150,3 +150,10 @@ being mentioned here does not mean their external installations are shipped.
 Linux app notice inventories and historical Mac binaries do not establish this
 candidate's closure. Public availability, signing and legal disposition remain
 with the parent's authorized owners.
+
+Org-secret frozen dependencies include cryptography/cffi/pycparser and, on Mac,
+keyring with jaraco.classes/context/functools and more-itertools. The shared
+spec checks both daemon and CLI Analysis closures for the explicit Mac backend
+and native crypto extensions. Existing lock/installed-RECORD attribution retains
+full wheel originals (including bundled native terms); no notice fallback or
+owner exemption is added. Only a native Mac build can qualify these artifacts.

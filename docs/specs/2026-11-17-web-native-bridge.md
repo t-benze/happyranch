@@ -1342,15 +1342,16 @@ new Mac lifecycle row or hosting. Unsupported foreground fallback remains
 `supported:false, mode:"foreground"`; its mutations are unsupported. Another
 unavailable mode is `"unsupported"`. Preserve the fallback's stop/reap on app exit.
 `running` independently uses `running|starting|stopped|unknown`; it is not inferred
-from keep-running. Linux producers, payloads and lifetime semantics are unchanged.
+from keep-running. MAC-3 leaves Linux producers and payloads unchanged; the Slice B login-start
+lifetime refinement below applies to Linux.
 
 | `keepRunning` | Presentation and evidence |
 | --- | --- |
 | `unavailable` | Not available on Mac / Mac 上不可用; appProcess only, a plain state with no lifetime controls. |
 | `checking` | Checking / 正在检查; initial or fresh inspection in progress, controls noninteractive. |
 | `off` | Off / 已关闭; fresh inspection confirms both unit enablement and linger off. Default is opt-out; missing/failed evidence is not Off. |
-| `on` | Fully on / 完全开启; fresh inspection confirms both enablement and linger on. |
-| `partial` | Partly on / 部分开启; only one condition is on, mixed/noninteractive switch with explicit Repair and Turn off. |
+| `on` | Fully on / 完全开启; fresh inspection confirms linger, persistent graphical-session enablement, matching loaded graph and no stale boot link/reload. |
+| `partial` | Partly on / 部分开启; enablement/linger disagree or a recognized old default-target link remains; mixed/noninteractive switch with explicit Repair and Turn off. |
 | `unknown` | Unknown / 状态未知; unavailable, refused, stale or failed inspection. Offer Check again/reason, never display an old state as current. |
 
 This maps `ServiceMode.lifetime_state()`'s `off|on|partial` exactly, adding
@@ -1389,6 +1390,16 @@ remain intact; a failed inspection is never a successful Off result. Each
 successful mutation resolves only after the supervisor result and fresh status
 observation; `command` must match its call. Success is not permission for the
 next effect. A partial observed lifetime state remains `partial`, not Fully on.
+
+The opted-in packaged Linux daemon starts at graphical desktop login and survives
+logout with linger. Boot-before-login, SSH-only login and desktops without
+`graphical-session.target` integration do not automatically start it. Explicit
+local app Start remains available. Upgrades leave old boot links until existing
+native-consented Repair migrates only recognized persistent links. Repair does
+not start/stop/restart; foreign/custom/effective-graph uncertainty refuses changes.
+Status reads never migrate/reload. Partial orderly window close can stop the
+daemon; Unknown retains custody. External linger survives Turn off. Root/Slice C
+owns coordinated Settings help-copy updates; this slice changes no web files.
 
 **Restart is daemon-only and always presented when supported.** Keep Restart
 visible whenever local controls are supported, even without an installed-update

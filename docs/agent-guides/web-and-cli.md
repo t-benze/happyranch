@@ -184,7 +184,13 @@ refresh the local bearer through the existing loopback bootstrap, publishing
 `app.stateChanged` without reloading Main or relaunching the app. The selected
 remote target and candidate remain unchanged. Failed effects require explicit
 fresh status reconciliation before another mutation; no automatic replay.
-See [local lifecycle semantics](../operations/linux-release-handbook.md#keep-running-after-logout).
+Opted-in packaged Linux services start automatically at graphical login on
+target-integrated desktops and survive logout with linger. Reboot before login
+and SSH-only login do not start the daemon. Upgraded default-target links retain
+boot behavior until explicit Repair; they show Partly on, whose orderly window
+close can stop the daemon. Repair changes installation links without starting or
+stopping it; Turn off preserves externally enabled linger. Unknown/custom topology
+requires review. See [local lifecycle semantics](../operations/linux-release-handbook.md#keep-running-after-logout).
 
 ## Native recovery states and compatibility page (THR-387 S1b-A)
 
@@ -503,7 +509,10 @@ loss until explicit settled status reconciliation. Mac invalidates local
 compatibility and reruns AppAPIHealth through the existing per-request
 LocalTokenCredentialProvider/daemon.token path. It adds no bootstrap custody,
 selects no target and preserves remote appState. Update status is unknown
-(no installed-daemon hint); normal Quit still stops the child. The legacy Main
+(no installed-daemon hint); normal Quit still stops the child. The app daemon has
+no LaunchAgent,
+RunAtLoad or automatic login launch and no after-Quit keep-running. Remote
+connector launchd machinery is a separate lifetime. The legacy Main
 phase strip is removed. Mac native execution and visual acceptance remain QA.
 Real Restart sheet attachment is NOT VERIFIABLE in the SwiftPM XCTest venue
 (build92: inactive/nonrunning NSApp, Main without a screen/window number, and

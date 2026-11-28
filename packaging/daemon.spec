@@ -137,6 +137,21 @@ a_cli = Analysis(
     **_common_analysis_kwargs,
 )
 
+# Both entry points lazily use the explicit login-Keychain backend. Refuse a
+# freeze whose actual Analysis closure dropped one of its locked dependencies.
+# This inspects the freezer result; it does not open a user's keychain.
+for lane, analysis in (('daemon', a), ('cli', a_cli)):
+    modules = {row[0] for row in analysis.pure}
+    for required in ('cryptography.hazmat.primitives.ciphers.aead',
+                     'keyring.backends.macOS', 'keyring.backends.macOS.api',
+                     'jaraco.classes', 'jaraco.context', 'jaraco.functools',
+                     'more_itertools'):
+        if required not in modules:
+            raise ValueError(f'ORG_SECRETS_FREEZE_IMPORT_MISSING: {lane}: {required}')
+    for native in ('_cffi_backend', 'cryptography/hazmat/bindings/_rust'):
+        if not any(row[0].replace('\\', '/').startswith(native) for row in analysis.binaries):
+            raise ValueError(f'ORG_SECRETS_FREEZE_NATIVE_MISSING: {lane}: {native}')
+
 
 # ---- PYZ (pure Python modules archive) -------------------------------------
 pyz = PYZ(a.pure)

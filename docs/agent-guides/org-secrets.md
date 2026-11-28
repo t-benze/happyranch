@@ -3,7 +3,7 @@
 Founder THR-400 seq35/38: each org stores encrypted values on this machine.
 Names and update times stay visible while locked, and Delete still works.
 New/Replace require the OS key. The later slices own the Settings page,
-post guards, broader saved-output masking and login-start packaging. Slice A
+post guards and broader saved-output masking. Slice A
 already masks session diagnostic tails, saved failure notes and errors using only
 the exact values delivered to that invocation; this is best effort, not a guarantee
 against transformed, partial or deliberately disclosed values.
@@ -52,6 +52,32 @@ production dependencies into that interpreter; system-Python packages are not a
 substitute. macOS's PyInstaller spec explicitly includes the lazy Keychain
 backend. Installed old payloads without these dependencies need a rebuilt
 release; dependency/source delivery is not deployment or packaged acceptance.
+
+## Packaged startup and lock state
+
+The opted-in Linux user daemon starts through `graphical-session.target`, after
+desktop/PAM login on integrated desktops, and survives target shutdown/logout
+with linger. Reboot before graphical login, SSH-only login and nonintegrated
+desktops do not automatically start it. Explicit app launch/Start still works.
+An upgrade's old default-target boot link remains until explicit Settings Repair;
+it reports Partly on and an orderly window close can stop the attached service.
+Custom or uncertain activation topology requires operator review. See the
+[keep-running contract](../operations/linux-release-handbook.md#keep-running-after-logout).
+
+The foreground child preserves only the inherited `DBUS_SESSION_BUS_ADDRESS`
+in addition to its existing whitelist; no guessed bus or plaintext key fallback
+is added. PAM login/graphical-target activation does not guarantee that the
+keyring unlocked. Locked-at-start still holds secret-needing sessions and permits
+metadata/Delete. A previously loaded in-memory key survives backing-keyring lock;
+real GNOME logout/D-Bus restart and keyring qualification remain platform checks.
+
+Mac uses the existing app-owned child. It has no daemon LaunchAgent/RunAtLoad or
+automatic login launch; Quit stops its owned child and keep-running remains
+unavailable. The explicit login Keychain backend and both frozen daemon/CLI
+closures require native Mac qualification. Linux payload checks import the locked
+crypto/SecretStorage graph from the payload interpreter, perform synthetic AES-GCM,
+and exercise the same operation under the existing MDWE venue. Wheel originals
+remain in the notice inventory; these checks never access a real keyring.
 
 ## API consumed by the later page
 
