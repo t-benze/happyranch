@@ -25,8 +25,12 @@ Source paths below are relative to `packaging/linux/desktop/`.
 
 Slice B adds nondeterministic old default-target and graphical-target links to
 service-mode initial states. KeepOn/Repair snapshot the prior topology, add G,
-remove D and confirm/save in separate phases; failure can restore the snapshot
-or retain the existing unknown-effect custody. The new invariants require fresh
+remove D and confirm/save in separate phases; failure restores attributable D
+and linger effects. A newly observed G has no positive creation attribution:
+rollback preserves it and retains the existing unknown-effect custody until
+explicit reconciliation. This also represents another actor creating the
+recognized G before the post-enable snapshot; its creator is deliberately not
+inferred from before/after presence. The invariants require fresh
 graphical-only enablement before Saved, preserve process state throughout Repair,
 and require exact pre-state after a confirmed rollback. This is a cooperative
 recognized-link abstraction: external replacements, unconfirmed rollback and

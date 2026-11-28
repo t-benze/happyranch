@@ -638,10 +638,12 @@ class ServiceTests(unittest.TestCase):
                     with patch.object(self.service, "runner", side_effect=run), \
                             patch.object(self.service, "set_linger", side_effect=linger), \
                             patch.object(self.service, "save_linger", side_effect=OSError("synthetic save") if failure == "save" else None):
-                        with self.assertRaises((window.LaunchError, OSError)):
+                        with self.assertRaises((window.LaunchError, OSError)) as error:
                             self.service.set_keep_running(True)
                     self.assertTrue(self.service.lifetime_links[0].is_symlink())
-                    self.assertEqual(self.service.lifetime_links[1].is_symlink(), graphical)
+                    self.assertTrue(self.service.lifetime_links[1].is_symlink())
+                    if not graphical:
+                        self.assertIn("rollback is unconfirmed", str(error.exception))
                     self.assertEqual(self.linger, "no")
 
     def test_repair_reload_and_concurrent_rollback_preserve_external_choice(self) -> None:
@@ -663,6 +665,37 @@ class ServiceTests(unittest.TestCase):
         self.assertLess(self.verbs().index("daemon-reload"), self.verbs().index("enable"))
         with self.assertRaises(window.LaunchError):
             self.service.lifetime_state()
+
+        for old_present in (False, True):
+            with self.subTest(external_creation_before_snapshot=True, old_present=old_present):
+                self.installation(old_present, old=old_present)
+                self.linger = "yes"
+                self.calls.clear()
+                runner = self.service.runner
+                external = {}
+                def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+                    if argv[:3] == ["systemctl", "--user", "enable"]:
+                        # Another actor enables while our command is outstanding;
+                        # our failed command creates nothing itself.
+                        graphical.parent.mkdir(parents=True, exist_ok=True)
+                        graphical.parent.chmod(0o700)
+                        graphical.symlink_to(window.ServiceMode.fragment)
+                        external["identity"] = self.service.unit_identity(graphical.lstat())
+                        self.refresh_graph()
+                        return subprocess.CompletedProcess(argv, 1, "", "synthetic enable failure")
+                    return runner(argv, **kwargs)
+                with patch.object(self.service, "runner", side_effect=run), \
+                        patch.object(self.service, "set_linger") as linger:
+                    with self.assertRaises(window.LaunchError) as error:
+                        self.service.set_keep_running(True)
+                self.assertTrue(graphical.is_symlink(), "rollback deleted external graphical enablement")
+                self.assertEqual(self.service.unit_identity(graphical.lstat()), external["identity"])
+                self.assertEqual(os.readlink(graphical), window.ServiceMode.fragment)
+                self.assertEqual(old.is_symlink(), old_present)
+                self.assertEqual(self.linger, "yes")
+                self.assertEqual(linger.call_args_list, [unittest.mock.call(True)])
+                self.assertIn("rollback is unconfirmed", str(error.exception))
+                self.assertFalse(set(self.verbs()) & {"start", "stop", "restart", "disable", "reenable"})
 
     def test_competing_or_stale_topology_refuses_without_mutations(self) -> None:
         for case in ("custom", "global", "runtime", "alias", "foreign", "regular", "direct", "graph", "reload", "xdg", "masked", "parents"):
@@ -1200,11 +1233,14 @@ class ServiceTests(unittest.TestCase):
             self.linger = "yes" if enabled else "no"
         with patch.object(self.service, "set_linger", side_effect=linger), \
                 patch.object(window.os, "replace", side_effect=OSError("synthetic disk failure")):
-            with self.assertRaisesRegex(OSError, "synthetic disk failure"):
+            with self.assertRaises((window.LaunchError, OSError)) as error:
                 self.service.set_keep_running(True)
         self.assertEqual(self.service.desktop_config.read_bytes(), original)
-        self.assertEqual(self.service.lifetime_state(), "off")
-        self.assertFalse(self.service.lifetime_links[1].exists())
+        self.assertEqual(self.service.lifetime_state(), "partial")
+        self.assertTrue(self.service.lifetime_links[1].is_symlink())
+        self.assertIsInstance(error.exception, window.LaunchError)
+        self.assertIn("rollback is unconfirmed", str(error.exception))
+        self.assertEqual(self.linger, "no")
         self.assertEqual(list(self.service.desktop_config.parent.glob(".desktop-*")), [])
 
     def test_restart_refuses_lost_ownership_and_keeps_shutdown_obligation(self) -> None:

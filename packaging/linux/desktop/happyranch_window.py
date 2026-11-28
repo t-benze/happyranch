@@ -689,17 +689,16 @@ class ServiceMode:
                     raise LaunchError("Keep running could not be confirmed after Repair.")
                 self.save_linger(owned or changed)
             except (LaunchError, OSError):
-                # Restore only this operation's exact recognized link effects.
-                # Never overwrite an external replacement or blanket reenable.
+                # Restore attributable effects only. Observing a new link after
+                # systemctl enable does not prove which actor created it.
                 rollback_failed = False
                 try:
                     if removed_old:
                         self.lifetime_links[0].symlink_to(self.fragment)
                     if before[1] is None and graphical_after is not None:
-                        current = self.link_snapshot(self.lifetime_links[1])
-                        if current is None or self.unit_identity(current) != self.unit_identity(graphical_after):
-                            raise LaunchError("The graphical-login link changed during rollback.")
-                        self.lifetime_links[1].unlink()
+                        # Preserve ambiguous custody, including another actor's
+                        # enablement before our post-command snapshot.
+                        rollback_failed = True
                     if self.command("systemctl", "--user", "daemon-reload").returncode:
                         raise LaunchError("Could not reload the user manager during rollback.")
                 except (LaunchError, OSError):

@@ -134,10 +134,14 @@ RepairSave ==
 
 RepairRollback ==
     /\ phase \in {"repair-enable", "repair-remove", "repair-save"}
+    \* systemctl's post-enable snapshot cannot attribute a newly observed G.
+    \* Preserve G and retain the existing unknown/reconciliation owner.
     /\ service' = [service EXCEPT !.bootLink = service.savedBoot,
-          !.graphicalLink = service.savedGraphical, !.enabled = service.savedEnabled,
+          !.enabled = service.savedBoot \/ service.graphicalLink,
           !.linger = service.savedLinger, !.owned = service.savedOwned]
-    /\ phase' = "finish" /\ reply' = "repairRolledBack"
+    /\ phase' = IF service.graphicalLink /\ ~service.savedGraphical THEN "unknown" ELSE "finish"
+    /\ reply' = IF service.graphicalLink /\ ~service.savedGraphical
+                THEN "outcomeUnknown/unknown/nativeRecovery" ELSE "repairRolledBack"
     /\ UNCHANGED <<issued, active, operation, transport, surface, readResult,
                     emission, background, interrupted>>
 

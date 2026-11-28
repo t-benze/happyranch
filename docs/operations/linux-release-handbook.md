@@ -1385,8 +1385,9 @@ the value is false. Repeated ON/repair preserves an existing true undo obligatio
 The replacement uses a same-directory temporary file, file fsync and rename.
 Missing, malformed, invalid-UTF-8 or non-Boolean ownership data means the app did
 not enable linger. If recording the ON change fails, newly enabled linger and
-unit enablement are rolled back; a failed linger rollback retains undo provenance
-where the file can be written.
+attributable link changes are rolled back; a newly observed graphical link has
+unproven creation custody and is preserved with an unconfirmed outcome. A failed
+linger rollback retains undo provenance where the file can be written.
 
 Turning OFF runs `systemctl --user disable happyranch-daemon` and disables linger
 only when that provenance is true. Existing external linger is preserved. The
@@ -1426,6 +1427,9 @@ It never starts/stops/restarts the daemon. Blanket `reenable` is avoided because
 systemd implements it as disable+enable and also removes custom links.
 Failures restore only attributable link changes, preserve a pre-existing
 graphical link and external linger, and never overwrite a concurrent replacement.
+Absence before and presence after enable do not attribute creation: a newly
+observed graphical link is also preserved, including one created by another
+actor before the post-enable snapshot.
 Unconfirmed rollback retains the existing unknown-effect recovery path.
 An orderly window close in Partly on stops the attached daemon; Unknown retains
 window/worker/lock custody. This is distinct from systemd's logout transaction.
