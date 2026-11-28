@@ -23,6 +23,16 @@ Source paths below are relative to `packaging/linux/desktop/`.
 | `emission` | Snapshot at an abstract `app.stateChanged` emission of local transport admission, including named mismatch/unreachable/busy. `ready` is not keepRunning=on. A separately ready selected remote may remain ready while local admission fails. |
 | `background`, `interrupted` | One background `AppScheme.refresh_status` worker, allowed to pause before bootstrap or GTK completion; its cancellation Event is set before local reset. `local_changing` blocks admission until supervisor readmission; completion checks the captured cancellation/token identity. |
 
+Slice B adds nondeterministic old default-target and graphical-target links to
+service-mode initial states. KeepOn/Repair snapshot the prior topology, add G,
+remove D and confirm/save in separate phases; failure can restore the snapshot
+or retain the existing unknown-effect custody. The new invariants require fresh
+graphical-only enablement before Saved, preserve process state throughout Repair,
+and require exact pre-state after a confirmed rollback. This is a cooperative
+recognized-link abstraction: external replacements, unconfirmed rollback and
+real systemd/logind graphs still require native evidence. The shipped inspection
+refuses competing/custom relationships; the model does not grant cleanup.
+
 The initial state has a running local service, fresh cached admission and either
 absent or externally owned linger. Stop then Start, repeated Restart, and
 keep-running changes are explored within the two-attempt bound. The foreground
@@ -75,8 +85,8 @@ checked in separate configs, one background worker with admission/bootstrap/
 completion phases, and no target changes during a run. Mutex admission,
 one supervisor and source current-owner checks are atomic abstractions, not a
 proof of Python locking, frame/origin security or GTK scheduling. The final gate
-collapses owner/document refusal categories. Systemd/logind provenance, consent
-text, rollback substeps, partial enable/linger observations, process crashes,
+collapses owner/document refusal categories. Actual systemd/logind provenance, consent
+text, filesystem identity races, partial observations, process crashes,
 external changes, cancellation during effects, networking, token custody,
 transport epoch internals and individual GLib delivery mechanics are not modeled.
 Caller cancellation and queued completion are represented at their observable

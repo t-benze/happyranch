@@ -75,3 +75,14 @@ before the recorded positive runs. That failed draft is retained in the task
 output and is not passing evidence. Small actual logs are in dev_agent
 `output/TASK-18557/tlc-app-*.log`; finite abstractions and exclusions are in
 README. Existing service-only supervisor behavior/model is unchanged.
+
+## Slice B topology extension — TASK-19859
+
+The revised foreground config completed with exit 0: 152 generated / 16 distinct
+states, depth 4, empty queue and temporal checks complete (TLC 2.19, pinned jar).
+A deliberate `RepairRemove` regression retaining the boot link exited 12 at
+`RepairSavedNeedsGraphical`; the source was restored byte-exactly. These receipts
+are in TASK-19859 output (`close-model-proof.json`). The extended positive
+service-local/service-remote checks are pending durable-job receipts; the older
+results above do not qualify the new repair state space. No native/systemd or
+login/logout proof follows from this finite model.

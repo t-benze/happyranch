@@ -312,7 +312,8 @@ def prepare_home(home: Path) -> None:
 
 
 def child_environment(prefix: Path, home: Path) -> dict[str, str]:
-    env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE")
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE",
+                                    "DBUS_SESSION_BUS_ADDRESS")
            if k in os.environ}
     env.update(HAPPYRANCH_DAEMON_HOME=str(home), HAPPYRANCH_DAEMON_PORT="0",
                HAPPYRANCH_DAEMON_BIND_HOST="127.0.0.1",
@@ -499,7 +500,10 @@ class ServiceMode:
         result = self.command("systemctl", "--user", "show", self.unit,
                               "-p", "MainPID", "-p", "FragmentPath", "-p", "DropInPaths",
                               "-p", "ActiveState", "-p", "Result", "-p", "UnitFileState",
-                              "-p", "NeedDaemonReload", "-p", "ExecMainStartTimestampMonotonic")
+                              "-p", "NeedDaemonReload", "-p", "ExecMainStartTimestampMonotonic",
+                              "-p", "WantedBy", "-p", "RequiredBy", "-p", "BoundBy",
+                              "-p", "ConsistsOf", "-p", "UpheldBy", "-p", "TriggeredBy",
+                              "-p", "Names")
         if result.returncode:
             raise LaunchError("Could not inspect the HappyRanch user service.")
         state = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
@@ -507,14 +511,109 @@ class ServiceMode:
             raise LaunchError("HappyRanch requires the packaged user unit with no drop-ins. Review your user service overrides.")
         return state
 
+    @property
+    def lifetime_links(self) -> tuple[Path, Path]:
+        root = self.user_home / ".config/systemd/user"
+        return tuple(root / (target + ".wants") / (self.unit + ".service")
+                     for target in ("default.target", "graphical-session.target"))
+
+    def link_snapshot(self, path: Path) -> os.stat_result | None:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        # Only recognized persistent per-user links are ours to migrate. Do
+        # not follow directory aliases or accept dangling/foreign unit links.
+        root = self.user_home / ".config"
+        for parent in (root, root / "systemd", path.parent.parent, path.parent):
+            metadata = parent.lstat()
+            if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid()
+                    or metadata.st_mode & 0o022):
+                raise LaunchError("Review the HappyRanch user service installation paths.")
+        if (not stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid()
+                or os.readlink(path) != self.fragment or not path.is_file()):
+            raise LaunchError("Review the HappyRanch user service installation link.")
+        return info
+
+    def lifetime_topology(self, state: dict[str, str]) -> tuple[os.stat_result | None, os.stat_result | None]:
+        """Read effective lookup paths AND the loaded incoming graph, without repair."""
+        if (state.get("NeedDaemonReload") != "no"
+                or state.get("UnitFileState") not in {"enabled", "disabled"}
+                or state.get("Names") != self.unit + ".service"
+                or any(state.get(key) != "" for key in
+                       ("RequiredBy", "BoundBy", "ConsistsOf", "UpheldBy", "TriggeredBy"))):
+            raise LaunchError("Review or reload the HappyRanch user service configuration before changing keep running.")
+        result = self.command("systemctl", "--user", "show", "-p", "UnitPath", "--value")
+        paths = result.stdout.strip().split()
+        if (result.returncode or not paths or len(paths) > 64
+                or any(not path.startswith("/") or "\\" in path for path in paths)):
+            raise LaunchError("Could not inspect the user manager unit lookup paths.")
+        known = self.lifetime_links
+        if str(known[0].parent.parent) not in paths:
+            raise LaunchError("Review the user manager XDG configuration paths before changing keep running.")
+        for directory in (self.user_home / ".config", known[0].parent.parent.parent,
+                          known[0].parent.parent, known[0].parent, known[1].parent):
+            try:
+                metadata = directory.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid()
+                    or metadata.st_mode & 0o022):
+                raise LaunchError("Review the HappyRanch user service installation paths.")
+        found: set[Path] = set()
+        count = 0
+        for directory in dict.fromkeys(paths):
+            root = Path(directory)
+            try:
+                with os.scandir(root) as entries:
+                    for entry in entries:
+                        count += 1
+                        if count > 8192:
+                            raise LaunchError("User service installation inspection exceeded its limit.")
+                        if entry.name.endswith((".wants", ".requires", ".upholds")):
+                            link = root / entry.name / (self.unit + ".service")
+                            if os.path.lexists(link):
+                                if link not in known:
+                                    raise LaunchError("Review competing HappyRanch user service activation links.")
+                                self.link_snapshot(link)
+                                found.add(link)
+                        elif entry.is_symlink() and entry.name != self.unit + ".service":
+                            if Path(entry.path).resolve() == Path(self.fragment).resolve():
+                                raise LaunchError("Review HappyRanch user service aliases before changing keep running.")
+            except FileNotFoundError:
+                continue
+        expected = {target for link, target in zip(known, ("default.target", "graphical-session.target"))
+                    if link in found}
+        for target in expected:
+            source = self.command("systemctl", "--user", "cat", target)
+            target_state = self.command("systemctl", "--user", "show", target,
+                                        "-p", "NeedDaemonReload")
+            if (source.returncode or target_state.returncode or len(source.stdout) > 65536
+                    or self.unit in source.stdout
+                    or target_state.stdout.strip() != "NeedDaemonReload=no"):
+                raise LaunchError("Review direct target dependencies before changing HappyRanch startup links.")
+        # Reading targets also loads their dependency graph on a desktop that
+        # has not activated them. It never starts the targets or the daemon.
+        current = self.state()
+        stable = ("NeedDaemonReload", "UnitFileState", "Names", "RequiredBy",
+                  "BoundBy", "ConsistsOf", "UpheldBy", "TriggeredBy")
+        if (any(current.get(key) != state.get(key) for key in stable)
+                or set(current.get("WantedBy", "").split()) != expected
+                or (current["UnitFileState"] == "enabled") != bool(found)):
+            raise LaunchError("The loaded user service graph and installation links disagree; review the configuration.")
+        return tuple(self.link_snapshot(path) for path in known)
+
     def lifetime_state(self) -> str:
-        """Always observe both controls; desktop.json never determines ON."""
-        enabled = self.state().get("UnitFileState") == "enabled"
+        """Always observe links, loaded graph and linger; never infer ON from consent."""
+        state = self.state()
+        old, graphical = self.lifetime_topology(state)
+        enabled = state["UnitFileState"] == "enabled"
         linger = self.command("loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value")
         if linger.returncode or linger.stdout.strip() not in {"yes", "no"}:
             raise LaunchError("Could not inspect login linger; close again to retry.")
         lingering = linger.stdout.strip() == "yes"
-        return "on" if enabled and lingering else "partial" if enabled != lingering else "off"
+        return ("on" if graphical and not old and lingering else
+                "partial" if enabled or lingering else "off")
 
     @property
     def desktop_config(self) -> Path:
@@ -560,7 +659,8 @@ class ServiceMode:
     def set_keep_running(self, enabled: bool) -> None:
         if not self.manager_available():
             raise LaunchError("Keep running is unavailable because there is no user manager.")
-        state = self.state()  # Validate packaged unit before enable/disable.
+        state = self.reload_if_needed()  # Only explicit action may reload.
+        before = self.lifetime_topology(state)
         owned = self.app_set_linger()
         if enabled:
             linger = self.command("loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value")
@@ -568,20 +668,50 @@ class ServiceMode:
                 raise LaunchError("Could not inspect login linger.")
             changed = linger.stdout.strip() == "no"
             self.set_linger(True)
-            unit_enabled = False
+            graphical_after = None
+            removed_old = False
             try:
-                self.control("enable")
-                unit_enabled = True
+                try:
+                    self.control("enable")  # No --now: Repair never starts a stopped daemon.
+                finally:
+                    graphical_after = self.link_snapshot(self.lifetime_links[1])
+                if graphical_after is None:
+                    raise LaunchError("The graphical-login installation link was not created.")
+                if before[0] is not None:
+                    current = self.link_snapshot(self.lifetime_links[0])
+                    if current is None or self.unit_identity(current) != self.unit_identity(before[0]):
+                        raise LaunchError("The old startup link changed during Repair; review it yourself.")
+                    self.lifetime_links[0].unlink()
+                    removed_old = True
+                if self.command("systemctl", "--user", "daemon-reload").returncode:
+                    raise LaunchError("Could not reload the user manager after Repair.")
+                if self.lifetime_state() != "on":
+                    raise LaunchError("Keep running could not be confirmed after Repair.")
                 self.save_linger(owned or changed)
             except (LaunchError, OSError):
+                # Restore only this operation's exact recognized link effects.
+                # Never overwrite an external replacement or blanket reenable.
+                rollback_failed = False
+                try:
+                    if removed_old:
+                        self.lifetime_links[0].symlink_to(self.fragment)
+                    if before[1] is None and graphical_after is not None:
+                        current = self.link_snapshot(self.lifetime_links[1])
+                        if current is None or self.unit_identity(current) != self.unit_identity(graphical_after):
+                            raise LaunchError("The graphical-login link changed during rollback.")
+                        self.lifetime_links[1].unlink()
+                    if self.command("systemctl", "--user", "daemon-reload").returncode:
+                        raise LaunchError("Could not reload the user manager during rollback.")
+                except (LaunchError, OSError):
+                    rollback_failed = True
                 if changed:
                     try:
                         self.set_linger(False)
                     except LaunchError:
                         self.save_linger(True)  # Retain undo custody if rollback fails.
                         raise
-                if unit_enabled and state.get("UnitFileState") != "enabled":
-                    self.control("disable")
+                if rollback_failed:
+                    raise LaunchError("Keep running failed and its installation rollback is unconfirmed; review the user service.")
                 raise
         else:
             self.control("disable")

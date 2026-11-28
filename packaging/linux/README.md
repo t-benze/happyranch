@@ -22,3 +22,11 @@ Local `remove-saved` confirms only saved-access removal, never Host revocation.
 See the [Linux release handbook](../../docs/operations/linux-release-handbook.md)
 for supported standalone checks, custody requirements and foreground CLI usage.
 Real-network C19 acceptance is slice 7 **NOT RUN**.
+
+The opted-in daemon unit installs under graphical-session.target and retains
+linger after logout. Upgraded default-target links require explicit Settings
+Repair; package installation does not migrate consent/configuration. See the
+[keep-running lifecycle and upgrade limits](../../docs/operations/linux-release-handbook.md#keep-running-after-logout).
+Payload qualification imports cryptography/cffi/pycparser/SecretStorage/Jeepney,
+checks synthetic AES-GCM under MDWE, and requires their full wheel originals.
+No new top-level dependency or ELF admission exception is introduced.

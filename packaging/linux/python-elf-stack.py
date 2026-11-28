@@ -177,6 +177,12 @@ thread.start()
 thread.join()
 assert completed.is_set()
 print('PASS MDWE: bundled interpreter started and joined a thread', flush=True)
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+import _cffi_backend, secretstorage, jeepney
+crypto = AESGCM(b'k' * 32)
+nonce, value = b'n' * 12, b'synthetic MDWE smoke'
+assert crypto.decrypt(nonce, crypto.encrypt(nonce, value, b'packaging'), b'packaging') == value
+print('PASS MDWE: payload crypto and SecretStorage imports, synthetic AES-GCM', flush=True)
 '''
 
 # Set MDWE in a separate process BEFORE exec, so interpreter/loader startup and
