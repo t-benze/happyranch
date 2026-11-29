@@ -129,3 +129,22 @@ acknowledgement and founder override authority intact. The maintained
 [lifecycle contract](../agent-guides/contracts/runtime-lifecycle.md#narrow-previous-boot-thread-release-thr-357-fix-1--1136)
 owns ordering, refusal, budgets and append-only interpretation. This is distinct
 from the dormant human adapter and unavailable general proof-backed override.
+
+## Automatic exact-unit recovery after Founder abort
+
+The daemon automatically retries an INCOMPLETE teardown with zero survivors.
+Fresh exact-unit/cgroup terminal-empty or positive-absence proof and the original
+callable/finalizer, dispatch and preparation closure are required. Genuine
+survivors, unreadable/replacement state and unproved legacy ownership keep the
+daemon-wide block. A prior-daemon lock alone never supplies native proof.
+
+`thread_original_producer_closed` binds the exact final lifecycle row and original
+worker/effect/attempt/record inventory. One append-only
+`thread_abort_predecessor_quiescent` companion per uncertain settled attempt then
+settles the aborted-predecessor veto at that exact row. Lifecycle-v1/settled bytes,
+sticky failures, tokens/ranges/retry budgets and delivery permission remain intact.
+After durable readback, exact control/record retirement and scoped cause re-probe,
+the existing 5s publisher can republish the successor without user action or a
+restart. Later lifecycle rows invalidate prior clearance. Manual Founder
+attestation keeps its already-quiescent fallback predicate. See the
+[host recovery protocol](2026-08-24-host-resource-concurrency.md) for bounds and crash semantics.

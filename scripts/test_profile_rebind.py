@@ -71,6 +71,8 @@ async def removed(tmp_path: Path, *, consumers: tuple[str, ...] = ('worker',), p
                 shutil.copytree(org.root / 'org', root / 'org')
                 # The first fixture has already consumed its seed config.
                 (root / 'org/config.yaml').write_text('reviewer_agents: [other]\n')
+                from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+                initialize_fresh_org_database(root / 'happyranch.db', expected_org_slug='beta').close()
                 peer = OrgState.load(slug='beta', root=root, settings=Settings())
                 coordinator = ProfileCoordinator(daemon_home=coordinator._daemon_home, orgs={'alpha': org, 'beta': peer})
                 for member in (org, peer):

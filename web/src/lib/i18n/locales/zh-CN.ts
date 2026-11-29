@@ -8,6 +8,16 @@
 import type { MessageKey, MessageValue } from '../catalog';
 
 export const zhCN: Record<MessageKey, MessageValue> = {
+  "health.cleanup.title": "之前会话的清理状态",
+  "health.cleanup.checking": "正在确认之前的会话已完全停止；系统会自动重试。",
+  "health.cleanup.survivors": "之前会话的进程仍然存在。新会话已暂停；系统会持续自动检查。",
+  "health.cleanup.publication": "清理证据暂未能发布。新会话已暂停；系统会自动重试检查和发布。",
+  "health.cleanup.unavailable": "自动清理检查当前不可用。清理状态未确认前，新会话仍会暂停。",
+  "health.cleanup.unrelated": "另一个主机状态仍使新会话暂停。",
+  "health.cleanup.inotify": "系统的文件监视容量不足，停止检测可能延迟；系统会持续重试恢复。",
+  "health.cleanup.counts": "清理记录：{outstanding} · 阻塞原因：{causes} · 存活进程：{survivors}",
+  "health.cleanup.last": "上次检查：{time}",
+  "health.cleanup.next": "下次检查：{time}",
   "identity.formerServer": "“{address}”是旧名称。服务器已拒绝此操作；请使用“{current}”或永久 ID。独立上传的文件可能已存在。",
   "identity.classificationChanged": "操作接收期间名称信息已变更。请核对当前身份信息后明确重新提交。",
   "identity.terminated": "已终止的 Agent",

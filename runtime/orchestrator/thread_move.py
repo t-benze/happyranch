@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import hashlib
+import json
 import threading
 import uuid
 from concurrent.futures import Future
@@ -16,12 +18,19 @@ from typing import Any, Callable, Iterator
 
 from runtime.infrastructure.thread_admission import (
     AbortPredecessorAttestation, ThreadAdmissionStore, ThreadAttempt, ThreadLifecycle,
+    CLOSURE_ACTION, QUIESCENT_ACTION, ClosedInventory, ThreadProducerClosure,
+    ThreadCleanupEvidence, cleanup_target_digest,
+    ThreadCleanupBinding, ThreadNoLaunchClosure, NO_LAUNCH_ACTION,
 )
 from runtime.infrastructure.team_move_store import MoveRequest, _decode
 from runtime.models import ThreadInvocationPurpose, ThreadInvocationStatus
 from runtime.orchestrator.team_move import DeferredTeamMove, PermanentAgentIdentity
 
 logger = logging.getLogger(__name__)
+
+
+class ThreadDrainDeferred(DeferredTeamMove):
+    """Positive drain before native preparation/launch; not provider failure."""
 
 
 class AbortPredecessorAttestationRefused(Exception):
@@ -212,6 +221,26 @@ class ThreadPreparation:
         self._repository_effect_intervals = []
         self._repository_retained_effects = []
         self._repository_worker_active = False
+        self._worker_generation = uuid.uuid4().hex
+        self._invocation_workers: list[Any] = []
+        self._original_returned = False
+        self._finish_failed = True
+        self._cleanup_unrelated = False
+        self._drain_mode: str | None = None
+        self._cleanup_records: dict[str, ThreadCleanupBinding] = {}
+
+    def note_cleanup_record(self, record: Any) -> None:
+        with self.admission.db._lock:
+            o, s = record.owner, self.state
+            if (self._original_returned or not self.owner_live or len(self._cleanup_records) >= 64
+                    and record.record_id not in self._cleanup_records
+                    or (o.org, o.invocation_id, o.thread_id, o.agent_id, o.session_id, o.preparation_id) != (
+                        s.org_slug, s.invocation_id, s.thread_id, s.agent_id, s.session_id, s.preparation_id)
+                    or not any(a.attempt_id == o.attempt_id for a in s.attempts)):
+                raise ValueError("cleanup binding after original return")
+            self._cleanup_records[record.record_id] = ThreadCleanupBinding(
+                attempt_id=record.owner.attempt_id, record_id=record.record_id,
+                descriptor_digest=cleanup_target_digest(record.target))
 
     def repository_preparation_binding(self):
         from runtime.orchestrator.workspace_adapters import _repo_owner_binding
@@ -411,6 +440,7 @@ class ThreadPreparation:
             except Exception:
                 # A process already exists. Keep its actual observation and
                 # failed attribution without interrupting containment cleanup.
+                self._cleanup_unrelated = True
                 self.state = self.state.model_copy(update={"failed_cleanup": True,
                     "attempts": self.state.attempts[:-1] + (last,)})
                 logger.exception("Thread launched observation persistence failed; retaining unknown owner")
@@ -425,6 +455,7 @@ class ThreadPreparation:
         self.terminal(None)
 
     def failed_cleanup(self, *, repository_deadline: float | None = None) -> None:
+        self._cleanup_unrelated = True
         if repository_deadline is not None:
             # An expired/busy persistence gate cannot delay the local latch.
             self.state = self.state.model_copy(update={"failed_cleanup": True})
@@ -462,6 +493,7 @@ class ThreadPreparation:
             failed = (failed or control.failure is not None
                 or control.dispatch_future is not None and not control.dispatch_future.done()
                 or any(not v.closed for v in self._repository_preparations.values()))
+            self._finish_failed = failed or self._cleanup_unrelated
             self.owner_live = False
             self.admission.write(self, deferred=deferred, producer_settled=True,
                 failed_cleanup=self.state.failed_cleanup or failed)
@@ -473,6 +505,76 @@ class ThreadPreparation:
                 if not deferred:
                     self.admission.controls.pop(self.inv.id)
 
+    def close_no_launch_drain(self) -> None:
+        """Original runner only, after all callables and stop dispatch joined."""
+        if self._drain_mode is None or self.state.attempts or self.state.unknown:
+            return
+        from runtime.orchestrator.workspace_adapters import _repo_effect_inventory
+        inventory = ClosedInventory.model_validate_json(json.dumps(_repo_effect_inventory(self)), strict=True)
+        a, c = self.admission, self.abort_control
+        with a.move.gate, a.db._lock:
+            if not c.token.cancelled:
+                a.revalidate_uncommitted(self)
+            else:
+                # Shutdown may cancel the waiter after FIFO drain. Only the
+                # still-pending exact original can close; founder abort is terminal.
+                pending = a.db.get_pending_invocation(self.inv.invocation_token)
+                a.check_agent_uncommitted(self.inv.agent_name)
+                a._abort_predecessors_uncommitted(self)
+                thread = a.db.get_thread(self.inv.thread_id)
+                if (pending is None or pending.id != self.inv.id
+                        or a.live.get(self.inv.id) is not self or a.controls.get(self.inv.id) is not c
+                        or not a.db._thread_release_pair_permitted_uncommitted(self.inv.thread_id, self.inv.agent_name)
+                        or thread is None or thread.status != "open"
+                        or not a.db.is_thread_participant(self.inv.thread_id, self.inv.agent_name)):
+                    raise DeferredTeamMove("thread_no_launch_owner_changed")
+            workers = self._invocation_workers
+            if (not self.owner_live or self._repository_worker_active or self.attempt_open
+                    or any(not v.closed for v in self._repository_preparations.values())
+                    or any(w.key != c.key or not w.returned.is_set() or w.submission_error is not None
+                        or w.original_error is not None and not isinstance(w.original_error, ThreadDrainDeferred)
+                        for w in workers)):
+                raise DeferredTeamMove("thread_no_launch_original_unclosed")
+            with c.lock:
+                if (c.failure is not None or c.children or c.worker_running or c.launched
+                        or c.dispatch_future is not None and (not c.dispatch_future.done()
+                            or c.dispatch_future.cancelled() or c.dispatch_future.exception() is not None)):
+                    raise DeferredTeamMove("thread_no_launch_dispatch_unclosed")
+            final = a.store.read_final_uncommitted(self.inv)
+            if final is None or final[1] != self.state:
+                raise DeferredTeamMove("thread_no_launch_row_changed")
+            fact = ThreadNoLaunchClosure(org_slug=self.state.org_slug, thread_id=self.inv.thread_id,
+                invocation_id=self.inv.id, agent_id=self.inv.agent_name, session_id=self.session_id,
+                preparation_id=self.state.preparation_id, lifecycle_audit_id=final[0],
+                generation=self._worker_generation, workers=tuple(w.generation for w in workers),
+                repository_worker=next((w.generation for w in workers if w.repository_preparation), None),
+                inventory=inventory, preparation_digest=a._preparation_digest_uncommitted(self.inv, self.state),
+                closure=self._drain_mode, retry_initialized=self.state.retry_initialized,
+                boundary=self.state.boundary, phase=self.state.phase, ordinal=self.state.ordinal,
+                schedule=self.state.schedule)
+            a.db._conn.execute("BEGIN IMMEDIATE")
+            try:
+                a.store.append_fact_uncommitted(self.inv, NO_LAUNCH_ACTION, fact)
+                a.db._conn.commit()
+            except BaseException:
+                a.db._conn.rollback()
+                raise
+
+    def acknowledge_runner_return(self) -> None:
+        """Only the original runner tail calls this after its final worker join."""
+        workers = self._invocation_workers
+        if (not workers or any(w.key != self.abort_control.key or not w.returned.is_set()
+                or w.submission_error is not None or w.original_error is not None for w in workers)):
+            return
+        self._original_returned = True
+        if not self.state.unknown:
+            return
+        try:
+            self.admission.record_producer_return(self)
+        except Exception:
+            # Original custody remains available for automatic publication retry.
+            logger.warning("Thread original-return evidence pending")
+
 
 class ThreadMoveAdmission:
     def __init__(self, move: Any) -> None:
@@ -481,6 +583,293 @@ class ThreadMoveAdmission:
         self.live: dict[int, ThreadPreparation] = {}
         self.controls: dict[int, _ThreadAbortControl] = {}
         self.captured: dict[str, frozenset[tuple[int, str, str]]] = {}
+        self.cleanup_runtime: str | None = None
+        self.cleanup_database: str | None = None
+        self._local_closures: dict[int, int] = {}
+        self._cleanup_checks: dict[str, ThreadCleanupEvidence] = {}
+
+    def capture_no_launch_drains(self, proof: Any) -> tuple[tuple[dict, int, ThreadNoLaunchClosure], ...]:
+        """Capture before startup tails; no map-absence or journal-absence proof."""
+        from runtime.daemon.lifetime_lock import LockProof
+        if type(proof) is not LockProof or proof.proven is not True:
+            return ()
+        with self.db._lock:
+            rows = list(self.db._conn.execute(
+                "SELECT * FROM thread_invocations WHERE status='pending' ORDER BY id LIMIT 4097"))
+            if len(rows) > 4096 or sum(len(json.dumps(dict(r)).encode()) for r in rows) > 2*1024*1024:
+                raise ValueError("no-launch startup population bound")
+            captured = []
+            for row in rows:
+                inv = self.db._row_to_invocation(row)
+                facts = self.store.no_launch_closures_uncommitted(inv)
+                if not facts:
+                    continue
+                final = self.store.read_final_uncommitted(inv)
+                matches = [fact for _, fact in facts if final is not None and fact.lifecycle_audit_id == final[0]]
+                if len(matches) > 1:
+                    raise ValueError("duplicate no-launch certificate")
+                if matches:
+                    captured.append((dict(row), final[0], matches[0]))
+            return tuple(captured)
+
+    def recover_no_launch_drains(self, proof: Any, captured: Any) -> None:
+        from runtime.daemon.lifetime_lock import LockProof
+        if type(proof) is not LockProof or proof.proven is not True:
+            return
+        for original, row_id, fact in captured:
+            with self.move.gate, self.db._lock:
+                row = self.db._conn.execute("SELECT * FROM thread_invocations WHERE id=?", (original["id"],)).fetchone()
+                if row is None or dict(row) != original:
+                    continue
+                inv = self.db._row_to_invocation(row)
+                if inv.id in self.live or inv.id in self.controls:
+                    continue
+                try:
+                    self.check_agent_uncommitted(inv.agent_name)
+                    if not self.db._thread_release_pair_permitted_uncommitted(inv.thread_id, inv.agent_name):
+                        continue
+                    thread = self.db.get_thread(inv.thread_id)
+                    if thread is None or thread.status != "open" or not self.db.is_thread_participant(inv.thread_id, inv.agent_name):
+                        continue
+                    final = self.store.read_final_uncommitted(inv)
+                    if final is None or final[0] != row_id:
+                        continue
+                    state = final[1]
+                    if (state.attempts or state.unknown or state.producer_settled or state.deferred
+                            or (fact.session_id, fact.preparation_id, fact.retry_initialized, fact.boundary,
+                                fact.phase, fact.ordinal, fact.schedule) != (state.session_id, state.preparation_id,
+                                state.retry_initialized, state.boundary, state.phase, state.ordinal, state.schedule)
+                            or fact.preparation_digest != self._preparation_digest_uncommitted(inv, state)
+                            or not any(value == fact for _, value in self.store.no_launch_closures_uncommitted(inv))):
+                        continue
+                    candidate = state.model_copy(update={"deferred": True, "producer_settled": True})
+                    self.db._conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        self.store.save_uncommitted(inv, candidate)
+                        self.db._conn.commit()
+                    except BaseException:
+                        self.db._conn.rollback()
+                        raise
+                except (ValueError, DeferredTeamMove):
+                    continue  # Positive closure missing/changed: retain the original block.
+
+    def cleanup_record_retired(self, invocation_id: int) -> None:
+        with self.db._lock:
+            if invocation_id not in self.live:
+                self._local_closures = {key: value for key, value in self._local_closures.items()
+                                        if value != invocation_id}
+                self._cleanup_checks = {key: value for key, value in self._cleanup_checks.items()
+                                        if value.owner.invocation_id != invocation_id}
+
+    def _preparation_digest_uncommitted(self, inv: Any, state: ThreadLifecycle) -> str:
+        history = self.db.repository_preparation_history_uncommitted(inv.thread_id)
+        selected, streams = [], {}
+        for row in history:
+            event, binding = row["event"], row["event"]["owner"]
+            if binding["invocation_id"] != state.preparation_id:
+                continue
+            if (binding["org"], binding["kind"], binding["scope"], binding["agent"],
+                    binding["session_id"], binding["native_id"]) != (
+                    state.org_slug, "thread", inv.thread_id, inv.agent_name, state.session_id, inv.id):
+                raise ValueError("cleanup preparation owner")
+            selected.append(row)
+            streams[event["obligation"]] = event
+        if any(event["phase"] != "closed" for event in streams.values()):
+            raise ValueError("cleanup preparation still open")
+        return hashlib.sha256(json.dumps(selected, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def _returned_owner_uncommitted(self, owner: ThreadPreparation, final: tuple[int, ThreadLifecycle]) -> bool:
+        c, s = owner.abort_control, final[1]
+        with c.lock:
+            return bool(self.live.get(owner.inv.id) is owner and self.controls.get(owner.inv.id) is c
+                and owner._original_returned and not owner.owner_live and not owner.attempt_open
+                and not owner._finish_failed and not owner._repository_worker_active
+                and all(v.closed for v in owner._repository_preparations.values())
+                and owner.state == s and s.producer_settled and all(a.settled for a in s.attempts)
+                and c.key == (s.invocation_id, s.agent_id, s.thread_id, s.session_id, s.preparation_id)
+                and c.failure is None and not c.children and not c.worker_running
+                and c.dispatch_future is not None and c.dispatch_future.done()
+                and not c.dispatch_future.cancelled() and c.dispatch_future.exception() is None
+                and owner._invocation_workers and all(w.key == c.key and w.returned.is_set()
+                    and w.submission_error is None and w.original_error is None for w in owner._invocation_workers))
+
+    def record_producer_return(self, owner: ThreadPreparation) -> None:
+        with self.db._lock:
+            if not owner._original_returned or owner.owner_live or owner.attempt_open:
+                return
+        # Filesystem inventory runs before entering move/DB locks.
+        from runtime.orchestrator.workspace_adapters import _repo_effect_inventory
+        inventory = ClosedInventory.model_validate_json(json.dumps(_repo_effect_inventory(owner)), strict=True)
+        with self.move.gate, self.db._lock:
+            inv = self.db.get_invocation_any_status(owner.inv.invocation_token)
+            if inv is None or inv.decline_reason != "founder_aborted" or inv.consumed_at is None:
+                return
+            final = self.store.cleanup_final_uncommitted(inv)
+            if final is None or not self._returned_owner_uncommitted(owner, final):
+                return
+            record = ThreadProducerClosure(org_slug=final[1].org_slug, thread_id=inv.thread_id,
+                invocation_id=inv.id, agent_id=inv.agent_name, session_id=final[1].session_id,
+                preparation_id=final[1].preparation_id, lifecycle_audit_id=final[0],
+                generation=owner._worker_generation, workers=tuple(w.generation for w in owner._invocation_workers),
+                inventory=inventory, preparation_digest=self._preparation_digest_uncommitted(inv, final[1]),
+                targets=tuple(owner._cleanup_records[key] for key in sorted(owner._cleanup_records)))
+            existing = [fact for _, fact in self.store.closures_uncommitted(inv)
+                        if fact.lifecycle_audit_id == final[0]]
+            if existing:
+                if existing != [record]:
+                    raise ValueError("conflicting producer closure")
+                self._local_closures.update((key, inv.id) for key, fact in self.store.closures_uncommitted(inv)
+                                            if fact == record)
+                return
+            self.db._conn.execute("BEGIN IMMEDIATE")
+            try:
+                audit_id = self.store.append_fact_uncommitted(inv, CLOSURE_ACTION, record)
+                self.db._conn.commit()
+            except BaseException:
+                self.db._conn.rollback()
+                raise
+            self._local_closures[audit_id] = inv.id
+
+    def _automatic_evidence_uncommitted(self, inv: Any, final: tuple[int, ThreadLifecycle]) -> bool:
+        row_id, state = final
+        if not state.producer_settled or not all(a.settled for a in state.attempts):
+            return False
+        closures = dict(self.store.closures_uncommitted(inv))
+        preparation_digest = self._preparation_digest_uncommitted(inv, state)
+        covered = set()
+        for _, fact in self.store.cleanup_evidence_uncommitted(inv):
+            owner = fact.owner
+            if fact.lifecycle_audit_id != row_id:
+                continue
+            closure = closures.get(fact.producer_closure_audit_id)
+            if (closure is None or closure.lifecycle_audit_id != row_id
+                    or closure.preparation_id != state.preparation_id
+                    or owner.preparation_id != state.preparation_id
+                    or owner.database != self.cleanup_database
+                    or owner.runtime != self.cleanup_runtime
+                    or not any((v.attempt_id, v.record_id, v.descriptor_digest) == (
+                        owner.attempt_id, fact.cleanup_record_id, fact.descriptor_digest) for v in closure.targets)
+                    or not any(a.attempt_id == owner.attempt_id and a.possible_launch and a.settled
+                               for a in state.attempts)
+                    or closure.preparation_digest != preparation_digest):
+                raise ValueError("cleanup companion binding changed")
+            covered.add(owner.attempt_id)
+        uncertain = {a.attempt_id for a in state.attempts if a.possible_launch and not a.quiescent}
+        # A sticky failure without an uncertain native attempt has another owner.
+        return bool(uncertain and uncertain <= covered)
+
+    def publish_cleanup_evidence(self, record: Any, observation: Any, *, previous: dict[int, Any],
+                                 checked_records: dict[str, Any], exclusion: Any = None) -> bool:
+        """Append/read back one exact-final-row companion, then retire exact controls."""
+        o = record.owner
+        owner = self.live.get(o.invocation_id)
+        if owner is not None:
+            self.record_producer_return(owner)  # retry an earlier uncertain closure write
+        with self.move.gate, self.db._lock:
+            row = self.db._conn.execute("SELECT * FROM thread_invocations WHERE id=? AND thread_id=?",
+                (o.invocation_id, o.thread_id)).fetchone()
+            inv = self.db._row_to_invocation(row) if row is not None else None
+            if (inv is None or inv.agent_name != o.agent_id or inv.session_id != o.session_id
+                    or inv.status == ThreadInvocationStatus.PENDING or inv.consumed_at is None
+                    or inv.decline_reason != "founder_aborted"):
+                return False
+            final = self.store.cleanup_final_uncommitted(inv)
+            if final is None:
+                return False
+            row_id, state = final
+            attempt = next((a for a in state.attempts if a.attempt_id == o.attempt_id), None)
+            if (state.preparation_id != o.preparation_id or not state.producer_settled
+                    or not all(a.settled for a in state.attempts) or attempt is None
+                    or not attempt.possible_launch or attempt.quiescent):
+                return False
+            closures = [(key, c) for key, c in self.store.closures_uncommitted(inv)
+                        if c.lifecycle_audit_id == row_id and c.preparation_id == o.preparation_id]
+            if len(closures) != 1:
+                return False
+            closure_id, closure = closures[0]
+            if closure.preparation_digest != self._preparation_digest_uncommitted(inv, state):
+                return False
+            if not any((v.attempt_id, v.record_id, v.descriptor_digest) == (
+                    o.attempt_id, record.record_id, cleanup_target_digest(record.target)) for v in closure.targets):
+                return False
+            if owner is not None:
+                if (not self._returned_owner_uncommitted(owner, final)
+                        or closure.generation != owner._worker_generation
+                        or closure.workers != tuple(w.generation for w in owner._invocation_workers)):
+                    return False
+                proof = "current_original_return"
+            else:
+                if inv.id in self.controls:
+                    return False
+                if closure_id in self._local_closures:
+                    proof = "current_original_return"
+                elif previous.get(closure_id) == closure:
+                    proof = "previous_daemon_excluded"
+                else:
+                    return False
+            native = ("armed_unbound_absent" if record.target.invocation_id is None else
+                      "bound_absent" if observation.unit_result == "not_found" else "bound_terminal_empty")
+            fact = ThreadCleanupEvidence(owner=o, lifecycle_audit_id=row_id,
+                cleanup_record_id=record.record_id, target=record.target,
+                descriptor_digest=cleanup_target_digest(record.target), observation=observation,
+                native_proof=native, producer_proof=proof, producer_closure_audit_id=closure_id,
+                daemon_exclusion=exclusion if proof == "previous_daemon_excluded" else None)
+            # Do not publish partial native clearance. Every uncertain settled
+            # attempt needs either validated exact-row evidence or a current
+            # coordinator check bound to this producer closure. Persisted spool
+            # observations alone are never a fresh check after reconstruction.
+            self._cleanup_checks[record.record_id] = fact
+            self._automatic_evidence_uncommitted(inv, final)  # validate existing facts
+            covered = {v.owner.attempt_id for _, v in self.store.cleanup_evidence_uncommitted(inv)
+                       if v.lifecycle_audit_id == row_id}
+            for binding in closure.targets:
+                checked = checked_records.get(binding.record_id)
+                if (checked is None or checked.owner.model_copy(update={"attempt_id": o.attempt_id}) != o
+                        or checked.owner.attempt_id != binding.attempt_id
+                        or checked.record_id != binding.record_id
+                        or cleanup_target_digest(checked.target) != binding.descriptor_digest
+                        or checked.phase not in ("publish_pending", "retiring")
+                        or checked.latest_observation is None):
+                    continue
+                checked_native = ("armed_unbound_absent" if checked.target.invocation_id is None else
+                    "bound_absent" if checked.latest_observation.unit_result == "not_found" else "bound_terminal_empty")
+                checked_fact = ThreadCleanupEvidence(owner=checked.owner, lifecycle_audit_id=row_id,
+                    cleanup_record_id=checked.record_id, target=checked.target,
+                    descriptor_digest=binding.descriptor_digest, observation=checked.latest_observation,
+                    native_proof=checked_native, producer_proof=proof, producer_closure_audit_id=closure_id,
+                    daemon_exclusion=exclusion if proof == "previous_daemon_excluded" else None)
+                if self._cleanup_checks.get(binding.record_id) == checked_fact:
+                    covered.add(binding.attempt_id)
+            uncertain = {a.attempt_id for a in state.attempts if a.possible_launch and not a.quiescent}
+            if not uncertain <= covered:
+                return False
+            existing = [v for _, v in self.store.cleanup_evidence_uncommitted(inv) if v.key == fact.key]
+            if existing:
+                # A fresh observation is required by the caller even on readback;
+                # retain the original durable observation/timestamp after COMMIT.
+                if len(existing) != 1 or existing[0].model_copy(update={"observation": observation,
+                        "producer_proof": proof, "native_proof": native,
+                        "daemon_exclusion": exclusion if proof == "previous_daemon_excluded" else None}) != fact:
+                    return False
+                fact = existing[0]
+            else:
+                self.db._conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self.store.append_fact_uncommitted(inv, QUIESCENT_ACTION, fact)
+                    self.db._conn.commit()
+                except BaseException:
+                    self.db._conn.rollback()
+                    # A successful but uncertain COMMIT is resolved below by
+                    # exact-key readback; absence/conflict propagates as a block.
+            readback = [v for _, v in self.store.cleanup_evidence_uncommitted(inv) if v.key == fact.key]
+            if readback != [fact] or self.store.cleanup_final_uncommitted(inv) != final:
+                return False
+            if self._automatic_evidence_uncommitted(inv, final) and owner is not None:
+                if not self._returned_owner_uncommitted(owner, final):
+                    return False
+                self.live.pop(inv.id)
+                self.controls.pop(inv.id)
+            return True
 
     @staticmethod
     def now() -> str:
@@ -622,13 +1011,17 @@ class ThreadMoveAdmission:
     def _attested_settled_uncommitted(
         self, inv: Any, control: Any, final: tuple[int, ThreadLifecycle] | None,
     ) -> bool:
-        # Founder attestation settles this veto only, bound to the exact final
-        # lifecycle row. failed_cleanup stays sticky for every other reader.
+        # Both companion kinds settle only this veto; history remains sticky.
         if control is not None or inv.status == ThreadInvocationStatus.PENDING or inv.consumed_at is None:
             return False
         if final is None:
             return False
         row_id, state = final
+        try:
+            if self._automatic_evidence_uncommitted(inv, final):
+                return True
+        except (ValueError, TypeError):
+            raise DeferredTeamMove("thread_abort_companion_unavailable") from None
         record = self.store.read_attestation_uncommitted(inv)
         return bool(record is not None and self._attestable(state)
             and (record.lifecycle_audit_id, record.session_id, record.preparation_id)

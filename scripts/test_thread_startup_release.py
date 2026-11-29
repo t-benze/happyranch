@@ -1,6 +1,7 @@
 """THR-357 Fix 1: real startup sweep, synthetic persistent lifecycle evidence."""
 from __future__ import annotations
 
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 import dataclasses
 import inspect
 import json
@@ -23,10 +24,383 @@ from runtime.infrastructure.thread_delivery_release import (
     STARTUP_ACTION, Budget, PreviewRequest, ReleaseCommand, ReleaseReader, ReleaseUnavailable,
     Selection, digest, delivery_view, native_read, preview,
 )
-from runtime.models import ThreadMessageKind, ThreadRecord
+from runtime.models import ThreadMessageKind, ThreadRecord, ThreadInvocationStatus
 from runtime.orchestrator.team_move import DeferredTeamMove
 
 PROVEN = LockProof(True, False, "earlier_lock_holders_excluded", None)
+
+
+class HostCleanupObservationTests(unittest.TestCase):
+    """#1944 C01/C04/C02-format; native I/O only is synthetic."""
+
+    @contextmanager
+    def native(self, *, terminal_at: float = 0.0, active: str = "active",
+               error: str = "", stderr: str = "") -> Any:
+        from runtime.platform.linux_systemd import LinuxSystemdBackend, _LaunchState
+        from runtime.platform.process_census import LinuxProcReader
+        from runtime.platform.session_backend import RunningHandle
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cg = root/"slice"/"happyranch-session-test.scope"
+            cg.mkdir(parents=True)
+            (cg/"cgroup.procs").write_text("")
+            (cg/"cgroup.events").write_text("populated 0\nfrozen 0\n")
+            (root/"proc").mkdir()
+            clock, calls = [0.0], []
+            unit = cg.name
+            native = SimpleNamespace(root=root, cg=cg, clock=clock, calls=calls,
+                generation="a"*32, group="/slice/"+unit, terminal_at=terminal_at,
+                active=active, error=error, stderr=stderr, processes={}, stop_delays=[])
+
+            def command(argv: list[str], **kwargs: Any) -> Any:
+                calls.append((clock[0], tuple(argv), kwargs["timeout"]))
+                if "show" in argv and native.error == "timeout":
+                    clock[0] += kwargs["timeout"]
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output="inactive")
+                if "stop" in argv and native.stop_delays:
+                    delay = native.stop_delays.pop(0)
+                    clock[0] += min(delay, kwargs["timeout"])
+                    if delay >= kwargs["timeout"]:
+                        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+                else:
+                    clock[0] += min(0.005, kwargs["timeout"])
+                state = native.active if clock[0] < native.terminal_at else "inactive"
+                absent = native.error == "absent"
+                out = ("LoadState=" + ("not-found" if absent else "loaded")
+                    + "\nActiveState=" + state + "\nSubState="
+                    + ("dead" if state == "inactive" else "stop-sigterm" if state == "deactivating" else "running")
+                    + "\nInvocationID=" + ("" if absent else native.generation)
+                    + "\nControlGroup=" + ("" if absent else native.group) + "\n")
+                return SimpleNamespace(returncode=1 if native.error == "error" else 0,
+                    stdout=out if "show" in argv else state+"\n" if "is-active" in argv else "", stderr=native.stderr)
+
+            reader = LinuxProcReader(root/"proc")
+            native.backend = LinuxSystemdBackend(cgroup_root=root, monotonic=lambda: clock[0],
+                sleep=lambda delay: clock.__setitem__(0, clock[0]+delay), proc_reader=reader)
+            native.backend._launched[unit] = _LaunchState(unit, native.group, 123, 0.0)
+            native.backend._launched[unit].invocation_id = "a"*32
+            native.running = RunningHandle(native.backend.name, unit, "synthetic", 123, "1")
+            with patch("runtime.platform.linux_systemd.subprocess.run", side_effect=command), patch.object(
+                reader, "read_process", side_effect=lambda pid: native.processes.get(pid)
+            ), patch.object(native.backend, "_boot_id", return_value="12345678-1234-1234-1234-123456789abc", create=True):
+                yield native
+
+    def target(self, native: Any) -> Any:
+        from runtime.platform.process_census import ProcessObservation
+        native.processes[123] = ProcessObservation(123, 1, 123, "1", state="S")
+        try:
+            with patch.object(native.backend, "_proc_cgroup", return_value=native.group):
+                return native.backend.cleanup_target(native.running)
+        finally:
+            native.processes.pop(123, None)
+
+    def finish(self, native: Any) -> Any:
+        return native.backend.finish(native.running, "cancelled", 1.0)
+
+    def test_live_binding_retains_descendant_identity_outside_scope(self) -> None:
+        from runtime.platform.process_census import ProcessObservation
+        with self.native(terminal_at=0.0) as native:
+            native.processes[456] = ProcessObservation(456, 1, 456, "22", state="S")
+            (native.cg/"cgroup.procs").write_text("456\n")
+            (native.cg/"cgroup.events").write_text("populated 1\n")
+            target = self.target(native)
+            (native.cg/"cgroup.procs").write_text("")
+            (native.cg/"cgroup.events").write_text("populated 0\n")
+            self.assertFalse(native.backend.inspect_cleanup(target).quiescent,
+                "launch binding must retain authenticated descendants that escape before recovery")
+            self.assertIn((456, "22"), [(p.pid, p.start_identity) for p in target.original_processes])
+            @contextmanager
+            def delayed_acquisition() -> Any:
+                native.clock[0] += 0.75  # Bounded original capture still owns the lock.
+                yield
+
+            started = native.clock[0]
+            with patch.object(native.backend, "_launched_lock", delayed_acquisition()):
+                receipt = self.finish(native)
+            self.assertFalse(receipt.quiescent,
+                "original teardown must check every authenticated launch-bound descendant too")
+            self.assertLessEqual(native.clock[0] - started, 2.0 + 1e-9,
+                "launch-state transfer wait must consume the existing TERM/KILL budget")
+
+    def test_finish_retains_descendant_seen_before_scope_empties(self) -> None:
+        from runtime.platform import linux_systemd
+        from runtime.platform.process_census import ProcessObservation
+        with self.native(terminal_at=0.2) as native:
+            native.processes[456] = ProcessObservation(456, 1, 456, "22", state="S")
+            (native.cg/"cgroup.procs").write_text("456\n")
+            (native.cg/"cgroup.events").write_text("populated 1\n")
+            original = linux_systemd.subprocess.run.side_effect
+
+            def command(argv: list[str], **kwargs: Any) -> Any:
+                if native.clock[0] >= 0.1:
+                    (native.cg/"cgroup.procs").write_text("")
+                    (native.cg/"cgroup.events").write_text("populated 0\n")
+                return original(argv, **kwargs)
+
+            with patch.object(linux_systemd.subprocess, "run", side_effect=command):
+                receipt = self.finish(native)
+            self.assertFalse(receipt.quiescent,
+                "teardown cannot forget a live identity between its own census samples")
+            self.assertEqual([(p.pid, p.start_identity) for p in receipt.survivors], [(456, "22")])
+            self.budgets(native)
+
+    def budgets(self, native: Any) -> None:
+        for at, argv, timeout in native.calls:
+            self.assertIn(native.running.token, argv)
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, (1.0 if at < 1.0 else 2.0)-at+1e-9)
+        self.assertLessEqual(native.clock[0], 2.0+1e-9)
+
+    def test_empty_active_waits_for_terminal_unit(self) -> None:
+        from runtime.platform.session_backend import CleanupStatus
+        with self.native(terminal_at=0.20) as native:
+            receipt = self.finish(native)
+            self.assertEqual(receipt.cleanup_status, CleanupStatus.CLEAN)
+            self.assertTrue(receipt.quiescent)
+            self.assertGreaterEqual(native.clock[0], 0.20)
+            self.assertLessEqual(native.clock[0], 0.25)
+            self.assertFalse(any("kill" in argv for _, argv, _ in native.calls))
+            self.budgets(native)
+
+    def test_deactivating_empty_continues_through_kill_budget(self) -> None:
+        from runtime.platform.session_backend import CleanupStatus
+        for stop_consumes_term in (False, True):
+            with self.subTest(stop_consumes_term=stop_consumes_term), self.native(
+                terminal_at=1.20, active="deactivating"
+            ) as native:
+                if stop_consumes_term: native.stop_delays = [2.0]
+                receipt = self.finish(native)
+                self.assertEqual(receipt.cleanup_status, CleanupStatus.KILL)
+                self.assertTrue(receipt.quiescent)
+                self.assertGreaterEqual(native.clock[0], 1.20)
+                self.assertLessEqual(native.clock[0], 1.25)
+                kills = [(at, argv) for at, argv, _ in native.calls if "kill" in argv]
+                self.assertEqual(len(kills), 1)
+                self.assertGreaterEqual(kills[0][0], 1.0)
+                self.assertIn("--kill-who=all", kills[0][1])
+                self.budgets(native)
+
+    def test_reason_matrix_published_summary_and_logs(self) -> None:
+        from runtime.daemon.host_session_store import HostSessionStore
+        from runtime.platform.process_census import ProcessObservation
+        cases = (("terminal", "empty", "none", "ok"),
+                 ("active", "empty", "unit_active", "ok"),
+                 ("deactivating", "empty", "unit_active", "ok"),
+                 ("error", "empty", "unit_active", "error"),
+                 ("timeout", "unreadable", "members_unreadable,unit_active", "timeout"),
+                 ("missing", "unreadable", "members_unreadable", "ok"),
+                 ("malformed", "unreadable", "members_unreadable", "ok"),
+                 ("unresolved", "unreadable", "members_unreadable", "ok"),
+                 ("child", "present", "members_present", "ok"))
+        for case, membership, reasons, result in cases:
+            with self.subTest(case=case), self.native(
+                terminal_at=10.0 if case in ("active", "deactivating") else 0.0,
+                active=case if case == "deactivating" else "active",
+                error=case if case in ("error", "timeout") else "",
+                stderr="PRIVATE diagnostic inactive/failed") as native:
+                if case == "missing":
+                    (native.cg/"cgroup.procs").unlink()
+                if case in ("malformed", "unresolved"):
+                    (native.cg/"cgroup.procs").write_text("broken" if case == "malformed" else "456")
+                if case == "child":
+                    child = native.cg/"nested"
+                    child.mkdir()
+                    (child/"cgroup.procs").write_text("456")
+                    native.processes[456] = ProcessObservation(456, 123, 123, "22", state="S")
+                if case == "terminal":
+                    receipt = self.finish(native)
+                else:
+                    with self.assertLogs("runtime.platform.linux_systemd", level="WARNING") as logs:
+                        receipt = self.finish(native)
+                    self.assertIn("reasons="+reasons, logs.output[0])
+                    self.assertNotIn("PRIVATE", "".join(logs.output))
+                store = HostSessionStore()
+                store.publish(receipt)
+                summary = store.snapshot()["recent"][0]
+                self.assertEqual(summary["terminal_reason"], "cancelled")
+                self.assertEqual(summary["quiescent"], case == "terminal")
+                self.assertEqual(summary["cleanup_status"], "clean" if case == "terminal" else "incomplete")
+                events = summary["enforcement_events"]
+                self.assertEqual(len(events), 3)
+                self.assertEqual(events[0], "cleanup_reason:"+reasons)
+                self.assertTrue(events[1].endswith("/"+result), events)
+                self.assertIn("cleanup_members:"+membership+"/", events[2])
+                self.assertNotIn("PRIVATE", json.dumps(summary))
+                self.assertEqual(receipt.cleanup_observation.membership, membership)
+                self.budgets(native)
+
+    def test_exact_target_identity_and_census_negatives(self) -> None:
+        from runtime.platform.process_census import ProcessObservation
+        for case in ("terminal", "generation", "boot", "group", "inode", "parent",
+                     "live_original", "reused_member", "no_identity", "zombie", "unreadable",
+                     "symlink", "bound_absent", "unbound_present", "unbound_absent", "budget",
+                     "many_groups", "many_pids", "many_bytes", "process_unreadable", "root", "reused_outside", "populated"):
+            with self.subTest(case=case), self.native(terminal_at=10.0) as native:
+                target = self.target(native)
+                native.terminal_at = 0.0
+                if case == "generation": native.generation = "b"*32
+                if case == "group": native.group = "/other/"+native.running.token
+                if case == "boot": target = target.model_copy(update={"boot_id": "00000000-0000-0000-0000-000000000000"})
+                if case == "inode": target = target.model_copy(update={"cgroup_inode": target.cgroup_inode+1})
+                if case == "parent": target = target.model_copy(update={"parent_inode": target.parent_inode+1})
+                if case == "root": target = target.model_copy(update={"root_inode": target.root_inode+1})
+                if case in ("live_original", "zombie"):
+                    native.processes[123] = ProcessObservation(123, 1, 123, "1", state="Z" if case == "zombie" else "S")
+                if case in ("reused_member", "no_identity"):
+                    (native.cg/"cgroup.procs").write_text("123")
+                    native.processes[123] = ProcessObservation(123, 1, 123,
+                        "2" if case == "reused_member" else None, state="S")
+                if case == "reused_outside":
+                    native.processes[123] = ProcessObservation(123, 1, 123, "2", state="S")
+                if case == "unreadable": (native.cg/"cgroup.procs").unlink()
+                if case == "populated": (native.cg/"cgroup.events").write_text("populated 1\n")
+                if case == "many_groups":
+                    for index in range(256):
+                        child = native.cg/str(index)
+                        child.mkdir()
+                        (child/"cgroup.procs").write_text("")
+                if case == "many_pids":
+                    (native.cg/"cgroup.procs").write_text("456\n"*4097)
+                    native.processes[456] = ProcessObservation(456, 1, 123, "22", state="Z")
+                if case == "many_bytes": (native.cg/"cgroup.procs").write_bytes(b" "*1048577)
+                if case == "process_unreadable": (native.root/"proc"/"123").mkdir()
+                if case == "symlink":
+                    (native.cg/"cgroup.procs").unlink()
+                    (native.root/"empty").write_text("")
+                    (native.cg/"cgroup.procs").symlink_to(native.root/"empty")
+                if case.startswith("unbound"):
+                    target = target.model_copy(update={"invocation_id": None, "cgroup_device": None,
+                        "cgroup_inode": None, "original_processes": (), "prelaunch_absent": True})
+                if case.endswith("absent"):
+                    shutil.rmtree(native.cg)
+                    native.error = "absent"
+                observation = native.backend.inspect_cleanup(target, timeout=0.0 if case == "budget" else 2.0)
+                self.assertEqual(observation.quiescent, case in ("terminal", "zombie", "bound_absent", "unbound_absent", "reused_outside"))
+                self.assertFalse(any("kill" in argv or "stop" in argv for _, argv, _ in native.calls))
+                if case == "generation":
+                    with self.assertLogs("runtime.platform.linux_systemd", level="WARNING"):
+                        self.assertFalse(self.finish(native).quiescent)
+                    self.assertFalse(any("kill" in argv or "stop" in argv for _, argv, _ in native.calls))
+        # The production launch boundary must retain its verified generation;
+        # target inspection cannot authenticate an identity invented after exit.
+        from runtime.platform.session_backend import BackendLaunchError, LaunchSpec, PendingHandle
+        from runtime.platform.enforcement_policy import enforcement_policy_for
+        from unittest.mock import Mock
+        for valid in (True, False):
+            with self.subTest(launch_binding=valid), self.native(terminal_at=10.0) as native:
+                native.backend._launched.clear()
+                native.generation = "a"*32 if valid else ""
+                policy = enforcement_policy_for("thread")
+                for filename, value in (("memory.high", policy.memory_high_bytes),
+                                        ("memory.max", policy.memory_max_bytes), ("pids.max", policy.tasks_max)):
+                    (native.cg/filename).write_text(str(value))
+                proc = SimpleNamespace(pid=123, poll=lambda: None, kill=Mock())
+                with patch.object(native.backend, "_systemd_run_scope", return_value=proc), patch.object(
+                    native.backend, "_proc_cgroup", return_value=native.group
+                ), patch.object(native.backend._census, "start_identity", return_value="1"), patch.object(
+                    native.backend, "_start_exit_capture"
+                ):
+                    pending = PendingHandle(native.backend.name, native.running.token, "synthetic", invocation_kind="thread")
+                    if valid:
+                        running = native.backend.launch(pending, LaunchSpec(("synthetic-provider",)))
+                        self.assertEqual(running.token, native.running.token)
+                        self.assertEqual(native.backend._launched[running.token].invocation_id, "a"*32)
+                        proc.kill.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(BackendLaunchError, "generation"):
+                            native.backend.launch(pending, LaunchSpec(("synthetic-provider",)))
+                        self.assertEqual(native.backend._launched, {})
+                        proc.kill.assert_called_once()
+
+    def test_store_format_roundtrip_and_failures(self) -> None:
+        import os
+        from runtime.infrastructure.host_cleanup_store import (
+            CleanupCause, CleanupOwner, HostCleanupError, HostCleanupRecord, HostCleanupStore,
+        )
+        with self.native(terminal_at=10.0) as native:
+            target = self.target(native)
+            unbound = target.model_copy(update={"invocation_id": None, "cgroup_device": None,
+                "cgroup_inode": None, "original_processes": (), "prelaunch_absent": True})
+            owner = CleanupOwner(runtime=str(native.root), org="synthetic", database=str(native.root/"org.db"),
+                agent_id="worker", session_id="sess-synthetic", preparation_id="prep", attempt_id="attempt",
+                thread_id="THR-synthetic", invocation_id=1)
+            record = HostCleanupRecord(record_id="c"*32, generation=1, phase="armed", owner=owner, target=unbound)
+            store = HostCleanupStore(native.root, native.root)
+            store.publish(record)
+            self.assertEqual(HostCleanupStore(native.root, native.root).read(record.record_id), record)
+            bound = record.model_copy(update={"generation": 2, "phase": "bound", "target": target.model_copy(update={"prelaunch_absent": True})})
+            store.publish(bound, expected=record)
+            original = native.backend.inspect_cleanup(bound.target)
+            unresolved = bound.model_copy(update={"generation": 3, "phase": "unresolved",
+                "causes": (CleanupCause(code="cleanup_incomplete", generation=1),), "original_observation": original})
+            store.publish(unresolved, expected=bound)
+            native.terminal_at = 0.0
+            latest = native.backend.inspect_cleanup(bound.target)
+            retry = unresolved.model_copy(update={"generation": 4, "latest_observation": latest})
+            store.publish(retry, expected=unresolved)
+            reopened = HostCleanupStore(native.root, native.root).read(record.record_id)
+            self.assertEqual(reopened.original_observation.events()[0], "cleanup_reason:unit_active")
+            self.assertTrue(reopened.latest_observation.quiescent)
+            self.assertEqual(reopened.causes, unresolved.causes)
+            with self.assertRaises(HostCleanupError): store.publish(retry, expected=unresolved)
+            with self.assertRaises(HostCleanupError): HostCleanupStore(native.root, native.cg).read(record.record_id)
+            for changed in (retry.model_copy(update={"generation": 7}),
+                            retry.model_copy(update={"generation": 5, "original_observation": latest}),
+                            retry.model_copy(update={"generation": 5, "owner": owner.model_copy(update={"session_id": "foreign"})}),
+                            retry.model_copy(update={"generation": 5, "target": bound.target.model_copy(update={"invocation_id": "b"*32})})):
+                with self.assertRaises(HostCleanupError): store.publish(changed, expected=retry)
+                self.assertEqual(store.read(record.record_id), retry)
+            data = retry.to_bytes()
+            for raw in (data.replace(b'"version":1', b'"version":1,"version":1'),
+                        data.replace(b'"version":1', b'"version":true'),
+                        data.replace(b'"invocation_id":1,', b'"invocation_id":true,'),
+                        data.replace(b'"invocation_id":1,', b'"invocation_id":"1",'),
+                        data.replace(b'"session_id":"sess-synthetic"', b'"session_id":"sess-synthetic","extra":1'),
+                        data+b' '*32768, b'{',
+                        data.replace(b'"session_id":"sess-synthetic"', b'"session_id":"sess-synthetic","session_id":"other"')):
+                with self.subTest(raw=raw[:20]), self.assertRaises(HostCleanupError): HostCleanupRecord.parse(raw)
+            # The byte budget applies to actual ASCII-escaped JSON too.
+            escaped = data.replace(b'"org":"synthetic"', b'"org":"'+b'\\u0061'*6000+b'"')
+            with self.assertRaises(HostCleanupError): HostCleanupRecord.parse(escaped)
+            path = native.root/"host-cleanup"/(record.record_id+".json")
+            for mode in (0o644, 0o666):
+                path.chmod(mode)
+                with self.assertRaises(HostCleanupError): store.read(record.record_id)
+            path.chmod(0o600)
+            alias = path.with_name("alias")
+            os.link(path, alias)
+            with self.assertRaises(HostCleanupError): store.read(record.record_id)
+            alias.unlink()
+            saved = path.read_bytes()
+            path.unlink()
+            path.symlink_to(native.root/"absent")
+            with self.assertRaises(HostCleanupError): store.read(record.record_id)
+            path.unlink()
+            path.write_bytes(saved)
+            path.chmod(0o600)
+            # File-fsync failure preserves the pending inode and old committed
+            # bytes. A fresh reader refuses the ambiguous publication.
+            update = retry.model_copy(update={"generation": 5})
+            with patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=OSError("synthetic fsync")):
+                with self.assertRaises(HostCleanupError): store.publish(update, expected=retry)
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertTrue(path.with_name("."+path.name+".pending").exists())
+            with self.assertRaises(HostCleanupError): HostCleanupStore(native.root, native.root).read(record.record_id)
+            second = record.model_copy(update={"record_id": "d"*32})
+            store.publish(second)
+            second_update = second.model_copy(update={"generation": 2, "phase": "unresolved",
+                "causes": (CleanupCause(code="publication_failure", generation=1),)})
+            real_fsync = os.fsync
+
+            def fail_parent(fd: int) -> None:
+                import stat
+                if stat.S_ISDIR(os.fstat(fd).st_mode): raise OSError("synthetic parent fsync")
+                real_fsync(fd)
+
+            with patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=fail_parent):
+                with self.assertRaises(HostCleanupError): store.publish(second_update, expected=second)
+            self.assertEqual(HostCleanupStore(native.root, native.root).read(second.record_id), second_update)
 
 
 def seed(org: Any, name: str = "THR-recovery", *, settled: bool = True, quiescent: bool = True,
@@ -73,6 +447,2402 @@ def sweep(org: Any, captured: _StartupThreadReleases) -> list[str]:
     # The same assertion runs against the actual pre-fix startup function too.
     kwargs = {"startup_releases": captured} if "startup_releases" in inspect.signature(entry._sweep_on_startup).parameters else {}
     return entry._sweep_on_startup(org.db, SimpleNamespace(enqueue=lambda *a, **k: None), org.slug, **kwargs)
+
+
+class HostCleanupRecoveryTests(unittest.TestCase):
+    """C05/C08/C07 org publication; original runner and SQLite own proof."""
+
+    def test_large_thread_history_progresses_with_full_family_and_final_binding(self) -> None:
+        import asyncio
+
+        async def run(root: Path, negative: str | None) -> None:
+            async with self.scenario(root) as c:
+                db, store = c.org.db, c.admission.store
+                sibling = ThreadLifecycle(org_slug=c.org.slug, thread_id=c.inv.thread_id,
+                    invocation_id=c.inv.id+1000, agent_id="worker", session_id="sibling-session",
+                    preparation_id="sibling-preparation", retry_initialized=False)
+                for _ in range(2951):
+                    db.insert_audit_log_uncommitted(task_id=c.inv.thread_id, agent="worker",
+                        action="thread_move_lifecycle", payload=json.loads(sibling.model_dump_json()))
+                if negative == "foreign_tail":
+                    db.insert_audit_log_uncommitted(task_id=c.inv.thread_id, agent="worker",
+                        action="thread_move_lifecycle", payload=json.loads(sibling.model_copy(
+                            update={"org_slug": "foreign"}).model_dump_json()))
+                db._conn.commit()
+                before = [tuple(r) for r in db.execute("SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle'")]
+                self.assertGreater(len(before), 2951)
+                if negative is None:
+                    self.assertEqual(store.read_final_uncommitted(c.inv), c.final)
+                try:
+                    first = store.cleanup_final_uncommitted(c.inv)
+                except ValueError as exc:
+                    self.fail(f"valid first page must checkpoint rather than reject the family: {exc}")
+                self.assertIsNone(first, "a partial family cannot authorize a final-row binding")
+                if negative == "new_final":
+                    # A legal appended terminal row invalidates the old closure.
+                    db.insert_audit_log_uncommitted(task_id=c.inv.thread_id, agent="worker",
+                        action="thread_move_lifecycle", payload=json.loads(c.final[1].model_copy(
+                            update={"failed_cleanup": True}).model_dump_json()))
+                    db._conn.commit()
+                c.native.terminal_at = 0.0
+                for _ in range(16):
+                    c.native.clock[0] += 61
+                    c.recovery.turn()
+                    if c.supervisor._residue.evaluate().admit:
+                        break
+                facts = db.execute("SELECT payload FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchall()
+                self.assertEqual(c.supervisor._residue.evaluate().admit, negative is None)
+                self.assertEqual(len(facts), 1 if negative is None else 0)
+                if facts:
+                    self.assertEqual(json.loads(facts[0][0])["lifecycle_audit_id"], c.final[0])
+                self.assertEqual([tuple(r) for r in db.execute(
+                    "SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle' AND id<=?", (before[-1][0],))], before)
+
+        for negative in (None, "foreign_tail", "new_final"):
+            with self.subTest(negative=negative), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), negative))
+
+    @asynccontextmanager
+    async def scenario(self, root: Path, *, hold_return: bool = False,
+                       two_attempts: bool = False, final_members: tuple[int, ...] = ()) -> Any:
+        import asyncio
+        import threading
+        from runtime.daemon import thread_runner as runner
+        from runtime.orchestrator.executors import ExecutorResult
+        from runtime.orchestrator.workspace_adapters import write_canonical_instruction_pair
+        from runtime.org_secrets.keyring import OSKeyring
+        from runtime.platform.enforcement_policy import enforcement_policy_for
+        from runtime.platform.process_census import ProcessObservation
+        from runtime.platform.session_backend import CapabilityReport, LaunchSpec, PendingHandle
+        from runtime.platform import linux_systemd
+        from runtime.orchestrator.thread_move import ThreadPreparation
+
+        with HostCleanupObservationTests().native(terminal_at=0.0, error="absent") as native, patch(
+            "runtime.platform.backend_factory.select_session_backend", return_value=native.backend
+        ), patch.object(native.backend, "probe", return_value=CapabilityReport(native.backend.name, "0.1")), patch.object(
+            OSKeyring, "read", return_value=b"x"*32
+        ):
+            async with fixture(root/"org") as (org, client):
+                state = client._transport.app.state.daemon
+                recovery, supervisor = state.host_cleanup_recovery, state.host_supervisor
+                recovery.monotonic = lambda: native.clock[0]
+                recovery.store.home.chmod(0o700)
+                recovery.turn()
+                self.assertTrue(supervisor._residue.evaluate().admit)
+                write_canonical_instruction_pair(org.root/"workspaces/worker", "Synthetic original runner.\n")
+                db = org.db
+                db.insert_thread(ThreadRecord(id="THR-auto", subject="Automatic exact-unit recovery"))
+                db.add_thread_participant("THR-auto", "worker", added_by="founder")
+                db.record_conversational_arrival(thread_id="THR-auto", speaker="founder",
+                    kind=ThreadMessageKind.MESSAGE, body_markdown="Synthetic first", recipients=["worker"])
+                token = db.get_reply_delivery_state("THR-auto", "worker").queued_invocation_token
+                entered, release = threading.Event(), threading.Event()
+                final_entered, final_release = threading.Event(), threading.Event()
+                original_finish = ThreadPreparation.finish
+                original_commit = ThreadPreparation.commit
+                original_acknowledge = getattr(ThreadPreparation, "acknowledge_runner_return", None)
+
+                def commit(owner: Any, ctx: Any = None) -> bool:
+                    if two_attempts and not owner.state.attempts:
+                        # Adversarial prelaunch-interruption input: use the real
+                        # append/arm/settle paths before the actual contained
+                        # attempt. No native launch or producer return is faked.
+                        self.assertTrue(original_commit(owner, ctx))
+                        from runtime.orchestrator.host_supervisor import AdmissionRequest
+                        prior = PendingHandle(native.backend.name, "happyranch-session-prior.scope",
+                            "synthetic", invocation_kind="thread")
+                        record = recovery.arm(AdmissionRequest(org=org.slug, agent_id="worker",
+                            invocation_kind="thread", logical_id="THR-auto", executor_profile="synthetic"),
+                            prior, owner)
+                        recovery.finished(record, None)
+                        owner.terminal(None)
+                        recovery.returned(record)
+                    return original_commit(owner, ctx)
+
+                def acknowledge(owner: Any) -> None:
+                    self.assertNotIn(asyncio.current_task(), org._runner_tasks,
+                        "org runner lifetime must exit before original-return acknowledgement")
+                    original_acknowledge(owner)
+
+                def finish(owner: Any, **kwargs: Any) -> Any:
+                    result = original_finish(owner, **kwargs)
+                    if hold_return:
+                        final_entered.set()
+                        if not final_release.wait(10):
+                            raise AssertionError("original finalizer not released")
+                    return result
+                pending = PendingHandle(native.backend.name, native.running.token, "synthetic", invocation_kind="thread")
+                session_command = linux_systemd.subprocess.run.side_effect
+
+                def command(argv: list[str], **kwargs: Any) -> Any:
+                    if argv[-1] == "happyranch-session-prior.scope":
+                        return SimpleNamespace(returncode=0, stderr="", stdout=
+                            "LoadState=not-found\nActiveState=inactive\nSubState=dead\nInvocationID=\nControlGroup=\n")
+                    if argv[-1] != native.backend._slice_name:
+                        return session_command(argv, **kwargs)
+                    return SimpleNamespace(returncode=0, stderr="", stdout=
+                        "LoadState=loaded\nActiveState=active\nSubState=active\nInvocationID="+"b"*32+"\nControlGroup=/slice\n")
+
+                def launch(*args: Any, **kwargs: Any) -> Any:
+                    native.cg.mkdir()
+                    (native.cg/"cgroup.procs").write_text("")
+                    (native.cg/"cgroup.events").write_text("populated 0\n")
+                    policy = enforcement_policy_for("thread")
+                    for name, value in (("memory.high", policy.memory_high_bytes),
+                            ("memory.max", policy.memory_max_bytes), ("pids.max", policy.tasks_max)):
+                        (native.cg/name).write_text(str(value))
+                    native.error, native.terminal_at = "", 100000.0
+                    native.processes[123] = ProcessObservation(123, 1, 123, "1", state="S")
+                    return SimpleNamespace(pid=123, poll=lambda: None, kill=lambda: None)
+
+                def provider(**kwargs: Any) -> Any:
+                    native.processes.pop(123, None)
+                    entered.set()
+                    if not release.wait(10):
+                        raise AssertionError("original provider not released")
+                    return ExecutorResult(success=True, duration_seconds=0.0)
+
+                executor = SimpleNamespace(build_launch_spec=lambda **kw: LaunchSpec(("synthetic-provider",)), run=provider)
+                shutil.rmtree(native.cg)
+                with patch.object(native.backend, "prepare", return_value=pending), patch.object(
+                    linux_systemd.subprocess, "run", side_effect=command
+                ), patch.object(native.backend, "_systemd_run_scope", side_effect=launch), patch.object(
+                    native.backend, "_proc_cgroup", return_value=native.group
+                ), patch.object(native.backend._census, "start_identity", return_value="1"), patch.object(
+                    native.backend, "_start_exit_capture"
+                ), patch.object(runner, "_build_executor_for_provider", return_value=executor), patch.object(
+                    ThreadPreparation, "finish", finish
+                ), patch.object(ThreadPreparation, "commit", commit
+                ), (patch.object(ThreadPreparation, "acknowledge_runner_return", acknowledge)
+                    if original_acknowledge is not None else nullcontext()
+                ):
+                    running = asyncio.create_task(runner.run_invocation(org_state=org, invocation_token=token,
+                        settings=state.settings, host_supervisor=supervisor))
+                    try:
+                        reached = await asyncio.to_thread(entered.wait, 6)
+                        if not reached and running.done():
+                            await running
+                        self.assertTrue(reached, "shipping runner must reach contained provider")
+                        admission = db._team_move_coordinator.threads
+                        inv = db.get_invocation_any_status(token)
+                        owner = admission.live[inv.id]
+                        response = await client.post("/api/v1/orgs/alpha/threads/THR-auto/abort-replies")
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertFalse(running.done(), "abort cannot manufacture original callable return")
+                        release.set()
+                        if hold_return:
+                            self.assertTrue(await asyncio.to_thread(final_entered.wait, 3))
+                            self.assertTrue(admission.store.read_final_uncommitted(db.get_invocation_any_status(token))[1].producer_settled)
+                            self.assertTrue(any(not w.returned.is_set() for w in owner._invocation_workers))
+                            native.terminal_at = 0.0
+                            recovery.turn()
+                            self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0], 0)
+                            self.assertFalse(supervisor._residue.evaluate().admit)
+                            self.assertIs(admission.controls[inv.id], owner.abort_control)
+                            native.terminal_at = 100000.0
+                            final_release.set()
+                        await asyncio.wait_for(running, 6)
+                        record = next(r for page in recovery.store.discover() for r in page.records
+                                      if r.target.unit == native.running.token)
+                        self.assertFalse(record.original_observation.quiescent)
+                        self.assertEqual(tuple(p.pid for p in record.original_observation.members), final_members)
+                        self.assertFalse(supervisor._residue.evaluate().admit)
+                        final = admission.store.read_final_uncommitted(db.get_invocation_any_status(token))
+                        self.assertTrue(final[1].producer_settled)
+                        self.assertTrue(final[1].attempts[-1].settled)
+                        self.assertFalse(final[1].attempts[-1].quiescent)
+                        self.assertFalse(final[1].failed_cleanup)
+                        yield SimpleNamespace(native=native, org=org, state=state, recovery=recovery,
+                            supervisor=supervisor, admission=admission, owner=owner, token=token, inv=inv,
+                            final=final, record=record)
+                    finally:
+                        release.set()
+                        final_release.set()
+                        await asyncio.gather(running, return_exceptions=True)
+
+    def test_original_finish_query_failure_retains_authenticated_survivor(self) -> None:
+        import asyncio
+        from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+        from runtime.platform.process_census import ProcessObservation
+
+        original_native = HostCleanupObservationTests.native
+
+        async def run(root: Path, final_query: str) -> None:
+            authenticated = []
+
+            @contextmanager
+            def native_with_finish_fault(test: Any, **kwargs: Any) -> Any:
+                with original_native(test, **kwargs) as native:
+                    original_finish = native.backend.finish
+
+                    def finish(*args: Any, **finish_kwargs: Any) -> Any:
+                        original_observe = native.backend._observe_cleanup
+
+                        def observe(*args: Any, **observe_kwargs: Any) -> Any:
+                            if not authenticated:
+                                native.processes[456] = ProcessObservation(456, 1, 456, "22", state="S")
+                                (native.cg/"cgroup.procs").write_text("456\n")
+                                (native.cg/"cgroup.events").write_text("populated 1\n")
+                            value = original_observe(*args, **observe_kwargs)
+                            if not authenticated:
+                                self.assertTrue(value.identity_matches)
+                                self.assertEqual([(p.pid, p.start_identity) for p in value.members], [(456, "22")])
+                                authenticated.append(value)
+                                # 456 escapes; only later native queries fail or
+                                # identify a foreign scope with its own member.
+                                if final_query == "foreign":
+                                    native.generation = "b"*32
+                                    native.processes[789] = ProcessObservation(789, 1, 789, "33", state="S")
+                                    (native.cg/"cgroup.procs").write_text("789\n")
+                                else:
+                                    native.error = "error"
+                                    (native.cg/"cgroup.procs").write_text("")
+                                    (native.cg/"cgroup.events").write_text("populated 0\n")
+                                    if final_query == "boot_unknown":
+                                        native.backend._boot_id.return_value = ""
+                            return value
+
+                        with patch.object(native.backend, "_observe_cleanup", side_effect=observe):
+                            return original_finish(*args, **finish_kwargs)
+
+                    with patch.object(native.backend, "finish", side_effect=finish):
+                        yield native
+
+            with patch.object(HostCleanupObservationTests, "native", native_with_finish_fault):
+                async with self.scenario(root, final_members=(789,) if final_query == "foreign" else ()) as c:
+                    original = c.record.original_observation
+                    self.assertFalse(original.identity_matches)
+                    self.assertEqual([(p.original.pid, p.original.start_identity) for p in original.survivor_checks],
+                        [(456, "22")])
+                    history = [tuple(r) for r in c.org.db.execute(
+                        "SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle'")]
+                    c.native.error, c.native.generation, c.native.terminal_at = "", "a"*32, 0.0
+                    c.native.backend._boot_id.return_value = authenticated[0].boot_id
+                    (c.native.cg/"cgroup.procs").write_text("")
+                    (c.native.cg/"cgroup.events").write_text("populated 0\n")
+                    for _ in range(5):
+                        c.native.clock[0] += 61
+                        c.recovery.turn()
+                    self.assertFalse(c.supervisor._residue.evaluate().admit,
+                        "original finish's earlier authenticated live survivor must keep the host blocked")
+                    self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE "
+                        "action='thread_abort_predecessor_quiescent'").fetchone()[0], 0)
+                    saved = c.recovery.store.read(c.record.record_id)
+                    self.assertEqual([(p.pid, p.start_identity) for p in saved.remembered_processes],
+                        [(123, "1"), (456, "22")], "foreign final membership must not become remembered provenance")
+                    # Reconstruction preserves ownership, but fresh process
+                    # reads still decide clearance; disk checks are no proof.
+                    await c.recovery.close()
+                    recovery = HostCleanupRecovery(c.recovery.store, c.supervisor,
+                        monotonic=lambda: c.native.clock[0])
+                    recovery.bind_orgs(c.state, LockProof(False, False, "synthetic reconstruction", None))
+                    c.state.host_cleanup_recovery = recovery
+                    recovery.turn()
+                    self.assertFalse(c.supervisor._residue.evaluate().admit)
+                    self.assertEqual(c.native.processes[456].state, "S")
+                    c.native.processes.pop(456)
+                    for _ in range(5):
+                        c.native.clock[0] += 61
+                        recovery.turn()
+                    self.assertTrue(c.supervisor._residue.evaluate().admit,
+                        "fresh absence must automatically clear the remembered escaped process")
+                    self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE "
+                        "action='thread_abort_predecessor_quiescent'").fetchone()[0], 1)
+                    self.assertEqual([tuple(r) for r in c.org.db.execute(
+                        "SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle'")], history)
+                    self.assertFalse(any(page.records or page.pending for page in recovery.store.discover()))
+                    if final_query == "foreign":
+                        self.assertEqual(c.native.processes[789].state, "S")
+                    c.org.db.record_conversational_arrival(thread_id=c.inv.thread_id, speaker="founder",
+                        kind=ThreadMessageKind.MESSAGE, body_markdown="Private successor", recipients=["worker"])
+                    token = c.org.db.get_reply_delivery_state(c.inv.thread_id, "worker").queued_invocation_token
+                    successor = c.admission.reserve(token)
+                    successor.before_fifo()
+                    successor.finish(deferred=True, failed=False)
+
+        for final_query in ("error", "foreign", "boot_unknown"):
+            with self.subTest(final_query=final_query), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), final_query))
+
+    def test_escaped_remembered_survivor_blocks_until_identity_safe_death(self) -> None:
+        import asyncio
+        from runtime.platform.process_census import ProcessObservation
+
+        async def run(root: Path, exit_kind: str) -> None:
+            async with self.scenario(root) as c:
+                c.native.terminal_at = 0.0
+                c.native.processes[456] = ProcessObservation(456, 1, 456, "22", state="S")
+                (c.native.cg/"cgroup.procs").write_text("456\n")
+                (c.native.cg/"cgroup.events").write_text("populated 1\n")
+                c.native.clock[0] += 61
+                c.recovery.turn()
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                # The same authenticated identity escapes the now-empty scope.
+                (c.native.cg/"cgroup.procs").write_text("")
+                (c.native.cg/"cgroup.events").write_text("populated 0\n")
+                calls = len(c.native.calls)
+                c.native.clock[0] += 61
+                c.recovery.turn()
+                self.assertFalse(c.supervisor._residue.evaluate().admit,
+                    "a known live survivor outside the empty scope must keep admission closed")
+                self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE "
+                    "action='thread_abort_predecessor_quiescent'").fetchone()[0], 0)
+                self.assertEqual(c.native.processes[456].state, "S")
+                # Reconstruct from durable ownership; no previous observation is proof.
+                from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+                from runtime.daemon.lifetime_lock import LockProof
+                await c.recovery.close()
+                recovery = HostCleanupRecovery(c.recovery.store, c.supervisor,
+                    monotonic=lambda: c.native.clock[0])
+                recovery.bind_orgs(c.state, LockProof(proven=False, transition_boot=False,
+                    reason="synthetic reconstruction", previous_pid=None))
+                c.state.host_cleanup_recovery = recovery
+                recovery.turn()
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                saved = recovery.store.read(c.record.record_id)
+                self.assertIn((456, "22"), [(p.pid, p.start_identity) for p in saved.remembered_processes])
+                with patch.object(c.native.backend._reader, "read_process", side_effect=OSError("synthetic unreadable")):
+                    c.native.clock[0] += 61
+                    recovery.turn()
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                if exit_kind == "absent":
+                    c.native.processes.pop(456)
+                else:
+                    c.native.processes[456] = ProcessObservation(456, 1, 456,
+                        "23" if exit_kind == "different_process" else "22",
+                        state="S" if exit_kind == "different_process" else "Z")
+                for _ in range(5):
+                    c.native.clock[0] += 61
+                    recovery.turn()
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE "
+                    "action='thread_abort_predecessor_quiescent'").fetchone()[0], 1)
+                self.assertFalse(any("stop" in argv or "kill" in argv for _, argv, _ in c.native.calls[calls:]))
+
+        for exit_kind in ("absent", "dead", "different_process"):
+            with self.subTest(exit_kind=exit_kind), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), exit_kind))
+
+    def test_identity_byte_exhaustion_stays_unknown_after_reconstruction(self) -> None:
+        import asyncio
+        from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+        from runtime.daemon.lifetime_lock import LockProof
+        from runtime.platform.process_census import ProcessObservation
+
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                # Below both PID-count caps; duplication in the remembered set
+                # and observation crosses the existing 32-KiB record budget.
+                for pid in range(456, 556):
+                    c.native.processes[pid] = ProcessObservation(pid, 1, pid, "2"*128, state="S")
+                (c.native.cg/"cgroup.procs").write_text("".join(f"{pid}\n" for pid in range(456, 556)))
+                (c.native.cg/"cgroup.events").write_text("populated 1\n")
+                c.native.terminal_at = 0.0
+                c.native.clock[0] += 61
+                c.recovery.turn()
+                (c.native.cg/"cgroup.procs").write_text("")
+                (c.native.cg/"cgroup.events").write_text("populated 0\n")
+                await c.recovery.close()
+                recovery = HostCleanupRecovery(c.recovery.store, c.supervisor,
+                    monotonic=lambda: c.native.clock[0])
+                recovery.bind_orgs(c.state, LockProof(False, False, "synthetic reconstruction", None))
+                c.state.host_cleanup_recovery = recovery
+                for _ in range(3):
+                    c.native.clock[0] += 61
+                    recovery.turn()
+                self.assertFalse(c.supervisor._residue.evaluate().admit,
+                    "an oversized identity snapshot must leave durable UNKNOWN before reconstruction")
+                record = recovery.store.read(c.record.record_id)
+                self.assertFalse(record.remembered_complete)
+                self.assertLessEqual(len(record.to_bytes()), 32768)
+                self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE "
+                    "action='thread_abort_predecessor_quiescent'").fetchone()[0], 0)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_incomplete_zero_survivors_automatically_reopens_same_instance(self) -> None:
+        import asyncio
+        from runtime.daemon.thread_breaker_scheduler import thread_breaker_scheduler_loop
+        from runtime.orchestrator.host_supervisor import AdmissionRequest
+
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                db, admission = c.org.db, c.admission
+                before = [tuple(row) for row in db.execute("SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle'")]
+                from runtime.platform.process_census import ProcessObservation
+                for negative in ("survivor", "unreadable", "replacement"):
+                    with self.subTest(native=negative):
+                        c.native.clock[0] += 61
+                        c.native.terminal_at = 0.0
+                        if negative == "survivor":
+                            c.native.processes[123] = ProcessObservation(123, 1, 123, "1", state="S")
+                            (c.native.cg/"cgroup.procs").write_text("123\n")
+                        elif negative == "unreadable":
+                            (c.native.cg/"cgroup.procs").write_text("not-an-integer\n")
+                        else:
+                            c.native.generation = "f"*32
+                        c.recovery.turn()
+                        self.assertFalse(c.supervisor._residue.evaluate().admit)
+                        self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0], 0)
+                        self.assertIs(admission.controls[c.inv.id], c.owner.abort_control)
+                        c.native.processes.clear()
+                        (c.native.cg/"cgroup.procs").write_text("")
+                        c.native.generation = "a"*32
+                db.record_conversational_arrival(thread_id="THR-auto", speaker="founder",
+                    kind=ThreadMessageKind.MESSAGE, body_markdown="Synthetic successor", recipients=["worker"])
+                delivery = db.get_reply_delivery_state("THR-auto", "worker")
+                next_token = delivery.queued_invocation_token
+                # The real runner defers B at the predecessor veto, preserving
+                # its initialized retry/range/token for the normal publisher.
+                from runtime.daemon.thread_runner import run_invocation
+                with self.assertRaises(DeferredTeamMove):
+                    await run_invocation(org_state=c.org, invocation_token=next_token,
+                        settings=c.state.settings, host_supervisor=c.supervisor)
+                successor = db.get_invocation_any_status(next_token)
+                successor_before = admission.store.read_final_uncommitted(successor)
+                waiter_request = AdmissionRequest(org="other-org", agent_id="other", invocation_kind="thread",
+                    logical_id="THR-other", executor_profile="synthetic")
+                waiter = asyncio.create_task(asyncio.to_thread(c.supervisor._admission.acquire, waiter_request, 8))
+                await asyncio.sleep(0.05)
+                self.assertFalse(waiter.done())
+                c.native.error, c.native.terminal_at = "absent", 0.0
+                c.native.clock[0] += 61
+                shutil.rmtree(c.native.cg)
+                # Shipping scheduled owner, no direct clearance or manual API.
+                c.recovery.start()
+                publisher = asyncio.create_task(thread_breaker_scheduler_loop(c.state))
+                try:
+                    for _ in range(60):
+                        count = db.execute("SELECT count(*) FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0]
+                        if count:
+                            break
+                        await asyncio.sleep(0.05)
+                    self.assertEqual(count, 1, "fresh absent proof must append one durable companion")
+                    lease = await asyncio.wait_for(waiter, 3)
+                    self.assertIsNotNone(lease)
+                    lease.release()
+                    for _ in range(120):
+                        if c.org.thread_queue.size:
+                            break
+                        await asyncio.sleep(0.05)
+                    self.assertEqual(c.org.thread_queue.size, 1)
+                    job = await c.org.thread_queue.get()
+                    self.assertEqual(job.invocation_token, next_token)
+                    c.org.thread_queue.acknowledge_once(job)
+                    facts = db.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchall()
+                    self.assertEqual(len(facts), 1, "fresh absent proof must append one durable companion")
+                    self.assertEqual((facts[0]["task_id"], facts[0]["agent"]), ("THR-auto", "worker"))
+                    self.assertTrue(c.supervisor._residue.evaluate().admit)
+                    self.assertEqual([r for page in c.recovery.store.discover() for r in page.records], [])
+                    self.assertNotIn(c.inv.id, admission.live)
+                    self.assertNotIn(c.inv.id, admission.controls)
+                    self.assertEqual(admission.store.read_final_uncommitted(successor), successor_before)
+                    after = {row["id"]: row["payload"] for row in db.execute("SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle'")}
+                    self.assertTrue(all(after[key] == value for key, value in before))
+                    self.assertEqual(db.get_reply_delivery_state("THR-auto", "worker"), delivery)
+                    # Real reservation and final predecessor revalidation admit B.
+                    next_owner = admission.reserve(next_token)
+                    next_owner.before_fifo()
+                    next_owner.finish(deferred=True, failed=False)
+                finally:
+                    publisher.cancel()
+                    await asyncio.gather(publisher, return_exceptions=True)
+                    waiter_request.cancellation.cancel()
+                    await asyncio.gather(waiter, return_exceptions=True)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_original_return_is_required_before_publication(self) -> None:
+        import asyncio
+        async def run(root: Path) -> None:
+            async with self.scenario(root, hold_return=True) as c:
+                c.native.terminal_at = 0.0
+                c.native.clock[0] += 61
+                c.recovery.turn()
+                self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0], 1)
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_two_uncertain_attempts_require_both_fresh_proofs(self) -> None:
+        import asyncio
+
+        async def run(root: Path) -> None:
+            async with self.scenario(root, two_attempts=True) as c:
+                db, admission = c.org.db, c.admission
+                final = admission.store.read_final_uncommitted(db.get_invocation_any_status(c.token))
+                self.assertEqual(len(final[1].attempts), 2)
+                self.assertTrue(all(a.possible_launch and a.settled and not a.quiescent
+                                    for a in final[1].attempts))
+                self.assertTrue(final[1].producer_settled)
+                self.assertFalse(final[1].failed_cleanup)
+                before = [tuple(row) for row in db.execute(
+                    "SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle' ORDER BY id")]
+                db.record_conversational_arrival(thread_id="THR-auto", speaker="founder",
+                    kind=ThreadMessageKind.MESSAGE, body_markdown="Synthetic C08 successor", recipients=["worker"])
+                delivery = db.get_reply_delivery_state("THR-auto", "worker")
+                next_token = delivery.queued_invocation_token
+                facts_sql = "SELECT task_id,agent,payload FROM audit_log WHERE action='thread_abort_predecessor_quiescent' ORDER BY id"
+
+                # The armed prior target is positively absent, while the real
+                # contained attempt is still empty-but-active. Exercise both
+                # turns so the missing proof is observed, not merely unvisited.
+                for _ in range(2):
+                    c.recovery.turn()
+                    c.native.clock[0] += 61
+                self.assertEqual(db.execute(facts_sql).fetchall(), [],
+                    "one proved attempt must not publish a partial companion")
+                records = [r for page in c.recovery.store.discover() for r in page.records]
+                self.assertEqual(len(records), 2)
+                self.assertEqual(sum(bool(r.latest_observation and r.latest_observation.quiescent)
+                                     for r in records), 1)
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                self.assertIs(admission.live[c.inv.id], c.owner)
+                self.assertIs(admission.controls[c.inv.id], c.owner.abort_control)
+                from runtime.daemon.thread_runner import run_invocation
+                with self.assertRaises(DeferredTeamMove):
+                    await run_invocation(org_state=c.org, invocation_token=next_token,
+                        settings=c.state.settings, host_supervisor=c.supervisor)
+                successor = db.get_invocation_any_status(next_token)
+                successor_before = admission.store.read_final_uncommitted(successor)
+
+                c.native.terminal_at = 0.0
+                for _ in range(6):
+                    c.recovery.turn()
+                    c.native.clock[0] += 61
+                facts = db.execute(facts_sql).fetchall()
+                self.assertEqual(len(facts), 2)
+                self.assertEqual({(r["task_id"], r["agent"]) for r in facts}, {("THR-auto", "worker")})
+                payloads = [json.loads(r["payload"]) for r in facts]
+                self.assertEqual({p["lifecycle_audit_id"] for p in payloads}, {final[0]})
+                self.assertTrue(all(type(p["lifecycle_audit_id"]) is int for p in payloads))
+                self.assertEqual({p["owner"]["attempt_id"] for p in payloads},
+                    {a.attempt_id for a in final[1].attempts})
+                self.assertEqual(len({p["cleanup_record_id"] for p in payloads}), 2)
+                from runtime.infrastructure.thread_admission import ThreadCleanupEvidence
+                self.assertTrue(all(ThreadCleanupEvidence.model_validate_json(r["payload"], strict=True)
+                                    .observation.quiescent for r in facts))
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual([r for page in c.recovery.store.discover() for r in page.records], [])
+                self.assertNotIn(c.inv.id, admission.live)
+                self.assertNotIn(c.inv.id, admission.controls)
+                self.assertEqual(admission.store.read_final_uncommitted(db.get_invocation_any_status(c.token)), final)
+                after = {r["id"]: r["payload"] for r in db.execute(
+                    "SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle'")}
+                self.assertTrue(all(after[key] == value for key, value in before))
+                self.assertEqual(db.get_reply_delivery_state("THR-auto", "worker"), delivery)
+                self.assertEqual(admission.store.read_final_uncommitted(successor), successor_before)
+                next_owner = admission.reserve(next_token)
+                next_owner.before_fifo()
+                next_owner.finish(deferred=True, failed=False)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_transaction_rollback_commit_readback_and_retirement_retry(self) -> None:
+        import asyncio
+        async def run(root: Path, window: str) -> None:
+            async with self.scenario(root) as c:
+                db = c.org.db
+                c.native.terminal_at = 0.0
+                original_insert, original_retire = db.insert_audit_log_uncommitted, c.recovery.store.retire
+                connection = db._conn
+
+                class Connection:
+                    def __getattr__(self, name: str) -> Any:
+                        return getattr(connection, name)
+                    def commit(self) -> None:
+                        if window == "rollback":
+                            raise OSError("synthetic before commit")
+                        connection.commit()
+                        if window == "uncertain_commit":
+                            raise OSError("synthetic after commit")
+
+                def insert(*args: Any, **kwargs: Any) -> Any:
+                    if kwargs.get("action") == "thread_abort_predecessor_quiescent" and window == "before_insert":
+                        raise OSError("synthetic before companion")
+                    return original_insert(*args, **kwargs)
+
+                def retire(record: Any) -> None:
+                    if window == "retire":
+                        raise OSError("synthetic before unlink")
+                    original_retire(record)
+
+                with patch.object(db, "_conn", Connection()), patch.object(db, "insert_audit_log_uncommitted", side_effect=insert), patch.object(
+                    c.recovery.store, "retire", side_effect=retire
+                ):
+                    c.recovery.turn()
+                count = db.execute("SELECT count(*) FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0]
+                self.assertEqual(count, 0 if window in ("before_insert", "rollback") else 1)
+                self.assertEqual(c.supervisor._residue.evaluate().admit, window == "uncertain_commit")
+                if window != "uncertain_commit":
+                    c.native.clock[0] += 61
+                    c.recovery.turn()
+                self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0], 1)
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual([r for page in c.recovery.store.discover() for r in page.records], [])
+                self.assertEqual(c.admission.store.read_final_uncommitted(db.get_invocation_any_status(c.token)), c.final)
+        for window in ("before_insert", "rollback", "uncertain_commit", "retire"):
+            with self.subTest(window=window), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), window))
+
+    def test_changed_final_row_before_unlink_keeps_veto_and_host_block(self) -> None:
+        import asyncio
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                original = c.recovery.store.publish
+                def publish(record: Any, **kwargs: Any) -> None:
+                    original(record, **kwargs)
+                    if record.phase == "retiring":
+                        c.admission.write(c.owner, failed_cleanup=True)
+                c.native.terminal_at = 0.0
+                with patch.object(c.recovery.store, "publish", side_effect=publish):
+                    c.recovery.turn()
+                inv = c.org.db.get_invocation_any_status(c.token)
+                final = c.admission.store.read_final_uncommitted(inv)
+                self.assertNotEqual(final[0], c.final[0])
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                self.assertFalse(c.admission._attested_settled_uncommitted(inv, None, final))
+                self.assertEqual(len([r for page in c.recovery.store.discover() for r in page.records]), 1)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_corrupt_companions_cannot_satisfy_veto(self) -> None:
+        import asyncio
+        async def run(root: Path, case: str) -> None:
+            async with self.scenario(root) as c:
+                db = c.org.db
+                c.native.terminal_at = 0.0
+                c.recovery.turn()
+                inv = db.get_invocation_any_status(c.token)
+                self.assertTrue(c.admission._attested_settled_uncommitted(inv, None, c.final))
+                raw = db.execute("SELECT payload FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0]
+                payload = json.loads(raw)
+                if case in ("org", "session_id", "preparation_id", "database", "runtime", "attempt_id"):
+                    payload["owner"][case] = "/foreign" if case in ("database", "runtime") else "foreign"
+                elif case == "record":
+                    payload["cleanup_record_id"] = "f"*32
+                elif case == "final_bool":
+                    payload["lifecycle_audit_id"] = True
+                elif case == "invocation_string":
+                    payload["owner"]["invocation_id"] = str(inv.id)
+                elif case == "missing_checks":
+                    payload["observation"]["original_checks"] = []
+                elif case == "extra":
+                    payload["extra"] = True
+                elif case == "conflicting_duplicate":
+                    # Both facts are individually valid; only their identical
+                    # dedupe key with conflicting evidence must reject them.
+                    payload["observation"]["finished_at"] += 1.0
+                if case == "duplicate_keys":
+                    raw = '{"version":1,' + raw[1:]
+                elif case == "oversized_ascii":
+                    payload["owner"]["runtime"] = "/"+"界"*3000
+                    raw = json.dumps(payload)
+                    self.assertGreater(len(raw.encode()), 16384)
+                else:
+                    raw = json.dumps(payload)
+                # Inject corrupt historical input; no existing row is rewritten.
+                with db._lock:
+                    db._conn.execute("INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES(?,?,?,?,?)",
+                        (inv.thread_id, inv.agent_name, "thread_abort_predecessor_quiescent", raw, c.admission.now()))
+                    db._conn.commit()
+                try:
+                    accepted = c.admission._attested_settled_uncommitted(inv, None, c.final)
+                except DeferredTeamMove:
+                    accepted = False
+                self.assertFalse(accepted, "corrupt companion must retain the predecessor veto")
+        cases = ("org", "session_id", "preparation_id", "database", "runtime", "attempt_id", "record",
+                 "final_bool", "invocation_string", "missing_checks", "extra", "conflicting_duplicate",
+                 "duplicate_keys", "oversized_ascii")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), case))
+
+    def test_actual_ascii_audit_bytes_are_bounded_on_write(self) -> None:
+        import asyncio
+        from runtime.infrastructure.thread_admission import ThreadCleanupEvidence, QUIESCENT_ACTION
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                db = c.org.db
+                c.native.terminal_at = 0.0
+                c.recovery.turn()
+                raw = db.execute("SELECT payload FROM audit_log WHERE action=?", (QUIESCENT_ACTION,)).fetchone()[0]
+                payload = json.loads(raw)
+                payload["owner"]["runtime"] = "/"+"界"*3000
+                fact = ThreadCleanupEvidence.model_validate_json(json.dumps(payload), strict=True)
+                self.assertLess(len(fact.model_dump_json().encode()), 16384)
+                self.assertGreater(len(json.dumps(payload).encode()), 16384)
+                before = db.execute("SELECT count(*) FROM audit_log WHERE action=?", (QUIESCENT_ACTION,)).fetchone()[0]
+                with db._lock:
+                    db._conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        with self.assertRaisesRegex(ValueError, "audit writer representation bound"):
+                            c.admission.store.append_fact_uncommitted(db.get_invocation_any_status(c.token), QUIESCENT_ACTION, fact)
+                    finally:
+                        db._conn.rollback()
+                self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE action=?", (QUIESCENT_ACTION,)).fetchone()[0], before)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_native_and_inventory_io_leave_move_and_db_available(self) -> None:
+        import asyncio
+        import threading
+        from runtime.orchestrator import workspace_adapters
+        async def run(root: Path, stage: str) -> None:
+            async with self.scenario(root) as c:
+                entered, release = threading.Event(), threading.Event()
+                native_probe = c.native.backend.inspect_cleanup
+                inventory = workspace_adapters._repo_effect_inventory
+                def hold(*args: Any, **kwargs: Any) -> Any:
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError("native I/O hold not released")
+                    return (native_probe if stage == "probe" else inventory)(*args, **kwargs)
+                def write() -> None:
+                    with c.admission.move.gate, c.org.db._lock:
+                        c.org.db.insert_audit_log("THR-auto", "worker", "synthetic_independent_writer", {"closed": True})
+                c.native.terminal_at = 0.0
+                context = (patch.object(c.native.backend, "inspect_cleanup", side_effect=hold) if stage == "probe"
+                    else patch.object(workspace_adapters, "_repo_effect_inventory", side_effect=hold))
+                with context:
+                    checking = asyncio.create_task(asyncio.to_thread(c.recovery.turn))
+                    writer = None
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                        writer = asyncio.create_task(asyncio.to_thread(write))
+                        done, _ = await asyncio.wait((writer,), timeout=1)
+                        self.assertIn(writer, done, "native I/O must not hold move/DB locks")
+                        await writer
+                    finally:
+                        release.set()
+                        await asyncio.gather(checking, *([writer] if writer else []), return_exceptions=True)
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+        for stage in ("probe", "inventory"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), stage))
+
+    def test_child_crash_org_commit_windows_and_lock_only_refusal(self) -> None:
+        import asyncio
+        import errno
+        import os
+        import select
+        import sqlite3
+        from runtime.config import Settings
+        from runtime.daemon.lifetime_lock import acquire_daemon_lock
+        from runtime.daemon.state import DaemonState
+        from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+        from runtime.platform.session_backend import CapabilityReport
+        from runtime.runtime import RuntimeDir
+
+        child_code = '''
+import asyncio, json, os, sys, tempfile
+from pathlib import Path
+from unittest.mock import patch
+from scripts.test_thread_startup_release import HostCleanupRecoveryTests
+from runtime.daemon.state import DaemonState
+from runtime.daemon.lifetime_lock import acquire_daemon_lock, record_daemon_pid
+from runtime.orchestrator.thread_move import ThreadPreparation
+from runtime.runtime import daemon_home
+root, window = Path(sys.argv[1]), sys.argv[2]
+tempfile.tempdir = str(root)
+construct = DaemonState.from_runtime
+locks = []
+def build(*args, **kwargs):
+    lock = acquire_daemon_lock(daemon_home())
+    locks.append(lock)
+    record_daemon_pid(daemon_home())
+    print(json.dumps(dict(pid=os.getpid())), flush=True)
+    if sys.stdin.readline() != "GO\\n": os._exit(74)
+    return construct(*args, startup_lock_proof=lock.proof, **kwargs)
+acknowledge = ThreadPreparation.acknowledge_runner_return
+def returned(owner):
+    if window == "no_closure": os._exit(73)
+    return acknowledge(owner)
+async def run():
+    async with HostCleanupRecoveryTests().scenario(root) as c:
+        c.native.terminal_at = 0.0
+        if window == "native_clear": os._exit(73)
+        connection = c.org.db._conn
+        class Connection:
+            def __getattr__(self, name): return getattr(connection, name)
+            def commit(self):
+                if window == "rollback": os._exit(73)
+                connection.commit()
+                if window == "committed": os._exit(73)
+        def retire(record): os._exit(73)
+        with patch.object(c.org.db, "_conn", Connection()), patch.object(c.recovery.store, "retire", side_effect=retire):
+            c.recovery.turn()
+        raise AssertionError("org crash window not reached")
+with patch.object(DaemonState, "from_runtime", side_effect=build), patch.object(ThreadPreparation, "acknowledge_runner_return", returned):
+    asyncio.run(run())
+'''
+
+        async def reconstruct(root: Path, proof: Any, window: str) -> None:
+            runtime = RuntimeDir.load(root/"org/runtime")
+            home = root/"org/home"
+            records = [r for page in HostCleanupStore(home, runtime.root).discover() for r in page.records]
+            self.assertEqual(len(records), 1)
+            record = records[0]
+            with sqlite3.connect("file:"+record.owner.database+"?mode=ro", uri=True) as source:
+                before = source.execute("SELECT id,timestamp,agent,payload FROM audit_log WHERE action='thread_move_lifecycle' ORDER BY id").fetchall()
+                count_before = source.execute("SELECT count(*) FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0]
+            self.assertEqual(count_before, 1 if window in ("committed", "unlink") else 0)
+            with HostCleanupObservationTests().native(terminal_at=0.0, error="absent") as native, patch.dict(
+                os.environ, {"HAPPYRANCH_DAEMON_HOME": str(home)}
+            ), patch("runtime.platform.backend_factory.select_session_backend", return_value=native.backend), patch.object(
+                native.backend, "probe", return_value=CapabilityReport(native.backend.name, "0.1")
+            ):
+                # Preserve the original authenticated root/parent inode; only
+                # the exact recorded session path and unit are now absent.
+                native.backend._cgroup_root = record.target.cgroup_root
+                path = Path(record.target.cgroup_root)/record.target.expected_cgroup.lstrip("/")
+                if path.exists():
+                    shutil.rmtree(path)
+                state = DaemonState.from_runtime(runtime, Settings(), startup_lock_proof=proof)
+                try:
+                    recovery, supervisor = state.host_cleanup_recovery, state.host_supervisor
+                    self.assertFalse(supervisor._residue.evaluate().admit)
+                    entry._initialize_runnable_startup(state, lock_proof=proof)
+                    recovery.monotonic = lambda: native.clock[0]
+                    for _ in range(3):
+                        recovery.turn()
+                        native.clock[0] += 61
+                    db = state.orgs["alpha"].db
+                    count = db.execute("SELECT count(*) FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0]
+                    self.assertEqual(count, 0 if window == "no_closure" else 1)
+                    self.assertEqual(supervisor._residue.evaluate().admit, window != "no_closure")
+                    after = [tuple(row) for row in db.execute("SELECT id,timestamp,agent,payload FROM audit_log WHERE action='thread_move_lifecycle' ORDER BY id")]
+                    self.assertEqual(after, before)
+                    remaining = [r for page in recovery.store.discover() for r in page.records]
+                    self.assertEqual(len(remaining), 1 if window == "no_closure" else 0)
+                    if window == "no_closure":
+                        self.assertTrue(remaining[0].latest_observation.quiescent)
+                        inv = db.get_invocation_any_status(next(v.invocation_token for v in db.list_thread_invocations("THR-auto")))
+                        final = db._team_move_coordinator.threads.store.read_final_uncommitted(inv)[1]
+                        self.assertTrue(final.producer_settled)
+                        self.assertTrue(all(a.settled for a in final.attempts))
+                        self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE action='thread_original_producer_closed'").fetchone()[0], 0)
+                    self.assertFalse(any("stop" in argv or "kill" in argv for _, argv, _ in native.calls))
+                finally:
+                    await state.close_all()
+
+        for window in ("no_closure", "native_clear", "rollback", "committed", "unlink"):
+            with self.subTest(window=window), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                child = subprocess.Popen([sys.executable, "-B", "-c", child_code, str(root), window],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    env=dict(os.environ, XDG_CONFIG_HOME=str(root/"config"), XDG_CACHE_HOME=str(root/"cache")))
+                try:
+                    self.assertTrue(select.select([child.stdout], [], [], 10)[0], "child lock readiness")
+                    ready = json.loads(child.stdout.readline())
+                    self.assertEqual(ready["pid"], child.pid)
+                    home = root/"org/home"
+                    with self.assertRaises(OSError) as held:
+                        acquire_daemon_lock(home)
+                    self.assertIn(held.exception.errno, (errno.EACCES, errno.EAGAIN))
+                    stdout, stderr = child.communicate("GO\n", timeout=15)
+                    self.assertEqual(child.returncode, 73, stdout+stderr)
+                    lock = acquire_daemon_lock(home)
+                    try:
+                        self.assertTrue(lock.proof.proven)
+                        self.assertEqual(lock.proof.previous_pid, child.pid)
+                        asyncio.run(reconstruct(root, lock.proof, window))
+                    finally:
+                        os.close(lock.fd)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                    child.communicate(timeout=5)
+
+
+class HostCleanupProjectionTests(unittest.TestCase):
+    """C12: shipping ASGI composers + real coordinator, synthetic native I/O."""
+
+    def test_coordinator_routes_and_privacy(self) -> None:
+        import asyncio
+        from runtime.infrastructure.host_cleanup_store import CleanupOwner
+        from runtime.platform.session_backend import CapabilityReport, Capability, SurvivorRecord
+        from runtime.orchestrator import host_supervisor as host
+
+        async def run() -> None:
+            with HostCleanupObservationTests().native(terminal_at=10000) as native, tempfile.TemporaryDirectory() as scratch, patch(
+                "runtime.platform.backend_factory.select_session_backend", return_value=native.backend
+            ), patch.object(native.backend, "probe", return_value=CapabilityReport(native.backend.name, "0.1")):
+                async with fixture(Path(scratch)/"org") as (org, client):
+                    state = client._transport.app.state.daemon
+                    recovery, supervisor = state.host_cleanup_recovery, state.host_supervisor
+                    recovery.monotonic = lambda: native.clock[0]
+                    recovery.store.home.chmod(0o700)
+                    recovery.turn()
+                    owner = CleanupOwner(runtime=recovery.store.runtime, org=org.slug,
+                        database=str(Path(org.db.db_path).resolve()), agent_id="worker",
+                        session_id="sess-private", preparation_id="private-prep", attempt_id="private-attempt",
+                        thread_id="THR-private", invocation_id=1)
+                    record = HostCleanupServiceTests().record(native, store=recovery.store, owner=owner)
+                    recovery.turn()
+                    # Scheduled shipping coroutine is real; the injected clock
+                    # holds the next turn in the future while ASGI reads it.
+                    recovery.start()
+                    try:
+                        async def read(expected: str, reason: str) -> dict:
+                            for _ in range(20):
+                                authed = await client.get("/api/v1/metrics")
+                                public = await client.get("/api/v1/health", headers={"Authorization": ""})
+                                self.assertEqual((authed.status_code, public.status_code), (200, 200))
+                                view = authed.json()["host_sessions"]["residue"]["cleanup_recovery"]
+                                safe = public.json()["host_sessions"]["residue"]["cleanup_recovery"]
+                                if view["state"] == safe["state"] == expected:
+                                    break
+                                await asyncio.sleep(0.02)
+                            self.assertEqual((view["state"], view["reason"]), (expected, reason))
+                            self.assertEqual((safe["state"], safe["reason"]), (expected, reason))
+                            self.assertEqual(set(safe), {"state", "reason", "outstanding_count", "cause_count",
+                                "last_checked_at", "next_check_at", "host_cause"})
+                            for forbidden in ("alpha", "THR-private", "sess-private", "private-prep", record.target.unit,
+                                              "raw-publication-secret", "pid", "org", "unit"):
+                                self.assertNotIn(forbidden, json.dumps(safe))
+                            self.assertNotIn("survivors", public.json()["host_sessions"]["residue"])
+                            self.assertNotIn("evidence", public.json()["host_sessions"]["backend"])
+                            return view
+
+                        with patch.object(host, "_inotify_watch_pressure", return_value=False):
+                            view = await read("retrying", "checking")
+                            self.assertEqual((view["outstanding_count"], view["cause_count"]), (1, 1))
+                            self.assertIsNotNone(view["last_checked_at"])
+                            self.assertIsNotNone(view["next_check_at"])
+                            self.assertLessEqual(view["last_checked_at"], view["next_check_at"])
+                            with patch.object(native.backend, "_boot_id", return_value="different-boot"):
+                                stale = await read("retrying", "checking")
+                                self.assertIsNone(stale["last_checked_at"], "old-boot monotonic time is not a current check")
+                            self.assertEqual((await client.get("/api/v1/metrics", headers={"Authorization": ""})).status_code, 401)
+                            # In-flight native observation cannot stall a health read.
+                            recovery._io.acquire()
+                            try:
+                                busy = await read("checking", "checking")
+                                self.assertIsNone(busy["outstanding_count"])
+                            finally:
+                                recovery._io.release()
+                            receipt = dataclasses.replace(HostCleanupObservationTests().finish(native),
+                                survivors=(SurvivorRecord(123, "private-start", native.backend.name, 0, 0),))
+                            supervisor._residue.account(receipt, (Capability.KILLS_TREE_GUARANTEED,), cause_id=record.record_id)
+                            await read("retrying", "survivors_present")
+                            supervisor._residue.handle_survivor_exit(123, "private-start")
+                            recovery.turn()
+                            with patch.object(host, "_inotify_watch_pressure", return_value=True):
+                                self.assertEqual((await read("retrying", "checking"))["host_cause"], "inotify_watch_pressure")
+                            self.assertFalse(supervisor._residue.evaluate().admit, "advisory pressure cannot clear admission")
+                            # Real native observation succeeds, actual publisher fails.
+                            native.terminal_at = 0
+                            native.clock[0] += 61
+                            with patch.object(recovery, "publish_evidence", side_effect=OSError("raw-publication-secret")):
+                                recovery.turn()
+                            view = await read("publishing_evidence", "evidence_pending")
+                            self.assertEqual(view["outstanding_count"], 1)
+                            self.assertFalse(supervisor._residue.evaluate().admit)
+                    finally:
+                        await recovery.close()
+                    view = await read("unavailable", "coordinator_unavailable")
+                    self.assertIsNone(view["next_check_at"])
+                    self.assertEqual(view["outstanding_count"], 1)
+        asyncio.run(run())
+
+    def test_clear_unrelated_missing_and_inventory_bounds(self) -> None:
+        from runtime.daemon.host_session_store import compose_host_sessions_block
+        helper = HostCleanupObservationTests()
+        with helper.native(terminal_at=10000) as native, HostCleanupServiceTests().service(native) as service:
+            supervisor, recovery = service.supervisor, service.recovery
+            recovery.turn()
+            import asyncio
+            async def run() -> None:
+                recovery.start()
+                try:
+                    view = supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                    self.assertEqual((view["state"], view["outstanding_count"], view["reason"]), ("idle", 0, "clear"))
+                    supervisor._residue.note_measurement_failure("raw-unrelated-private", cause_id="independent")
+                    view = supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                    self.assertEqual((view["state"], view["outstanding_count"], view["reason"]), ("idle", 0, "unrelated_block"))
+                    self.assertIsNone(view["next_check_at"])
+                    self.assertNotIn("raw-unrelated-private", json.dumps(view))
+                    from runtime.platform.session_backend import Capability, SurvivorRecord, Receipt, CleanupStatus
+                    receipt = Receipt(backend=native.backend.name, terminal_reason="cancelled",
+                        cleanup_status=CleanupStatus.INCOMPLETE, cleanup_duration_seconds=1,
+                        quiescent=False, wall_time_seconds=1,
+                        survivors=(SurvivorRecord(321, "legacy-private", native.backend.name, 0, 0),))
+                    supervisor._residue.account(receipt, (Capability.KILLS_TREE_GUARANTEED,), cause_id="legacy")
+                    unrelated = supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                    self.assertEqual((unrelated["state"], unrelated["reason"]), ("idle", "unrelated_block"),
+                        "an active coordinator cannot promise retry for an unowned legacy survivor")
+                    # Real spool discovery, including a page beyond the detail cap.
+                    for index in range(65):
+                        HostCleanupServiceTests().record(native, record_id=f"{index:032x}")
+                    recovery.turn()
+                    recovery.turn()
+                    view = supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                    self.assertEqual(view["outstanding_count"], 65, "all records count beyond the detail cap")
+                    self.assertEqual(view["state"], "checking")
+                finally:
+                    await recovery.close()
+            asyncio.run(run())
+            state = SimpleNamespace(host_session_store=None, host_supervisor=supervisor)
+            supervisor._cleanup_recovery = None
+            self.assertEqual(compose_host_sessions_block(state, public=True)["residue"]["cleanup_recovery"]["state"], "unavailable")
+            old = supervisor.health_snapshot()
+            old["residue"].pop("cleanup_recovery")
+            with patch.object(supervisor, "health_snapshot", return_value=old):
+                self.assertNotIn("cleanup_recovery", compose_host_sessions_block(state, public=True)["residue"])
+            with patch.object(supervisor, "health_snapshot", side_effect=RuntimeError("synthetic")):
+                fallback = compose_host_sessions_block(state, public=True)["residue"]["cleanup_recovery"]
+                self.assertEqual(fallback["state"], "unavailable")
+                self.assertIsNone(fallback["next_check_at"])
+
+    def test_inotify_positive_lower_bound_and_bounds(self) -> None:
+        from runtime.orchestrator import host_supervisor as host
+        import os
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            limit, proc = root/"limit", root/"proc"
+            limit.write_text("1024")
+            (proc/"123"/"fd").mkdir(parents=True)
+            (proc/"123"/"fdinfo").mkdir()
+            for fd in ("3", "4"):
+                (proc/"123"/"fd"/fd).symlink_to("anon_inode:inotify")
+                (proc/"123"/"fdinfo"/fd).write_text("inotify wd:1\n" * 500)
+            original_open, original_scan = Path.open, os.scandir
+            def opened(path: Path, *args: Any, **kwargs: Any) -> Any:
+                return original_open(limit if str(path) == "/proc/sys/fs/inotify/max_user_watches" else path, *args, **kwargs)
+            with patch.object(Path, "open", opened), patch.object(os, "scandir", side_effect=lambda path: original_scan(proc if path == "/proc" else path)):
+                self.assertFalse(host._inotify_watch_pressure(), "never sum duplicate/inherited inotify instances")
+                (proc/"123"/"fdinfo"/"3").write_text("inotify wd:1\n" * 973)
+                self.assertTrue(host._inotify_watch_pressure(), "one instance positively proves >=95% usage")
+                with patch.object(os, "getuid", return_value=os.getuid()+1):
+                    self.assertFalse(host._inotify_watch_pressure(), "other users have separate watch allowances")
+                with patch.object(host.time, "monotonic", side_effect=[0, 1]):
+                    self.assertFalse(host._inotify_watch_pressure(), "deadline yields unknown, never a guessed cause")
+                limit.write_text("1000000")
+                self.assertFalse(host._inotify_watch_pressure(), "watch count above scan cap is unknown")
+                limit.write_text("unreadable")
+                self.assertFalse(host._inotify_watch_pressure())
+
+
+class HostCleanupServiceTests(unittest.TestCase):
+    """#1944 C02/C03/C06/C07 host-side service boundaries."""
+
+    def test_repository_refresh_carries_original_preparation_through_durable_arm(self) -> None:
+        import asyncio
+        from runtime.infrastructure.memory_collection import CollectionObserver
+        from runtime.models import TaskRecord
+        from runtime.orchestrator.task_pause import TaskInvocation
+        from runtime.orchestrator import workspace_adapters as adapters
+        from runtime.platform.enforcement_policy import enforcement_policy_for
+        from runtime.platform.process_census import ProcessObservation
+        from runtime.platform.session_backend import Capability, CapabilityLevel, CapabilityReport, PendingHandle
+        from scripts.mac_native.suite_repo_refresh import git_environment, stale_clone
+
+        async def run(root: Path) -> None:
+            with git_environment(root):
+                generated, _, _ = stale_clone(root)
+                helper = HostCleanupObservationTests()
+                with helper.native(error="absent") as native:
+                    report = CapabilityReport(native.backend.name, "0.1",
+                        {Capability.KILLS_TREE_GUARANTEED: CapabilityLevel.GUARANTEED})
+                    with patch("runtime.platform.backend_factory.select_session_backend", return_value=native.backend), patch.object(
+                        native.backend, "probe", return_value=report
+                    ):
+                        async with fixture(root/"org") as (org, client):
+                            state = client._transport.app.state.daemon
+                            recovery, supervisor = state.host_cleanup_recovery, state.host_supervisor
+                            recovery.store.home.chmod(0o700)
+                            recovery.turn()
+                            workspace = org.root/"workspaces/worker"
+                            (generated/"repos").rename(workspace/"repos")
+                            db = org.db
+                            db.insert_task(TaskRecord(id="TASK-refresh", brief="Synthetic Linux refresh",
+                                assigned_agent="worker", team="retiring"))
+                            db._memory_collection_context = SimpleNamespace(db=db,
+                                memory_collection=CollectionObserver(org=org.slug, root=org.root, db=db))
+                            owner = TaskInvocation(org.orchestrator, db.get_task("TASK-refresh"), "worker", "refresh-session")
+                            owner.prepare()
+                            children, armed = [], []
+                            command_io = subprocess.run.side_effect
+
+                            def command(argv: list[str], **kwargs: Any) -> Any:
+                                if argv[-1] == native.backend._slice_name:
+                                    return SimpleNamespace(returncode=0, stderr="", stdout=
+                                        "LoadState=loaded\nActiveState=active\nSubState=active\nInvocationID="+"b"*32+"\nControlGroup=/slice\n")
+                                if children and children[-1].poll() is not None:
+                                    native.terminal_at = 0.0
+                                return command_io(argv, **kwargs)
+
+                            def prepare(request: Any, policy: Any) -> Any:
+                                if native.cg.exists():
+                                    shutil.rmtree(native.cg)
+                                native.error = "absent"
+                                return PendingHandle(native.backend.name, native.running.token, request.logical_id,
+                                    invocation_kind="repository_preparation", executor_profile="repository_preparation")
+
+                            def launch(unit: str, slice_name: str, argv: tuple, **kwargs: Any) -> Any:
+                                records = [r for page in recovery.store.discover() for r in page.records]
+                                self.assertEqual(len(records), 1)
+                                record = records[0]
+                                self.assertEqual(record.phase, "armed", "every Git child must durably arm before launch")
+                                self.assertEqual((record.owner.preparation_id, record.owner.attempt_id,
+                                    record.owner.session_id), (owner.identity, owner.refusal_attempt_id, owner.session_id))
+                                armed.append(record.record_id)
+                                native.cg.mkdir()
+                                (native.cg/"cgroup.procs").write_text("")
+                                (native.cg/"cgroup.events").write_text("populated 0\n")
+                                policy = enforcement_policy_for("repository_preparation")
+                                for name, value in (("memory.high", policy.memory_high_bytes),
+                                        ("memory.max", policy.memory_max_bytes), ("pids.max", policy.tasks_max)):
+                                    (native.cg/name).write_text(str(value))
+                                process = subprocess.Popen(argv, cwd=kwargs["spec_cwd"], stdin=kwargs["spec_stdin"],
+                                    stdout=kwargs["spec_stdout"], stderr=kwargs["spec_stderr"], text=kwargs["spec_text"])
+                                children.append(process)
+                                native.error, native.terminal_at = "", 100000.0
+                                return process
+
+                            def process(pid: int) -> Any:
+                                return ProcessObservation(pid, 1, pid, "1", state="S") if any(
+                                    p.pid == pid and p.poll() is None for p in children) else None
+
+                            try:
+                                with patch("runtime.platform.linux_systemd.subprocess.run", side_effect=command), patch.object(
+                                    native.backend, "prepare", side_effect=prepare
+                                ), patch.object(native.backend, "_systemd_run_scope", side_effect=launch), patch.object(
+                                    native.backend, "_proc_cgroup", return_value=native.group
+                                ), patch.object(native.backend._census, "start_identity", return_value="1"), patch.object(
+                                    native.backend._census._reader, "read_process", side_effect=process
+                                ), patch.object(native.backend, "_start_exit_capture",
+                                    side_effect=lambda state, proc: state.capture_done.set()
+                                ), patch.object(recovery, "arm", wraps=recovery.arm) as arming:
+                                    try:
+                                        result = adapters.refresh_workspace_repos(workspace, preparation=owner, host_supervisor=supervisor)
+                                    except RuntimeError as exc:
+                                        self.assertGreater(arming.call_count, 0)
+                                        self.fail("shipping repository refresh failed after durable arm received "
+                                            f"{type(arming.call_args.args[2]).__name__}: {exc}")
+                                    evidence = next(iter(owner._repository_preparations.values()))
+                                    self.assertTrue(all(call.args[2] is evidence for call in arming.call_args_list))
+                                self.assertEqual(result, {"sample": True})
+                                self.assertEqual((workspace/"repos/sample/value.txt").read_text(), "second\n")
+                                self.assertGreater(len(armed), 1, "production probes and mutation children must use the same ownership seam")
+                                self.assertTrue(all(p.poll() is not None for p in children))
+                                self.assertTrue(all(e.closed for e in owner._repository_preparations.values()))
+                                self.assertTrue(supervisor._residue.evaluate().admit, supervisor._residue._cleanup_causes)
+                                self.assertEqual([r for page in recovery.store.discover() for r in page.records], [])
+                            finally:
+                                for p in children:
+                                    if p.poll() is None:
+                                        p.kill()
+                                    p.wait(timeout=2)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_interrupted_initial_link_is_owned_pending_and_requires_fresh_proof(self) -> None:
+        import os
+        from runtime.infrastructure.host_cleanup_store import (
+            CleanupOwner, HostCleanupError, HostCleanupRecord, HostCleanupStore,
+        )
+        helper = HostCleanupObservationTests()
+        for alias in ("owned_pair", "foreign_alias", "extra_alias", "foreign_content"):
+            with self.subTest(alias=alias), helper.native() as native:
+                target = helper.target(native).model_copy(update={"prelaunch_absent": True,
+                    "invocation_id": None, "cgroup_device": None, "cgroup_inode": None, "original_processes": ()})
+                owner = CleanupOwner(runtime=str(native.root), org="synthetic", database=str(native.root/"org.db"),
+                    agent_id="worker", session_id="sess-repository", preparation_id="prep", attempt_id="attempt")
+                record = HostCleanupRecord(record_id="c"*32, generation=1, phase="armed", owner=owner, target=target)
+                store = HostCleanupStore(native.root, native.root)
+                with patch("runtime.infrastructure.host_cleanup_store.os.unlink", side_effect=OSError("interrupted unlink")):
+                    with self.assertRaises(HostCleanupError):
+                        store.publish(record)
+                committed = native.root/"host-cleanup"/(record.record_id+".json")
+                pending = committed.with_name("."+committed.name+".pending")
+                self.assertEqual(committed.stat().st_ino, pending.stat().st_ino)
+                self.assertEqual(committed.stat().st_nlink, 2)
+                if alias == "foreign_alias":
+                    pending.rename(native.root/"foreign-alias")
+                elif alias == "extra_alias":
+                    os.link(committed, native.root/"foreign-alias")
+                elif alias == "foreign_content":
+                    committed.write_bytes(record.model_copy(update={"owner": owner.model_copy(
+                        update={"runtime": "/foreign-runtime"})}).to_bytes())
+                pages = list(store.discover())
+                found = [r for page in pages for r in page.pending]
+                self.assertEqual(bool(found), alias == "owned_pair", "only the authentic two expected names are reconcilable")
+                self.assertFalse(pages[-1].complete)
+                if alias != "owned_pair":
+                    continue
+                # Both names survive while native evidence is unavailable.
+                native.error = "error"
+                with self.service(native) as service:
+                    service.recovery.turn()
+                    self.assertTrue(pending.exists())
+                    self.assertFalse(service.supervisor._residue.evaluate().admit)
+                    native.error = "absent"
+                    shutil.rmtree(native.cg)
+                    service.clock[0] += 61
+                    calls = len(native.calls)
+                    service.recovery.turn()
+                    self.assertGreater(len(native.calls), calls, "reconciliation requires a new native check")
+                    self.assertFalse(pending.exists(), "same-inode rename must finish the original unlink")
+                    self.assertEqual(committed.stat().st_nlink, 1)
+                    self.assertEqual(store.read(record.record_id), record)
+                    for _ in range(5):
+                        service.clock[0] += 61
+                        service.recovery.turn()
+                    self.assertFalse(service.supervisor._residue.evaluate().admit,
+                        "recognizing publication never invents missing original-producer closure")
+
+    @contextmanager
+    def service(self, native: Any) -> Any:
+        from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+        from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+        from runtime.orchestrator.host_supervisor import HostSessionSupervisor, canary_policy
+        from runtime.platform.session_backend import CapabilityReport
+        with patch.object(native.backend, "probe", return_value=CapabilityReport(native.backend.name, "0.1")):
+            supervisor = HostSessionSupervisor(backend=native.backend, policy=canary_policy(), publisher=lambda receipt: None)
+            clock = [0.0]
+            recovery = HostCleanupRecovery(HostCleanupStore(native.root, native.root), supervisor,
+                                           monotonic=lambda: clock[0])
+            try:
+                yield SimpleNamespace(recovery=recovery, supervisor=supervisor, clock=clock)
+            finally:
+                import asyncio
+                asyncio.run(recovery.close())
+
+    def record(self, native: Any, *, record_id: str = "c"*32, store: Any = None, owner: Any = None) -> Any:
+        from runtime.infrastructure.host_cleanup_store import CleanupCause, CleanupOwner, HostCleanupRecord, HostCleanupStore
+        target = HostCleanupObservationTests().target(native).model_copy(update={"prelaunch_absent": True})
+        unbound = target.model_copy(update={"invocation_id": None, "cgroup_device": None,
+                                           "cgroup_inode": None, "original_processes": ()})
+        owner = owner or CleanupOwner(runtime=str(native.root), org="synthetic", database=str(native.root/"org.db"),
+            agent_id="worker", session_id="sess-synthetic", preparation_id="prep", attempt_id="attempt",
+            thread_id="THR-synthetic", invocation_id=1)
+        store = store or HostCleanupStore(native.root, native.root)
+        armed = HostCleanupRecord(record_id=record_id, generation=1, phase="armed", owner=owner, target=unbound)
+        store.publish(armed)
+        bound = armed.model_copy(update={"generation": 2, "phase": "bound", "target": target})
+        store.publish(bound, expected=armed)
+        observation = native.backend.inspect_cleanup(target)
+        unresolved = bound.model_copy(update={"generation": 3, "phase": "unresolved",
+            "causes": (CleanupCause(code="cleanup_incomplete", generation=3),), "original_observation": observation})
+        store.publish(unresolved, expected=bound)
+        return unresolved
+
+    def test_unscoped_reprobe_preserves_independent_failure(self) -> None:
+        from runtime.orchestrator.host_supervisor import ResidueAccountant, canary_policy
+        accountant = ResidueAccountant(policy=canary_policy())
+        accountant.note_measurement_failure("independent_sample")
+        result = accountant.handle_successful_reprobe()
+        self.assertTrue(result.blocked, "an unscoped recheck cannot erase sampling uncertainty")
+        self.assertFalse(accountant.evaluate().admit)
+
+    async def _owner_scenario(self, native: Any, root: Path, *, fail_arm: bool = False,
+                              parent_failure: str | None = None, race: str | None = None,
+                              recover_parent: bool = False, abandon_failure: bool = False,
+                              arm_publication_failure: str | None = None) -> None:
+        import asyncio
+        import os
+        import threading
+        from runtime.daemon.host_cleanup_recovery import logger as cleanup_logger
+        from runtime.platform.enforcement_policy import enforcement_policy_for
+        from runtime.platform.process_census import ProcessObservation
+        from runtime.platform.session_backend import CapabilityReport, LaunchSpec, PendingHandle
+        from runtime.orchestrator.host_supervisor import AdmissionRequest, LaunchResult
+        # Patch the factory BEFORE fixture enters DaemonState.from_runtime.
+        report = CapabilityReport(native.backend.name, "0.1")
+        with patch("runtime.platform.backend_factory.select_session_backend", return_value=native.backend), patch.object(
+            native.backend, "probe", return_value=report
+        ):
+            async with fixture(root/"org") as (org, client):
+                state = client._transport.app.state.daemon
+                recovery, supervisor = state.host_cleanup_recovery, state.host_supervisor
+                if arm_publication_failure is not None:
+                    recovery.monotonic = lambda: native.clock[0]
+                recovery.store.home.chmod(0o700)  # Private synthetic home, regardless of host umask.
+                self.assertTrue(list(recovery.store.discover())[-1].complete)
+                recovery.turn()
+                self.assertTrue(supervisor._residue.evaluate().admit, supervisor._residue._cleanup_causes)
+                db = org.db
+                db.insert_thread(ThreadRecord(id="THR-arm", subject="Synthetic cleanup arming"))
+                db.add_thread_participant("THR-arm", "worker", added_by="founder")
+                db.record_conversational_arrival(thread_id="THR-arm", speaker="founder",
+                    kind=ThreadMessageKind.MESSAGE, body_markdown="Synthetic", recipients=["worker"])
+                token = db.get_reply_delivery_state("THR-arm", "worker").queued_invocation_token
+                owner = db._team_move_coordinator.threads.reserve(token)
+                owner.claim = db.peek_conversational_reply(token)
+                owner.last_spec = LaunchSpec(("synthetic-provider",))
+                pending = PendingHandle(native.backend.name, native.running.token, "synthetic", invocation_kind="thread")
+                request = AdmissionRequest(org=org.slug, agent_id="worker", invocation_kind="thread",
+                    logical_id="THR-arm", executor_profile="synthetic", move_reservation=owner,
+                    on_started=lambda pid: owner.on_started(), cancellation=owner.abort_control.token)
+                original_command = subprocess.run
+                launches, gate_during_write, parent_commands = [], [], []
+                body_entered, body_release = threading.Event(), threading.Event()
+                publication_entered, publication_release = threading.Event(), threading.Event()
+                waiter_entered = threading.Event()
+                publications, terminals = [], []
+                original_publish = supervisor._publisher
+                from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+                store_publish, armed_faults = HostCleanupStore.publish, []
+
+                def publish_record(store: Any, record: Any, **kwargs: Any) -> None:
+                    if record.phase != "armed" or armed_faults or arm_publication_failure is None:
+                        return store_publish(store, record, **kwargs)
+                    import stat
+                    real_fsync = os.fsync
+                    self.assertEqual(store.read(record.record_id), kwargs["expected"])
+                    self.assertEqual((kwargs["expected"].phase, kwargs["expected"].generation), ("preparing", 1))
+
+                    def fault(fd: int) -> None:
+                        directory = stat.S_ISDIR(os.fstat(fd).st_mode)
+                        if not armed_faults and directory == (arm_publication_failure == "directory_fsync"):
+                            armed_faults.append(arm_publication_failure)
+                            raise OSError("synthetic armed publication failure")
+                        real_fsync(fd)
+
+                    with patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=fault):
+                        return store_publish(store, record, **kwargs)
+
+                def publish(receipt: Any) -> None:
+                    publications.append(receipt)
+                    publication_entered.set()
+                    if not publication_release.wait(5):
+                        raise AssertionError("receipt publication was not released")
+                    if race == "publish_error":
+                        raise RuntimeError("synthetic publisher error")
+                    original_publish(receipt)
+
+                def fail_fsync(fd: int) -> None:
+                    gate_during_write.append(supervisor._residue.evaluate().admit)
+                    raise OSError("synthetic arm fsync failure")
+
+                def command(argv: list[str], **kwargs: Any) -> Any:
+                    if argv[-1] != native.backend._slice_name:
+                        return original_command(argv, **kwargs)
+                    parent_commands.append(tuple(argv))
+                    self.assertGreater(kwargs["timeout"], 0)
+                    self.assertLessEqual(kwargs["timeout"], 2.0)
+                    self.assertEqual(argv[1], "--user")
+                    if argv[2] == "start":
+                        if parent_failure == "start":
+                            return SimpleNamespace(returncode=1, stdout="", stderr="synthetic start failure")
+                        (native.root/"slice").mkdir(exist_ok=True)
+                        return SimpleNamespace(returncode=0, stdout="", stderr="")
+                    self.assertEqual(argv[2], "show", "parent preparation must only start/query its slice")
+                    present = (native.root/"slice").exists()
+                    parent_generation = "c" if parent_failure == "changed" and sum(a[2] == "show" for a in parent_commands) > 1 else "b"
+                    return SimpleNamespace(returncode=1 if parent_failure == "query" else 0,
+                        stdout=("LoadState=" + ("loaded" if present else "not-found")
+                            + "\nActiveState=" + ("active" if present else "inactive")
+                            + "\nSubState=" + ("active" if present else "dead")
+                            + "\nInvocationID=" + (parent_generation*32 if present else "")
+                            + "\nControlGroup=" + (("/missing" if parent_failure == "path" else "/slice") if present else "") + "\n"), stderr="")
+
+                def launch(*args: Any, **kwargs: Any) -> Any:
+                    launches.append(True)
+                    records = [record for page in recovery.store.discover() for record in page.records]
+                    self.assertEqual(len(records), 1)
+                    self.assertEqual(records[0].phase, "armed")
+                    self.assertEqual(records[0].owner.attempt_id, owner.state.attempts[-1].attempt_id)
+                    self.assertEqual(records[0].owner.invocation_id, owner.inv.id)
+                    self.assertTrue(any(argv[2] == "start" for argv in parent_commands))
+                    self.assertEqual(records[0].target.parent_cgroup, "/slice")
+                    self.assertEqual(records[0].target.expected_cgroup, native.group)
+                    native.cg.mkdir()
+                    (native.cg/"cgroup.procs").write_text("")
+                    (native.cg/"cgroup.events").write_text("populated 0\n")
+                    policy = enforcement_policy_for("thread")
+                    for name, value in (("memory.high", policy.memory_high_bytes),
+                                        ("memory.max", policy.memory_max_bytes), ("pids.max", policy.tasks_max)):
+                        (native.cg/name).write_text(str(value))
+                    native.error = ""
+                    native.terminal_at = 10000.0
+                    native.processes[123] = ProcessObservation(123, 1, 123, "1", state="S")
+                    return SimpleNamespace(pid=123, poll=lambda: None, kill=lambda: None)
+
+                def body(running: Any) -> Any:
+                    records = [record for page in recovery.store.discover() for record in page.records]
+                    self.assertEqual(records[0].phase, "bound")
+                    self.assertEqual(records[0].target.invocation_id, "a"*32)
+                    self.assertTrue(records[0].target.prelaunch_absent)
+                    native.processes.pop(123)
+                    native.terminal_at = 0.0
+                    if race is not None:
+                        body_entered.set()
+                        if not body_release.wait(5):
+                            raise AssertionError("native body was not released")
+                    return LaunchResult(success=True, duration_seconds=0.0)
+
+                shutil.rmtree(native.cg)
+                (native.root/"slice").rmdir()  # Fresh host: aggregate slice is absent.
+                native.error = "absent"
+                native.terminal_at = 0.0
+                try:
+                    with patch.object(native.backend, "prepare", return_value=pending), patch(
+                        "runtime.platform.linux_systemd.subprocess.run", side_effect=command
+                    ), patch.object(native.backend, "_systemd_run_scope", side_effect=launch), patch.object(
+                        native.backend, "_proc_cgroup", return_value=native.group
+                    ), patch.object(native.backend._census, "start_identity", return_value="1"), patch.object(
+                        native.backend, "_start_exit_capture"
+                    ), (patch.object(native.backend, "abandon", side_effect=OSError("synthetic abandon failure"))
+                        if abandon_failure else nullcontext()
+                    ), (patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=fail_fsync) if fail_arm else nullcontext()), (
+                        patch.object(cleanup_logger, "warning", wraps=cleanup_logger.warning) if parent_failure else nullcontext()
+                    ) as why, patch.object(HostCleanupStore, "publish", publish_record):
+                        if race is None:
+                            outcome = supervisor.run(request, launch_spec=owner.last_spec, launch_body=body,
+                                                     final_prelaunch_validator=owner)
+                        else:
+                            with patch.object(supervisor, "_publisher", side_effect=publish), patch.object(
+                                native.backend, "finish", wraps=native.backend.finish
+                            ) as finish:
+                                def produce() -> Any:
+                                    try:
+                                        return supervisor.run(request, launch_spec=owner.last_spec,
+                                            launch_body=body, final_prelaunch_validator=owner,
+                                            on_terminal=lambda outcome: terminals.append(outcome))
+                                    finally:
+                                        owner.finish(deferred=False, failed=False)
+
+                                running = asyncio.create_task(asyncio.to_thread(produce))
+                                cancelling = None
+                                try:
+                                    self.assertTrue(await asyncio.to_thread(body_entered.wait, 2))
+                                    cancelling = asyncio.create_task(asyncio.to_thread(request.cancellation.cancel))
+                                    self.assertTrue(await asyncio.to_thread(publication_entered.wait, 2))
+                                    ctx = request.cancellation._control._ctx
+                                    original_wait = ctx._cond.wait
+
+                                    def wait(timeout: float | None = None) -> Any:
+                                        waiter_entered.set()
+                                        return original_wait(timeout)
+
+                                    with patch.object(ctx._cond, "wait", side_effect=wait):
+                                        body_release.set()
+                                        waited = await asyncio.to_thread(waiter_entered.wait, 1)
+                                        self.assertFalse(running.done(), "run must await held receipt publication")
+                                        self.assertTrue(waited, "competing finalizer must wait for its owner")
+                                        self.assertFalse(cancelling.done())
+                                        self.assertEqual(supervisor.active_count(), 1)
+                                        self.assertFalse(owner.state.attempts[-1].settled)
+                                        self.assertIs(owner.admission.controls[owner.inv.id], owner.abort_control)
+                                        self.assertEqual(terminals, [])
+                                        records = [r for page in recovery.store.discover() for r in page.records]
+                                        self.assertEqual(len(records), 1, "no retirement before terminal tail")
+                                        self.assertEqual(records[0].phase, "retiring")
+                                        publication_release.set()
+                                        outcome = await asyncio.wait_for(running, 2)
+                                        self.assertTrue(await asyncio.wait_for(cancelling, 2))
+                                    self.assertEqual(finish.call_count, 1)
+                                    self.assertEqual(len(publications), 1)
+                                    self.assertEqual(len(terminals), 1)
+                                    self.assertEqual(outcome.terminal_reason.value, "cancelled")
+                                    self.assertIsNone(outcome.cleanup_error)
+                                    self.assertTrue(owner.state.attempts[-1].settled)
+                                    self.assertNotIn(owner.inv.id, owner.admission.controls)
+                                    self.assertNotIn(owner.inv.id, owner.admission.live)
+                                finally:
+                                    body_release.set()
+                                    publication_release.set()
+                                    await asyncio.gather(running, *([cancelling] if cancelling else []), return_exceptions=True)
+                    if arm_publication_failure is not None:
+                        self.assertEqual(armed_faults, [arm_publication_failure])
+                        self.assertIsNone(outcome.receipt)
+                        self.assertEqual(launches, [], "failed arming must exclude native launch")
+                        self.assertFalse(supervisor._residue.evaluate().admit)
+                        pages = list(recovery.store.discover())
+                        if arm_publication_failure == "file_fsync":
+                            # Both names can report the same pending obligation.
+                            self.assertEqual({(r.phase, r.generation) for p in pages for r in p.pending}, {("armed", 2)})
+                            self.assertEqual(len({r.record_id for p in pages for r in p.pending}), 1)
+                        else:
+                            self.assertEqual([(r.phase, r.generation) for p in pages for r in p.records], [("armed", 2)])
+                    elif parent_failure is not None:
+                        self.assertIsNone(outcome.receipt)
+                        self.assertEqual(launches, [], "unproven parent must never launch")
+                        self.assertFalse(supervisor._residue.evaluate().admit)
+                        if not recover_parent:
+                            records = [r for page in recovery.store.discover() for r in page.records]
+                            self.assertEqual(len(records), 1, "failed parent resolution must retain a durable owner")
+                            self.assertEqual(records[0].phase, "preparing")
+                        expected_reason = {"start": "cleanup parent start failed", "query": "cleanup parent unresolved",
+                            "path": "cleanup parent identity unproven", "changed": "cleanup prelaunch absence unproven"}[parent_failure]
+                        self.assertEqual([call.args[0] % call.args[1:] for call in why.call_args_list],
+                            ["Cleanup prelaunch preparation refused: " + expected_reason])
+                    elif fail_arm:
+                        self.assertIsNone(outcome.receipt)
+                        self.assertEqual(launches, [])
+                        self.assertEqual(gate_during_write, [False])
+                        self.assertFalse(supervisor._residue.evaluate().admit)
+                        self.assertTrue(list(recovery.store.discover())[-1].unavailable)
+                    else:
+                        self.assertIsNotNone(outcome.receipt, outcome.error)
+                        self.assertTrue(outcome.receipt.quiescent, outcome.error)
+                        self.assertEqual(outcome.terminal_reason.value, "cancelled" if race else "success")
+                        self.assertEqual([record for page in recovery.store.discover() for record in page.records], [])
+                    self.assertEqual(supervisor.active_count(), 0)
+                    self.assertEqual(supervisor._admission.released_total(), 1)
+                finally:
+                    if owner.owner_live:
+                        owner.finish(deferred=False, failed=False)
+                if arm_publication_failure is not None:
+                    from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+                    history = [tuple(row) for row in db._conn.execute("SELECT * FROM audit_log ORDER BY id")]
+                    before = len(native.calls)
+                    with patch("runtime.platform.linux_systemd.subprocess.run", side_effect=command):
+                        native.error = "error"
+                        for _ in range(3):
+                            native.clock[0] += 61
+                            recovery.turn()
+                            self.assertFalse(supervisor._residue.evaluate().admit,
+                                "no-launch acknowledgement cannot replace fresh native proof")
+                        native.error = "absent"
+                        for _ in range(12):
+                            native.clock[0] += 61
+                            recovery.turn()
+                        self.assertEqual(supervisor._residue.evaluate().admit, not abandon_failure,
+                            "armed publication must recover automatically only with original no-launch acknowledgement")
+                        self.assertGreater(len(native.calls), before)
+                        pages = list(recovery.store.discover())
+                        self.assertTrue(pages[-1].complete)
+                        records = [r for p in pages for r in p.records]
+                        self.assertEqual(len(records), 1 if abandon_failure else 0)
+                        if abandon_failure:
+                            self.assertFalse(records[0].prelaunch_closed)
+                        self.assertEqual([tuple(row) for row in db._conn.execute("SELECT * FROM audit_log ORDER BY id")], history)
+                        await recovery.close()
+                        recovery = HostCleanupRecovery(recovery.store, supervisor, monotonic=lambda: native.clock[0])
+                        state.host_cleanup_recovery = recovery
+                        for _ in range(3):
+                            native.clock[0] += 61
+                            recovery.turn()
+                        self.assertEqual(supervisor._residue.evaluate().admit, not abandon_failure,
+                            "reconstruction must preserve the no-launch acknowledgement requirement")
+                    self.assertEqual(launches, [])
+                if recover_parent:
+                    from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+                    await recovery.close()
+                    recovery = HostCleanupRecovery(recovery.store, supervisor, monotonic=lambda: native.clock[0])
+                    state.host_cleanup_recovery = recovery
+                    parent_failure = None
+                    before = len(native.calls)
+                    with patch("runtime.platform.linux_systemd.subprocess.run", side_effect=command):
+                        for _ in range(5):
+                            native.clock[0] += 61
+                            recovery.turn()
+                    self.assertEqual(supervisor._residue.evaluate().admit, not abandon_failure,
+                        "fresh absence needs the original positive no-launch abandon/return")
+                    self.assertGreater(len(native.calls), before)
+                    records = [r for page in recovery.store.discover() for r in page.records]
+                    self.assertEqual(len(records), 1 if abandon_failure else 0)
+                    if abandon_failure:
+                        self.assertFalse(records[0].prelaunch_closed)
+                    self.assertEqual(launches, [])
+
+    def test_real_owner_arms_before_native_launch_and_binds_before_body(self) -> None:
+        import asyncio
+        for fail_arm in (False, True):
+            with self.subTest(fail_arm=fail_arm), HostCleanupObservationTests().native(terminal_at=10000.0) as native, tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(self._owner_scenario(native, Path(scratch), fail_arm=fail_arm))
+
+    def test_unproven_prelaunch_parent_refuses_without_launch(self) -> None:
+        import asyncio
+        for failure in ("start", "query", "path", "changed"):
+            with self.subTest(failure=failure), HostCleanupObservationTests().native(terminal_at=10000.0) as native, tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(self._owner_scenario(native, Path(scratch), parent_failure=failure))
+
+    def test_prelaunch_parent_failure_retries_after_original_no_launch_return(self) -> None:
+        import asyncio
+        for abandon_failure in (False, True):
+            with self.subTest(abandon_failure=abandon_failure), HostCleanupObservationTests().native(
+                terminal_at=10000.0
+            ) as native, tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(self._owner_scenario(native, Path(scratch), parent_failure="query",
+                    recover_parent=True, abandon_failure=abandon_failure))
+
+    def test_armed_file_fsync_failure_recovers_only_after_no_launch_acknowledgement(self) -> None:
+        import asyncio
+        for abandon_failure in (False, True):
+            with self.subTest(abandon_failure=abandon_failure), HostCleanupObservationTests().native(
+                terminal_at=10000.0
+            ) as native, tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(self._owner_scenario(native, Path(scratch),
+                    arm_publication_failure="file_fsync", abandon_failure=abandon_failure))
+
+    def test_armed_directory_fsync_failure_recovers_only_after_no_launch_acknowledgement(self) -> None:
+        import asyncio
+        for abandon_failure in (False, True):
+            with self.subTest(abandon_failure=abandon_failure), HostCleanupObservationTests().native(
+                terminal_at=10000.0
+            ) as native, tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(self._owner_scenario(native, Path(scratch),
+                    arm_publication_failure="directory_fsync", abandon_failure=abandon_failure))
+
+    def test_cancel_finalizer_waits_for_held_receipt_publication(self) -> None:
+        import asyncio
+        for race in ("publish", "publish_error"):
+            with self.subTest(race=race), HostCleanupObservationTests().native(terminal_at=10000.0) as native, tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(self._owner_scenario(native, Path(scratch), race=race))
+
+    def test_exact_cause_generation_does_not_clear_other_records(self) -> None:
+        from runtime.orchestrator.host_supervisor import ResidueAccountant, canary_policy
+        accountant = ResidueAccountant(policy=canary_policy())
+        a = accountant.note_measurement_failure(cause_id="A")
+        b = accountant.note_measurement_failure(cause_id="B")
+        newer = accountant.note_measurement_failure(cause_id="A")
+        self.assertFalse(accountant.handle_successful_reprobe(cause_id="A", generation=a).accepted)
+        self.assertTrue(accountant.handle_successful_reprobe(cause_id="A", generation=newer).blocked)
+        self.assertFalse(accountant.evaluate().admit)
+        self.assertFalse(accountant.handle_successful_reprobe(cause_id="B", generation=b).blocked)
+        self.assertTrue(accountant.evaluate().admit)
+
+    def test_infinite_capped_retry_retains_why_and_publication_block(self) -> None:
+        from runtime.daemon.host_cleanup_recovery import BACKOFF
+        helper = HostCleanupObservationTests()
+        with helper.native(terminal_at=10000.0) as native:
+            original = self.record(native)
+            with self.service(native) as service:
+                recovery = service.recovery
+                expected = (1, 2, 5, 10, 30, 60, 60, 60)
+                for delay in expected:
+                    recovery.turn()
+                    self.assertFalse(service.supervisor._residue.evaluate().admit)
+                    self.assertEqual(recovery._due[original.record_id] - service.clock[0], delay)
+                    current = recovery.store.read(original.record_id)
+                    self.assertEqual(current.original_observation, original.original_observation)
+                    self.assertEqual(current.causes, original.causes)
+                    service.clock[0] += delay
+                self.assertEqual(BACKOFF[-1], 60)
+                native.error = "error"
+                recovery.turn()
+                self.assertFalse(service.supervisor._residue.evaluate().admit)
+                service.clock[0] += 60
+                native.error, native.terminal_at = "", 0.0
+                from runtime.platform.process_census import ProcessObservation
+                native.processes[123] = ProcessObservation(123, 1, 123, "1", state="S")
+                recovery.turn()
+                self.assertFalse(recovery.store.read(original.record_id).latest_observation.quiescent)
+                self.assertFalse(service.supervisor._residue.evaluate().admit)
+                native.processes.pop(123)
+                service.clock[0] += 60
+                recovery.turn()
+                current = recovery.store.read(original.record_id)
+                self.assertTrue(current.latest_observation.quiescent)
+                self.assertEqual(current.phase, "publish_pending")
+                self.assertEqual(current.original_observation.events()[0], "cleanup_reason:unit_active")
+                self.assertFalse(service.supervisor._residue.evaluate().admit)
+                self.assertFalse(any("stop" in call[1] or "kill" in call[1] for call in native.calls))
+
+    def test_pending_publication_reopens_only_after_fresh_matching_absence(self) -> None:
+        from runtime.infrastructure.host_cleanup_store import HostCleanupError, HostCleanupStore
+        helper = HostCleanupObservationTests()
+        with helper.native(terminal_at=10000.0) as native:
+            original = self.record(native)
+            store = HostCleanupStore(native.root, native.root)
+            pending = original.model_copy(update={"generation": 4})
+            with patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=OSError("synthetic write failure")):
+                with self.assertRaises(HostCleanupError):
+                    store.publish(pending, expected=original)
+            with self.assertRaises(HostCleanupError):
+                store.read(original.record_id)
+            native.terminal_at, native.generation = 0.0, "b"*32
+            with self.service(native) as service:
+                service.recovery.turn()
+                with self.assertRaises(HostCleanupError):
+                    store.read(original.record_id)
+                self.assertFalse(service.supervisor._residue.evaluate().admit)
+                native.generation = "a"*32
+                service.clock[0] = 1.0
+                service.recovery.turn()
+                self.assertEqual(store.read(original.record_id), pending)
+                service.recovery.turn()
+                self.assertEqual(store.read(original.record_id).original_observation, original.original_observation)
+                self.assertFalse(service.supervisor._residue.evaluate().admit)
+
+    def test_inventory_past_64_and_corrupt_tail_remains_blocked(self) -> None:
+        import os
+        from runtime.infrastructure.host_cleanup_store import HostCleanupError, HostCleanupStore
+        helper = HostCleanupObservationTests()
+        with helper.native(terminal_at=10000.0) as native:
+            for index in range(66):
+                self.record(native, record_id=f"{index:032x}")
+            store = HostCleanupStore(native.root, native.root)
+            pages = list(store.discover())
+            self.assertFalse(pages[0].complete)
+            self.assertEqual(sum(len(page.records) for page in pages), 66)
+            self.assertTrue(pages[-1].complete)
+            tail = native.root/"host-cleanup"/(f"{65:032x}" + ".json")
+            tail.write_text("partial")
+            bad_pages = list(store.discover())
+            self.assertFalse(bad_pages[-1].complete)
+            self.assertTrue(bad_pages[-1].unavailable)
+            original_scan = os.scandir
+
+            @contextmanager
+            def ordered_scan(directory: Any) -> Any:
+                # Native directory order is deliberately controlled so the
+                # corrupt entry is beyond the first 64, independent of ext4.
+                with original_scan(directory) as entries:
+                    ordered = sorted(entries, key=lambda item: item.name)
+                yield iter(ordered)
+
+            with patch("runtime.infrastructure.host_cleanup_store.os.scandir", side_effect=ordered_scan), self.service(native) as service:
+                for _ in range(5):
+                    service.recovery.turn()
+                self.assertFalse(service.supervisor._residue.evaluate().admit)
+                self.assertGreaterEqual(len(service.recovery._records), 64)
+                self.assertTrue(any("show" in argv for _, argv, _ in native.calls))
+
+    def test_startup_ignores_old_retry_deadline_and_generation_change_never_signals(self) -> None:
+        helper = HostCleanupObservationTests()
+        with helper.native(terminal_at=10000.0) as native:
+            original = self.record(native)
+            from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+            store = HostCleanupStore(native.root, native.root)
+            old = original.model_copy(update={"generation": 4, "retry_index": 5, "last_checked_at": 999999.0})
+            store.publish(old, expected=original)
+            native.generation = "b"*32
+            before = len(native.calls)
+            with self.service(native) as service:
+                service.recovery.turn()
+                current = store.read(old.record_id)
+                self.assertEqual(current.generation, 5)
+                self.assertFalse(current.latest_observation.identity_matches)
+                self.assertFalse(service.supervisor._residue.evaluate().admit)
+                self.assertGreater(len(native.calls), before)
+                self.assertFalse(any("stop" in argv or "kill" in argv for _, argv, _ in native.calls[before:]))
+
+    def test_shipping_lifespan_drains_native_io_before_database_close(self) -> None:
+        import asyncio
+        import threading
+        from runtime.infrastructure.host_cleanup_store import CleanupOwner
+        from runtime.platform.session_backend import CapabilityReport
+
+        async def scenario(native: Any, root: Path) -> None:
+            report = CapabilityReport(native.backend.name, "0.1")
+            with patch("runtime.platform.backend_factory.select_session_backend", return_value=native.backend), patch.object(
+                native.backend, "probe", return_value=report
+            ):
+                async with fixture(root/"org") as (org, client):
+                    app = client._transport.app
+                    state = app.state.daemon
+                    recovery = state.host_cleanup_recovery
+                    recovery.store.home.chmod(0o700)
+                    owner = CleanupOwner(runtime=recovery.store.runtime, org=org.slug,
+                        database=str(Path(org.db.db_path).resolve()), agent_id="worker", session_id="sess-lifespan",
+                        preparation_id="prep", attempt_id="attempt", thread_id="THR-lifespan", invocation_id=1)
+                    self.record(native, store=recovery.store, owner=owner)
+                    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+                    closing_entered = asyncio.Event()
+                    events = []
+                    original_inspect, original_close = native.backend.inspect_cleanup, recovery.close
+                    original_db_close = org.db.close
+
+                    def inspect_target(target: Any, timeout: float = 2.0) -> Any:
+                        entered.set()
+                        if not release.wait(5):
+                            raise AssertionError("native I/O was not released")
+                        result = original_inspect(target, timeout)
+                        events.append("native_return")
+                        returned.set()
+                        return result
+
+                    async def close_recovery() -> None:
+                        closing_entered.set()
+                        await original_close()
+
+                    def close_db() -> None:
+                        events.append("db_close")
+                        self.assertTrue(returned.is_set(), "database closed before original native I/O returned")
+                        original_db_close()
+
+                    async def dormant(*args: Any, **kwargs: Any) -> None:
+                        await asyncio.Event().wait()
+
+                    # Isolate unrelated periodic/native work. The shipping
+                    # lifespan, recovery task, queue shutdown and DB close run.
+                    loops = ("thread_queue.thread_worker_loop", "thread_breaker_scheduler.thread_breaker_scheduler_loop",
+                        "dream_queue.dream_worker_loop", "dream_scheduler.dream_scheduler_loop",
+                        "wake_queue.wake_worker_loop", "work_hours_scheduler.work_hours_scheduler_loop",
+                        "schedule_queue.schedule_worker_loop", "schedule_scheduler.schedule_scheduler_loop",
+                        "zombie_reaper.zombie_reaper_loop", "disk_sweeper.disk_sweeper_loop",
+                        "exchange_reaper.exchange_reaper_loop", "direct_connect_projection_sweep.direct_connect_projection_sweep_loop",
+                        "workspace_cleanup_scheduler.workspace_cleanup_scheduler_loop",
+                        "shared_artifacts_scheduler.shared_artifacts_scheduler_loop")
+                    with ExitStack() as stack:
+                        for name in loops:
+                            stack.enter_context(patch("runtime.daemon." + name, side_effect=dormant))
+                        # Restore process-global job routing after this isolated lifespan.
+                        for name in ("_RESUME_MAIN_LOOP", "_ORCH_RESOLVER", "_JOBS_SHUTTING_DOWN"):
+                            from runtime.daemon import jobs_runner
+                            stack.enter_context(patch.object(jobs_runner, name, getattr(jobs_runner, name)))
+                        stack.enter_context(patch.object(native.backend, "inspect_cleanup", side_effect=inspect_target))
+                        stack.enter_context(patch.object(recovery, "close", side_effect=close_recovery))
+                        stack.enter_context(patch.object(org.db, "close", side_effect=close_db))
+                        lifespan = app.router.lifespan_context(app)
+                        await lifespan.__aenter__()
+                        closing = None
+                        try:
+                            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                            closing = asyncio.create_task(lifespan.__aexit__(None, None, None))
+                            try:
+                                await asyncio.wait_for(closing_entered.wait(), 2)
+                            except TimeoutError:
+                                await closing  # Surface a premature real DB-close failure.
+                                raise
+                            self.assertFalse(closing.done())
+                            self.assertNotIn("db_close", events)
+                            self.assertEqual(org.db.execute("SELECT 1").fetchone()[0], 1)
+                            release.set()
+                            await asyncio.wait_for(closing, 3)
+                            self.assertLess(events.index("native_return"), events.index("db_close"))
+                            self.assertTrue(recovery._task.done())
+                            self.assertEqual(state.orgs_snapshot(), {})
+                        finally:
+                            release.set()
+                            if closing is None:
+                                await lifespan.__aexit__(None, None, None)
+                            else:
+                                await asyncio.gather(closing, return_exceptions=True)
+
+        with HostCleanupObservationTests().native(terminal_at=10000.0) as native, tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(scenario(native, Path(scratch)))
+
+    def test_child_crash_reconstructs_under_newly_acquired_daemon_lock(self) -> None:
+        import asyncio
+        import errno
+        import os
+        import select
+        import sqlite3
+        from runtime.config import Settings
+        from runtime.daemon.lifetime_lock import acquire_daemon_lock
+        from runtime.daemon.state import DaemonState
+        from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+        from runtime.platform.session_backend import CapabilityReport
+        from runtime.runtime import RuntimeDir
+
+        child_code = '''
+import asyncio, json, os, stat, sys, tempfile
+from pathlib import Path
+from unittest.mock import patch
+from scripts.test_thread_startup_release import HostCleanupObservationTests, HostCleanupServiceTests
+from runtime.daemon.state import DaemonState
+from runtime.daemon.lifetime_lock import acquire_daemon_lock, record_daemon_pid
+from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+from runtime.runtime import daemon_home
+
+root, window = Path(sys.argv[1]), sys.argv[2]
+tempfile.tempdir = str(root)
+construct, publish, sync = DaemonState.from_runtime, HostCleanupStore.publish, os.fsync
+locks = []
+def build(*args, **kwargs):
+    lock = acquire_daemon_lock(daemon_home())
+    locks.append(lock)
+    record_daemon_pid(daemon_home())
+    print(json.dumps(dict(pid=os.getpid(), proven=lock.proof.proven)), flush=True)
+    if sys.stdin.readline() != "GO\\n":
+        os._exit(74)
+    return construct(*args, startup_lock_proof=lock.proof, **kwargs)
+def crash_fsync(fd):
+    sync(fd)
+    if stat.S_ISREG(os.fstat(fd).st_mode):
+        os._exit(73)
+def write(store, record, **kwargs):
+    if window == "native_clear_before_update" and record.phase == "retiring":
+        os._exit(73)
+    if window == "pending_binding" and record.phase == "bound":
+        with patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=crash_fsync):
+            return publish(store, record, **kwargs)
+    result = publish(store, record, **kwargs)
+    if (window == "armed" and record.phase == "armed"
+            or window == "bound" and record.phase == "bound"):
+        os._exit(73)
+    return result
+with patch.object(DaemonState, "from_runtime", side_effect=build), patch.object(HostCleanupStore, "publish", write):
+    with HostCleanupObservationTests().native(terminal_at=10000.0) as native:
+        asyncio.run(HostCleanupServiceTests()._owner_scenario(native, root))
+raise AssertionError("crash window was not reached")
+'''
+
+        async def reconstruct(native: Any, root: Path, proof: Any, window: str) -> None:
+            runtime = RuntimeDir.load(root/"org"/"runtime")
+            home = root/"org"/"home"
+            store = HostCleanupStore(home, runtime.root)
+            inventory = list(store.discover())
+            records = [r for page in inventory for r in (*page.records, *page.pending)]
+            self.assertTrue(records)
+            target = records[-1].target
+            native.backend._cgroup_root = target.cgroup_root
+            if window == "pending_binding":
+                shutil.rmtree(Path(target.cgroup_root)/target.expected_cgroup.lstrip("/"))
+            source = sqlite3.connect("file:" + records[-1].owner.database + "?mode=ro", uri=True)
+            try:
+                original_rows = source.execute("SELECT id,timestamp,agent,payload FROM audit_log "
+                    "WHERE action='thread_move_lifecycle' ORDER BY id").fetchall()
+            finally:
+                source.close()
+            self.assertTrue(original_rows, "child must own a real committed producer")
+            # Only native observations change after the crash. The child has
+            # exited; no synthetic process remains. The original journal and
+            # org lifecycle bytes remain owned by the production readers.
+            native.active, native.terminal_at = "inactive", 0.0
+            native.error = "absent" if window in ("armed", "pending_binding") else ""
+            with patch.dict(os.environ, {"HAPPYRANCH_DAEMON_HOME": str(home)}), patch(
+                "runtime.platform.backend_factory.select_session_backend", return_value=native.backend
+            ), patch.object(native.backend, "probe", return_value=CapabilityReport(native.backend.name, "0.1")):
+                state = DaemonState.from_runtime(runtime, Settings(), startup_lock_proof=proof)
+                try:
+                    self.assertIn("alpha", state.orgs)
+                    recovery, supervisor = state.host_cleanup_recovery, state.host_supervisor
+                    self.assertFalse(supervisor._residue.evaluate().admit, "discovery must block before startup")
+                    entry._initialize_runnable_startup(state, lock_proof=proof)
+                    before = len(native.calls)
+                    clock = [0.0]
+                    recovery.monotonic = lambda: clock[0]
+                    for _ in range(5):
+                        recovery.turn()
+                        clock[0] += 60.0
+                    current = [r for page in recovery.store.discover() for r in page.records]
+                    self.assertEqual(len(current), 1)
+                    self.assertIsNotNone(current[0].latest_observation, "restart must obtain fresh native proof")
+                    self.assertTrue(current[0].latest_observation.quiescent)
+                    self.assertEqual(current[0].phase, "publish_pending")
+                    self.assertTrue(current[0].causes)
+                    self.assertFalse(supervisor._residue.evaluate().admit, "slice 3 producer evidence is still required")
+                    self.assertTrue(callable(recovery.publish_evidence))
+                    retained = state.orgs["alpha"].db.execute("SELECT id,timestamp,agent,payload FROM audit_log "
+                        "WHERE action='thread_move_lifecycle' ORDER BY id").fetchall()
+                    self.assertEqual([tuple(row) for row in retained[:len(original_rows)]], original_rows)
+                    self.assertTrue(any("show" in argv for _, argv, _ in native.calls[before:]))
+                    self.assertFalse(any("stop" in argv or "kill" in argv for _, argv, _ in native.calls[before:]))
+                finally:
+                    await state.close_all()
+
+        for window in ("armed", "bound", "native_clear_before_update", "pending_binding"):
+            with self.subTest(window=window), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                child_env = dict(os.environ, XDG_CONFIG_HOME=str(root/"config"), XDG_CACHE_HOME=str(root/"cache"))
+                child = subprocess.Popen([sys.executable, "-B", "-c", child_code, str(root), window],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=child_env)
+                try:
+                    self.assertTrue(select.select([child.stdout], [], [], 10)[0], "child lock readiness timed out")
+                    ready = json.loads(child.stdout.readline())
+                    self.assertEqual(ready["pid"], child.pid)
+                    self.assertFalse(ready["proven"], "a first transition boot is not fabricated proof")
+                    home = root/"org"/"home"
+                    with self.assertRaises(OSError) as held:
+                        acquire_daemon_lock(home)
+                    self.assertIn(held.exception.errno, (errno.EACCES, errno.EAGAIN))
+                    stdout, stderr = child.communicate("GO\n", timeout=15)
+                    self.assertEqual(child.returncode, 73, stdout + stderr)
+                    lock = acquire_daemon_lock(home)
+                    try:
+                        self.assertTrue(lock.proof.proven)
+                        self.assertTrue(lock.proof.transition_boot)
+                        self.assertEqual(lock.proof.previous_pid, child.pid)
+                        self.assertEqual(lock.proof.reason, "previous_pid_confirmed_dead")
+                        with HostCleanupObservationTests().native(terminal_at=0.0) as native:
+                            asyncio.run(reconstruct(native, root, lock.proof, window))
+                    finally:
+                        os.close(lock.fd)  # This test's private lifetime has ended.
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                    child.communicate(timeout=5)
+
+    def test_shutdown_joins_original_native_check_before_returning(self) -> None:
+        import asyncio
+        import threading
+        from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+        from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+        from runtime.orchestrator.host_supervisor import HostSessionSupervisor, canary_policy
+        from runtime.platform.session_backend import CapabilityReport
+        helper = HostCleanupObservationTests()
+        with helper.native(terminal_at=10000.0) as native:
+            self.record(native)
+            entered, release = threading.Event(), threading.Event()
+            original = native.backend.inspect_cleanup
+
+            def inspect_target(target: Any, timeout: float = 2.0) -> Any:
+                entered.set()
+                if not release.wait(2):
+                    raise AssertionError("native observation was not released")
+                return original(target, timeout)
+
+            async def scenario() -> None:
+                with patch.object(native.backend, "probe", return_value=CapabilityReport(native.backend.name, "0.1")):
+                    supervisor = HostSessionSupervisor(backend=native.backend, policy=canary_policy(), publisher=lambda receipt: None)
+                recovery = HostCleanupRecovery(HostCleanupStore(native.root, native.root), supervisor)
+                with patch.object(native.backend, "inspect_cleanup", side_effect=inspect_target):
+                    recovery.start()
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                        closing = asyncio.create_task(recovery.close())
+                        await asyncio.sleep(0)
+                        self.assertFalse(closing.done())
+                        release.set()
+                        await asyncio.wait_for(closing, 2)
+                        count = len(native.calls)
+                        recovery.turn()
+                        self.assertEqual(len(native.calls), count)
+                        self.assertFalse(supervisor._residue.evaluate().admit)
+                    finally:
+                        release.set()
+                        await recovery.close()
+            asyncio.run(scenario())
+
+
+class ThreadQueuedDrainTests(unittest.IsolatedAsyncioTestCase):
+    """Real queue/runner/preparation/host admission; synthetic provider only."""
+
+    @asynccontextmanager
+    async def drain_case(self, root: Path, window: str, *, crash: bool = False) -> Any:
+        import asyncio
+        from runtime.daemon import thread_runner as runner
+        from runtime.daemon.thread_queue import ThreadJob, thread_worker_loop
+        from runtime.orchestrator.workspace_adapters import write_canonical_instruction_pair
+        from runtime.org_secrets.keyring import OSKeyring
+        from runtime.platform.session_backend import LaunchSpec, PendingHandle
+        from runtime.platform.passthrough_backend import PassthroughBackend
+        from runtime.orchestrator.thread_move import ThreadPreparation
+        try:
+            from runtime.orchestrator.thread_move import ThreadDrainDeferred
+        except ImportError:  # Exercise observable contracts against the pre-fix code.
+            ThreadDrainDeferred = DeferredTeamMove
+        from runtime.models import ThreadInvocationPurpose
+
+        with patch.object(OSKeyring, "read", return_value=b"x"*32), patch(
+            "runtime.platform.backend_factory.select_session_backend", return_value=PassthroughBackend()
+        ):
+            async with fixture(root/"org") as (org, client):
+                state = client._transport.app.state.daemon
+                state.host_cleanup_recovery.store.home.chmod(0o700)
+                state.host_cleanup_recovery.turn()
+                write_canonical_instruction_pair(org.root/"workspaces/worker", "Synthetic drain.\n")
+                db = org.db
+                db.insert_thread(ThreadRecord(id="THR-drain", subject="Queued drain"))
+                db.add_thread_participant("THR-drain", "worker", added_by="founder")
+                db.record_conversational_arrival(thread_id="THR-drain", speaker="founder",
+                    kind=ThreadMessageKind.MESSAGE, body_markdown="Synthetic followup", recipients=[])
+                inv = db.mint_thread_invocation(thread_id="THR-drain", agent_name="worker",
+                    triggering_seq=1, purpose=ThreadInvocationPurpose.TASK_FOLLOWUP)
+                before = db.get_invocation_any_status(inv.invocation_token)
+                acquired, owners = [], []
+                original_acquire = org._acquire_native_task
+                original_fifo = state.host_supervisor._admission.acquire
+                def acquire(worker: Any) -> bool:
+                    owners.append(worker.owner)
+                    if window == "submission":
+                        org._runner_admission_closed = True
+                    acquired.append(original_acquire(worker))
+                    return acquired[-1]
+                def fifo(*args: Any, **kwargs: Any) -> Any:
+                    if window != "lifespan":
+                        state.host_supervisor._admission.shutdown()
+                    return original_fifo(*args, **kwargs)
+                original_finish = ThreadPreparation.finish
+                def finish(owner: Any, **kwargs: Any) -> Any:
+                    if crash and owner._drain_mode:
+                        raise RuntimeError("synthetic crash after certificate commit")
+                    return original_finish(owner, **kwargs)
+                def prepare_failure(*args: Any, **kwargs: Any) -> Any:
+                    if window == "prepare_failure":
+                        raise OSError("synthetic backend preparation failed")
+                    if window == "abandon_failure":
+                        return PendingHandle(state.host_supervisor._backend.name, "synthetic", "synthetic", invocation_kind="thread")
+                    raise AssertionError("no backend prepare")
+                executor = SimpleNamespace(build_launch_spec=lambda **kw: LaunchSpec(("synthetic-provider",)),
+                    run=lambda **kw: self.fail("drain must never reach provider"))
+                with patch.object(org, "_acquire_native_task", side_effect=acquire), patch.object(
+                    runner, "_build_executor_for_provider", return_value=executor
+                ), patch.object(state.host_supervisor._backend, "prepare", side_effect=prepare_failure) as prepare, patch.object(
+                    ThreadPreparation, "finish", finish
+                ), (patch.object(runner, "materialize_workspace_skills", side_effect=RuntimeError("synthetic materialization failure"))
+                    if window == "materialization" else nullcontext()
+                ), (patch.object(ThreadPreparation, "_thread_move_commit", side_effect=ThreadDrainDeferred("synthetic prelaunch refusal"))
+                    if window == "abandon_failure" else nullcontext()
+                ), (patch.object(state.host_supervisor._backend, "abandon", side_effect=OSError("synthetic abandon failure"))
+                    if window == "abandon_failure" else nullcontext()
+                ), (
+                    patch.object(state.host_supervisor._admission, "acquire", side_effect=fifo)
+                    if window in ("fifo", "lifespan") else nullcontext()
+                ):
+                    if window == "lifespan":
+                        state.host_supervisor._residue.note_measurement_failure("synthetic independent host block")
+                    job = ThreadJob(org.slug, inv.invocation_token)
+                    await org.thread_queue.put_once(job)
+                    worker = asyncio.create_task(thread_worker_loop(state, state.settings))
+                    try:
+                        for _ in range(160):
+                            if window == "lifespan" and state.host_supervisor._admission.queue_depth():
+                                break
+                            if owners and inv.invocation_token not in org.thread_queue._published_once_tokens:
+                                break
+                            await asyncio.sleep(0.025)
+                        if window != "lifespan":
+                            self.assertNotIn(inv.invocation_token, org.thread_queue._published_once_tokens,
+                                "queue must release original deferral")
+                        else:
+                            self.assertEqual(state.host_supervisor._admission.queue_depth(), 1)
+                        yield SimpleNamespace(org=org, state=state, db=db, inv=inv, before=before,
+                            app=client._transport.app, worker=worker,
+                            owner=owners[0],
+                            acquired=acquired, prepare=prepare)
+                    finally:
+                        worker.cancel()
+                        await asyncio.gather(worker, return_exceptions=True)
+                        org._runner_admission_closed = False
+
+    async def test_both_drain_windows_preserve_followup_and_defer(self) -> None:
+        for window in ("submission", "fifo"):
+            with self.subTest(window=window), tempfile.TemporaryDirectory() as scratch:
+                async with self.drain_case(Path(scratch), window) as case:
+                    inv = case.db.get_invocation_any_status(case.inv.invocation_token)
+                    state = case.db._team_move_coordinator.threads.store.read_uncommitted(inv)
+                    self.assertEqual(inv.status.value, "pending", "clean drain must preserve TASK_FOLLOWUP")
+                    self.assertTrue(state.deferred and state.producer_settled,
+                        "clean drain must persist real deferral")
+                    self.assertFalse(state.unknown)
+                    self.assertEqual(state.attempts, ())
+                    self.assertEqual((inv.invocation_token, inv.triggering_seq, inv.purpose, inv.session_id),
+                        (case.before.invocation_token, case.before.triggering_seq, case.before.purpose, case.before.session_id))
+                    self.assertTrue(case.db._thread_release_pair_permitted_uncommitted(inv.thread_id, inv.agent_name))
+                    self.assertFalse(case.org._native_task_users)
+                    self.assertEqual(case.acquired, [False] if window == "submission" else [True, True, True],
+                        "DB-only finish must not reenter native admission")
+                    facts = case.db._team_move_coordinator.threads.store.no_launch_closures_uncommitted(inv)
+                    self.assertEqual(len(facts), 1)
+                    self.assertEqual(facts[0][1].closure, "refused_before_submit" if window == "submission" else "joined_before_backend_prepare")
+                    if window == "fifo":
+                        self.assertTrue(facts[0][1].inventory.intervals)
+                        self.assertTrue(all(v.closed for v in facts[0][1].inventory.intervals))
+                    case.prepare.assert_not_called()
+                    admission = case.db._team_move_coordinator.threads
+                    self.assertNotIn(inv.id, admission.live)
+                    self.assertIn(inv.invocation_token, sweep(case.org, _StartupThreadReleases(case.db, case.org.slug, PROVEN)))
+                    self.assertIn(inv.invocation_token, sweep(case.org, _StartupThreadReleases(case.db, case.org.slug, PROVEN)))
+                    import asyncio
+                    from runtime.daemon.thread_breaker_scheduler import thread_breaker_scheduler_loop
+                    case.worker.cancel()
+                    await asyncio.gather(case.worker, return_exceptions=True)
+                    published = asyncio.Event()
+                    original_put = case.org.thread_queue.put_once
+                    publications = []
+                    async def put_once(job: Any) -> None:
+                        publications.append(job.invocation_token)
+                        await original_put(job)
+                        if len(publications) >= 2:
+                            published.set()
+                    with patch.object(case.org.thread_queue, "put_once", side_effect=put_once):
+                        publisher = asyncio.create_task(thread_breaker_scheduler_loop(case.state))
+                        try:
+                            await asyncio.wait_for(published.wait(), 6)
+                        finally:
+                            publisher.cancel()
+                            await asyncio.gather(publisher, return_exceptions=True)
+                    self.assertEqual(set(publications), {inv.invocation_token})
+                    self.assertEqual(case.org.thread_queue.size, 1, "publisher polls must dedupe the same followup")
+                    job = await case.org.thread_queue.get()
+                    self.assertEqual(job.invocation_token, inv.invocation_token)
+                    later = admission.reserve(inv.invocation_token)
+                    self.assertIsNotNone(later)
+                    with self.assertRaises(DeferredTeamMove):
+                        admission.reserve(inv.invocation_token)
+                    later.finish(deferred=True, failed=False)
+
+    async def test_real_lifespan_closes_queued_owner_before_database(self) -> None:
+        import asyncio
+        from runtime.daemon import jobs_runner
+        async def dormant(*args: Any, **kwargs: Any) -> None:
+            await asyncio.Event().wait()
+        loops = ("thread_queue.thread_worker_loop", "thread_breaker_scheduler.thread_breaker_scheduler_loop",
+            "dream_queue.dream_worker_loop", "dream_scheduler.dream_scheduler_loop", "wake_queue.wake_worker_loop",
+            "work_hours_scheduler.work_hours_scheduler_loop", "schedule_queue.schedule_worker_loop",
+            "schedule_scheduler.schedule_scheduler_loop", "zombie_reaper.zombie_reaper_loop", "disk_sweeper.disk_sweeper_loop",
+            "exchange_reaper.exchange_reaper_loop", "direct_connect_projection_sweep.direct_connect_projection_sweep_loop",
+            "workspace_cleanup_scheduler.workspace_cleanup_scheduler_loop", "shared_artifacts_scheduler.shared_artifacts_scheduler_loop")
+        with tempfile.TemporaryDirectory() as scratch:
+            async with self.drain_case(Path(scratch), "lifespan") as case:
+                observed = []
+                original_close = case.db.close
+                def close_db() -> None:
+                    inv = case.db.get_invocation_any_status(case.inv.invocation_token)
+                    state = case.db._team_move_coordinator.threads.store.read_uncommitted(inv)
+                    self.assertTrue(state.deferred and state.producer_settled,
+                        "lifespan must persist queued deferral before database close")
+                    self.assertFalse(state.unknown)
+                    self.assertEqual(inv.status.value, "pending")
+                    self.assertFalse(case.org._runner_tasks or case.org._native_task_users)
+                    self.assertTrue(case.org._runner_admission_closed)
+                    case.prepare.assert_not_called()
+                    observed.append("closed")
+                    original_close()
+                with ExitStack() as stack:
+                    for name in loops:
+                        stack.enter_context(patch("runtime.daemon."+name, side_effect=dormant))
+                    for name in ("_RESUME_MAIN_LOOP", "_ORCH_RESOLVER", "_JOBS_SHUTTING_DOWN"):
+                        stack.enter_context(patch.object(jobs_runner, name, getattr(jobs_runner, name)))
+                    stack.enter_context(patch.object(case.db, "close", side_effect=close_db))
+                    lifespan = case.app.router.lifespan_context(case.app)
+                    await lifespan.__aenter__()
+                    closing = asyncio.create_task(lifespan.__aexit__(None, None, None))
+                    try:
+                        done, _ = await asyncio.wait({closing}, timeout=4)
+                        self.assertIn(closing, done,
+                            "lifespan must join the original queued consumer before DB close")
+                        await closing
+                    finally:
+                        # Test hygiene only: a failing bounded join still reports
+                        # its timeout; release the original consumer before exit.
+                        if not closing.done():
+                            case.worker.cancel()
+                            await asyncio.wait_for(closing, 4)
+                self.assertEqual(observed, ["closed"])
+
+    async def test_preparation_errors_remain_sticky_without_certificate(self) -> None:
+        for window in ("materialization", "prepare_failure", "abandon_failure"):
+            with self.subTest(window=window), tempfile.TemporaryDirectory() as scratch:
+                async with self.drain_case(Path(scratch), window) as case:
+                    inv = case.db.get_invocation_any_status(case.inv.invocation_token)
+                    admission = case.db._team_move_coordinator.threads
+                    state = admission.store.read_uncommitted(inv)
+                    self.assertTrue(state.failed_cleanup, "pre-arm preparation error must stay sticky")
+                    if window == "materialization":
+                        case.prepare.assert_not_called()
+                    else:
+                        case.prepare.assert_called_once()
+                    self.assertEqual(admission.store.no_launch_closures_uncommitted(inv), [])
+                    self.assertEqual(admission.capture_no_launch_drains(PROVEN), ())
+                    self.assertNotIn(inv.invocation_token, admission.runnable_tokens())
+
+    @asynccontextmanager
+    async def crashed_drain(self, root: Path, *, opened: bool = False) -> Any:
+        """A real exited producer; parent takes its lock before construction."""
+        import os
+        from runtime.config import Settings
+        from runtime.daemon.state import DaemonState
+        from runtime.daemon.lifetime_lock import acquire_daemon_lock
+        from runtime.org_secrets.keyring import OSKeyring
+        from runtime.platform.passthrough_backend import PassthroughBackend
+        from runtime.runtime import RuntimeDir
+        script = r'''
+import asyncio, os, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from scripts.test_thread_startup_release import ThreadQueuedDrainTests
+from runtime.daemon.state import DaemonState
+from runtime.daemon.lifetime_lock import acquire_daemon_lock, record_daemon_pid
+original = DaemonState.from_runtime
+locks = []
+def construct(*args, **kwargs):
+    home = Path(os.environ['HAPPYRANCH_DAEMON_HOME'])
+    locks.append(acquire_daemon_lock(home))
+    record_daemon_pid(home)
+    return original(*args, **kwargs)
+async def stage():
+    with patch.object(DaemonState, 'from_runtime', side_effect=construct):
+        async with ThreadQueuedDrainTests().drain_case(Path(sys.argv[1]), 'fifo', crash=True) as case:
+            if sys.argv[2] == 'opened':
+                from runtime.orchestrator.workspace_adapters import _RepoPreparationEvidence
+                from runtime.infrastructure.memory_collection import CollectionObserver
+                from runtime.infrastructure.db.tasks import repository_preparation_event
+                case.db._memory_collection_context = SimpleNamespace(db=case.db,
+                    memory_collection=CollectionObserver(org=case.org.slug, root=case.org.root, db=case.db))
+                repository = Path(sys.argv[1])/'opened-repository'
+                repository.mkdir()
+                info = repository.stat()
+                evidence = _RepoPreparationEvidence(case.owner, case.state.host_supervisor,
+                    {'path': str(repository), 'device': info.st_dev, 'inode': info.st_ino},
+                    lambda **kwargs: None, time.monotonic()+10, None)
+                case.db.append_repository_preparation_uncommitted(repository_preparation_event(
+                    evidence.binding, evidence.repository, evidence.obligation, 0, 'opened'))
+                case.db._conn.commit()
+asyncio.run(stage())
+'''
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(root), "opened" if opened else "closed"],
+            capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:]+result.stderr[-8000:])
+        home = root/"org/home"
+        lock = acquire_daemon_lock(home)
+        state = None
+        try:
+            self.assertTrue(lock.proof.proven)
+            with patch.dict(os.environ, {"HAPPYRANCH_DAEMON_HOME": str(home)}), patch.object(
+                OSKeyring, "read", return_value=b"x"*32
+            ), patch("runtime.platform.backend_factory.select_session_backend", return_value=PassthroughBackend()):
+                state = DaemonState.from_runtime(RuntimeDir.load(root/"org/runtime"), Settings(), startup_lock_proof=lock.proof)
+                org = state.orgs["alpha"]
+                inv = next(v for v in org.db.list_thread_invocations("THR-drain") if v.purpose.value == "task_followup")
+                yield SimpleNamespace(org=org, db=org.db, state=state, inv=inv, proof=lock.proof)
+        finally:
+            if state is not None:
+                await state.close_all()
+            os.close(lock.fd)
+
+    async def test_certificate_crash_window_and_startup_negatives(self) -> None:
+        for negative in ("none", "startup", "unproven", "missing", "open_preparation", "revoked", "changed", "terminal", "hold"):
+            with self.subTest(negative=negative), tempfile.TemporaryDirectory() as scratch:
+                async with self.crashed_drain(Path(scratch), opened=negative == "open_preparation") as case:
+                    admission = case.db._team_move_coordinator.threads
+                    inv = case.inv
+                    state = admission.store.read_uncommitted(inv)
+                    self.assertFalse(state.producer_settled)
+                    self.assertEqual(len(getattr(admission.store, "no_launch_closures_uncommitted", lambda inv: [])(inv)), 1,
+                        "drain crash window needs a durable positive no-launch certificate")
+                    self.assertFalse(admission.live or admission.controls, "new process attachment must have no original owner")
+                    captured = admission.capture_no_launch_drains(case.proof)
+                    self.assertEqual(len(captured), 1)
+                    if negative == "missing":
+                        captured = ()
+                    if negative == "revoked":
+                        case.db.remove_thread_participant(inv.thread_id, inv.agent_name)
+                    if negative == "terminal":
+                        case.db.fail_invocation(inv.invocation_token, status=ThreadInvocationStatus.FAILED,
+                            decline_reason="synthetic terminal followup")
+                    if negative == "changed":
+                        # Genuine append writer, same captured owner identity; no DB edit.
+                        candidate = state.model_copy(update={"phase": "fallback", "retry_initialized": False,
+                            "schedule": (), "ordinal": 0})
+                        admission.store.save_uncommitted(inv, candidate)
+                        case.db._conn.commit()
+                    before = snapshot(case.db, inv.thread_id)
+                    proof = LockProof(False, True, "synthetic unproven", None) if negative == "unproven" else case.proof
+                    with (patch.object(admission, "check_agent_uncommitted", side_effect=DeferredTeamMove("team_move_thread_held"))
+                        if negative == "hold" else nullcontext()
+                    ):
+                        if negative == "startup":
+                            entry._initialize_runnable_startup(case.state, lock_proof=proof)
+                        else:
+                            admission.recover_no_launch_drains(proof, captured)
+                    final = admission.store.read_uncommitted(case.db.get_invocation_any_status(inv.invocation_token))
+                    if negative in ("none", "startup"):
+                        self.assertTrue(final.deferred and final.producer_settled,
+                            "certified no-launch crash must recover as a real deferral")
+                        after = snapshot(case.db, inv.thread_id)
+                        admission.recover_no_launch_drains(proof, captured)
+                        self.assertEqual(snapshot(case.db, inv.thread_id), after)
+                        self.assertIn(inv.invocation_token, admission.runnable_tokens())
+                    else:
+                        self.assertEqual(snapshot(case.db, inv.thread_id), before,
+                            "negative no-launch evidence must append nothing")
+                        self.assertFalse(final.producer_settled)
+        # Adversarial capture of a genuinely still-owned current turn: even a
+        # supplied prior-boot proof cannot substitute for original-owner return.
+        with self.subTest(negative="live"), tempfile.TemporaryDirectory() as scratch:
+            async with self.drain_case(Path(scratch), "fifo", crash=True) as case:
+                admission = case.db._team_move_coordinator.threads
+                self.assertEqual(len(getattr(admission.store, "no_launch_closures_uncommitted", lambda inv: [])(case.inv)), 1,
+                    "drain crash window needs a durable positive no-launch certificate")
+                captured = admission.capture_no_launch_drains(PROVEN)
+                before = snapshot(case.db, case.inv.thread_id)
+                admission.recover_no_launch_drains(PROVEN, captured)
+                self.assertEqual(snapshot(case.db, case.inv.thread_id), before,
+                    "negative no-launch evidence must append nothing")
 
 
 class StartupReleaseTests(unittest.IsolatedAsyncioTestCase):

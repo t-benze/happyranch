@@ -9,6 +9,16 @@
 import type { Catalog } from '../catalog';
 
 export const en = {
+  "health.cleanup.title": "Previous session cleanup",
+  "health.cleanup.checking": "Checking that a previous session has fully stopped; auto-retrying.",
+  "health.cleanup.survivors": "Processes from a previous session are still present. New sessions are paused; the system will keep checking automatically.",
+  "health.cleanup.publication": "Cleanup evidence could not yet be published. New sessions are paused; the system will retry checking and publishing automatically.",
+  "health.cleanup.unavailable": "Automatic cleanup checking is unavailable. New sessions remain paused while cleanup is unresolved.",
+  "health.cleanup.unrelated": "Another host condition still pauses new sessions.",
+  "health.cleanup.inotify": "The system is low on file-watch capacity, so stop detection may lag; recovery keeps retrying.",
+  "health.cleanup.counts": "Cleanup records: {outstanding} · Blocking causes: {causes} · Surviving processes: {survivors}",
+  "health.cleanup.last": "Last check: {time}",
+  "health.cleanup.next": "Next check: {time}",
   "identity.formerServer": "“{address}” is a former name. The server refused this action; use “{current}” or the permanent ID. Separate uploads may already exist.",
   "identity.classificationChanged": "Naming changed during admission. Review current identities before explicitly submitting again.",
   "identity.terminated": "Terminated agents",
