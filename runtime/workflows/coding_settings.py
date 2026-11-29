@@ -5,6 +5,8 @@ here. The native reservation and authority lease retain their own boundaries.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import workflow_content
+
 import sqlite3
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -153,6 +155,7 @@ class CodingSettingsStore:
             command = parse_command(raw, self.org.slug)
         except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
             raise CodingSettingsError('coding_settings_invalid_request') from None
+        workflow_content(self.org.root, command)
         key = command['operation_key']
         budget = _Budget()
         account(command, budget)

@@ -7,6 +7,7 @@
  * existing imports intact.
  */
 import type { MessageKey, MessageParams } from '@/lib/i18n';
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 import { ApiError } from '@/lib/api/client';
 import { MAX_THREAD_ATTACHMENTS } from './threadAttachments';
 
@@ -52,6 +53,7 @@ export function describeError(code: string | null | undefined, fallback?: string
 // ---------------------------------------------------------------------------
 /** Daemon error code → catalog key. Same code set as THREAD_ERROR_STRINGS. */
 const THREAD_ERROR_KEYS: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
   empty_subject: 'threads.error.emptySubject',
   empty_recipients: 'threads.error.emptyRecipients',
   empty_body: 'threads.error.emptyBody',
@@ -108,5 +110,8 @@ export function renderThreadErrorDetail(detail: ThreadErrorDetail, t: ThreadTran
 
 export function renderThreadError(view: ThreadErrorView, t: ThreadTranslator): string {
   const body = renderThreadErrorDetail(view.detail, t);
+  // An org-secret refusal renders only the fixed catalog copy: a label's params
+  // (e.g. the submitted file name) may be the very text that matched.
+  if (view.detail.kind === 'mapped' && view.detail.key === ORG_SECRET_CONTENT_REFUSED_KEY) return body;
   return view.label ? t(view.label.key, view.label.params) + body : body;
 }

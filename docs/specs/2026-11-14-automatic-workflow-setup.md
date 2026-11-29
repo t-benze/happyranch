@@ -1,5 +1,15 @@
 # Automatic workflow setup — incremental delivery
 
+> THR-404 group 6: sequential settings writes/original replay and builtin catalog
+> registration authenticate selected definition/settings chains with zero run
+> roots; settings revalidate the appended chain before publication. Exclusively
+> fresh org creation uses exact structure, bounded positive empty owned data and
+> original native/version/cutover seed, identity, FK and physical checks, retaining
+> O_EXCL/inode proof. Existing DBs never use this fresh path. Global installation,
+> load, bootstrap and Founder cutover retain COMPLETE validation under STOP-1.
+> Original CAS/pins, native reservation/safety, authority, locks and budgets stay.
+> [Current reader contract](2026-11-09-sequential-history-reader-d2.md#settings-builtin-registration-and-fresh-creation--thr-404-group-6).
+
 Current R2 units (a) and (b) addendum: additive Coding v3/@2 setup reads/Save and separate
 Founder Allow/Disable are supported in source. Save preserves admission; Disable
 affects new starts only; immutable admitted pins and @1 contracts are retained.
@@ -18,6 +28,34 @@ loads. The approved design is TASK-16078 design v6 (SHA256
 reviewed in TASK-16087. Root TASK-16061's `i1-split-ruling.md` separates the
 install gates (I1a) from the daily read-only advisory report (I1b).
 
+## P02 existing-org startup upgrade disconnected
+
+Founder THR-336 msg331/msg467 cleanup B removes the A4 `BootstrapStartup` mount
+and its private daemon helper entry. Startup attaches existing orgs through the
+ordinary SH fence and complete reader, without installing/adopting missing old
+workflow storage, performing S2b upgrades or consulting prior setup attempts.
+Required-layout failures stay contained in the ordinary per-org held state.
+There is no automatic backup, helper, registration attempt, fallback install or
+migration warning. Existing backups, evidence, dormant old tables and bundled
+Coding v1 seeds remain untouched. Positively fresh org creation remains direct
+schema2, with current definition-only bundled-preset registration.
+
+Startup diagnostics measure the full ordinary interval without upgrade-time
+subtraction; `workflow_upgrade` is no longer emitted. PR1925's pre-worker
+nonpublishing sequential settlement, publication after wiring with
+`diagnostics=False`, timing spans, first normal-interval reaper delay and
+`StartupPublication.tla` remain unchanged. The lifecycle contract owns current
+[attachment custody](../agent-guides/contracts/runtime-lifecycle.md#a4-startup-attachment-custody).
+The focused no-upgrade proof is
+`bash scripts/test-daemon-startup-timing.sh --no-upgrade`; it observes private
+bare/legacy/schema1/current org storage and startup attachment without listeners/workers.
+The former `--bootstrap-startup`, `--automatic-schema2` and timing
+`--startup_budget` selections are retired with their startup behavior.
+
+The A4/S2b sections below describe historical delivery only. They do not mount
+an upgrade or grant live operations; deploy/restart and live mutation remain
+Founder-reserved, and PR1252 remains held.
+
 ## S9 final reader checkpoint
 
 S9 defers `sequential_acquisition.py`: current generic consumers beyond the
@@ -29,16 +67,18 @@ and once-per-caller reuse accounting are unchanged. See the
 [final reader map](../agent-guides/contracts/reusable-workflows.md#s9-final-reader-parity-and-naming-deferral).
 
 This is a source/doc parity checkpoint, not a new bootstrap phase or installer.
-S2b's schema2 target, nonempty schema1 refusal, verified backup/preservation,
-unchanged-on-failure, full installation integrity and all-org startup limits
-remain. Registration adds generic Coding v3 data only; public @2 admission/continuation
+The historical S2b schema2 upgrade and backup/preservation contract below
+is disconnected from current startup by P02. Current reader/install budgets
+and integrity contracts retain their separate owners. Registration adds generic Coding v3 data only; public @2 admission/continuation
 is supported by R2 unit (b) above. Coding defaults stay Disabled/unset until explicit
 Founder setup/Allow. Live qualification, setup/roles/Allow,
 deployment/restart and pilot remain separately authorized operations.
 
-## S2b automatic schema2 qualification
+<a id="s2b-automatic-schema2-qualification"></a>
 
-The existing A4 startup owner now targets schema2 through the S2a installer.
+## Historical S2b automatic schema2 qualification
+
+Before P02, the A4 startup owner targeted schema2 through the S2a installer.
 Absent sequential storage creates schema2 directly. Validated schema1 with zero
 runs and zero history first receives a new verified backup, then upgrades inside
 the original owning transaction. Definitions, settings and original-save
@@ -46,18 +86,20 @@ operations/evidence retain their exact SQL, typed cells and rowids. Any @1 run,
 including finished history, refuses upgrade visibly and stays on its original
 reader; no historical run is adopted, repaired or completed. Already-schema2
 selection performs no installation, backup, setup audit or registration DML.
-The separate positively fresh POST `/orgs` A2 schema1 initializer and historical
-offline default are unchanged by S2b.
+P01 makes positively fresh POST `/orgs` create schema2 directly. P02 disconnects
+the A4/S2b startup paths; the historical offline default belongs to later cleanup.
 
 New `workflow-setup-event@2` records target version 2. When a registered schema1
 attempt exists, every new phase pins that attempt ID and final-record SHA-256
 in `predecessor`; both backup/phase chains remain intact. Only that one linked
 1→2 transition is selectable, never a timestamp-selected retry. Schema1-only
-registered evidence projects `installed_unverified` for the current target.
+registered evidence remains startup provenance. Advisory status
+now observes the current layout as described below.
 A pre-intent schema1 refusal uses `workflow-setup-hold@2`, linked to the original
 registered attempt when present. Only positively proven no-effect holds report
 `installed_unverified`; uncertain original closure persists and serves `unknown`,
-with or without that predecessor, and later selection refuses fallback.
+with or without that predecessor, and later startup selection refuses fallback.
+These are startup/evidence outcomes; advisory status independently observes storage.
 A positively proven unchanged writer refusal uses terminal `not_upgraded`,
 also `installed_unverified`. Unknown/unfinished attempts stay unknown and are
 never replayed. Legacy absent-storage holds keep
@@ -70,22 +112,15 @@ cap, FK/authority/history predicate, 5s read deadline or startup window changes.
 Coding remains Disabled by default; public @2 admission/continuation is supported
 by R2 unit (b) above after explicit Founder setup/Allow.
 
-Focused private proof uses
-`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --automatic-schema2=CASE`
-with `absent_schema2`, `installed_empty`, `installed_history`,
-`qualification_failure`, `next_load`, `startup_budget`, `unknown_close_registered`,
-or `unknown_close_unregistered`; Python3.12 uses the same command with
-`WORKFLOW_SCHEMA_PYTHON=3.12`.
-`bash scripts/test-daemon-startup-timing.sh --startup_budget` selects the same
-three-org production-shaped first/next load case. The existing SQL observer
-records actual A/B/C/L and logical charges, full FK checks and zero physical
-load scans. This private org-load timing does not certify a serving listener or
-live-org acceptance. Full verification runs once at the final reviewed head.
+The historical A4/S2b shell blocks are retired by P02. Current status/direct-v2,
+startup isolation, publication and timing checks retain their existing venues.
 No live install, deploy, restart, setup/Allow or pilot run is authorized.
 
-## A4 startup and R2 amendment — THR-336 msg250/251 (A4:2)
+<a id="a4-startup-and-r2-amendment--thr-336-msg250251-a42"></a>
 
-This is the current A4 contract and amends design v2 **R2**, retained by v6.
+## Historical A4 startup and R2 amendment — THR-336 msg250/251 (A4:2)
+
+This was the A4 contract before P02 and amended design v2 **R2**, retained by v6.
 Positive previous-owner proof is **not required**. Existing org upgrades use the
 same one-daemon-at-a-time trust as the ordinary startup `ALTER TABLE` migrations
 in `runtime/infrastructure/db/schema.py`, together with the original A1 EX lock,
@@ -395,21 +430,35 @@ runtime switch cannot consume another runtime's same-day attempt.
 
 ## Independent workflow setup status (A3)
 
-Founder-bearer GET `/api/v1/runtime/workflow-setup/orgs/{slug}` reads private
-setup evidence and the bounded I1b latest report independently of OrgDep,
-OrgState attachment and org database availability. Unknown slugs return a
-closed 404 without an org inventory. Unexpected query/body is 422; idle is 409;
-success uses no-store. Missing, malformed, unsafe or ambiguous attempt evidence
-is `unknown/evidence_unavailable`, never inferred installation success.
-The read-only setup event namespace is bounded to 64 attempts, 16 records each,
-64 KiB per record, 4 MiB and one second per acquisition. A4 owns publication
-and automatic setup; this slice performs neither.
+Founder-bearer GET `/api/v1/runtime/workflow-setup/orgs/{slug}` independently
+observes current storage and reads the bounded I1b latest report. P01 preserves
+`workflow-setup-status@1`, its states and nullable fields. `installed_verified`
+means the complete final schema2/ownership2 layout, marker 2 and exact reviewed
+Coding@2, Coding@3 and Draft→Review@1 catalog rows were observed in one read-only
+snapshot. Both F+coding live storage and fresh J+coding are accepted. Settings
+are optional: empty/Disabled defaults do not prevent readiness. Missing catalog
+rows or supported schema1 storage remain unverified; bad current markers/pins,
+unsafe paths, unavailable fences, busy storage, identity drift and exhausted
+budgets fail closed. No history scan or status-driven install/registration runs.
+
+The route passes its original one-second absolute monotonic deadline through
+reference construction, preset selection, SQL acquisition and identity/close
+bookends. `read_sequential_layout` intersects a supplied deadline with its normal
+five-second default. Nested SQL scopes restore their enclosing hooks/deadlines;
+existing 32768/65536 traversal and SQL/byte limits stay unchanged. The original
+org fence, no-follow file identity and one `mode=ro`, `query_only` snapshot remain
+held through close. Historical attempt directories are untouched and do not
+determine current readiness. No upgrade proof is projected: `attempt_time` and
+`backup_path` are null. The dormant A4 parser/evidence code remains for later cleanup units; startup no longer calls it.
+Daily integrity reporting remains independent and grants no admission authority.
+Unknown slugs return a closed 404, unexpected query/body is 422, idle is 409,
+and success uses no-store. Existing authentication and DTO fields are unchanged.
 
 The existing Workflows surface shows status independently of failed
 definition/settings reads. The task banner returns empty only after a real
 task, current authority and complete history prove sequential absence.
 Corrupt, partial, denied or exhausted reads retain their original errors,
-including when installation evidence reports success. A3 changes no integrity
+including when current structural readiness reports success. A3 changes no integrity
 reader, FK check, logical/SQL cap or five-second policy; I2 separately removes
 load-time physical checks.
 
@@ -420,7 +469,8 @@ success. No raw integrity diagnostics cross the route. Setup/report evidence
 grants no workflow permission. English and Simplified Chinese share this
 behavior. No page, Audit UI, notification or required check is added.
 
-The reader recognizes `workflow-setup-event@1` records named `00.json` onward
+The retained A4 startup evidence reader recognizes `workflow-setup-event@1`
+records named `00.json` onward
 under the private runtime-key/org/attempt backup namespace. The closed record
 contains runtime_key, org_slug, attempt_id, sequence, previous_digest (SHA-256
 of the previous exact record bytes, null initially), phase, state, reason,
@@ -432,7 +482,9 @@ before any COMMIT attempt; a last pre_commit alone remains unknown. A4 must publ
 corresponding original-owned evidence; A3 never manufactures it. Multiple
 attempts or unrecognized phase/reason evidence remain unknown pending explicit
 owner reconciliation, and safe path metadata is not independent backup-content
-verification. The status reader opens neither the backup nor the org database.
+verification. The retained parser opens neither the backup nor the org database.
+The advisory
+status reader instead opens the current database read-only as described above.
 
 ## I2 load and revalidation policy
 
@@ -500,10 +552,13 @@ The existing schema shell adds focused `--org-access-fence`, `--org-access-opene
 checkpoint. POST `/orgs` retains A1's pre-open fence and exclusively creates its
 skeleton. The distinct `initialize_fresh_org_database` uses native O_EXCL file
 creation, the historical J initializer with the constructor metadata exception
-below, sequential literals and an empty-only ownership-2 owner. A complete default reader validates the literal
-independent J + Coding + sequential/ownership-2 reference, followed by a target
-full physical integrity check before publication. The route retains the current
-Default human-managed team, zero agents and current intentional `none` reviewer
+below, direct schema2 literals/marker and an empty-only ownership-2 owner
+with the schema2 binding view (including source wait sets). Exact structure
+validation recognizes the independent J + Coding + sequential schema2/ownership-2 reference.
+Bounded positive emptiness of each owned data table, exact version/cutover seeds
+and their original validator, native identity and full FK checks precede the
+unchanged target full physical integrity check before publication. The route
+retains the current Default human-managed team, zero agents and current intentional `none` reviewer
 configuration. Historical initializer defaults and generic Database stay
 unchanged. The J emptiness check permits only empty native tables, the two exact
 completed remote-schema markers, and the constructor-created
@@ -524,16 +579,18 @@ An immutable mismatch refuses without repair or replacing its stored ID.
 
 Before insertion, the owner requires real file/cache authority readiness, the
 original mounted native owner, its existing bounded strict census and safety
-predicates, and complete default source history/storage qualification under
-publisher/Database locks and an owning writer transaction. The original live
+predicates, and full catalog definition/settings-chain qualification with zero
+run roots under publisher/Database locks and an owning writer transaction.
+Settings roots include those referencing a missing catalog definition, so
+registration cannot silently repair orphaned saved history. The original live
 nondurable native reservation is identified by its unique registry addition
 while those locks remain held. Only compiled catalog definition bytes are
 inserted. Target verification checks exact immutable row bytes, the precise
 write count, definition FK state and original authority/native ownership before
 COMMIT. This append-only operation does not rescan the entire unchanged retained
-history on a replenished ledger. Full source parts 2–7 and every existing load
-check remain; L32M, separate A/B/C2M, logical charges, the original five-second
-reader deadline, I1a/I1b physical checks and the <=10s all-org startup limit do
+history on a replenished ledger. Full selected-chain replay and every existing
+COMPLETE global load/install/bootstrap/cutover check remain; L32M, separate
+A/B/C2M, logical charges, the original five-second reader deadline, I1a/I1b physical checks and the <=10s all-org startup limit do
 not change. Whole production startup qualification remains A4's acceptance.
 
 Registration never creates settings, admission, roles, runs, tasks or Allowed
@@ -1026,15 +1083,14 @@ checkpoint performs no automatic existing-org install. Native syscall stalls
 remain cooperative; neither timing nor original live operating qualification
 is inferred from the private shell proof.
 
-The existing `--bootstrap-worker[=CASE]` table covers actual helper success,
-before-intent/final qualification refusal, cancellation, pre_commit kill, original
-COMMIT reserve, delayed spawn/no replacement, source refusal, source/attempt EOF,
-unsolicited permission and foreign/duplicate COMMIT records. It observes source
-typed cells/rowids/SQL/bytes, independent persisted pre-COMMIT inventory, exact
-phase files, retained backup and original parent EX after child close, with no
-helper listener, source registration or automatic replay. Faults/clocks remain
-test-side; no successful native validator is stubbed. Both-runtime focused proof
-is separate from pending production-shaped whole-startup/listener acceptance.
+The historical A4 private-worker proof covered helper success, qualification
+refusal, cancellation, pre_commit kill, original COMMIT reserve, delayed spawn,
+source/attempt EOF and invalid permits, including persisted source inventory and
+original parent EX custody. PR1942 retired its `--bootstrap-worker[=CASE]` table
+as the P02 prerequisite; that selector is no longer runnable. P02's no-upgrade
+startup cases now observe attachment/hold, unchanged workflow storage and absence
+of upgrade artifacts. Historical private-worker proof supplies no current
+whole-startup/listener acceptance.
 
 ## Backup directory permissions and diagnostics
 

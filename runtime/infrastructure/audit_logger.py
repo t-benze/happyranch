@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from runtime.infrastructure.database import Database
 from runtime.models import CompletionReport, TokenUsage
+from runtime.org_secrets.output import db_snapshot, mask_db_text, mask_usage
 
 
 if TYPE_CHECKING:
@@ -87,6 +88,7 @@ class AuditLogger:
         payload: dict = {"duration_seconds": duration_seconds}
         if token_usage is not None:
             payload["token_usage"] = token_usage.model_dump()
+            payload["token_usage"]["usage_raw_json"] = mask_usage(token_usage.usage_raw_json, db_snapshot(self._db))
             payload["token_count"] = token_usage.total
         else:
             payload["token_count"] = None
@@ -1682,7 +1684,7 @@ class AuditLogger:
         self._db.insert_audit_log(
             task_id=dream_id, agent=agent,
             action="dream_failed",
-            payload={"reason": reason},
+            payload={"reason": mask_db_text(self._db, reason)},
         )
 
     def log_dream_timeout(self, dream_id: str, agent: str, *, reason: str) -> None:
@@ -1692,7 +1694,7 @@ class AuditLogger:
         self._db.insert_audit_log(
             task_id=dream_id, agent=agent,
             action="dream_timeout",
-            payload={"reason": reason},
+            payload={"reason": mask_db_text(self._db, reason)},
         )
 
     def log_dream_founder_thread_created(
@@ -1761,7 +1763,7 @@ class AuditLogger:
         self._db.insert_audit_log(
             task_id=work_hour_id, agent=agent,
             action="work_hour_failed",
-            payload={"reason": reason},
+            payload={"reason": mask_db_text(self._db, reason)},
         )
 
     def log_work_hour_timeout(self, work_hour_id: str, agent: str, *, reason: str) -> None:
@@ -1771,7 +1773,7 @@ class AuditLogger:
         self._db.insert_audit_log(
             task_id=work_hour_id, agent=agent,
             action="work_hour_timeout",
-            payload={"reason": reason},
+            payload={"reason": mask_db_text(self._db, reason)},
         )
 
     # --- Org config writes (Settings GUI) ---

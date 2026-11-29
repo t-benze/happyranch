@@ -12,6 +12,9 @@ so it has no web mirror.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_async
+from runtime.org_secrets.output import current_snapshot, mask_rendered
+
 from runtime.orchestrator.team_move import DeferredTeamMove
 
 import os
@@ -82,7 +85,8 @@ def _write_wake_transcript(root: Path, wh: WorkHourRecord, *, summary: str, spaw
         "spawned_task_count": len(spawned_task_ids),
         "spawned_task_ids": spawned_task_ids,
     }
-    body = f"---\n{yaml.safe_dump(frontmatter, sort_keys=False)}---\n\n{summary}\n"
+    body = mask_rendered([(f"---\n{yaml.safe_dump(frontmatter, sort_keys=False)}", True),
+                          (f"---\n\n{summary}\n", False)], current_snapshot(root))
     target = target_dir / f"{wh.id}.md"
     fd, tmp_name = tempfile.mkstemp(dir=target_dir, prefix=f".{wh.id}.", suffix=".tmp")
     try:
@@ -204,6 +208,7 @@ async def spawn_work_hour(
                 status_code=409, detail={"code": "agent_team_unresolved", "agent": agent},
             )
 
+        await admit_async(org.root, body.summary, [routine.brief for routine in body.routines])
         # Validate-then-create: Pydantic has already validated the whole payload
         # (summary non-empty, >=1 routine, each brief non-empty) before any task
         # is born. If creation still fails partway, already-created root tasks are

@@ -4,6 +4,7 @@
  * The heading is catalog copy; the server error strings render verbatim.
  */
 import { useTranslation } from '@/hooks/i18n';
+import { renderServerError } from './extractServerErrors';
 
 export function ErrorPanel({ errors }: { errors: string[] }): JSX.Element {
   const { t } = useTranslation();
@@ -15,7 +16,7 @@ export function ErrorPanel({ errors }: { errors: string[] }): JSX.Element {
       <p className="font-medium">{t('workHours.dialog.saveRejected')}</p>
       <ul className="mt-1 list-disc pl-6">
         {errors.map((e, i) => (
-          <li key={i}>{e}</li>
+          <li key={i}>{renderServerError(e, t)}</li>
         ))}
       </ul>
     </div>

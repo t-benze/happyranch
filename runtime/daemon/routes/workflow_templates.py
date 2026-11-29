@@ -1,6 +1,8 @@
 """U1B workflow-template publish/list/get routes."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, workflow_content
+
 import base64
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
@@ -185,6 +187,9 @@ async def publish_template(
                 revalidate=revalidate,
             )
             try:
+                principal.revalidate()
+                workflow_content(org.root, body.definition)
+                admit(org.root, body.template_name)
                 result = store.publish_version(
                     org_slug=org.slug,
                     principal=principal,
@@ -242,6 +247,9 @@ async def publish_template(
                 revalidate=revalidate,
             )
             try:
+                principal.revalidate()
+                workflow_content(org.root, body.definition)
+                admit(org.root, body.template_name)
                 result = store.publish_version(
                     org_slug=org.slug,
                     principal=principal,

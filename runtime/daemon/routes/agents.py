@@ -1,6 +1,8 @@
 """Agent inspection, init, and learnings callback endpoints."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, admit_async, fields, agent_definition, snapshot_for
+
 import asyncio
 import hashlib
 import json as _json
@@ -558,6 +560,11 @@ async def init_agents(slug: str, body: InitBody, org: OrgDep):
     else:
         targets = [body.agent]
 
+    content_snapshot = await asyncio.to_thread(snapshot_for, org.root)
+    for name in targets:
+        definition = prompt_loader.load_agent(paths, name)
+        if definition is not None:
+            await asyncio.to_thread(agent_definition, org.root, definition, snapshot=content_snapshot)
     previously_active = {name for name in targets if prompt_loader.load_agent(paths, name) is not None}
 
     async def gen():
@@ -567,12 +574,15 @@ async def init_agents(slug: str, body: InitBody, org: OrgDep):
                 async with _consumer_writer_interval(
                     org, publisher="init_agents", consumer=agent_name, preserve=True,
                 ) as authority_change:
+                    with authority_change.validation():
+                        agent_def = prompt_loader.load_agent(paths, agent_name)
+                        if agent_def is None and agent_name in previously_active:
+                            raise RuntimeError(f"active agent {agent_name!r} disappeared")
+                        if agent_def is not None:
+                            await asyncio.to_thread(agent_definition, org.root, agent_def, snapshot=content_snapshot)
                     workspace = paths.workspaces_dir / agent_name
                     workspace.mkdir(parents=True, exist_ok=True)
                     yield {"data": _json.dumps({"agent": agent_name, "phase": "starting"})}
-                    agent_def = prompt_loader.load_agent(paths, agent_name)
-                    if agent_def is None and agent_name in previously_active:
-                        raise RuntimeError(f"active agent {agent_name!r} disappeared")
                     # THR-095: agent.yaml is no longer the source for
                     # executor/repos.  Read both from AgentDef (.md frontmatter).
                     provider = agent_def.executor if agent_def else "claude"
@@ -595,6 +605,8 @@ async def init_agents(slug: str, body: InitBody, org: OrgDep):
                     agent_def = prompt_loader.load_agent(paths, agent_name)
                     if agent_def is None and agent_name in previously_active:
                         raise RuntimeError(f"active agent {agent_name!r} disappeared")
+                    if agent_def is not None:
+                        await asyncio.to_thread(agent_definition, org.root, agent_def, snapshot=content_snapshot)
                     provider = agent_def.executor if agent_def else "claude"
                     sys_prompt = agent_def.system_prompt if agent_def else ""
                     await _finish_consumer_write(asyncio.to_thread(
@@ -638,6 +650,7 @@ async def manage_repo(
     if body.action in (RepoAction.add, RepoAction.update) and not body.url:
         raise HTTPException(status_code=422, detail=f"url required for {body.action!r}")
 
+    await admit_async(org.root, body.repo_name, body.url)
     def check_linked_worktrees() -> None:
         import subprocess
         import time
@@ -731,6 +744,8 @@ async def manage_repo(
                         raise HTTPException(status_code=404, detail=f"repo {body.repo_name!r} not found")
                     new_repos[body.repo_name] = body.url
 
+                admit(org.root, new_repos)
+                agent_definition(org.root, agent_def)
                 # Atomic write the updated .md
                 updated = AgentDef(
                     name=agent_def.name,
@@ -792,6 +807,7 @@ async def manage_repo(
             fresh = prompt_loader.load_agent(paths, agent_name)
             if fresh is None:
                 raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
+            agent_definition(org.root, fresh)
             await asyncio.to_thread(
                 ctx.ensure_workspace_ready, workspace, agent_name, fresh.system_prompt,
                 provider=fresh.executor,
@@ -814,6 +830,7 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
     # Any team manager may manage agents within their team.
     manager_name, manager_team = _require_team_manager_auth(body, org)
 
+    await admit_async(org.root, *fields(body, 'name', 'system_prompt', 'description', 'repos', 'model', 'executor'))
     scope_id = body.task_id
     assert scope_id is not None  # guaranteed by ManageAgentBody validation
     source = "task"
@@ -871,6 +888,8 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
                     model=body.model if body.model else None,
                     reasoning_effort=body.reasoning_effort,
                 )
+            with authority_change.validation():
+                agent_definition(org.root, agent)
             with authority_change.canonical_change():
                 prompt_loader.write_pending_agent(paths, agent)
                 org.teams.add_worker(manager_team, body.name)
@@ -943,6 +962,7 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
                         model=resolved_model,
                         reasoning_effort=resolved_effort,
                     )
+                    agent_definition(org.root, updated)
                     if body.system_prompt is not None or body.executor is not None:
                         # Refuse a body the workspace reconcile below would reject
                         # BEFORE the canonical write, so the refusal is a no-effect
@@ -1476,6 +1496,7 @@ async def founder_create_agent(
     """
     paths = OrgPaths(root=org.root)
 
+    await admit_async(org.root, *fields(body, 'name', 'display_name', 'new_team', 'system_prompt', 'description', 'repos', 'model', 'executor'))
     # ---- validation ----
     if (body.name is None) == (body.display_name is None):
         raise HTTPException(status_code=422, detail={"code": "agent_name_source_required"})
@@ -1574,6 +1595,7 @@ async def founder_create_agent(
                     model=body.model if body.model else None,
                     reasoning_effort=body.reasoning_effort,
                 )
+                agent_definition(org.root, agent_def)
                 active_path = paths.agents_dir / f"{agent_name}.md"
                 active_landed = False
                 membership_attempted = False
@@ -1642,6 +1664,7 @@ async def founder_create_agent(
                     fresh = prompt_loader.load_agent(paths, agent_name)
                     if fresh is None:
                         raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
+                    agent_definition(org.root, fresh)
                     await asyncio.to_thread(
                         ctx.ensure_workspace_ready, workspace, agent_name,
                         fresh.system_prompt, provider=fresh.executor,
@@ -2362,6 +2385,7 @@ async def set_agent_system_prompt(
 
     if body.expected_revision is None or not re.fullmatch(r"[0-9a-f]{64}", body.expected_revision):
         raise HTTPException(status_code=422, detail={"code": "expected_revision_required"})
+    await admit_async(org.root, body.system_prompt)
     paths = OrgPaths(root=org.root)
     active_path = paths.agents_dir / f"{agent_name}.md"
     workspace = paths.workspaces_dir / agent_name
@@ -2391,6 +2415,7 @@ async def set_agent_system_prompt(
                 except ValueError as exc:
                     raise HTTPException(status_code=422, detail=str(exc)) from None
                 _validate_executor(existing.executor)
+                agent_definition(org.root, updated)
                 candidate = render_agent_text(updated).encode("utf-8")
                 written_revision = hashlib.sha256(candidate).hexdigest()
                 pair_before = None
@@ -2528,6 +2553,7 @@ async def set_agent_executor(
     """
     paths = OrgPaths(root=org.root)
 
+    await admit_async(org.root, body.executor)
     _validate_executor(body.executor)
 
     async with _consumer_writer_interval(
@@ -2548,6 +2574,7 @@ async def set_agent_executor(
             has_workspace = workspace.exists()
 
             before_org = existing.executor
+            agent_definition(org.root, existing)
             before_ws = load_agent_config(workspace).get("executor") if has_workspace else None
 
             # ── Step 0: Preflight — reject the switch before ANY mutation when the
@@ -2699,6 +2726,7 @@ async def set_agent_executor(
                 raise HTTPException(status_code=404, detail={"code": "agent_not_found", "agent": agent_name})
             if fresh.executor != existing.executor or fresh.model != existing.model or fresh.reasoning_effort != existing.reasoning_effort:
                 raise HTTPException(status_code=409, detail={"code": "executor_switch_conflict", "agent": agent_name})
+            agent_definition(org.root, fresh)
             existing = fresh
 
             # ── Step 2: Bootstrap persistent workspace files ──
@@ -2902,6 +2930,7 @@ async def set_agent_model(
     """
     paths = OrgPaths(root=org.root)
 
+    await admit_async(org.root, body.model)
     async with _consumer_writer_interval(
         org, publisher="set_agent_model", consumer=agent_name, preserve=True,
     ) as authority_change:
@@ -2924,6 +2953,7 @@ async def set_agent_model(
                 _validate_reasoning_selection(existing.executor, selected_model, selected_effort)
                 before_model = existing.model
 
+                agent_definition(org.root, existing)
                 # 1. org .md frontmatter — atomic overwrite via tempfile + os.replace.
                 updated = AgentDef(
                     name=existing.name,
@@ -3080,6 +3110,7 @@ async def approve_agent(slug: str, agent_name: str, org: OrgDep) -> dict:
                         )
                     raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
 
+                agent_definition(org.root, pending)
                 # Refuse to promote an agent whose declared team isn't registered.
                 # For workers, manage-agent enroll already added the team — this is
                 # defense in depth against hand-edited pending files. For managers,
@@ -3149,6 +3180,7 @@ async def approve_agent(slug: str, agent_name: str, org: OrgDep) -> dict:
             if fresh is None:
                 raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
 
+            agent_definition(org.root, fresh)
             await asyncio.to_thread(
                 ctx.ensure_workspace_ready,
                 workspace,
@@ -3233,6 +3265,7 @@ async def append_learning(
             detail={"code": "recovery_purpose_forbidden"},
         )
 
+    await admit_async(org.root, body.text)
     learnings_path = workspace / "learnings.md"
 
     # Hold the lock across exists/init/append so two concurrent posts can't both
@@ -3430,7 +3463,7 @@ async def search_learnings(
                     salience=50, updated_at=None,
                 ))
         except Exception as exc:
-            warnings.append(f"KB search failed: {exc}")
+            warnings.append("kb_search_unavailable")
     # THR-032 P4b: merge + sort combined memory+KB hits, then truncate
     hits.sort(key=lambda h: (-h.score, h.updated_at or "", h.title, h.id))
     hits = hits[:limit]
@@ -3512,7 +3545,7 @@ class LearningUpdateBody(BaseModel):
 
 
 def _invalid_entry_to_http(err: InvalidLearningEntry) -> HTTPException:
-    return HTTPException(status_code=400, detail={"error": err.code, "message": str(err)})
+    return HTTPException(status_code=400, detail={"error": err.code})
 
 
 def _memory_workspace_write(
@@ -3530,6 +3563,7 @@ def _memory_workspace_write(
 async def add_learning(
     slug: str, agent_name: str, body: LearningAddBody, org: OrgDep,
 ) -> dict:
+    await admit_async(org.root, *fields(body, 'slug', 'title', 'topic', 'tags', 'body'))
     store = _workspace_memory_store(org, agent_name)
 
     async def write_and_audit() -> dict:
@@ -3590,6 +3624,7 @@ async def add_learning(
 async def update_learning(
     slug: str, agent_name: str, id: str, body: LearningUpdateBody, org: OrgDep,
 ) -> dict:
+    await admit_async(org.root, *fields(body, 'slug', 'title', 'topic', 'tags', 'body'))
     store = _workspace_memory_store(org, agent_name)
     entry = MemoryItem(
         id=id,
@@ -3663,6 +3698,7 @@ async def promote_learning(
 ) -> dict:
     if not body.kb_slug:
         raise HTTPException(status_code=400, detail={"error": "kb_slug_missing"})
+    await admit_async(org.root, body.kb_slug)
     kb_store = KBStore(org.root / "kb")
     try:
         kb_store.validate_slug(body.kb_slug)
@@ -3714,6 +3750,7 @@ async def patch_lifecycle(
             status_code=400,
             detail={"error": "reason_required", "message": "reason must be non-empty"},
         )
+    await admit_async(org.root, body.reason)
     store = _workspace_memory_store(org, agent_name)
     async with org.db_lock:
         try:

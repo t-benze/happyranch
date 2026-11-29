@@ -57,6 +57,8 @@ Coding v3 has additive Founder Workflows → Setup Save and separate Allow/Disab
 
 ## Agent-side rules
 
+Org secrets arrive in new sessions as named environment variables; never print, echo, log or commit their values. See [org secrets](docs/agent-guides/org-secrets.md).
+
 - Perform side effects through the `happyranch` CLI. The baseline allow rule for every agent is `happyranch`.
 - Completion and callback payloads must be single-line `happyranch ... --from-file <path>` invocations; shell separators and multiline continuations break permission matching. **The `--from-file` path MUST be absolute** (e.g. `${TMPDIR:-/tmp}/completion.json`), never relative — a relative path resolves against the agent's cwd and can litter stray files under the runtime orgs root.
 - Keep task-only evidence, including routine/automatic screenshots, logs, QA evidence and review packets, in `output/<actual-task-id>/`, report that `output_dir`, and retrieve via `happyranch recall`; binary handoff uses a fresh task attachment.
@@ -283,7 +285,7 @@ One line per area; read the linked contract before changing it.
 
 - **Coding workflow** (disabled by default; built-in definition, historical Founder settings API `/settings/coding` (no web page since THR-336; the old `/orgs/:slug/settings/coding` URL redirects to Workflows → Setup) — Workflows → Setup provides v3 defaults and separate new-run admission with original-operation recovery — `scripts/setup_coding.py`): [coding-workflow.md](docs/agent-guides/contracts/coding-workflow.md)
 - **Sequential Coding cutover** (atomic v2 fresh-start selection/old-fresh fence; separate Founder admission; offline fresh admission refused): [operator install/backout](docs/operations/sequential-coding-cutover.md)
-- **Workflow schema, activation and document review** (F–J; fresh combined storage, existing migrations stay explicit until A4): [document-workflows.md](docs/agent-guides/contracts/document-workflows.md), [automatic setup](docs/specs/2026-11-14-automatic-workflow-setup.md#a2-fresh-creation-and-definition-only-catalog).
+- **Workflow schema, activation and document review** (F–J; direct schema2 fresh storage; existing-org startup validates without upgrading): [document-workflows.md](docs/agent-guides/contracts/document-workflows.md), [automatic setup](docs/specs/2026-11-14-automatic-workflow-setup.md#a2-fresh-creation-and-definition-only-catalog).
 - **Escalation authority policy** (THR-181/229/277/279; THR308 T-0 ordinary callbacks omit attempt/admitted audit/token, retained escalation and lineage admission): [authority-policy.md](docs/agent-guides/contracts/authority-policy.md)
 - **Task orchestration** (attachments, retries, root Pause/Resume, creation-time ownership marks): [task-orchestration.md](docs/agent-guides/contracts/task-orchestration.md)
 - **Shared files** (persistent downloadable deliverables, metadata, bounded retention, quota and pending daily expiry/notices rollout): [shared-artifacts.md](docs/agent-guides/contracts/shared-artifacts.md)
@@ -301,6 +303,6 @@ One line per area; read the linked contract before changing it.
 - **Agent retirement:** Founder-only `agents retire` preserves archives and may retire an empty non-routing manager team; manager-session terminate stays worker-only. See [agent lifecycle](docs/agent-guides/orchestrator-contracts.md#agent-lifecycle-enrollment-approval-and-termination).
 
 - **Org access fencing (A1):** preconstructor org EX/SH, original native child/guardian custody and sorted profile-org order: [automatic setup contract](docs/specs/2026-11-14-automatic-workflow-setup.md#a1-cooperative-org-access-fence).
-- **Startup attachment custody (A4):** partial constructor handles, bounded SQLite admission, per-org isolation and mounted automatic backup/install, qualified registrar and private worker/parent COMMIT custody (A4:2 cooperative startup trust): [lifecycle contract](docs/agent-guides/contracts/runtime-lifecycle.md#a4-startup-attachment-custody).
+- **Startup attachment custody:** partial constructor handles, bounded SQLite admission and per-org isolation; existing-org startup performs no workflow upgrade: [lifecycle contract](docs/agent-guides/contracts/runtime-lifecycle.md#a4-startup-attachment-custody).
 
 S6a private continuation checks: `WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --s6a=all` (also 3.14, or `--s6a=CASE`); see [local CI](docs/operations/local-ci.md#s6a-focused-continuation-cases).

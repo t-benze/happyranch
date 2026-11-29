@@ -28,6 +28,7 @@ import {
   fieldChanged, fieldWritable, isArchivedField, latestEvent, type Draft, type FieldDraft, type FieldMode, type SaveFailure,
 } from './model';
 import { ArchivedBadge, KeyChip, Note, ProvenanceBadge, RefusalNotice, ValueText, constraintSummary, formatWhen, valueString, useActorLabel } from './parts';
+import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 type Status =
   | { s: 'idle' }
@@ -35,6 +36,7 @@ type Status =
   | { s: 'validation'; errors: Record<string, string[]> }
   | { s: 'conflict'; failure: Extract<SaveFailure, { kind: 'conflict' }>; submitted: AttributeChange[]; base: TaskAttributesRead }
   | { s: 'refused'; code: string }
+  | { s: 'secretRefused' }
   | { s: 'failed' }
   | { s: 'unknown'; checking: boolean; refreshFailed: boolean };
 
@@ -113,12 +115,14 @@ export function TaskAttributesEditorDialog({
 
   const setField = (id: string, next: Partial<FieldDraft>): void => {
     setDraft((d) => ({ ...d, [id]: { ...(d[id] ?? { mode: 'unset', raw: '' }), ...next } }));
-    if (status.s === 'validation' || status.s === 'failed') setStatus({ s: 'idle' });
+    if (status.s === 'validation' || status.s === 'failed' || status.s === 'secretRefused') setStatus({ s: 'idle' });
   };
 
   const handleFailure = (error: unknown, submitted: AttributeChange[]): void => {
     const failure = classifySaveError(error, submitted);
     if (!base) return;
+    // Org-secret refusal: nothing saved; keep the draft editable for correction.
+    if (isOrgSecretContentRefused(error)) return setStatus({ s: 'secretRefused' });
     switch (failure.kind) {
       case 'unknown':
         return setStatus({ s: 'unknown', checking: false, refreshFailed: false });
@@ -308,6 +312,7 @@ export function TaskAttributesEditorDialog({
                 <ConflictNotice status={status} actorLabel={actorLabel} />
               )}
               {status.s === 'failed' && <Note tone="danger" role="alert">{t('tasks.attributes.editor.networkFail')}</Note>}
+              {status.s === 'secretRefused' && <Note tone="danger" role="alert">{t(ORG_SECRET_CONTENT_REFUSED_KEY)}</Note>}
               {status.s === 'unknown' && (
                 <Note
                   tone="attention"

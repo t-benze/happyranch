@@ -1,6 +1,9 @@
 """Result-owned sequential admission; source settlement and publication are separate."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, workflow_content
+from runtime.org_secrets.names import SecretError
+
 import hashlib
 import json
 import sqlite3
@@ -344,6 +347,10 @@ def start_in_writer(conn: sqlite3.Connection, *, org: Any, claim: RetryClaim, de
             parent_task_id=carrier.id, assigned_agent=bound[node.role]['name'], team=bound[node.role]['team'],
             task_type='subtask', brief='Sequential node ' + node.id + '; follow only the bound node brief and domain supplement.')
         _source(conn, org, claim, invocation, capture, revise_limit, budget)
+        # The command came from an already-admitted callback; only the newly
+        # selected definition/task materialization gets a fresh admission.
+        workflow_content(org.root, compiled.definition.model_dump(mode='json'))
+        admit(org.root, carrier.brief, visit.brief)
         action = _claim_action(org, claim)
         budget.check()
     ids = admit_uncommitted(conn, org.db, org_slug=org.slug, compiled=compiled, settings_row=setting,
@@ -402,6 +409,8 @@ def consume_start(dispatcher: Any, claim: RetryClaim, decision: NextStep,
         return dispatcher._on_loop(_consume(dispatcher, claim, decision, report, current_invocation()))
     except SequentialRefusal:
         raise
+    except SecretError as exc:
+        raise SequentialRefusal(exc.code) from None
     except (ValueError, OSError, sqlite3.Error, WorkflowAuthorityError, PauseControlError):
         raise SequentialRefusal('sequential_start_unavailable') from None
 
@@ -631,6 +640,8 @@ def prepare_generic_start(org: Any, *, start: bytes, source: Any) -> Any:
         compiled, _, snapshot = _generic_selection(conn, org_slug=org.slug, command=command, budget=budget)
     # No SQL snapshot, publication/profile lease or writer spans these resource
     # reads. The current capture and pin are authenticated again at admission.
+    workflow_content(org.root, command.model_dump(mode='json'))
+    workflow_content(org.root, compiled.definition.model_dump(mode='json'))
     resolved = resolve_assignments(compiled, command, defaults=snapshot.bindings, capture=capture,
                                    org_slug=org.slug, team=source.team)
     raw = assignment_bytes(resolved)
@@ -712,7 +723,7 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
     """All-or-none writer. The native caller supplies per-member ceilings.
 
     Legacy internal aggregate fixtures retain their original scalar allowance.
-    Per-run pins and complete history/cancellation reservations never renew.
+    Per-run pins and selected history/cancellation reservations never renew.
     """
     from runtime.infrastructure.workflow_task_ownership import adopt_sequential_wait_set_uncommitted
     from runtime.workflows.sequential_assignments import parse_assignment_start
@@ -803,10 +814,17 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
                 total[key] += getattr(limits, key)
         if not isinstance(remaining, tuple):
             _check(all(total[key] <= getattr(remaining, key) for key in total), 'workflow_seq_batch_allowance_exhausted')
-        # Preserve the existing shared reservation before allocating any member;
-        # the complete resulting reader repeats its original full-ledger check.
-        all_runs = _engine_rows(conn, 'workflow_seq_runs', budget, '1', ())
-        all_visits = _engine_rows(conn, 'workflow_seq_visits', budget, '1', ())
+        # Authenticate the full affected source and pin chains before allocation.
+        # H includes every unfinished run and the prospective batch, charged on
+        # this original ledger once; unrelated payloads are not H inputs.
+        from runtime.workflows.sequential_task_history import read_write_history, read_cancellation_headroom
+        selected = read_write_history(conn, expected_org_slug=org_slug, deadline=budget.deadline,
+            source_ids=frozenset((source.task_id,)),
+            definition_ids=frozenset(item['setting']['definition_id'] for item in prepared),
+            settings_ids=frozenset(item['setting']['id'] for item in prepared))
+        headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
+            metadata=selected.metadata, budget=budget)
+        all_runs, all_visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']
         for item in prepared:
             all_runs.append(dict(engine_version=2, state='running', id=item['run_id'], source_task_id=source.task_id,
                 source_principal=source.assigned_agent, source_session_id=source.current_session_id,

@@ -24,6 +24,7 @@ import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { formatAge } from '../dashboardCopy';
+import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 /** macOS/iOS submit with ⌘↵; every other platform uses Ctrl+↵ (THR-376 I3). */
 function isApplePlatform(): boolean {
@@ -84,6 +85,7 @@ export function EscalationInboxRow({
 }: EscalationInboxRowProps): JSX.Element {
   const { t, locale } = useTranslation();
   const [rationale, setRationale] = useState('');
+  const [refused, setRefused] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const formId = useId();
@@ -99,7 +101,14 @@ export function EscalationInboxRow({
   }, [expanded]);
 
   async function submit() {
-    await resolve.mutateAsync({ decision: 'continue', rationale });
+    setRefused(false);
+    try {
+      await resolve.mutateAsync({ decision: 'continue', rationale });
+    } catch (err) {
+      // Org-secret refusal: keep the rationale and show the fixed catalog copy.
+      if (!isOrgSecretContentRefused(err)) throw err;
+      setRefused(true);
+    }
   }
 
   /** Collapse and hand focus back to the card toggle so keyboard users keep
@@ -202,6 +211,9 @@ export function EscalationInboxRow({
             className="text-body-sm min-h-16"
             rows={3}
           />
+          {refused && (
+            <p role="alert" className="text-danger text-sm">{t(ORG_SECRET_CONTENT_REFUSED_KEY)}</p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <span
               className="text-text-muted text-caption inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"

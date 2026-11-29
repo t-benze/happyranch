@@ -240,6 +240,23 @@ def main() -> None:
         files = [str(f) for f in (dist.files or ()) if any(
             part.lower().startswith(("license", "copying", "notice")) for part in f.parts)]
         inventory.append(dict(name=dist.metadata["Name"], version=dist.version, notices=files))
+    # These lazy runtime dependencies must carry complete wheel originals,
+    # including cryptography's bundled native license texts. A summary is not
+    # a replacement. The complete installed tree travels unchanged into .deb.
+    site = payload / "python/lib/python3.12/site-packages"
+    required = {"cryptography", "cffi", "pycparser", "secretstorage", "jeepney"}
+    for entry in inventory:
+        if entry["name"].lower() in required:
+            required.remove(entry["name"].lower())
+            if not entry["notices"]:
+                raise RuntimeError("LINUX_SECRET_DEPENDENCY_ORIGINAL_MISSING: " + entry["name"])
+            for relative in entry["notices"]:
+                original = site / relative
+                if (not original.resolve().is_relative_to(site) or not original.is_file()
+                        or not original.read_bytes()):
+                    raise RuntimeError("LINUX_SECRET_DEPENDENCY_ORIGINAL_INVALID: " + entry["name"])
+    if required:
+        raise RuntimeError("LINUX_SECRET_DEPENDENCIES_MISSING: " + ", ".join(sorted(required)))
     (notices / "python-distributions.json").write_text(json.dumps(inventory, indent=2) + "\n")
     # Include build-tool originals too; this deliberately retains a superset
     # of npm inputs rather than guessing which license applies to emitted code.

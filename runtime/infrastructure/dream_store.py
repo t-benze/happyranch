@@ -7,6 +7,9 @@ from pathlib import Path
 
 import yaml
 
+from runtime.org_secrets.matching import Snapshot
+from runtime.org_secrets.output import current_snapshot, mask, mask_rendered
+
 
 _MAX_TRANSCRIPT_BYTES = 1024 * 1024
 
@@ -57,6 +60,16 @@ class DreamStore:
                 "transcript_too_large",
                 f"transcript is {len(encoded)} bytes, max {_MAX_TRANSCRIPT_BYTES}",
             )
+        snapshot = current_snapshot(self._root.parent)
+        body = self._format(
+            dream_id=dream_id, agent_name=agent_name, local_date=local_date,
+            window_start=window_start, window_end=window_end,
+            summary=mask(summary, snapshot), transcript_markdown=mask(transcript_markdown, snapshot),
+            new_learnings_count=new_learnings_count, kb_candidate_count=kb_candidate_count,
+            founder_thread_id=founder_thread_id,
+            snapshot=snapshot,
+        )
+        encoded = body.encode('utf-8')
         target = self.path_for(dream_id)
         fd, tmp_name = tempfile.mkstemp(dir=self._root, prefix=f".{dream_id}.", suffix=".tmp")
         try:
@@ -85,6 +98,7 @@ class DreamStore:
         new_learnings_count: int,
         kb_candidate_count: int,
         founder_thread_id: str | None,
+        snapshot: Snapshot | None = None,
     ) -> str:
         frontmatter = {
             "dream_id": dream_id,
@@ -97,12 +111,6 @@ class DreamStore:
             "founder_thread_id": founder_thread_id,
         }
         fm_text = yaml.safe_dump(frontmatter, sort_keys=False).strip()
-        return (
-            "---\n"
-            f"{fm_text}\n"
-            "---\n\n"
-            "# Summary\n\n"
-            f"{summary}\n\n"
-            "# Transcript\n\n"
-            f"{transcript_markdown}\n"
-        )
+        parts = [(f"---\n{fm_text}\n", True),
+                 (f"---\n\n# Summary\n\n{summary}\n\n# Transcript\n\n{transcript_markdown}\n", False)]
+        return mask_rendered(parts, snapshot) if snapshot is not None else ''.join(text for text, _ in parts)

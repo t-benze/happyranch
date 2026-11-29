@@ -5,6 +5,8 @@ import asyncio
 import hashlib
 import json as _json
 import mimetypes
+
+from runtime.org_secrets.content import admit, admit_async, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -180,6 +182,7 @@ def _create_agent_thread_locked(
         name for name in deduped if name != FOUNDER_LITERAL and name != composer
     ]
 
+    admit(org.root, subject, body_text, [fields(a, 'display_name', 'content_type') for a in attachments or []])
     thread_id = org.db.next_thread_id()
     org.db.insert_thread(ThreadRecord(
         id=thread_id, subject=subject, turn_cap=turn_cap,
@@ -257,12 +260,12 @@ def _validate_display_name(name: str) -> None:
     if not name or len(name) > 200:
         raise HTTPException(
             status_code=422,
-            detail={"code": "invalid_attachment_display_name", "name": name},
+            detail={"code": "invalid_attachment_display_name"},
         )
     if "/" in name or "\\" in name or any(ord(ch) < 32 for ch in name):
         raise HTTPException(
             status_code=422,
-            detail={"code": "invalid_attachment_display_name", "name": name},
+            detail={"code": "invalid_attachment_display_name"},
         )
 
 
@@ -275,7 +278,6 @@ def _normalize_content_type(content_type: str | None, artifact_name: str) -> str
             status_code=422,
             detail={
                 "code": "invalid_attachment_content_type",
-                "content_type": content_type,
             },
         )
     return normalized
@@ -298,6 +300,54 @@ class _AttachmentReferenceReader(ArtifactStore):
     """
     def __init__(self, root: Path) -> None:
         self._root = root
+
+
+async def _admit_message(
+    org: Any, body_text: str | None, refs: list | None = None, *,
+    subject: str | None = None, thread_id: str | None = None,
+    uploads: list[tuple[str, bytes, str | None]] | None = None,
+) -> None:
+    """Select every new message copy without artifact lookup or allocation.
+
+    Shared lookup may discover/expire metadata. Read original bytes and private
+    attachment metadata before that owner is allowed to perform any effect.
+    """
+    for ref in refs or []:
+        if ref.display_name is not None:
+            _validate_display_name(ref.display_name.strip())
+        _normalize_content_type(ref.content_type, '')
+    await admit_async(org.root, subject, body_text,
+                      [fields(ref, 'display_name', 'content_type') for ref in refs or []],
+                      uploads)
+    shared = _AttachmentReferenceReader(OrgPaths(org.root).artifacts_dir)
+    for ref in refs or []:
+        attachment_id = getattr(ref, 'attachment_id', None)
+        if attachment_id and thread_id:
+            row = org.db.get_thread_scoped_attachment(thread_id, attachment_id)
+            if row is None:
+                raise HTTPException(404, detail={'code': 'thread_attachment_not_found'})
+            path = OrgPaths(org.root).threads_dir / thread_id / 'attachments' / attachment_id
+            if not path.resolve().is_relative_to(OrgPaths(org.root).threads_dir.resolve()):
+                raise HTTPException(400, detail={'code': 'invalid_attachment_ref'})
+            await admit_async(org.root, row.display_name, row.content_type)
+            display_name = ref.display_name.strip() if ref.display_name else row.display_name
+        else:
+            name = getattr(ref, 'artifact_name', '')
+            try:
+                path = shared.path_for(name.strip())
+            except InvalidArtifactName:
+                raise HTTPException(400, detail={'code': 'invalid_artifact_name'}) from None
+            display_name = ref.display_name.strip() if ref.display_name is not None else name.strip()
+        normalized_type = _normalize_content_type(ref.content_type, display_name)
+        await admit_async(org.root, display_name, normalized_type)
+        try:
+            with path.open('rb') as stream:
+                content = stream.read(MAX_THREAD_ATTACHMENT_BYTES + 1)
+        except OSError:
+            raise HTTPException(404, detail={'code': 'attachment_not_found'}) from None
+        if len(content) > MAX_THREAD_ATTACHMENT_BYTES:
+            raise HTTPException(413, detail={'code': 'attachment_too_large'})
+        await admit_async(org.root, content)
 
 
 def _normalize_attachments(
@@ -472,6 +522,8 @@ async def _compose_shared(
 ) -> dict:
     from runtime.daemon.routes.artifacts import artifact_service, artifact_http_error
     from runtime.infrastructure.shared_artifact_service import SharedArtifactError
+    await admit_async(org.root, body.subject, body.body_markdown, uploads, private_uploads,
+                      [fields(a, 'display_name', 'content_type') for a in attachments])
     async with org.db_lock:
         recipients = _resolve_message_recipients(org,recipients,body.body_markdown)
         _validate_message_addresses(org,body.body_markdown,
@@ -539,6 +591,14 @@ async def _compose_thread_multipart(
     raw_recipients = list(body.recipients)
     body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
     # Validate shared artifact refs (if any) via existing path.
+    uploaded_contents = [await field.read(MAX_THREAD_ATTACHMENT_BYTES + 1) for field in file_fields]
+    staged = [(field.filename or 'attachment', content,
+               field.content_type or mimetypes.guess_type(field.filename or 'attachment')[0])
+              for field, content in zip(file_fields, uploaded_contents)]
+    if any(len(content) > MAX_THREAD_ATTACHMENT_BYTES for _, content, _ in staged):
+        raise HTTPException(413, detail={'code': 'attachment_too_large'})
+    await _admit_message(org, body.body_markdown, body.attachments,
+                         subject=body.subject, uploads=staged)
     shared_attachments = _normalize_attachments(
         org, body.attachments, uploaded_by=uploaded_by,
     )
@@ -584,7 +644,6 @@ async def _compose_thread_multipart(
             detail={"code": "too_many_attachments", "max": MAX_THREAD_ATTACHMENTS},
         )
 
-    uploaded_contents = [await file_field.read(MAX_THREAD_ATTACHMENT_BYTES + 1) for file_field in file_fields]
 
     for file_field, content in zip(file_fields, uploaded_contents):
         if len(content) > MAX_THREAD_ATTACHMENT_BYTES:
@@ -740,6 +799,7 @@ async def compose_thread(
         raise HTTPException(status_code=422, detail={"code": "empty_recipients"})
     raw_recipients = list(body.recipients)
     body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
+    await _admit_message(org, body.body_markdown, body.attachments, subject=body.subject)
     attachments = _normalize_attachments(
         org, body.attachments, uploaded_by="founder",
     )
@@ -962,6 +1022,14 @@ async def _compose_agent_thread_multipart(
     turn_cap = resolve_org_setting_threads(org.db, code_default=OrgConfig())["default_turn_cap"]
 
     # Validate shared artifact refs (if any).
+    uploaded_contents = [await field.read(MAX_THREAD_ATTACHMENT_BYTES + 1) for field in file_fields]
+    staged = [(field.filename or 'attachment', content,
+               field.content_type or mimetypes.guess_type(field.filename or 'attachment')[0])
+              for field, content in zip(file_fields, uploaded_contents)]
+    if any(len(content) > MAX_THREAD_ATTACHMENT_BYTES for _, content, _ in staged):
+        raise HTTPException(413, detail={'code': 'attachment_too_large'})
+    await _admit_message(org, body.body_markdown, body.attachments,
+                         subject=body.subject, uploads=staged)
     shared_attachments = _normalize_attachments(
         org, body.attachments, uploaded_by=body.composer,
     )
@@ -979,7 +1047,6 @@ async def _compose_agent_thread_multipart(
         name for name in recipients if name != FOUNDER_LITERAL and name != body.composer
     ]
 
-    uploaded_contents = [await file_field.read(MAX_THREAD_ATTACHMENT_BYTES + 1) for file_field in file_fields]
 
     for file_field, content in zip(file_fields, uploaded_contents):
         if len(content) > MAX_THREAD_ATTACHMENT_BYTES:
@@ -1130,10 +1197,6 @@ async def compose_thread_as_agent(
     subject = body.subject.strip()
     if not subject:
         raise HTTPException(status_code=422, detail={"code": "empty_subject"})
-    attachments = _normalize_attachments(
-        org, body.attachments, uploaded_by=body.composer,
-    )
-    body_text = _normalize_message_body(body.body_markdown, attachments)
     if not body.recipients:
         raise HTTPException(status_code=422, detail={"code": "empty_recipients"})
 
@@ -1177,6 +1240,11 @@ async def compose_thread_as_agent(
     if org.sessions.is_recovery_session(body.task_id, body.composer, body.session_id):
         raise HTTPException(status_code=403, detail={"code": "recovery_purpose_forbidden"})
 
+    await _admit_message(org, body.body_markdown, body.attachments, subject=body.subject)
+    attachments = _normalize_attachments(
+        org, body.attachments, uploaded_by=body.composer,
+    )
+    body_text = _normalize_message_body(body.body_markdown, attachments)
     raw_recipients = list(body.recipients)
     body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
     # Dedupe recipients (preserve order).
@@ -1492,6 +1560,7 @@ async def get_thread_endpoint(
     slug: str,
     thread_id: str,
     org: OrgDep,
+    request: Request,
 ) -> dict:
     """Return thread detail including authoritative ``reply_delivery``.
 
@@ -1508,7 +1577,7 @@ async def get_thread_endpoint(
     responders_by_seq = org.db.list_invocations_for_thread_grouped_by_seq(thread_id)
     d = _thread_row_to_dict(t)
     d["participants"] = participants
-    d["guests"] = org.db.list_thread_guests(thread_id)
+    d["guests"] = _guests_with_activity(org, request, thread_id)
     # Pass responders unconditionally: the grouped query returns reply and
     # task_followup invocations keyed by their OWN triggering_seq (every
     # invocation carries its authoritative purpose on the wire — TASK-5553 —
@@ -1524,6 +1593,32 @@ async def get_thread_endpoint(
         for p in org.db.list_reply_delivery_projections(thread_id)
     ]
     return d
+
+
+def _guests_with_activity(org: Any, request: Request, thread_id: str) -> list[dict]:
+    """Detail-only seat activity (THR-362 spec §7 item 2, §13.2).
+
+    ``listening`` is True while the seat has an open ``wait_for_messages``
+    call: the guest MCP route keeps ``(id(org), guest_id)`` in the in-process
+    ``app.state.guest_waiters`` set for exactly that call. ``read_from_seq`` is
+    the seat's read floor (0 = whole thread, else the first readable seq), so
+    the web counts new messages only inside the guest's read scope. Neither
+    field is a credential; invite/new-code responses keep their projection.
+    """
+    guests = org.db.list_thread_guests(thread_id)
+    if not guests:
+        return guests
+    waiters = getattr(request.app.state, "guest_waiters", None) or set()
+    with org.db._lock:
+        floors = {row["guest_id"]: row["read_from_seq"] for row in org.db._conn.execute(
+            "SELECT guest_id, read_from_seq FROM thread_guests WHERE thread_id=?", (thread_id,),
+        )}
+    out = []
+    for guest in guests:
+        seat_id = guest["id"].removeprefix("guest:")
+        out.append({**guest, "read_from_seq": floors.get(seat_id, 0),
+                    "listening": guest["state"] == "joined" and (id(org), seat_id) in waiters})
+    return out
 
 
 class ThreadGuestView(BaseModel):
@@ -1735,10 +1830,6 @@ async def reply_thread_endpoint(
 
     if body.resolution is not None and not body.body_markdown.strip():
         raise HTTPException(status_code=422, detail={"code": "resolution_body_required"})
-    attachments = _normalize_all_attachments(
-        org, body.attachments, uploaded_by=body.speaker, thread_id=thread_id,
-    )
-    body_text = _normalize_message_body(body.body_markdown, attachments)
 
     _validate_invocation_token(
         org, token=body.invocation_token,
@@ -1754,6 +1845,11 @@ async def reply_thread_endpoint(
     # _verify_addressed removed: broadcast model; any participant can reply to
     # any message as long as they hold a valid invocation token.
 
+    await _admit_message(org, body.body_markdown, body.attachments, thread_id=thread_id)
+    attachments = _normalize_all_attachments(
+        org, body.attachments, uploaded_by=body.speaker, thread_id=thread_id,
+    )
+    body_text = _normalize_message_body(body.body_markdown, attachments)
     tokens_to_enqueue: list[str] = []
     async with org.db_lock:
         inv = org.db.get_pending_invocation(body.invocation_token)
@@ -1843,6 +1939,7 @@ async def decline_thread_endpoint(
     reason = body.reason.strip() if body.reason else None
     if body.resolution is not None and not reason:
         raise HTTPException(status_code=422, detail={"code": "resolution_reason_required"})
+    await admit_async(org.root, body.reason, reason)
     tokens_to_enqueue: list[str] = []
     async with org.db_lock:
         inv = org.db.get_pending_invocation(body.invocation_token)
@@ -2032,6 +2129,7 @@ async def dispatch_from_thread_endpoint(
             assert_origin_unheld(org, resolves)
         from runtime.daemon.routes.tasks import _validated_task_overrides, _task_selection_view
 
+        await admit_async(org.root, body.brief, brief, body.model)
         definitions = None
         def dispatch_selection() -> tuple[dict, dict]:
             selection = _validated_task_overrides(
@@ -2499,6 +2597,7 @@ async def _send_thread_message_inprocess(
         addressed = list(participants)
         sent_from_task_id = None
 
+    await _admit_message(org, body_markdown, attachments, thread_id=thread_id)
     normalized_attachments = _normalize_all_attachments(
         org, attachments, uploaded_by=uploaded_by, thread_id=thread_id,
     )
@@ -2694,6 +2793,7 @@ async def post_thread_as_agent(
 
     if body.resolution is not None and not body.body_markdown.strip():
         raise HTTPException(status_code=422, detail={"code": "resolution_body_required"})
+    await _admit_message(org, body.body_markdown, body.attachments, thread_id=thread_id)
     attachments = _normalize_all_attachments(
         org, body.attachments, uploaded_by=body.composer, thread_id=thread_id,
     )
@@ -2791,13 +2891,16 @@ async def remove_thread_participant_endpoint(
     if t.status is not ThreadStatus.OPEN:
         raise HTTPException(status_code=400, detail={"code": "thread_not_open"})
 
-    org_paths = OrgPaths(root=org.root)
-    agent_def = prompt_loader.load_agent(org_paths, body.agent_name)
-    workspace_exists = (org.root / "workspaces" / body.agent_name).exists()
-    if agent_def is None or not workspace_exists:
-        raise HTTPException(status_code=404, detail={"code": "unknown_agent"})
-
     async with org.db_lock:
+        # Membership is keyed by permanent agent ID, even after retirement
+        # archives its definition/workspace. Only nonmembers need a roster check.
+        if not org.db.is_thread_participant(thread_id, body.agent_name):
+            org_paths = OrgPaths(root=org.root)
+            agent_def = prompt_loader.load_agent(org_paths, body.agent_name)
+            workspace_exists = (org.root / "workspaces" / body.agent_name).exists()
+            if agent_def is None or not workspace_exists:
+                raise HTTPException(status_code=404, detail={"code": "unknown_agent"})
+
         removed = org.db.remove_thread_participant(thread_id, body.agent_name)
         if not removed:
             raise HTTPException(status_code=409, detail={"code": "not_participant"})
@@ -2903,6 +3006,7 @@ async def archive_thread_endpoint(
         }
     summary = body.summary.strip()
 
+    await admit_async(org.root, body.summary, summary)
     archived_at = datetime.now(timezone.utc)
     async with org.db_lock:
         # Complete native admission/discard/reaper/status/reset/audit/message
@@ -3012,6 +3116,7 @@ async def rename_thread_endpoint(
             status_code=422,
             detail={"code": "subject_too_long", "max": MAX_THREAD_SUBJECT_CHARS},
         )
+    await admit_async(org.root, body.subject, subject, t.subject)
     async with org.db_lock:
         # Atomic (TASK-5644): authoritative subject read + idempotence
         # decision + subject UPDATE + ``thread_renamed`` audit row happen in
@@ -3148,6 +3253,7 @@ async def attest_abort_predecessor_endpoint(
             inv = next((i for i in org.db.list_thread_invocations(thread_id) if i.id == invocation_id), None)
         if inv is None:
             raise HTTPException(status_code=404, detail={"code": "not_found"})
+        await admit_async(org.root, body.reason)
         # Host census runs without DB/move locks; unattributed residue blocks.
         host = getattr(org.orchestrator, "_host_supervisor", None)
         if host is None:
@@ -3322,6 +3428,8 @@ async def upload_thread_attachment(
         )
 
     display_name = file.filename or "attachment"
+    await admit_async(org.root, display_name, file.content_type, content,
+                      mimetypes.guess_type(display_name)[0])
     _validate_display_name(display_name)
     content_type = file.content_type or mimetypes.guess_type(display_name)[0]
 
@@ -3382,6 +3490,7 @@ def _normalize_thread_attachments(
         content_type = _normalize_content_type(ref.content_type, display_name)
         if content_type is None:
             content_type = row.content_type
+        admit(org.root, display_name, content_type)
         out.append(
             ThreadAttachment(
                 artifact_name="",

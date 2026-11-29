@@ -15,6 +15,8 @@ POST /api/v1/orgs/{slug}/executors/register
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_attached, adapter_fields
+
 import logging
 import threading
 from contextlib import nullcontext
@@ -223,7 +225,7 @@ def _validate_emit_envelope_step(body: ConformanceCheckinRequest) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
                 "code": "invalid_envelope_version",
-                "detail": f"envelope_version must be integer 1, got {version!r}.",
+                "detail": "envelope_version must be integer 1.",
             },
         )
 
@@ -244,7 +246,7 @@ def _validate_emit_envelope_step(body: ConformanceCheckinRequest) -> None:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={
                     "code": "invalid_token_usage",
-                    "detail": "Unknown token_usage keys: " + ", ".join(sorted(unknown_keys)) + ".",
+                    "detail": "Unknown token_usage keys.",
                 },
             )
         # Validate int-key value types: must be int or None (bool is int
@@ -317,7 +319,7 @@ def conformance_checkin(
     if body.step_id not in valid_step_ids:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown step {body.step_id!r}. Valid: {sorted(valid_step_ids)}",
+            detail={"code": "unknown_step"},
         )
 
     # Validate envelope for emit_envelope step (THR-107)
@@ -399,7 +401,7 @@ def runtime_conformance_checkin(
     if body.step_id not in valid_step_ids:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown step {body.step_id!r}. Valid: {sorted(valid_step_ids)}",
+            detail={"code": "unknown_step"},
         )
 
     # Validate envelope for emit_envelope step (THR-107)
@@ -526,6 +528,7 @@ def runtime_register_binary(
             ),
         )
 
+    admit_attached(request.app.state.daemon, body.path)
     # 4. Validate the binary path BEFORE any side effects
     try:
         validated = validate_binary(body.path)
@@ -730,6 +733,13 @@ def remove_runtime_executor_profile(
     scope ``profile:<name>``; this does not overload an org task id.
     """
     daemon = getattr(request.app.state, "daemon", None)
+    selected = load_runtime_profiles().get(name)
+    if selected is not None:
+        adapter_ref = selected.get('command_adapter_id')
+        if isinstance(adapter_ref, str) and adapter_ref.startswith('custom-adapter:'):
+            from runtime.orchestrator.custom_adapter_registry import get_adapter
+            retained = get_adapter(adapter_ref.removeprefix('custom-adapter:'))
+            admit_attached(daemon, *adapter_fields(retained))
     coordinator = getattr(daemon, "profile_coordinator", None)
     span = (
         coordinator.operation(

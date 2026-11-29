@@ -12,14 +12,17 @@ class OpencodeAdapter:
     """First-party adapter for opencode CLI's ``run`` subcommand.
 
     Encapsulates argv construction: binary, run subcommand, optional model
-    flag, optional resume ``-s <id>``, ``--dir`` workspace, and ``--format
-    json``. The prompt body is NOT an argv element — the caller delivers it
+    flag, optional resume ``-s <id>``, ``--standalone``, and ``--format
+    json`` (OpenCode 2.0.12). The caller sets cwd and PWD to the workspace.
+    The private server inherits this invocation's environment instead of
+    depending on a shared background service. The prompt body is NOT an argv
+    element — the caller delivers it
     via stdin (``input_text``), the TASK-6080/THR-200 large-prompt-safe
     transport proven live on opencode 1.18.25 (a 606,099-byte prompt
     through a pipe; the argv form fails at the kernel single-argument
     limit). ``opencode run`` with no positional message reads the sole user
-    prompt from stdin. Every element and order is pinned to the Phase-0
-    cmd-baseline contract minus the positional prompt.
+    prompt from stdin. OpenCode 1.x launch compatibility is not retained:
+    its ``--dir`` flag is rejected by v2, while ``--standalone`` is v2-only.
     """
 
     def build_argv(
@@ -52,8 +55,7 @@ class OpencodeAdapter:
         if resume_session_id:
             cmd += ["-s", resume_session_id]
         cmd += [
-            "--dir",
-            workspace,
+            "--standalone",
             "--format",
             "json",
         ]

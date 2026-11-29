@@ -1,6 +1,8 @@
 """Founder-authorized exact-version activation and authentic initial task admission."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, workflow_content
+
 from runtime.workflows.authority import snapshot_team_agents, validate_authority_snapshot
 
 import base64
@@ -509,6 +511,7 @@ class WorkflowActivationStore:
             if digest(content) != item.sha256:
                 raise WorkflowActivationError("workflow_activation_input_unavailable", owner="founder",
                                               required_action="Supply the digest of the authorized immutable source bytes")
+            admit(self.org.root, content)
             result.append({"pin": pin, "bytes_base64": base64.b64encode(content).decode("ascii")})
         return result
 
@@ -546,7 +549,11 @@ class WorkflowActivationStore:
             raise WorkflowActivationError("workflow_repository_reader_unavailable", owner="founder",
                 required_action="Use a document template; repository artifact reading is not available")
         author_role = _author_role(request.model_dump(by_alias=True), template)
+        workflow_content(self.org.root, request.model_dump(by_alias=True))
         inputs = self._inputs(request, bindings)
+        workflow_content(self.org.root, json.loads(template.definition_bytes))
+        prospective_brief = _task_brief(request.model_dump(by_alias=True), inputs, template)
+        admit(self.org.root, prospective_brief)
         # Tracker binding leases precede Database ownership in callback
         # admission. Do not invert that order with a tracker scan in the writer.
         active_sessions = tuple(self.org.sessions.iter_active())

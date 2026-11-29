@@ -210,6 +210,7 @@ class LifecycleTests(unittest.TestCase):
     def test_child_environment_sets_private_home_and_ephemeral_loopback(self) -> None:
         with patch.dict(os.environ, {"HAPPYRANCH_DAEMON_HOME": "/external",
                                      "HAPPYRANCH_DAEMON_PORT": "8765",
+                                     "DBUS_SESSION_BUS_ADDRESS": "unix:path=/synthetic/session-bus",
                                      "HAPPYRANCH_DEBUG": "true"}):
             env = window.child_environment(Path("/payload"), self.home)
         self.assertEqual(env["HAPPYRANCH_DAEMON_HOME"], str(self.home))
@@ -217,6 +218,9 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(env["HAPPYRANCH_DAEMON_BIND_HOST"], "127.0.0.1")
         self.assertEqual(env["HAPPYRANCH_WEB_DIST"], "/payload/web/dist")
         self.assertNotIn("HAPPYRANCH_DEBUG", env)
+        self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/synthetic/session-bus")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", window.child_environment(Path("/payload"), self.home))
 
     def test_port_requires_owned_pid_and_valid_number(self) -> None:
         self.assertIsNone(window.read_owned_port(self.home, 123))
@@ -459,8 +463,19 @@ class ServiceTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.user_home = Path(scratch.name)
+        fragment = self.user_home / "packaged.service"
+        fragment.write_text("[Service]\nExecStart=/usr/bin/true\n")
+        fragment_patch = patch.object(window.ServiceMode, "fragment", str(fragment))
+        fragment_patch.start()
+        self.addCleanup(fragment_patch.stop)
+        self.unit_dir = self.user_home / ".config/systemd/user"
+        self.unit_dir.mkdir(parents=True)
+        for parent in (self.user_home / ".config", self.unit_dir.parent, self.unit_dir):
+            parent.chmod(0o700)
+        self.target_source = "[Unit]\nDescription=Synthetic target\n"
+        self.extra_paths = []
         self.home = self.user_home / ".local/share/happyranch"
-        self.home.mkdir(parents=True)
+        self.home.mkdir(parents=True, mode=0o700)
         self.proc = self.user_home / "proc"
         (self.proc / "net").mkdir(parents=True)
         (self.proc / "42/fd").mkdir(parents=True)
@@ -469,7 +484,9 @@ class ServiceTests(unittest.TestCase):
         self.net()
         self.state = {"MainPID": "42", "FragmentPath": window.ServiceMode.fragment,
                       "DropInPaths": "", "ActiveState": "active", "Result": "success",
-                      "UnitFileState": "disabled", "NeedDaemonReload": "no"}
+                      "UnitFileState": "disabled", "NeedDaemonReload": "no",
+                      "Names": "happyranch-daemon.service", "WantedBy": "",
+                      **{key: "" for key in ("RequiredBy", "BoundBy", "ConsistsOf", "UpheldBy", "TriggeredBy")}}
         self.calls = []
         self.probes = []
         self.manager = (0, "running\n")
@@ -492,7 +509,9 @@ class ServiceTests(unittest.TestCase):
 
     def run_command(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
         self.calls.append(argv)
-        self.assertEqual(kwargs, {"capture_output": True, "text": True, "timeout": 10})
+        self.assertEqual(kwargs, {"capture_output": True, "text": True,
+                                  "timeout": 60 if argv[:3] in (["systemctl", "--user", "stop"],
+                                                              ["systemctl", "--user", "restart"]) else 10})
         rc, output = 0, ""
         if argv[2] == self.failed_command:
             rc = 1
@@ -506,16 +525,44 @@ class ServiceTests(unittest.TestCase):
                                    "org.freedesktop.systemd1.Service", "ExecMainStartTimestamp"])
             output = "t " + self.state.get("ExecMainStartTimestamp", "1") + "\n"
         elif argv[2] in {"enable", "disable"}:
-            self.state["UnitFileState"] = "enabled" if argv[2] == "enable" else "disabled"
+            self.installation(argv[2] == "enable", preserve_old=argv[2] == "enable")
         elif argv[0] == "journalctl":
             output = "\n".join(f"synthetic journal {i}" for i in range(25))
         elif argv[2] == "show-environment":
             output = self.environment
         elif argv[2] == "show":
-            output = "\n".join(f"{key}={value}" for key, value in self.state.items())
+            if argv[3:5] == ["-p", "UnitPath"]:
+                output = " ".join(map(str, [self.unit_dir, *self.extra_paths]))
+            elif argv[3] in {"default.target", "graphical-session.target"}:
+                output = "NeedDaemonReload=no"
+            else:
+                output = "\n".join(f"{key}={value}" for key, value in self.state.items())
+        elif argv[2] == "cat":
+            output = self.target_source
+        elif argv[2] == "daemon-reload":
+            self.refresh_graph()
+            self.state["NeedDaemonReload"] = "no"
         elif argv[2] == "reset-failed":
             self.state.update(ActiveState="active", Result="success")
         return subprocess.CompletedProcess(argv, rc, output, "synthetic command error")
+
+    def refresh_graph(self) -> None:
+        targets = [target for target in ("default.target", "graphical-session.target")
+                   if (self.unit_dir / (target + ".wants/happyranch-daemon.service")).is_symlink()]
+        self.state["WantedBy"] = " ".join(targets)
+        self.state["UnitFileState"] = "enabled" if targets else "disabled"
+
+    def installation(self, enabled: bool, *, old: bool = False, preserve_old: bool = False) -> None:
+        for target in ("default.target", "graphical-session.target"):
+            link = self.unit_dir / (target + ".wants/happyranch-daemon.service")
+            if preserve_old and target == "default.target":
+                continue
+            link.unlink(missing_ok=True)
+            if enabled and (target == "default.target") == old:
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.parent.chmod(0o700)
+                link.symlink_to(window.ServiceMode.fragment)
+        self.refresh_graph()
 
     def health(self, port: int, timeout: float) -> bool:
         self.probes.append((port, timeout))
@@ -538,12 +585,162 @@ class ServiceTests(unittest.TestCase):
                                           (True, False, "partial"), (False, True, "partial")):
             with self.subTest(enabled=enabled, linger=linger):
                 self.state["UnitFileState"] = "enabled" if enabled else "disabled"
+                self.installation(enabled)
                 self.linger = "yes" if linger else "no"
                 self.service.save_linger(not linger)  # Provenance must not set UI state.
                 self.assertEqual(self.service.lifetime_state(), expected)
         self.failed_command = str(os.getuid())
         with self.assertRaisesRegex(window.LaunchError, "inspect login linger"):
             self.service.lifetime_state()
+
+    def test_old_boot_link_is_partial_and_repair_migrates_without_starting(self) -> None:
+        for running in ("active", "inactive"):
+            for graphical in (False, True):
+                for prior_linger in ("yes", "no"):
+                    with self.subTest(running=running, graphical=graphical, prior_linger=prior_linger):
+                        self.installation(True, old=True)
+                        if graphical:
+                            self.installation(True, preserve_old=True)
+                        self.linger = prior_linger
+                        self.state.update(ActiveState=running, MainPID="42" if running == "active" else "0")
+                        self.assertEqual(self.service.lifetime_state(), "partial")
+                        self.assertTrue(self.service.lifetime_links[0].is_symlink())
+                        before = (self.state["ActiveState"], self.state["MainPID"])
+                        def linger(enabled: bool) -> None:
+                            self.linger = "yes" if enabled else "no"
+                        self.calls.clear()
+                        with patch.object(self.service, "set_linger", side_effect=linger):
+                            self.service.set_keep_running(True)
+                            self.service.set_keep_running(True)
+                        self.assertFalse(self.service.lifetime_links[0].exists())
+                        self.assertTrue(self.service.lifetime_links[1].is_symlink())
+                        self.assertEqual(self.service.lifetime_state(), "on")
+                        self.assertEqual((self.state["ActiveState"], self.state["MainPID"]), before)
+                        self.assertFalse(set(self.verbs()) & {"start", "stop", "restart", "reenable"})
+                        self.assertFalse(any("--now" in call for call in self.calls))
+
+    def test_repair_failure_restores_only_original_links(self) -> None:
+        for graphical in (False, True):
+            for failure in ("enable", "reload", "save"):
+                with self.subTest(graphical=graphical, failure=failure):
+                    self.installation(True, old=True)
+                    if graphical:
+                        self.installation(True, preserve_old=True)
+                    self.linger = "no"
+                    runner = self.service.runner
+                    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+                        result = runner(argv, **kwargs)
+                        if argv[2] == {"enable": "enable", "reload": "daemon-reload"}.get(failure):
+                            return subprocess.CompletedProcess(argv, 1, "", "synthetic failure after effect")
+                        return result
+                    def linger(enabled: bool) -> None:
+                        self.linger = "yes" if enabled else "no"
+                    with patch.object(self.service, "runner", side_effect=run), \
+                            patch.object(self.service, "set_linger", side_effect=linger), \
+                            patch.object(self.service, "save_linger", side_effect=OSError("synthetic save") if failure == "save" else None):
+                        with self.assertRaises((window.LaunchError, OSError)) as error:
+                            self.service.set_keep_running(True)
+                    self.assertTrue(self.service.lifetime_links[0].is_symlink())
+                    self.assertTrue(self.service.lifetime_links[1].is_symlink())
+                    if not graphical:
+                        self.assertIn("rollback is unconfirmed", str(error.exception))
+                    self.assertEqual(self.linger, "no")
+
+    def test_repair_reload_and_concurrent_rollback_preserve_external_choice(self) -> None:
+        self.installation(True, old=True)
+        self.state["NeedDaemonReload"] = "yes"
+        self.linger = "yes"  # Externally owned: no new undo obligation.
+        old, graphical = self.service.lifetime_links
+        def replace_graphical(_owned: bool) -> None:
+            graphical.unlink()
+            graphical.symlink_to("/synthetic/external-replacement")
+            raise OSError("synthetic save failure after external replacement")
+        with patch.object(self.service, "set_linger") as linger, \
+                patch.object(self.service, "save_linger", side_effect=replace_graphical):
+            with self.assertRaisesRegex(window.LaunchError, "rollback is unconfirmed"):
+                self.service.set_keep_running(True)
+        self.assertEqual(linger.call_args_list, [unittest.mock.call(True)])
+        self.assertEqual(os.readlink(old), window.ServiceMode.fragment)
+        self.assertEqual(os.readlink(graphical), "/synthetic/external-replacement")
+        self.assertLess(self.verbs().index("daemon-reload"), self.verbs().index("enable"))
+        with self.assertRaises(window.LaunchError):
+            self.service.lifetime_state()
+
+        for old_present in (False, True):
+            with self.subTest(external_creation_before_snapshot=True, old_present=old_present):
+                self.installation(old_present, old=old_present)
+                self.linger = "yes"
+                self.calls.clear()
+                runner = self.service.runner
+                external = {}
+                def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+                    if argv[:3] == ["systemctl", "--user", "enable"]:
+                        # Another actor enables while our command is outstanding;
+                        # our failed command creates nothing itself.
+                        graphical.parent.mkdir(parents=True, exist_ok=True)
+                        graphical.parent.chmod(0o700)
+                        graphical.symlink_to(window.ServiceMode.fragment)
+                        external["identity"] = self.service.unit_identity(graphical.lstat())
+                        self.refresh_graph()
+                        return subprocess.CompletedProcess(argv, 1, "", "synthetic enable failure")
+                    return runner(argv, **kwargs)
+                with patch.object(self.service, "runner", side_effect=run), \
+                        patch.object(self.service, "set_linger") as linger:
+                    with self.assertRaises(window.LaunchError) as error:
+                        self.service.set_keep_running(True)
+                self.assertTrue(graphical.is_symlink(), "rollback deleted external graphical enablement")
+                self.assertEqual(self.service.unit_identity(graphical.lstat()), external["identity"])
+                self.assertEqual(os.readlink(graphical), window.ServiceMode.fragment)
+                self.assertEqual(old.is_symlink(), old_present)
+                self.assertEqual(self.linger, "yes")
+                self.assertEqual(linger.call_args_list, [unittest.mock.call(True)])
+                self.assertIn("rollback is unconfirmed", str(error.exception))
+                self.assertFalse(set(self.verbs()) & {"start", "stop", "restart", "disable", "reenable"})
+
+    def test_competing_or_stale_topology_refuses_without_mutations(self) -> None:
+        for case in ("custom", "global", "runtime", "alias", "foreign", "regular", "direct", "graph", "reload", "xdg", "masked", "parents"):
+            with self.subTest(case=case):
+                self.setUp()
+                self.installation(True, old=True)
+                self.linger = "yes"
+                root = self.unit_dir
+                if case in {"global", "runtime"}:
+                    root = self.user_home / case
+                    root.mkdir()
+                    self.extra_paths.append(root)
+                if case in {"custom", "global", "runtime"}:
+                    link = root / "custom.target.wants/happyranch-daemon.service"
+                    link.parent.mkdir()
+                    link.symlink_to(window.ServiceMode.fragment)
+                elif case == "alias":
+                    (root / "alias.service").symlink_to(window.ServiceMode.fragment)
+                elif case in {"foreign", "regular"}:
+                    link = self.service.lifetime_links[0]
+                    link.unlink()
+                    link.write_text("foreign") if case == "regular" else link.symlink_to("/nonexistent")
+                elif case == "direct":
+                    self.target_source = "[Unit]\nWants=happyranch-daemon.service\n"
+                elif case == "graph":
+                    self.state["RequiredBy"] = "default.target"
+                elif case == "reload":
+                    self.state["NeedDaemonReload"] = "yes"
+                    self.failed_command = "daemon-reload"
+                elif case == "xdg":
+                    self.unit_dir = self.user_home / "alternate/systemd/user"
+                    self.unit_dir.mkdir(parents=True)
+                elif case == "masked":
+                    self.state["UnitFileState"] = "masked"
+                elif case == "parents":
+                    self.installation(False)
+                    self.unit_dir.chmod(0o777)
+                self.calls.clear()
+                with self.assertRaises((window.LaunchError, OSError)):
+                    self.service.lifetime_state()
+                with patch.object(self.service, "set_linger") as linger:
+                    with self.assertRaises((window.LaunchError, OSError)):
+                        self.service.set_keep_running(True)
+                    linger.assert_not_called()
+                self.assertFalse(set(self.verbs()) & {"enable", "disable", "reenable", "start", "stop", "restart"})
 
     def test_linger_dbus_uses_self_uid_interactive_and_plain_denial(self) -> None:
         calls = []
@@ -635,19 +832,31 @@ class ServiceTests(unittest.TestCase):
                 self.assertNotIn("stop", self.verbs())
 
     def test_close_window_rechecks_lifetime_and_retains_failed_stop_custody(self) -> None:
-        for enabled, linger in (("enabled", "yes"), ("disabled", "no"),
-                                ("enabled", "no"), ("disabled", "yes")):
-            with self.subTest(enabled=enabled, linger=linger):
+        for enabled, linger, old in (("enabled", "yes", False), ("disabled", "no", False),
+                                     ("enabled", "no", False), ("disabled", "yes", False),
+                                     ("enabled", "yes", True)):
+            with self.subTest(enabled=enabled, linger=linger, old=old):
                 self.calls.clear()
                 self.start()
                 self.state["UnitFileState"], self.linger = enabled, linger
+                self.installation(enabled == "enabled", old=old)
                 self.service.close_window()
-                self.assertEqual(self.verbs().count("stop"), 0 if (enabled, linger) == ("enabled", "yes") else 1)
+                self.assertEqual(self.verbs().count("stop"), 0 if (enabled, linger, old) == ("enabled", "yes", False) else 1)
                 self.assertFalse(self.service.shutdown_pending)
         self.start()
         self.state["UnitFileState"], self.linger = "disabled", "no"
+        self.installation(False)
         self.failed_command = "stop"
         with self.assertRaisesRegex(window.LaunchError, "shutdown failed"):
+            self.service.close_window()
+        self.assertTrue(self.service.shutdown_pending)
+        self.failed_command = None
+        self.service.close_window()
+        self.assertFalse(self.service.shutdown_pending)
+
+        self.start()
+        self.failed_command = "show"
+        with self.assertRaisesRegex(window.LaunchError, "inspect the HappyRanch"):
             self.service.close_window()
         self.assertTrue(self.service.shutdown_pending)
         self.failed_command = None
@@ -754,10 +963,12 @@ class ServiceTests(unittest.TestCase):
             for timed_out in (False, True):
                 with self.subTest(verb=verb, timed_out=timed_out):
                     self.start()
-                    self.state.update(UnitFileState="enabled", NeedDaemonReload="yes")
+                    self.installation(True)
+                    self.state.update(UnitFileState="enabled", NeedDaemonReload="no")
                     self.linger = "yes"
                     self.assertTrue(self.service.attached)
                     self.assertEqual(self.service.lifetime_state(), "on")
+                    self.state["NeedDaemonReload"] = "yes"
                     def fail(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
                         result = runner(argv, **kwargs)
                         if argv[2] == verb:
@@ -798,6 +1009,7 @@ class ServiceTests(unittest.TestCase):
                 self.probes.clear()
                 self.service.attached = self.service.shutdown_pending = False
                 self.service.desktop_config.unlink(missing_ok=True)
+                self.installation(bool(restart_error or scenario in {"on", "partial-repair", "partial-off"}))
                 self.state.update(UnitFileState="enabled" if restart_error or scenario in {"on", "partial-repair", "partial-off"} else "disabled",
                                   NeedDaemonReload="yes" if startup_error or scenario == "restart" else "no",
                                   ExecMainStartTimestamp="1")
@@ -968,6 +1180,7 @@ class ServiceTests(unittest.TestCase):
                             self.assertIn("restart", self.verbs())
                         elif scenario == "on":
                             # Change the external state after rendering, before close.
+                            self.installation(False)
                             self.state["UnitFileState"], self.linger = "disabled", "no"
                         shell.signals["delete-event"]()
                         pump(lambda: app.quit_called)
@@ -1020,11 +1233,14 @@ class ServiceTests(unittest.TestCase):
             self.linger = "yes" if enabled else "no"
         with patch.object(self.service, "set_linger", side_effect=linger), \
                 patch.object(window.os, "replace", side_effect=OSError("synthetic disk failure")):
-            with self.assertRaisesRegex(OSError, "synthetic disk failure"):
+            with self.assertRaises((window.LaunchError, OSError)) as error:
                 self.service.set_keep_running(True)
         self.assertEqual(self.service.desktop_config.read_bytes(), original)
-        self.assertEqual(self.service.lifetime_state(), "off")
-        self.assertEqual(self.verbs().count("disable"), 1)
+        self.assertEqual(self.service.lifetime_state(), "partial")
+        self.assertTrue(self.service.lifetime_links[1].is_symlink())
+        self.assertIsInstance(error.exception, window.LaunchError)
+        self.assertIn("rollback is unconfirmed", str(error.exception))
+        self.assertEqual(self.linger, "no")
         self.assertEqual(list(self.service.desktop_config.parent.glob(".desktop-*")), [])
 
     def test_restart_refuses_lost_ownership_and_keeps_shutdown_obligation(self) -> None:
@@ -2035,7 +2251,7 @@ class LocalControlsTests(unittest.TestCase):
         def runner(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
             if argv[:3] in (["systemctl", "--user", "stop"], ["systemctl", "--user", "restart"]):
                 self.assertEqual(kwargs["timeout"], 60)
-            result = f.run_command(argv, capture_output=True, text=True, timeout=10)
+            result = f.run_command(argv, **kwargs)
             if result.returncode == 0 and argv[:3] == ["systemctl", "--user", "stop"]:
                 f.state.update(ActiveState="inactive", MainPID="0")
                 (f.home / "daemon.pid").unlink(missing_ok=True)
@@ -2067,6 +2283,7 @@ class LocalControlsTests(unittest.TestCase):
         return self.results[-1]
 
     def test_stopped_on_quit_and_relaunch_render_actual_service_consequence(self) -> None:
+        self.fixture.installation(True)
         self.fixture.state["UnitFileState"], self.fixture.linger = "enabled", "yes"
         result, error = self.run_request("local.stop")
         self.assertIsNone(error)
@@ -2102,6 +2319,7 @@ class LocalControlsTests(unittest.TestCase):
         f = self.fixture
         for enabled, linger, expected in ((False, False, "off"), (True, True, "on"),
                                           (True, False, "partial"), (False, True, "partial")):
+            f.installation(enabled)
             f.state["UnitFileState"], f.linger = ("enabled" if enabled else "disabled"), ("yes" if linger else "no")
             result, error = self.run_request("local.status")
             self.assertIsNone(error)
