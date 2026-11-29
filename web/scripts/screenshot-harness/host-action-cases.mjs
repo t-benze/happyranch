@@ -198,17 +198,36 @@ async function browserCase(page, input) {
     if(!await page.evaluate(before=>globalThis.hostActionCase.calls.slice(before).every(x=>x.command==='host.status'),calls))throw Error('Check again was not read-only');
   }
   const metrics=await page.evaluate(scale=>{
-    const nodes=Array.from(document.querySelectorAll('h1,h2,h3,h4,p,button,span,li,label'));
-    const measurements=nodes.map(node=>({node,before:parseFloat(getComputedStyle(node).fontSize),line:parseFloat(getComputedStyle(node).lineHeight)}));
+    const textOwners=()=>{
+      const owners=new Set();
+      const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+      while(walker.nextNode()) {
+        const text=walker.currentNode,owner=text.parentElement;
+        if(!text.textContent.trim()||!owner?.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue;
+        const range=document.createRange();range.selectNodeContents(text);
+        // Include rendered text below the scroll viewport; exclude hidden text.
+        if(Array.from(range.getClientRects()).some(rect=>rect.width>0&&rect.height>0))owners.add(owner);
+      }
+      return Array.from(owners);
+    };
+    // Snapshot before any writes, including nested owners that inherit font size.
+    const baseline=new Map(textOwners().map(node=>[node,{
+      before:parseFloat(getComputedStyle(node).fontSize),line:parseFloat(getComputedStyle(node).lineHeight),
+    }]));
+    const measurements=Array.from(baseline,([node,values])=>({node,...values}));
     if(scale===2)for(const {node,before,line} of measurements) {
       node.style.fontSize=before*2+'px';node.style.lineHeight=(Number.isFinite(line)?line*2:before*2.9)+'px';
     }
-    return measurements.filter(({node})=>node.textContent.trim()).map(({node,before})=>({
-      tag:node.tagName,text:node.textContent.slice(0,120),before,after:parseFloat(getComputedStyle(node).fontSize),
-      ratio:parseFloat(getComputedStyle(node).fontSize)/before,
-    }));
+    // Rediscover independently of the scaling list so omissions cannot pass.
+    return textOwners().map(node=>{
+      const before=baseline.get(node)?.before,after=parseFloat(getComputedStyle(node).fontSize);
+      return {tag:node.tagName,testId:node.dataset.testid??null,noticeTone:node.dataset.tone??null,
+        text:Array.from(node.childNodes).filter(child=>child.nodeType===Node.TEXT_NODE)
+          .map(child=>child.textContent).join('').trim(),before,after,ratio:after/before};
+    });
   },input.scale);
-  if(metrics.some(x=>Math.abs(x.ratio-input.scale)>0.02))throw Error('Text scaling was not measured 2x');
+  const unscaled=metrics.filter(x=>!Number.isFinite(x.ratio)||Math.abs(x.ratio-input.scale)>0.02);
+  if(!metrics.length||unscaled.length)throw Error('Visible text owner scaling failed: '+JSON.stringify({case:input.name,scale:input.scale,unscaled}));
   if(await host.count()) {
     const recover=control('host.recoverInvite');
     if(await recover.count()) {await recover.focus();await recover.scrollIntoViewIfNeeded();}

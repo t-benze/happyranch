@@ -49,6 +49,11 @@ directly from that actual Main/HostBridge/Status/StatusV2 callback trace.
 HOST_ACTION_CASE_PROOF=1 selects the partial Cancel/Recover, renewal and contextless
 controls for a focused proof. The full matrix includes EN/zh-CN, both Main themes,
 760×560 with individually measured 2× computed text, 390×844 and 1440×900.
+Scaling snapshots the deduplicated parents of rendered nonblank text nodes,
+including direct-text Notice DIVs, before applying any font changes. The ratio
+audit independently walks text nodes again and refuses any visible text owner
+without the requested computed font-size ratio (±0.02); offscreen scroll content
+is included and hidden text is excluded.
 Preparation stdout records actual DOM, request ledgers, focus and font ratios
 beside each PNG; the manifest pins the source SHA and image digest. Files over
 1 MB are immediately gzipped. This is synthetic app presentation; native bus,
