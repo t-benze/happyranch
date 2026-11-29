@@ -1,74 +1,33 @@
 # Runtime And Configuration
 
-Daemon startup mounts automatic sequential storage setup before ordinary org
-attachment or serving. Under Founder THR-336 msg250/251 (A4:2), positive predecessor
-proof is not required: ordinary one-daemon startup-migration trust combines with
-A1 EX, I1a full integrity, verified SHA-256 backup before source writes, complete
-schema validation and startup ownership checks, repeated before COMMIT. Founder
-Option A, THR-380, carries historical producer/Pause/thread/repository-preparation
-and native-source history forward byte-exact without replaying it as idle gates.
-Unresolved native `task_completion_recoveries` refuse unless their referenced task
-is in the existing `run_step.TERMINAL_STATES`; missing tasks also refuse. Original
-native-writer checks (including the `historical_disk_sweep` exemption), current
-workflow owner predicates, A1 EX and before-COMMIT gates remain. Concurrent
-pre-A1/old-code daemons are a documented cooperative limitation. No clean-shutdown
-receipt exists.
+Daemon startup attaches existing orgs through the ordinary A1 SH fence and
+complete current-layout validation before serving. Founder THR-336 msg331/msg467
+cleanup B disconnected A4 automatic existing-org installation and S2b upgrades
+in P02; P03 retires its private control/helper/supervisor providers. Missing or
+unsupported workflow storage stays contained in the ordinary per-org held state.
+Startup performs no workflow backup, helper launch, registration attempt or
+prior-attempt fallback. Existing backups, setup evidence, dormant old tables and
+bundled Coding v1 seeds remain untouched; failed records never replay or restore.
+General migrations, current history/load/integrity checks and A1 custody remain.
+Concurrent pre-A1/old-code daemons remain a documented cooperative limitation.
 
-Already-schema2 orgs take cheap SH selection and ordinary complete validation,
-with no installer/backup/inventory work. Absent sequential storage and schema1
-upgrade candidates rediscover under EX, retain the backup
-at `<daemon_home>/backups/workflow-sequential/<runtime-key>/<org>/<attempt-id>/before.db`,
-rehearse actual writable FIRST/NEXT, install, reopen and run the actual A2 qualified
-registrar under original EX. Positive close and a workflow-free machine runtime
-audit precede registered status and ordinary SH attachment. No pre-COMMIT source
-checkpoint occurs. Settings/roles/Allow remain unchanged; missing settings stay
-Disabled. Runtime switching does not mount this startup-only upgrade.
-
-S2b targets schema2 through the existing S2a installer: absent sequential tables
-create schema2 directly; schema1 upgrades only with zero runs/history and exact
-definition/settings/original-save SQL, cells and rowids preserved. Any @1 history
-refuses visibly and retains its original reader. New version-2 phase records
-link the one original registered schema1 attempt ID/final-record digest; neither
-old records nor backups are rewritten. Schema1-only registered evidence projects
-`installed_unverified` for schema2. Only positively proven no-effect schema1 holds
-and unchanged `not_upgraded` refusals retain that state. Uncertain original close
-persists and serves `unknown` in version-2 holds, with or without an original
-registered journal; later startup selection refuses fallback.
-Backup directory parents must be 0700 and files 0600. Already-schema2 automatic
-setup writes zero on the next load, including setup audits and registration.
-The distinct positively fresh POST `/orgs` A2 initializer and historical offline
-default remain schema1. Coding defaults remain Disabled. Public @2 discovery and
+Positively fresh POST `/orgs` creation initializes final schema2 directly through
+its distinct A2 owner; an existing DB never qualifies through that path. Startup
+and runtime switching cannot infer freshness from absent workflow storage.
+Coding defaults remain Disabled. Public @2 discovery and
 composition are read-only; B2+B3 now support atomic first/later multi-run admission
 through an eligible manager's genuine own-task callback. Held/return events wake
 the initiator for retry/rebrief/step-local reassign/cancel; a run return never
 completes the source. Only its genuine final done after dependencies drain does.
 Draft→Review registration remains undelivered. See the
 [Start@2 contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation).
-The private schema shell's `--automatic-schema2=CASE` and timing shell's
-`--startup_budget` observe first/next org-load budgets, not live serving acceptance.
-
-A setup refusal with proven no source effect loads the current layout under
-fresh SH after positive original custody closure; ordinary validation still
-applies. Absent-storage refusals report `not_installed`; schema1 refusals report
-`installed_unverified` for schema2. Validated no-effect holds and `not_upgraded`
-fall back without retry or latch modification. Unknown-effect
-refusals (sent COMMIT permit, COMMIT/close uncertainty or unknown latch), in-flight
-workers and registration mismatch still keep the org broken without fallback.
-Closed pre-intent reasons may be retained in private `hold.json`; original attempt
-phases always take precedence. Failed/unknown records never replay or auto-restore.
-Missing predecessor evidence never causes `writer_exclusion_unproven`; unavailable
-or lost EX does. Existing profile dependency uncertainty may conservatively hold
-other consumers. Original native spawn/socket/reap/close custody survives failure;
-unknown originals retain EX and refuse successful shutdown. A retained original
-event loop owns late spawn kill/reap callbacks rather than cancelling them on return.
-
-The one-time pre-serving upgrade window is 120s/org, 180s total, 20s final reserve,
->=60s before another attempt, 0.5s cumulative admission and 100s pre-COMMIT work.
 The ordinary all-org load/listener gate remains <=10s, with unchanged 32M SQL,
-separate A/B/C limits and 5s complete readers. `startup_total`/`workflow_upgrade`
-are separate diagnostics; ordinary timing excludes actual upgrade work only.
-Focused synthetic shells do not establish whole-listener or live-org acceptance.
-See the [current R2 amendment and startup contract](../specs/2026-11-14-automatic-workflow-setup.md#a4-startup-and-r2-amendment--thr-336-msg250251-a42)
+separate A/B/C limits and 5s complete readers. Startup diagnostics measure the
+full ordinary interval; there is no upgrade-time subtraction or `workflow_upgrade`
+diagnostic. Retained `--startup_budget` checks observe first/next org-load budgets;
+the timing shell's `--no-upgrade` cases observe contained attachment/hold and
+unchanged workflow storage. Neither proves live serving acceptance.
+See the [current startup policy](../specs/2026-11-14-automatic-workflow-setup.md#p02-existing-org-startup-upgrade-disconnected)
 and [attachment custody](contracts/runtime-lifecycle.md#a4-startup-attachment-custody).
 
 POST `/orgs` now creates J + Coding + sequential storage and ownership-2 through
@@ -79,7 +38,7 @@ freshness from an absent DB. After actual storage/native/authority qualification
 the literal Coding v2 catalog adds definition bytes only: exact existing rows
 write zero, mismatches refuse, missing defaults stay Disabled and roles unset.
 Historical constructors and saved settings/admission/history are unchanged.
-Existing-org automatic storage installation belongs to A4; see the
+Existing-org startup does not install workflow storage; see the
 [A2 contract](../specs/2026-11-14-automatic-workflow-setup.md#a2-fresh-creation-and-definition-only-catalog).
 
 `Database.observe_trace(callback)` explicitly owns and composes the native trace
@@ -4681,15 +4640,14 @@ runtime switch cannot consume another runtime's same-day attempt.
 Supported org loads, fresh/reclaim routes and raw maintenance/offline openers acquire an org access fence before opening SQLite or constructing Database. Normal org connections retain SH through local close; explicit offline schema operations take EX without replacing their existing confirmation/lifecycle gates. Profile writers acquire affected org SH descriptors in stable key order before profile/publication/DB locks. Startup cache reads gate the metadata-only runtime org inventory before loading orgs; writers refuse unloaded dependencies. Original dynamic attachment includes exactly its own loaded, unpublished candidate in the sorted fence/membership capture; unrelated unloaded dependencies still refuse. Input/skeleton and existing-directory refusals close their route fence when no DB/native operation began or the original probe positively closed; probe errors without closure proof and unknown ownership stay held. Generic Database and machine-global stores remain workflow-free. See the [A1 contract](../specs/2026-11-14-automatic-workflow-setup.md#a1-cooperative-org-access-fence).
 
 
-### A4 private worker and original parent permission
+### Retired A4 private worker
 
-The mounted source/frozen helper inherits original EX, selects a private literal
-SQLite temp volume before SQL and receives one bound parent COMMIT permit after
-source and target qualification. Actual qualified registration, original close,
-runtime audit and final registered status now belong to that same helper interval.
-EOF/cancellation/duplicate permission revoke subsequent cooperative effects.
-The startup owner retains pending originals and late-child callbacks, and failed
-or uncertain records never replay. See the [current lifecycle contract](contracts/runtime-lifecycle.md#a4-startup-attachment-custody).
+P02 disconnected the daemon's source/frozen helper dispatch; P03 removes the
+private worker control, helper main and supervisor providers. No startup worker
+or parent COMMIT-permit transport remains mounted. PR1942 already retired the
+private worker shell table. Remaining A4 support definitions retire separately;
+ordinary A1 fences, native process custody and current startup/thread recovery
+retain their own contracts. See the [startup policy](../specs/2026-11-14-automatic-workflow-setup.md#p02-existing-org-startup-upgrade-disconnected).
 
 ## Proven-lock thread startup release (THR-357 Fix 1)
 

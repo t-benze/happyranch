@@ -1051,48 +1051,30 @@ whole-startup acceptance remain incomplete. No budget or native/authentication
 semantic predicate is relaxed.
 
 
-### A4 private worker protocol checkpoint
+### P03 private worker providers retired
 
-`BootstrapSupervisor` now starts the fixed pre-daemon
-`--workflow-sequential-bootstrap-helper` source/frozen dispatch with the original
-EX lock and parent-directory descriptors plus a private inherited socket. The
-helper selects its actual private SQLite temp volume before SQL. Its original
-source snapshot/inventory is disclosed to the parent before intent; the real
-coordinator must positively qualify the original host/registry/process/cooperating
-host owners. After actual source/backup/full-integrity/FIRST+NEXT rehearsal/target
-gates and fsynced pre_commit, the parent requalifies and sends one exact bound
-COMMIT permit. The child rechecks revocation and the original reserve before the
-existing writer COMMIT. No permission grants a new deadline or logical/SQL budget.
-
-EOF, cancellation, wrong/unsolicited/duplicate permission latch the original
-channel. Source and phase publishers observe it before subsequent cooperative
-effects. Parent cleanup withdraws permission first, retains the same original
-spawn/process, then boundedly terminates/kills/reaps inside the original20s tail;
-early cancellation clips cleanup to20s and the original deadline. Unresolved
-spawn keeps its inherited descriptions until actual completion; its late child
-is killed and cannot produce a success return. No replacement worker is admitted
-behind an unreaped original. Cancellation remains process termination after
-owned handling; timeout never proves unchanged or releases unknown ownership.
-
-The helper can return storage verified only after the original writer/reopen/
-preservation checks and positive original source/attempt/rehearsal/fence closure.
-Final source registration, runtime-audit mirror, registered event/status and
-attachment remain parent/coordinator work. The actual automatic startup caller
-and original host qualification are still unmounted, so a restart at this
-checkpoint performs no automatic existing-org install. Native syscall stalls
-remain cooperative; neither timing nor original live operating qualification
-is inferred from the private shell proof.
+After P02 disconnected A4 startup and its source/frozen helper dispatch, P03
+removes the private worker control, helper main and supervisor definitions.
+There is no mounted worker launch or parent COMMIT-permit transport. Remaining
+A4 support classes and wire helpers retire under their separate cleanup units;
+they confer no current startup installation authority. Ordinary A1 fences,
+fresh-org direct-schema2 creation and current engine/load/integrity checks stay.
 
 The historical A4 private-worker proof covered helper success, qualification
 refusal, cancellation, pre_commit kill, original COMMIT reserve, delayed spawn,
 source/attempt EOF and invalid permits, including persisted source inventory and
 original parent EX custody. PR1942 retired its `--bootstrap-worker[=CASE]` table
-as the P02 prerequisite; that selector is no longer runnable. P02's no-upgrade
+as the P02 prerequisite, before this provider cut; no test is removed by P03.
+That selector is no longer runnable. P02's no-upgrade
 startup cases now observe attachment/hold, unchanged workflow storage and absence
 of upgrade artifacts. Historical private-worker proof supplies no current
 whole-startup/listener acceptance.
 
 ## Backup directory permissions and diagnostics
+
+This section records the historical A4 backup path and its diagnostics. P02
+disconnected automatic backup creation; P03 removes the private helper. Existing
+backup files and evidence remain untouched.
 
 The automatic backup directory defaults to
 `~/.happyranch/backups/workflow-sequential/<runtime-key>/<org>/<attempt-id>/`.
@@ -1107,13 +1089,10 @@ and available metadata for both. Failed no-follow opens retain observed mode, UI
 and type; unavailable observations are explicit. Private namespace expectations
 are `0700`, daemon UID and directory; ordinary ancestors have no private-mode or
 owner expectation. Diagnostic metadata never grants retry or repair authority.
-The private helper's filesystem diagnostics reach daemon stderr (captured in
-`daemon.log` by the standard launcher). An early guard covers helper imports and
-execution: an escaping failure logs only its exception type, never exception
-values or a traceback. Logs contain filesystem metadata or that sanitized cause,
-not settings, credentials or database contents. Public setup status/result reason
-codes and shapes remain unchanged; consult the log for the specific cause behind
-a coarse refusal.
+The retired private helper sent filesystem diagnostics to daemon stderr and
+logged escaping failures by exception type only. That helper log path is no
+longer reachable. Remaining filesystem checks retain their metadata-only
+diagnostics, without settings, credentials or database contents.
 
 
 ## Post-install legacy readers (#1744)
