@@ -10,7 +10,8 @@
 /**
  * Settings dialog pages, in nav order (v2.4 §2: This app, This computer,
  * then Runtime). `local` (HappyRanch on this computer, S7-L2) is a
- * desktop-only page with no browser Settings route. `task-attributes`
+ * desktop-only page with no browser Settings route. `secrets` (org secrets
+ * v1) follows Organization and is always present. `task-attributes`
  * (THR-390 PR6) follows Organization and is OPTIONAL: it is a page only when
  * the caller passes it in `enabledOptional` (the build-time flag
  * `task_attributes_ui`; this module stays import-free for its Node test).
@@ -21,6 +22,7 @@ export const DESKTOP_SETTINGS_SECTIONS = [
   'daemon-capacity',
   'executors',
   'organization',
+  'secrets',
   'task-attributes',
 ] as const;
 

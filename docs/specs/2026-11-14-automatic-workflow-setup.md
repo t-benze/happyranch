@@ -1083,15 +1083,14 @@ checkpoint performs no automatic existing-org install. Native syscall stalls
 remain cooperative; neither timing nor original live operating qualification
 is inferred from the private shell proof.
 
-The existing `--bootstrap-worker[=CASE]` table covers actual helper success,
-before-intent/final qualification refusal, cancellation, pre_commit kill, original
-COMMIT reserve, delayed spawn/no replacement, source refusal, source/attempt EOF,
-unsolicited permission and foreign/duplicate COMMIT records. It observes source
-typed cells/rowids/SQL/bytes, independent persisted pre-COMMIT inventory, exact
-phase files, retained backup and original parent EX after child close, with no
-helper listener, source registration or automatic replay. Faults/clocks remain
-test-side; no successful native validator is stubbed. Both-runtime focused proof
-is separate from pending production-shaped whole-startup/listener acceptance.
+The historical A4 private-worker proof covered helper success, qualification
+refusal, cancellation, pre_commit kill, original COMMIT reserve, delayed spawn,
+source/attempt EOF and invalid permits, including persisted source inventory and
+original parent EX custody. PR1942 retired its `--bootstrap-worker[=CASE]` table
+as the P02 prerequisite; that selector is no longer runnable. P02's no-upgrade
+startup cases now observe attachment/hold, unchanged workflow storage and absence
+of upgrade artifacts. Historical private-worker proof supplies no current
+whole-startup/listener acceptance.
 
 ## Backup directory permissions and diagnostics
 

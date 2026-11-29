@@ -184,7 +184,13 @@ refresh the local bearer through the existing loopback bootstrap, publishing
 `app.stateChanged` without reloading Main or relaunching the app. The selected
 remote target and candidate remain unchanged. Failed effects require explicit
 fresh status reconciliation before another mutation; no automatic replay.
-See [local lifecycle semantics](../operations/linux-release-handbook.md#keep-running-after-logout).
+Opted-in packaged Linux services start automatically at graphical login on
+target-integrated desktops and survive logout with linger. Reboot before login
+and SSH-only login do not start the daemon. Upgraded default-target links retain
+boot behavior until explicit Repair; they show Partly on, whose orderly window
+close can stop the daemon. Repair changes installation links without starting or
+stopping it; Turn off preserves externally enabled linger. Unknown/custom topology
+requires review. See [local lifecycle semantics](../operations/linux-release-handbook.md#keep-running-after-logout).
 
 ## Native recovery states and compatibility page (THR-387 S1b-A)
 
@@ -219,9 +225,17 @@ While a state is active, `NativeRecoveryFence` (in
 `shared/connection/NativeRecoveryPanel`) shows the panel in place of runtime
 content, which stays mounted but hidden so drafts and page state survive. The
 AppShell fences every routed page except `/orgs/:slug/settings/*`; Settings
-fences only its target-backed sections (Capacity, Organization, Task
+fences only its target-backed sections (Capacity, Organization, Secrets, Task
 attributes, Executors) inside the page, so the Settings sub-nav and the client-only
-Preferences section stay visible and usable. Sidebar and the AppBar Language
+Preferences section stay visible and usable. Settings → Secrets
+(`/orgs/:slug/settings/secrets`, org secrets v1, `features/settings/secrets/`)
+is a flat sibling after Organization in the page sub-nav and the dialog: it
+lists names and updated times only, creates/replaces through a concealed
+value field (no reveal or copy; writes fail closed where the renderer cannot
+conceal), deletes with an inline confirmation, keeps Delete while the key is
+locked, holds an unknown result for Check result without resending, and shows
+named unavailability (its context names the selected remote Host, not this
+computer) with no Secrets request on a remote Host. Sidebar and the AppBar Language
 selector stay reachable, and the index route does not redirect to onboarding.
 A recovery state met before any org is known (startup on `/`) has no org for
 the Sidebar's Settings link, so only while a state is active AND no org is
@@ -452,7 +466,7 @@ The Settings dialog body is `features/settings/SettingsDialogBody.tsx`,
 composed by `routes.tsx` so neither feature imports the other. Its nav follows
 v2.4 §2: This app → Language; This computer → HappyRanch on this computer;
 Runtime settings (with the current org named in full) → Capacity, Executors,
-Organization, Coding; Open Connection. Panes are
+Organization, Secrets, Coding; Open Connection. Panes are
 the existing sections through `SettingsPane` (same loading/error/recovery
 gates as the page), so there is one Settings editor. Runtime pages with no
 org in Main show the recovery panel during a recovery state, otherwise an
@@ -503,7 +517,10 @@ loss until explicit settled status reconciliation. Mac invalidates local
 compatibility and reruns AppAPIHealth through the existing per-request
 LocalTokenCredentialProvider/daemon.token path. It adds no bootstrap custody,
 selects no target and preserves remote appState. Update status is unknown
-(no installed-daemon hint); normal Quit still stops the child. The legacy Main
+(no installed-daemon hint); normal Quit still stops the child. The app daemon has
+no LaunchAgent,
+RunAtLoad or automatic login launch and no after-Quit keep-running. Remote
+connector launchd machinery is a separate lifetime. The legacy Main
 phase strip is removed. Mac native execution and visual acceptance remain QA.
 Real Restart sheet attachment is NOT VERIFIABLE in the SwiftPM XCTest venue
 (build92: inactive/nonrunning NSApp, Main without a screen/window number, and

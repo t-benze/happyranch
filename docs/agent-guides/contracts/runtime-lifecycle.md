@@ -1036,8 +1036,8 @@ incomplete unwinds. These nested observations do not change the disjoint
 startup partition or supply readiness evidence.
 
 `org_load` covers preflight through return or
-failed unpublished close. `org_database`, `org_workflow_schema` (install/recover
-plus first locked validation), and `org_workflow_revalidation` are nested load
+failed unpublished close. `org_database`, `org_workflow_schema` (first locked
+validation), and `org_workflow_revalidation` are nested load
 children. Additional fixed phases append `org=<slug>` to the same daemon INFO
 format, once per reached phase per org:
 
