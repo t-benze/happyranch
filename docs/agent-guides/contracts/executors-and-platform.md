@@ -42,9 +42,16 @@ existing TERM/KILL budgets. Receipts and backend logs preserve the original
 WHY (members present/unreadable and actual unit state/result) before presentation
 truncation. The optional `CleanupInspectionBackend` observes boot/generation/
 cgroup-bound targets without signaling or granting admission. The bounded
-`HostCleanupStore` format/atomic readback is present for #1944 slice 1, but daemon
-arming, recovery scheduling, lifecycle evidence and Health auto-retry wording
-are not wired yet. See the [host protocol](../../specs/2026-08-24-host-resource-concurrency.md#exact-linux-cleanup-observations-1944-slice-1).
+`HostCleanupStore` now durably arms the native owner/attempt before Linux launch
+and binds the verified InvocationID/cgroup before the launch body. The daemon's
+recovery service discovers every outstanding record, retries exact observations
+indefinitely with capped backoff, and retains independent cause generations.
+Failed persistence stays globally blocked; fresh proof cannot clear unrelated
+sampling or cleanup causes. The service joins original I/O before database close.
+Slice 3 still owns original-producer closure and exact-final-row append-only
+publication through the explicit publisher seam; until wired, uncertain records
+stay publish-pending. Health auto-retry wording is a later slice. See the
+[host protocol](../../specs/2026-08-24-host-resource-concurrency.md#exact-linux-cleanup-observations-1944-slice-1).
 
 ## Observed skill use (THR-203 step 1A)
 

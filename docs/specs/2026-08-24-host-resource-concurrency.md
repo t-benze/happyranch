@@ -397,11 +397,48 @@ readback. Failed pending publications remain uncertainty. Successful updates
 retain the original WHY and cause generations. This is same-user durability,
 not an isolation boundary.
 
-Slice 1 ships only observation and storage. Prelaunch arming/binding, discovery,
-record retirement, cause accounting, scheduled rechecks, exact-final-row
-append-only evidence and Health retry projection belong to later slices of the
-same PR. The store is not yet constructed by the daemon; no automatic recovery
-or legacy custody reconstruction is claimed at this boundary.
+Slice 2 adds daemon-owned `HostCleanupRecovery`. After the native owner's final
+attempt commitment, the supervisor resolves the selected backend's actual slice,
+proves the exact reserved unit/path absent, and durably arms before launch. It
+persists the verified live InvocationID/cgroup binding before entering the body;
+failed arming refuses launch and failed binding finishes containment. Normal
+quiescent receipts retire their record after the supervisor's terminal tail.
+Unknown owners or descriptors fail closed; no historical custody is invented.
+
+The accountant tracks independent cause generations and survivor ownership.
+Successful re-probe compare-clears only its captured cause generation; an
+unscoped probe cannot clear sampling failures or another record. Uncertainty is
+latched before fallible persistence. Original observations/WHY and cause
+generations remain immutable while only the bounded latest snapshot changes.
+
+Construction latches discovery before org startup recovery/worker admission.
+Lifespan starts the service; close joins its original native/file operation before
+database closure. Inventory advances at most 64 entries/2MiB/100ms per page,
+including corrupt entries; only a stable, fully validated pass clears discovery.
+Unreadable/partial/foreign entries retain a global block while valid later entries
+still get turns. Valid interrupted publications require fresh matching native
+absence before expected-generation reconciliation. No presentation cap truncates
+the outstanding inventory. Own concurrent publications invalidate a scan pass.
+
+One native observation is in flight. Records are immediately due on startup,
+regardless of persisted monotonic timestamps. Retries continue indefinitely at
+1,2,5,10,30,60,60… seconds, including observation/publication failures. Live,
+unreadable, active-empty and changed-generation targets stay blocked. This service
+issues no additional signals; it cannot stop a replacement generation.
+
+`publish_evidence(record, fresh_observation) -> bool` is the slice-3 seam. It must
+validate original producer closure and commit/read back the exact-final-row
+append-only companion before returning true. The service then persists retirement,
+unlinks the exact record and invokes the scoped re-probe. The default absent
+publisher retains `publish_pending` and the daemon-wide block. Slice 3 must wire
+this seam; Health retry projection and complete end-to-end recovery remain later
+slices of this draft PR. No deployment or legacy custody recovery is claimed.
+
+Checkpoint limitation: a fresh host may have no materialized aggregate slice;
+the current backend creates it only during launch. Descriptor capture then
+refuses launch rather than guessing its parent/path. Resolving that forward
+provisioning gap needs manager authorization to extend the platform backend
+scope; this intermediate draft is not ready for merge.
 
 ## Measurement
 

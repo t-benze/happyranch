@@ -763,6 +763,8 @@ def _build_state(settings: Settings, *, lock_proof: LockProof | None = None) -> 
         state = DaemonState.from_runtime(runtime, settings,
                                          construction_owner=owner, automatic_workflow_setup=True,
                                          startup_lock_proof=lock_proof)
+        # Outstanding host obligations are latched in from_runtime before any
+        # org startup sweep. Lifespan starts their due-now native observations.
     except BaseException as primary:
         # The original exception carries its original candidate/close owner
         # through the normal startup traceback; no second constructor or retry.

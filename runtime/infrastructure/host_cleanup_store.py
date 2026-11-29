@@ -1,4 +1,4 @@
-"""Closed, bounded outstanding-cleanup records; no arming or recovery service.
+"""Closed, bounded outstanding-cleanup records and advancing discovery.
 
 One current obligation per attempt, not a launch history. Failed publications
 retain their pending inode as uncertainty. Same-UID storage is not isolation.
@@ -6,12 +6,14 @@ retain their pending inode as uncertainty. Same-UID storage is not isolation.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import re
 import stat
 import threading
+import time
 from typing import Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -24,6 +26,12 @@ _ID = re.compile(r"[0-9a-f]{32}\Z")
 
 class HostCleanupError(RuntimeError):
     """Missing, conflicting, unreadable or uncertain storage is never empty."""
+
+
+class HostCleanupPending(HostCleanupError):
+    def __init__(self, record: HostCleanupRecord) -> None:
+        super().__init__("pending cleanup publication")
+        self.record = record
 
 
 class CleanupOwner(BaseModel):
@@ -118,6 +126,14 @@ def _signature(info: os.stat_result) -> tuple[int, ...]:
             info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+@dataclass(frozen=True)
+class CleanupInventoryPage:
+    records: tuple[HostCleanupRecord, ...]
+    complete: bool
+    unavailable: bool = False
+    pending: tuple[HostCleanupRecord, ...] = ()
+
+
 class HostCleanupStore:
     def __init__(self, daemon_home: Path, runtime: Path) -> None:
         self.home = Path(daemon_home)
@@ -125,6 +141,85 @@ class HostCleanupStore:
             raise HostCleanupError("noncanonical cleanup home")
         self.runtime = str(runtime.resolve(strict=True))
         self._lock = threading.Lock()
+        self._inventory_generation = 0
+
+    def discover(self) -> Iterator[CleanupInventoryPage]:
+        """Advance at most 64 entries/2MiB/100ms per yield, never a UI deque.
+
+        A stable complete pass is required. Concurrent own publications force a
+        new pass; foreign directory mutations are checked at completion too.
+        Unknown and pending entries fail closed rather than vanishing.
+        """
+        with self._directory() as directory:
+            before = _signature(os.fstat(directory))
+            epoch = self._inventory_generation
+            with os.scandir(directory) as entries:
+                batch, pending, size, count, started = [], [], 0, 0, time.monotonic()
+                invalid = False
+                for entry in entries:
+                    count += 1
+                    try:
+                        if re.fullmatch(r"\.[0-9a-f]{32}\.json\.pending", entry.name):
+                            raise HostCleanupPending(self._owned(self._read_at(directory, entry.name)[0], entry.name[1:33]))
+                        if not re.fullmatch(r"[0-9a-f]{32}\.json", entry.name):
+                            raise HostCleanupError("unknown cleanup entry")
+                        record = self.read(entry.name[:-5])
+                        batch.append(record)
+                        size += len(record.to_bytes())
+                    except (HostCleanupError, OSError) as exc:
+                        invalid = True
+                        if isinstance(exc, HostCleanupPending):
+                            pending.append(exc.record)
+                            size += len(exc.record.to_bytes())
+                    if count >= 64 or size >= 2 * 1024 * 1024 or time.monotonic() - started >= 0.1:
+                        yield CleanupInventoryPage(tuple(batch), False, invalid, tuple(pending))
+                        batch, pending, size, count, started = [], [], 0, 0, time.monotonic()
+                if before != _signature(os.fstat(directory)) or epoch != self._inventory_generation:
+                    invalid = True
+                yield CleanupInventoryPage(tuple(batch), not invalid, invalid, tuple(pending))
+
+    def reconcile_pending(self, record: HostCleanupRecord, observation: CleanupObservation) -> None:
+        """Finish an exact valid publication only after new native absence proof."""
+        if observation.unit != record.target.unit or not observation.quiescent:
+            raise HostCleanupError("pending cleanup lacks fresh proof")
+        name = self._name(record.record_id)
+        pending = "." + name + ".pending"
+        try:
+            with self._lock, self._directory() as directory:
+                raw, signature = self._read_at(directory, pending)
+                if self._owned(raw, record.record_id) != record:
+                    raise HostCleanupError("pending cleanup changed")
+                try:
+                    previous = self._owned(self._read_at(directory, name)[0], record.record_id)
+                except FileNotFoundError:
+                    if record.phase != "armed" or record.generation != 1:
+                        raise HostCleanupError("pending cleanup lost predecessor")
+                else:
+                    if previous != record:
+                        self._transition(previous, record)
+                if self._read_at(directory, pending) != (raw, signature):
+                    raise HostCleanupError("pending cleanup changed")
+                os.replace(pending, name, src_dir_fd=directory, dst_dir_fd=directory)
+                self._inventory_generation += 1
+                os.fsync(directory)
+                if self._owned(self._read_at(directory, name)[0], record.record_id) != record:
+                    raise HostCleanupError("pending cleanup readback mismatch")
+        except OSError as exc:
+            raise HostCleanupError("pending cleanup reconciliation unavailable") from exc
+
+    def retire(self, record: HostCleanupRecord) -> None:
+        """Unlink only the exact durably retiring generation; preserve doubt."""
+        if record.phase != "retiring":
+            raise HostCleanupError("cleanup retirement not committed")
+        try:
+            with self._lock, self._directory() as directory:
+                if self._owned(self._read_at(directory, self._name(record.record_id))[0], record.record_id) != record:
+                    raise HostCleanupError("stale cleanup retirement")
+                os.unlink(self._name(record.record_id), dir_fd=directory)
+                self._inventory_generation += 1
+                os.fsync(directory)
+        except OSError as exc:
+            raise HostCleanupError("cleanup retirement unavailable") from exc
 
     @contextmanager
     def _directory(self) -> Iterator[int]:
@@ -194,7 +289,7 @@ class HostCleanupStore:
                 except FileNotFoundError:
                     pass
                 else:
-                    raise HostCleanupError("pending cleanup publication")
+                    raise HostCleanupPending(self._owned(self._read_at(directory, "." + name + ".pending")[0], record_id))
                 return self._owned(self._read_at(directory, name)[0], record_id)
         except OSError as exc:
             raise HostCleanupError("cleanup read unavailable") from exc
@@ -241,6 +336,7 @@ class HostCleanupStore:
                             raise HostCleanupError("cleanup generation changed")
                         os.replace(pending, name, src_dir_fd=directory, dst_dir_fd=directory)
                     os.fsync(directory)
+                    self._inventory_generation += 1
                     if self._owned(self._read_at(directory, name)[0], record.record_id) != record:
                         raise HostCleanupError("cleanup readback mismatch")
                 finally:

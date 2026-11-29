@@ -732,6 +732,9 @@ class ResidueAccountant:
         self._lock = threading.Lock()
         self._survivors: dict[tuple[int, str], SurvivorRecord] = {}
         self._measurement_healthy = True
+        self._cleanup_causes: dict[str, tuple[int, str]] = {}
+        self._survivor_owners: dict[str, set[tuple[int, str]]] = {}
+        self._guaranteed_survivors: set[tuple[int, str]] = set()
         self._gate_reason: str | None = None
         self._waker: Callable[[], None] | None = None
 
@@ -765,7 +768,7 @@ class ResidueAccountant:
             return tuple(self._survivors.values())
 
     def account(
-        self, receipt: Receipt, capabilities: Sequence[Capability]
+        self, receipt: Receipt, capabilities: Sequence[Capability], *, cause_id: str | None = None
     ) -> None:
         """Record residue from a finished attempt per capability semantics."""
         with self._lock:
@@ -773,21 +776,28 @@ class ResidueAccountant:
                 return
             for sv in receipt.survivors:
                 self._survivors[sv.key] = sv
+            self._survivor_owners.setdefault(cause_id or "legacy", set()).update(sv.key for sv in receipt.survivors)
             guaranteed = (
                 Capability.KILLS_TREE_GUARANTEED in capabilities
             )
             if guaranteed:
+                self._guaranteed_survivors.update(sv.key for sv in receipt.survivors)
                 self._gate_reason = "guaranteed_cleanup_residue"
             else:
                 self._recompute_best_effort_block_locked()
         self._wake()
 
-    def note_measurement_failure(self, reason: str = "measurement_unhealthy") -> None:
+    def note_measurement_failure(self, reason: str = "measurement_unhealthy", *,
+                                 cause_id: str = "legacy", generation: int | None = None) -> int:
         """Census/measurement is unhealthy — tighten admission (fail-closed)."""
         with self._lock:
+            previous = self._cleanup_causes.get(cause_id, (0, ""))[0]
+            generation = previous + 1 if generation is None else max(previous, generation)
+            self._cleanup_causes[cause_id] = (generation, reason)
             self._measurement_healthy = False
             self._gate_reason = reason
         self._wake()
+        return generation
 
     # ── pressure gate ─────────────────────────────────────────────
 
@@ -815,18 +825,31 @@ class ResidueAccountant:
         return ReconciliationResult(accepted=True, blocked=blocked, reason=reason)
 
     def handle_successful_reprobe(
-        self, report: CapabilityReport | None = None
+        self, report: CapabilityReport | None = None, *, cause_id: str | None = None,
+        generation: int | None = None
     ) -> ReconciliationResult:
-        """A re-probe verified cleanup; clear residue and unblock."""
+        """Compare-clear only the obligation covered by fresh exact-target proof.
+
+        The recovery owner supplies a captured generation after required durable
+        publication. A global/unscoped probe cannot clear independent causes.
+        """
         with self._lock:
             if report is not None and not report.healthy:
                 return ReconciliationResult(
                     accepted=False, blocked=True, reason="reprobe_unhealthy"
                 )
-            self._survivors.clear()
-            self._measurement_healthy = True
-            self._gate_reason = None
-            blocked = False
+            current = self._cleanup_causes.get(cause_id)
+            if cause_id is None or current is None or current[0] != generation:
+                return ReconciliationResult(False, self._is_blocked_locked(), "reprobe_cause_changed")
+            del self._cleanup_causes[cause_id]
+            covered = self._survivor_owners.pop(cause_id, set())
+            other = set().union(*self._survivor_owners.values()) if self._survivor_owners else set()
+            for key in covered - other:
+                self._survivors.pop(key, None)
+                self._guaranteed_survivors.discard(key)
+            self._measurement_healthy = not self._cleanup_causes
+            self._recompute_best_effort_block_locked()
+            blocked = self._is_blocked_locked()
         self._wake()
         return ReconciliationResult(accepted=True, blocked=blocked)
 
@@ -863,6 +886,10 @@ class ResidueAccountant:
     # ── internals ─────────────────────────────────────────────────
 
     def _recompute_block_locked(self) -> None:
+        if self._cleanup_causes:
+            self._measurement_healthy = False
+            self._gate_reason = next(iter(self._cleanup_causes.values()))[1]
+            return
         if self._gate_reason == "guaranteed_cleanup_residue":
             # Guaranteed residue clears only when no survivor remains.
             if not self._survivors:
@@ -873,6 +900,8 @@ class ResidueAccountant:
     def _recompute_best_effort_block_locked(self) -> None:
         if not self._measurement_healthy:
             self._gate_reason = "measurement_unhealthy"
+        elif self._guaranteed_survivors.intersection(self._survivors):
+            self._gate_reason = "guaranteed_cleanup_residue"
         elif len(self._survivors) > self._policy.best_effort_survivor_threshold:
             self._gate_reason = "survivor_threshold_exceeded"
         else:
@@ -1225,10 +1254,12 @@ class _AttemptContext:
             receipt = self._receipt
             if receipt is None:
                 return
-            accountant.account(receipt, capabilities)
+            cleanup_record = getattr(self, "_cleanup_record", None)
+            cause_id = cleanup_record.record_id if cleanup_record is not None else "legacy"
+            accountant.account(receipt, capabilities, cause_id=cause_id)
             if self.sample_failed():
                 # Census/measurement genuinely failed: tighten admission (fail-closed).
-                accountant.note_measurement_failure()
+                accountant.note_measurement_failure(cause_id="sample:" + cause_id)
             elif (
                 receipt.cleanup_status == CleanupStatus.INCOMPLETE
                 and Capability.KILLS_TREE_GUARANTEED in capabilities
@@ -1239,7 +1270,7 @@ class _AttemptContext:
                 # expected outcome for verified detached survivors: ``account``
                 # keeps them censused/charged/visible and blocks only on actual
                 # census/measurement failure or the conservative threshold.
-                accountant.note_measurement_failure()
+                accountant.note_measurement_failure(cause_id=cause_id)
             try:
                 publisher(receipt)
             except Exception as exc:  # noqa: BLE001 — publication is contained
@@ -1374,6 +1405,7 @@ class HostSessionSupervisor:
         if max_retry_attempts < 0:
             raise ValueError("max_retry_attempts must be >= 0")
         self._backend = backend
+        self._cleanup_recovery = None
         self._policy = policy
         self._publisher = publisher
         self._monotonic = monotonic
@@ -1592,6 +1624,12 @@ class HostSessionSupervisor:
                 ):
                     self._invoke_terminal_hook(on_terminal, outcome, request.move_reservation)
             finally:
+                record = getattr(lease.ctx, "_cleanup_record", None)
+                if record is not None:
+                    try:
+                        self._cleanup_recovery.returned(record)
+                    except Exception:
+                        self._residue.note_measurement_failure("cleanup_return_unavailable", cause_id=record.record_id)
                 lease.release()
             if (
                 allow_retries and outcome.retry_worthy
@@ -1853,6 +1891,17 @@ class HostSessionSupervisor:
             self._abandon_pre_launch(ctx, pending, attempt, request.move_reservation)
             return self._outcome(request, ctx, attempt)
         # ── launch ──
+        if self._cleanup_recovery is not None and self._backend.name == "linux-systemd-cgroup-v2":
+            try:
+                ctx._cleanup_record = self._cleanup_recovery.arm(request, pending, final_prelaunch_validator)
+            except Exception:
+                ctx._org_abandoned = self._safe_abandon(self._backend, pending, request.move_reservation)
+                ctx.freeze_terminal(TerminalReason.SPAWN_FAILURE)
+                ctx.set_error("durable cleanup arming unavailable")
+                return self._outcome(request, ctx, attempt)
+            if ctx.terminal_reason() is not None:
+                self._abandon_pre_launch(ctx, pending, attempt, request.move_reservation)
+                return self._outcome(request, ctx, attempt)
         activate_environment(launch_spec.env)
         ctx._org_launch_started = True
         try:
@@ -1864,6 +1913,14 @@ class HostSessionSupervisor:
             # Partial containment must still be torn down/verified.
             return self._outcome(request, ctx, attempt)
         ctx.bind_running(running, grace_seconds)
+        if getattr(ctx, "_cleanup_record", None) is not None:
+            try:
+                ctx._cleanup_record = self._cleanup_recovery.bind(ctx._cleanup_record, running)
+            except Exception:
+                ctx.freeze_terminal(TerminalReason.SPAWN_FAILURE)
+                ctx.set_error("durable cleanup binding unavailable")
+                self._finish_and_reconcile(ctx)
+                return self._outcome(request, ctx, attempt)
         from runtime.orchestrator.task_pause import TaskInvocation
         if isinstance(final_prelaunch_validator, TaskInvocation) and final_prelaunch_validator.owner in ('coding', 'sequential'):
             final_prelaunch_validator.workflow_dispatcher.observed_handle(
@@ -1956,14 +2013,28 @@ class HostSessionSupervisor:
             # the backend already abandoned partial state.
             return
         ctx.finish_once(self._backend)
-        ctx.finalize_once(
-            self._residue, self._backend_capabilities(), self._publisher
-        )
+        def publish(receipt: Receipt) -> None:
+            record = getattr(ctx, "_cleanup_record", None)
+            if record is not None:
+                try:
+                    self._cleanup_recovery.finished(record, receipt, failed=ctx.sample_failed())
+                except Exception:
+                    self._residue.note_measurement_failure("cleanup_publication_unavailable", cause_id=record.record_id)
+                    raise
+            self._publisher(receipt)
+
+        ctx.finalize_once(self._residue, self._backend_capabilities(), publish)
         if ctx.cleanup_error() is not None:
             # Teardown raised: the primary terminal reason is preserved in
             # the outcome; the lease is still released exactly once, and
             # missing verification tightens admission (fail-closed).
-            self._residue.note_measurement_failure("cleanup_failed")
+            record = getattr(ctx, "_cleanup_record", None)
+            self._residue.note_measurement_failure("cleanup_failed", cause_id=record.record_id if record else "legacy")
+            if record is not None:
+                try:
+                    self._cleanup_recovery.finished(record, None, failed=True)
+                except Exception:
+                    self._residue.note_measurement_failure("cleanup_publication_unavailable", cause_id=record.record_id)
 
     def _outcome(
         self,

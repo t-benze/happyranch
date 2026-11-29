@@ -417,9 +417,26 @@ recursive/unreadable/malformed/exhausted census, changed target identities and
 original-process checks. It also executes the real 32 KiB closed cleanup-store
 format and atomic writer/readback, including stale/conflicting updates, duplicate
 JSON keys, unsafe files and interrupted file/parent fsync. It starts no daemon,
-provider or real systemd command. Durable arming, coordinator/admission/lifecycle
-recovery and browser acceptance remain later-slice coverage. No retired suite,
+provider or real systemd command. Lifecycle recovery and browser acceptance
+remain later-slice coverage. No retired suite,
 general integration (SKIPPED THR-243) or ad hoc Product E2E is authorized.
+
+The slice-2 host/service selection is:
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupServiceTests -v
+```
+
+Run it with the slice-1 observation selection as regression coverage. Private
+fixture homes/runtime/org databases and patched backend selection precede state
+construction; native command/process/clock/filesystem I/O is synthetic. It drives
+real native thread reservation/commit, host supervisor arming/binding/finish,
+atomic spool writes/discovery/pending reconciliation, independent cause-generation
+accounting, capped indefinite retries, changed generations, >64 entries and
+shutdown join. Arm-fsync failure observes the closed gate before the write fails
+and no launch. Fresh terminal-empty observations retain publish-pending until
+slice 3 wires exact-final-row/producer proof. This selection proves neither live
+systemd teardown nor the later SQLite companion/browser transition.
 
 ## Focused daemon lifetime lock
 

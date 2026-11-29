@@ -129,6 +129,8 @@ async def _lifespan(app: FastAPI):
         from runtime.daemon.thread_queue import thread_worker_loop
 
         state: DaemonState = app.state.daemon
+        if state.host_cleanup_recovery is not None:
+            state.host_cleanup_recovery.start()
         from runtime.daemon.cleanup_diagnostics import _CleanupDiagnostics
         # Dormant: construction captures references only; it performs no DB reads.
         # Only the actual Server's successful startup adapter may signal this app.

@@ -1,5 +1,33 @@
 # Runtime lifecycle, launch and preparation contracts
 
+### Outstanding host cleanup (#1944, slice 2)
+
+`DaemonState.from_runtime` constructs one daemon-wide cleanup recovery owner and
+latches inventory uncertainty before org startup sweeps or workers. Shipping
+lifespan starts its due-now loop before worker admission; `close_all` joins its
+original native/file operation before closing org databases. Cancellation or a
+cancelled future is never the join proof. Recovery consumes no provider/host lease.
+
+The supervisor commits native attempt ownership, proves the reserved exact
+unit/path absent and durably arms, then launches and persists the verified live
+binding before entering the body. Failed arming cannot launch. Finish/account/
+receipt publication and original terminal bookkeeping still precede lease release.
+Each independent cleanup/sampling cause retains its own generation. Fresh native
+proof clears only covered generations through the scoped re-probe path.
+
+Outstanding records are all due immediately on construction/startup, and retry
+forever with 1,2,5,10,30,60,60… second backoff. Discovery advances beyond 64 entries,
+retaining global uncertainty until a complete stable inventory; corrupt entries
+do not hide later valid records. Live/unreadable/changed-generation targets retain
+the daemon-wide block. Exact observation grants no authority to signal a replacement.
+
+Slice 3 must install `HostCleanupRecovery.publish_evidence(record, observation)`
+with strict original-return/preparation closure and exact-final-lifecycle-row
+companion commit/readback. Its default absence keeps uncertain records pending;
+this intermediate slice grants no proof-free admission or thread-veto clearance.
+The [host protocol](../../specs/2026-08-24-host-resource-concurrency.md#exact-linux-cleanup-observations-1944-slice-1)
+owns descriptor, storage, cause, retry and publication details.
+
 Start@2 B2+B3 uses genuine atomic first/later completion admission, original source
 settlement, initiator-owned hold recovery and source-never-auto-completes semantics;
 [the current contract](reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
