@@ -8253,9 +8253,14 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         assert '@2 admission supported' in text
                         assert 'one run per source' in text and 'source task ends when the run returns' in text
                         skill=Path('runtime/skills/bundled/start-task/SKILL.md').read_text()
-                        assert '@2 admission supported' in skill
+                        assert '[workflows skill](../workflows/SKILL.md)' in skill
+                        skill=Path('runtime/skills/bundled/workflows/SKILL.md').read_text()
+                        assert '/workflows/sequential/start-context/v2?session_id={sid}' in skill
+                        assert 'every definition role' in text
+                        assert 'for **every** declared role at launch' in skill
+                        assert 'Never fill a missing role from a bundle, org setting or a previous run.' in skill
                         for text in (text, skill):
-                            assert 'role_overrides' in text and 'every definition role' in text
+                            assert 'role_overrides' in text
                             assert 'sequential_assignment_role_required' in text and 'eligible_agent_ids' in text
                         from runtime.orchestrator.capabilities import build_capabilities_prompt
                         assert 'start-context/v2' not in build_capabilities_prompt([],1,self_only=True,workflow_start_v2_discovery=True)
@@ -10639,7 +10644,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         assert [run['id'] for run in linked['runs']] == [ids.run_id], 'plural_links: foreign member/task link'
                     detail = asyncio.run(s7read(f, path + '/' + ids.run_id))
                     visit, assignment = detail['visits'][0], next(a for a in detail['assignments'] if a['id'] == detail['visits'][0]['assignment_id'])
-                    assert assignment['principal'] == 's3_author' and assignment['principal_source'] == 'bundled'
+                    assert assignment['principal'] == 's3_author' and assignment['principal_source'] == 'run'
                     assert assignment['origins'] == dict(model='agent_default', reasoning_effort='agent_default')
                     assert assignment['effective'] == dict(model='target-model', reasoning_effort='high')
                     assert visit['native']['kind'] == 'engine_authenticated' and visit['content_provenance'] == 'agent_reported'
