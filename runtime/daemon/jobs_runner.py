@@ -558,7 +558,17 @@ async def _pump_stream(
     line_buf = bytearray()
     root = Path(out_path).parent.parent
     masker = StreamingMasker(await asyncio.to_thread(current_snapshot, root))
+    cancelled: asyncio.CancelledError | None = None
     with open(out_path, "ab", buffering=0) as f:
+        async def emit(line: bytes) -> None:
+            nonlocal cancelled
+            try:
+                await _emit_line(line, label, publish)
+            except asyncio.CancelledError as exc:
+                # File/head already own these bytes. Do not retry a possibly
+                # delivered event; finish this iterator and EOF before exit.
+                cancelled = exc
+
         async def save(chunk: bytes, *, projections: bool = True) -> None:
             f.write(chunk)
             if not projections:
@@ -591,7 +601,7 @@ async def _pump_stream(
                     break
                 line = bytes(line_buf[:end])
                 del line_buf[:end]
-                await _emit_line(line, label, publish)
+                await emit(line)
 
         pending_output = iter(())
         try:
@@ -605,11 +615,23 @@ async def _pump_stream(
                           and byte_counter[0] >= max_bytes and not cap_event.is_set())
                 if capped:
                     cap_event.set()
-                snapshot = await asyncio.to_thread(current_snapshot, root)
+                # Keep this one read chunk and its exact refresh in custody.
+                # Cancelling the shield must not discard the worker's result
+                # (including unavailable closure) or start a second refresh.
+                refresh = asyncio.create_task(asyncio.to_thread(current_snapshot, root))
+                while True:
+                    try:
+                        snapshot = await asyncio.shield(refresh)
+                        break
+                    except asyncio.CancelledError as exc:
+                        cancelled = exc
+                        if refresh.done():
+                            snapshot = refresh.result()
+                            break
                 pending_output = masker.feed(chunk, snapshot)
                 for safe in pending_output:
                     await save(safe, projections=not capped)
-                if capped:
+                if capped or cancelled is not None:
                     return
         finally:
             # EOF, cap and cancellation never spill unmasked carry. Publication
@@ -621,8 +643,10 @@ async def _pump_stream(
             for safe in masker.feed(b'', eof=True):
                 await save(safe)
             if line_buf:
-                await _emit_line(bytes(line_buf), label, publish)
+                await emit(bytes(line_buf))
                 line_buf.clear()
+            if cancelled is not None:
+                raise cancelled
 
 
 async def _emit_line(line: bytes, label: str, publish: Callable[[dict], Awaitable[None] | None]) -> None:

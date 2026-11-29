@@ -175,6 +175,105 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
                 expected = raw[:count[0]].replace(value.encode(), MARKER.encode())
                 self.assertTrue(path.read_bytes() == expected, 'publication cancellation lost sanitized tail')
                 self.assertTrue(b''.join(head) == expected[:65536], 'publication cancellation head lost tail')
+        for shape, raw in (
+            ('clean', b'clean-line\n' + b'x' * 100),
+            ('masked', b'clean-line\n' + value.encode() + b' clean tail'),
+            ('revised', value.encode() + b' revised-tail-value clean tail'),
+            ('unavailable', value.encode() + b' clean tail'),
+        ):
+            with self.subTest(stream='cancel-during-snapshot-refresh', shape=shape):
+                import threading
+                from runtime.daemon.jobs_runner import current_snapshot
+                from runtime.org_secrets.matching import MARKER, Snapshot
+                ready, release = asyncio.Event(), threading.Event()
+                loop = asyncio.get_running_loop()
+                calls = 0
+                def snapshot(root):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 2:
+                        loop.call_soon_threadsafe(ready.set)
+                        if not release.wait(5):
+                            raise RuntimeError('synthetic snapshot release timed out')
+                        if shape == 'unavailable':
+                            return Snapshot(0, 'store_unavailable', ())
+                    return current_snapshot(root)
+                class ObservedReader(asyncio.StreamReader):
+                    read_bytes = b''
+                    reads = 0
+                    async def read(self, count):
+                        self.reads += 1
+                        chunk = await super().read(count)
+                        self.read_bytes += chunk
+                        return chunk
+                source = ObservedReader()
+                source.feed_data(raw)
+                source.feed_eof()
+                path = directory / ('JOB-snapshot-' + shape + '.out')
+                count, head, events = [0], [], []
+                with patch('runtime.daemon.jobs_runner.current_snapshot', side_effect=snapshot):
+                    pump = asyncio.create_task(_pump_stream(source, 'stdout', str(path), events.append,
+                                                           head, [False], count))
+                    try:
+                        await asyncio.wait_for(ready.wait(), 5)
+                        if shape == 'revised':
+                            store.mutate('replace', 'SYNTH_NAME', 'revised-tail-value', operation())
+                        pump.cancel()
+                        await asyncio.sleep(0)
+                        pump.cancel()
+                        await asyncio.sleep(0)
+                    finally:
+                        release.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await asyncio.wait_for(pump, 5)
+                self.assertEqual(source.reads, 1, 'read-ahead after cancellation')
+                self.assertTrue(source.read_bytes == raw, 'snapshot case did not read entire input')
+                self.assertEqual(count[0], len(source.read_bytes))
+                self.assertEqual(calls, 2, 'cancelled refresh was discarded/repeated')
+                expected = source.read_bytes.replace(value.encode(), MARKER.encode())
+                if shape == 'revised':
+                    expected = expected.replace(b'revised-tail-value', MARKER.encode())
+                    store.mutate('replace', 'SYNTH_NAME', value, operation())
+                elif shape == 'unavailable':
+                    expected = b'org_secret_diagnostic_unavailable'
+                for sink, saved in (('file', path.read_bytes()), ('head', b''.join(head))):
+                    with self.subTest(sink=sink):
+                        self.assertTrue(saved == expected, 'snapshot cancellation lost sanitized tail')
+        # A long value keeps this whole read in carry; a short dense value
+        # expands EOF into multiple feed yields. Cancellation at the first
+        # EOF publication must not abandon the remaining iterator.
+        with self.subTest(stream='cancel-during-eof-publication'):
+            from runtime.org_secrets.matching import MARKER
+            store.mutate('create', 'SYNTH_LONG', 'z' * 65536, operation())
+            store.mutate('create', 'SYNTH_DENSE', '!', operation())
+            raw = b'clean-line\n' + b'!' * 20000 + b' clean tail'
+            source = asyncio.StreamReader()
+            source.feed_data(raw)
+            source.feed_eof()
+            eof_ready = [asyncio.Event(), asyncio.Event()]
+            path = directory / 'JOB-eof-cancel.out'
+            count, head, events = [0], [], []
+            async def publish_eof(event):
+                events.append(event)
+                if len(events) <= len(eof_ready):
+                    eof_ready[len(events) - 1].set()
+                    await asyncio.Event().wait()
+            pump = asyncio.create_task(_pump_stream(source, 'stdout', str(path), publish_eof,
+                                                   head, [False], count))
+            await asyncio.wait_for(eof_ready[0].wait(), 5)
+            pump.cancel()
+            await asyncio.sleep(0)
+            pump.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(pump, 5)
+            self.assertEqual(count[0], len(raw))
+            expected = raw.replace(b'!', MARKER.encode())
+            for sink, saved in (('file', path.read_bytes()), ('head', b''.join(head))):
+                with self.subTest(sink=sink):
+                    self.assertTrue(saved == (expected if sink == 'file' else expected[:65536]),
+                                    'EOF cancellation lost sanitized tail')
+            store.mutate('delete', 'SYNTH_LONG', None, operation())
+            store.mutate('delete', 'SYNTH_DENSE', None, operation())
         with self.subTest(stream='slow-sink'):
             import time
             import tracemalloc

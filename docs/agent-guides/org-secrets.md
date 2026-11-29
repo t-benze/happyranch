@@ -323,9 +323,14 @@ The streaming masker keeps at most `L-1` raw boundary bytes, one next-hit heap
 candidate per value, and coordinates for an open overlap union. An arbitrarily
 long overlapping match does not retain its beginning. A pending revision window
 uses the old and latest snapshots, then drops the old set. Completed output is
-not revisited. Writes/publication are awaited before reading ahead; cancellation
-drains the same suspended masker iterator before EOF reconciliation. Newline-free
-job events use bounded fragments of at most 256KiB, preserving complete UTF-8
+not revisited. Writes/publication are awaited before reading ahead. Cancellation
+retains the one read chunk and awaits its same owned snapshot refresh before
+feeding it exactly once; that result still governs revisions and unavailable
+closure. Cancellation at publication, including EOF or repeated cancellation,
+finishes the same masker iterator and sanitized carry before propagating. File
+and head bytes commit before publication; an interrupted event is not retried
+because its delivery may already have happened. No detached sink queue is used.
+Newline-free job events use bounded fragments of at most 256KiB, preserving complete UTF-8
 characters; the saved byte stream retains its clean suffix. Output expansion can
 exceed the source-byte caps, including dream transcripts whose original input
 size remains the admission rule. No strict sanitized-file-size or latency
