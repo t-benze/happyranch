@@ -71,6 +71,10 @@ exhaustion under the original A/B/C/L meters. Shared startup/thread release chec
 remain in `scripts/test_thread_startup_release.py`. See
 [focused verification](../../operations/local-ci.md#workflow-coverage-after-a4-retirement).
 This retirement changes no runtime reader or dormant bundled Coding v1 seed.
+P04 removes the unmounted A4 original writer/registration stages and their
+owned install selection. Current definition-only registration, native census,
+ordinary load/integrity and default-budget coverage remain with their existing
+providers; the remaining A4 rehearsal/space/backup scopes retire separately.
 
 The role-report contract below is the current generic Coding data convention;
 the historical domain capabilities apply only to actual old bindings. S9 grants

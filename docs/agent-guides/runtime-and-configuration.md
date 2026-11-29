@@ -24,9 +24,11 @@ Draft→Review registration remains undelivered. See the
 The ordinary all-org load/listener gate remains <=10s, with unchanged 32M SQL,
 separate A/B/C limits and 5s complete readers. Startup diagnostics measure the
 full ordinary interval; there is no upgrade-time subtraction or `workflow_upgrade`
-diagnostic. Retained `--startup_budget` checks observe first/next org-load budgets;
-the timing shell's `--no-upgrade` cases observe contained attachment/hold and
-unchanged workflow storage. Neither proves live serving acceptance.
+diagnostic. The schema shell's `--sequential-load` and
+`--sequential-sql-exhaustion` selections cover ordinary first/next loads and
+original A/B/C/L SQL exhaustion. The timing shell's `--no-upgrade` cases observe
+contained attachment/hold and unchanged workflow storage. Neither proves live
+serving acceptance.
 See the [current startup policy](../specs/2026-11-14-automatic-workflow-setup.md#p02-existing-org-startup-upgrade-disconnected)
 and [attachment custody](contracts/runtime-lifecycle.md#a4-startup-attachment-custody).
 
