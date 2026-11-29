@@ -409,6 +409,11 @@ cross-team handoffs. Iterative work (review → revise → re-review, fan-out
 to multiple sub-tasks) belongs inside a task tree, where the manager-decision
 loop handles delegation natively.
 
+For a repeatable process covered by a bundled sequential workflow, read the
+[workflows skill](../workflows/SKILL.md). A direct thread invocation cannot start
+one; self-dispatch first. The resulting ordinary manager task must independently
+qualify for workflow start authority. Ordinary then/fanout chains remain supported.
+
 ### Patterns
 
 - **Phase work in your own team:** self-dispatch a root task with a phase

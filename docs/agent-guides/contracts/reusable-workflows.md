@@ -1,5 +1,11 @@
 # Reusable workflow contracts
 
+The bundled [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md)
+owns agent operating procedure: choosing workflows versus chains, discovery,
+explicit launch assignments, composition/submission, node reports and initiator
+Held recovery/completion. This contract owns ABI, invariants and original-binding
+history; those historical sections do not select a current agent's lane.
+
 For disposable agent callback payloads use `"${TMPDIR:-/tmp}/payload.json"`,
 expanding it before a file-tool write. Task-bound launches and jobs already
 receive workspace task scratch. Unbound thread turns keep the default
@@ -13,19 +19,18 @@ for database data, browser profiles and the short Unix-socket fallback.
 `release/happyranch/draft-review@1` is a supported bundled definition on generic
 ABI@2, alongside Coding@3. The literal release catalog and qualified registrar
 append only its immutable definition. Registration creates no settings, roles,
-Allowed admission, tasks or runs. An eligible ordinary same-team manager uses
-`/workflows/sequential/start-context/v2` and the existing read-only compose@2
-command, then its own genuine final callback. The unsuffixed Start@1 remains
-frozen. Both bundles use the same generic admission, control and continuation.
+Allowed admission, tasks or runs. Agent start and result procedure is in the
+[workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md).
+The unsuffixed Start@1 remains frozen. Both bundles use the same generic admission, control and continuation.
 
 The graph has two mutually independent worker roles, `author` and `reviewer`.
 `draft` emits an addressed immutable UTF-8 `document` (at most 1,048,576 bytes),
 then `review` emits a canonical JSON object `document_review` (at most 49,152
 bytes). `APPROVE` finishes `document_approved`; `REQUEST_CHANGES` consumes the
-**target draft** revision allowance and invalidates dependent selections. Put
-correction findings in the callback@2 `findings` array of strings; a JSON report
-alone does not return attributed findings. `REVISE` is undeclared and holds as
-an unknown outcome. `BLOCK` holds for the initiator without automatic retry.
+**target draft** revision allowance and invalidates dependent selections.
+Correction findings are attributed only through callback@2 `findings` strings;
+a JSON report alone supplies no downstream attributed findings. `REVISE` is
+undeclared and holds as an unknown outcome. `BLOCK` holds for the initiator without automatic retry.
 Document quality and the review's claims/evidence are agent responsibilities.
 The engine verifies bytes, selections, declared outcomes and native settlement.
 
@@ -64,73 +69,15 @@ applies to admission, reopen and cancellation readers; parsers never replenish
 it. The 8192 candidate, 16 MiB retained-byte and 1 MiB value bounds, sequential
 65536-step ceiling, and all pinned run limits are unchanged.
 
-### Founder API-only Draft configuration
+### Draft admission boundary
 
-Workflows → Setup continues to configure **Coding only**. Draft configuration
-uses the existing Founder-authorized APIs below; agent/task/CLI session proof
-confers no setup authority. No live operation is performed by source delivery.
-Use your existing authorized Founder API client and bearer custody; never copy
-a real token into files, examples or transcripts. The examples use synthetic
-permanent worker IDs `s3_author` and `s3_review`; substitute two distinct active
-permanent worker IDs in your org. Keep operation keys stable for each exact body.
-
-**Send canonical bytes.** Each PUT body must be byte-for-byte canonical JSON:
-keys sorted, separators `,` and `:` with no whitespace, UTF-8 without ASCII
-escaping, and no trailing newline. Pretty-printed or reordered bodies are refused
-with 422 `sequential_settings_request_invalid`. The bodies below are already
-canonical; send each line exactly, without the code fence's trailing newline
-(for example, `curl --data-binary @body.json` from a file written with `printf '%s'`).
-After substituting your own values, regenerate the bytes with
-`python3 -c 'import json,sys;sys.stdout.write(json.dumps(json.load(sys.stdin),sort_keys=True,separators=(",",":"),ensure_ascii=False))' < edited.json > body.json`.
-
-The complete reviewed pin below comes directly from the literal
-`STAGED_GENERIC[("release/happyranch/draft-review", 1)]` release manifest and
-`draft-review.v1.json` resource. Its source SHA256 includes the single trailing
-LF; its definition digest is canonical bytes without that LF. Browser selection
-or eligible manager discovery is not a prerequisite for obtaining this pin.
-
-All paths below are relative to `/api/v1/orgs/{slug}`:
-
-1. GET `/workflows/sequential/views/v2/settings?definition_identity=release%2Fhappyranch%2Fdraft-review`.
-   Initially 404 `sequential_settings_not_found` means not saved; use expected_generation 0.
-2. PUT `/workflows/sequential/settings/v2` with this complete Save body. The
-   first Save produces generation 1 **Disabled**, and starts no work.
-
-```json
-{"bindings":[{"principal":"s3_author","role":"author"},{"principal":"s3_review","role":"reviewer"}],"definition":{"capabilities":"workflow-sequential-capabilities@2","compiler":"workflow-sequential-compiler@2","definition_digest":"f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65","identity":"release/happyranch/draft-review","interpreter":"workflow-sequential-interpreter@2","source_digest":"7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2","validator":"workflow-sequential-validator@2","version":1},"expected_generation":0,"format":"workflow-sequential-settings-put@2","limits":{"max_events":4096,"max_recoveries":2,"max_visits":16,"node_revisions":{"draft":2,"review":2}},"operation_key":"draft-save"}
-```
-
-3. GET `/workflows/sequential/settings/v2/operations?operation_key=draft-save`
-   to recover the exact original Save receipt. GET the current identity at the
-   views URL above; its generation and snapshot must match that receipt.
-4. PUT `/workflows/sequential/settings/admission` with this complete Allow body,
-   taking expected_generation from this identity's latest receipt/read:
-
-```json
-{"admission":"Allowed","definition":{"capabilities":"workflow-sequential-capabilities@2","compiler":"workflow-sequential-compiler@2","definition_digest":"f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65","identity":"release/happyranch/draft-review","interpreter":"workflow-sequential-interpreter@2","source_digest":"7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2","validator":"workflow-sequential-validator@2","version":1},"expected_generation":1,"format":"workflow-sequential-admission@1","operation_key":"draft-allow"}
-```
-
-5. GET `/workflows/sequential/settings/admission/operations?operation_key=draft-allow`
-   for the original Allow. Read current settings at the views URL: generation 2,
-   Allowed, same saved bindings/limits. Allow starts no work.
-6. To Disable new starts, PUT `/workflows/sequential/settings/admission` with:
-
-```json
-{"admission":"Disabled","definition":{"capabilities":"workflow-sequential-capabilities@2","compiler":"workflow-sequential-compiler@2","definition_digest":"f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65","identity":"release/happyranch/draft-review","interpreter":"workflow-sequential-interpreter@2","source_digest":"7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2","validator":"workflow-sequential-validator@2","version":1},"expected_generation":2,"format":"workflow-sequential-admission@1","operation_key":"draft-disable"}
-```
-
-7. GET `/workflows/sequential/settings/admission/operations?operation_key=draft-disable`
-   and GET current views settings: generation 3 Disabled, same defaults/limits.
-   Disable never changes admitted runs. A later Save preserves current admission;
-   it is not an implicit Disable. Use distinct keys for every new operation.
-
-On a lost response, recover/replay the original exact key/body before another
-action. Original lookup absence/error does not establish a completed write.
-On stale CAS, read this exact identity and reconcile; do not silently change a
-body/key and retry. Generations are per org+definition identity; successful keys
-are globally scoped by org+Founder+operation_key, so reusing a Draft key for a
-Coding body conflicts. Do not borrow another identity's equal-numbered settings
-pin. There is no current GET `/settings/v2`, new helper or offline-script path.
+Draft uses the same formal settings/admission ABI described in R2 unit (a)
+below. Agent/task/CLI session proof confers no Founder setup entitlement;
+source delivery performs no live operation. Agents discover Allow/Disable and
+exact generation/snapshot_digest pins using the
+[workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md#discover-and-compose-a-start).
+Original operation key/body, CAS, immutable receipt and uncertainty rules remain
+with the settings owner; no role defaults fill a fresh launch.
 
 This bundle uses sequential addressed documents, separate from the retired
 old document-review lane. Its activation/return/stage/claim fences and removed
@@ -183,8 +130,9 @@ the genuine callback, before any result/attempt, wait set, membership, receipt,
 run, task or queue allocation. Duplicate/unknown keys retain their existing codes
 and take precedence over completeness. Composer omission is invalid input.
 Omission/value/null and omitted/empty
-consumption remain distinct. Copy its closed plural GenericStartCommand decision
-unchanged into your own genuine FINAL completion. Concurrent capacity is bounded
+consumption remain distinct. The
+[workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md#discover-and-compose-a-start)
+owns the compose-file and final-completion procedure. Concurrent capacity is bounded
 by existing cancellation reservations (currently three unfinished runs); larger
 batches refuse finitely, all-or-none. No client actor/root/remaining
 field grants authority. The input rejects singular/plural mixtures, duplicate

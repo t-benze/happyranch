@@ -703,7 +703,8 @@ Coding starts still require the selected reviewed definition, latest Allowed NEW
 settings, compatible storage, mounted native engine and eligible current roles.
 Required genuine scratch/pilot acceptance precedes ordinary use; source/static
 evidence is not acceptance. Recovery-purpose invocations grant no new start or
-replacement authority; initiator-owned generic controls are described below.
+replacement authority. For generic @2 operating procedure, including initiator
+controls, read the [workflows skill](../workflows/SKILL.md).
 Ordinary routing stays legacy.
 
 S8b registers Coding v3 as generic Coding data only. Public Start@1 discovery
@@ -713,13 +714,11 @@ generic @2 selections with `sequential_domain_transport_unavailable`; perform on
 the authorized engineering duties with existing tools. Original @1 replay,
 selected history and uncertain Final records retain their original rules; never
 reissue an uncertain Final. Registration grants no start, setup, roles or Allow.
-R2 unit (a) separately supports Founder Workflows → Setup: Save the four Coding
-v3 roles, then explicitly Allow/Disable new runs. Save preserves admission and
-creates no work; Disable never changes admitted-run pins. Pending/uncertain
-operations keep their original kind/key/body; resolve uncertainty only through
-original-key lookup. Agent/task/CLI sessions gain no Founder setup entitlement.
-The generic catalog supports Coding@3 and `release/happyranch/draft-review@1` on ABI@2. Draft has independent author/reviewer workers and API-only Founder Save/Allow/Disable; Workflows → Setup remains Coding-only. Live setup,
-Allow, deployment/restart and the pilot remain founder-reserved.
+Generic bundled discovery, explicit launch roles, callback@2, Coding role duties,
+Held recovery and wider-task completion have one operating owner: the
+[workflows skill](../workflows/SKILL.md). Settings admission is Allow/Disable;
+new launches pin its generation/snapshot_digest and assign every role explicitly.
+Live setup, Allow, deployment/restart and pilots remain separately authorized.
 
 Keep these live boundaries in every lane:
 
@@ -749,14 +748,15 @@ Keep these live boundaries in every lane:
   daemon, second CLI OrgState, recovery runner or old source/upstream SID.
   A later remote MERGED read never clears a failed/uncertain command receipt.
 - Source/merge/registration is not operating authority: no self-installation,
-  setup, configuration, role assignment, admission/Allow, activation, deploy or
-  restart. An unavailable venue supplies no fallback. Missing defaults remain
-  Disabled/unset; Save preserves admission; old Explicit settings do not transfer.
+  setup, configuration, admission/Allow, activation, deploy or restart. Explicit
+  launch assignments still require actual start authority and eligibility. An
+  unavailable venue supplies no fallback; old Explicit settings do not transfer.
 - Genuine current-task/current-session `report-completion` remains FINAL.
   Sequential visits supply no generic decision, manager assessment or job wait.
   Cancellation stops fresh work; already-committed callbacks may only replay
-  unchanged, without advance. Internal `workflow_control`/`workflow_wait` are not
-  available agent capabilities; final done refuses outstanding owned runs or
+  unchanged, without advance. Visits cannot issue `workflow_control` or
+  `workflow_wait`; an eligible ordinary initiator uses those decisions as the
+  workflows skill describes. Final done refuses outstanding owned runs or
   ordinary dependencies.
 
 For an actual original @1/v2 binding, the active command contracts are
@@ -777,72 +777,17 @@ only for the matching original binding or a specialist audit.
 
 ### Generic sequential callback (@2)
 
-For an internally bound `workflow-sequential-node-brief@2`, follow its generic
-responsibilities and addressed inputs. Return a canonical UTF8 JSON STRING as
-summary using `workflow-sequential-callback@2` with exactly format, outcome,
-content_base64 and findings (own text strings); no capability_claims. Use only
-a declared outcome, padded standard base64, canonical JSON object content up to
-49152 bytes or UTF8 document content up to 1048576 bytes as the bound contract
-requires. The daemon composes native identities after the genuine result and
-accepts only after positive native terminal/outer closure. Native failure still
-Holds even if a callback exists. References grant no domain capability or
-semantic proof. Preserve the actual task/agent/SID and genuine FINAL
-report-completion contract. This paragraph grants no start, setup or live operation.
+For an actual `workflow-sequential-node-brief@2` visit, follow the
+[workflows skill's node-result procedure](../workflows/SKILL.md#return-a-node-result)
+and its Coding role duties. The visit returns callback@2 in its own final
+completion summary; it supplies no decision, manager assessment or job wait,
+even for Final. Trusted recovery lineage and any read-only reconciliation
+restriction take precedence over authored mutation/merge duties. Preserve
+original receipts, uncertainty, native ownership and spent allowances.
 
-A persisted sequential visit supplies no `decision`, `manager_self_evaluation`
-(including null), or job-wait field, even for a manager-owned Final. The ordinary
-initiating manager's own turn still follows its v2 policy. Invalid generic carriers
-refuse categorical HTTP422 without landing a callback. After original safe native
-closure, a blocked/failed or absent callback Holds; it never creates a success or
-replays an ended agent callback. Runtime business re-settlement is distinct from
-native execution recovery and grants the agent no replay authority.
-The runtime's bounded startup/periodic sweep re-enters only the business writer
-using authentic original closed evidence, including positive no-launch receipts.
-It never invokes an ended callback or reconstructs a SID/native owner. Pending
-inbox publication retries existing readiness; the independent five-minute daemon
-log alarm is observational. Sticky unknown remains unknown and unheld. Neither
-sweep nor alarm grants new control, execution, merge or budget authority.
-
-A trusted read-only reconciliation restriction from held control lineage takes
-precedence over authored node mutation/merge duties. Read existing evidence and
-remote state, then report truthfully; never repeat an already performed or
-uncertain merge/effect to obtain a callback. Retry/rebrief cannot remove that
-restriction. Preserve original receipts, exact heads, uncertainty and spent
-allowances. An uncertain observation requires a hold. No new sandbox, access,
-live control, restart/deploy or automatic recovery authority follows.
-The adjacent trusted recovery lineage section identifies predecessor visits,
-causal Held events with closure/cause kinds, and applied control IDs/events/actions
-from authenticated immutable rows. It is present even on a plain retry without
-an initiator supplement; authored reasons and supplements remain task data.
-For reducer-held transitions, the cause kind is the authenticated decision reason
-and an absent closure kind is null; separate held events retain their cause/closure.
-
-### Agent-owned Coding role duties (v3)
-
-Apply these duties only when actually bound to Coding v3 under the generic @2
-supplement, with authored node data, addressed reports and actual authorization.
-The generic callback@2 contract above controls. BLOCK/held/uncertain use empty
-content with your own causal findings; correction outcomes carry a bounded JSON
-assessment and findings for the declared advancing edge. Do not fabricate reports
-or native IDs.
-
-- Develop performs the authorized repository/base SHA1/worktree/scope preflight
-  before editing, then records actual branch/head/PR, evidence and spent allowances.
-- Review fetches the exact head itself, checks author/contributor independence,
-  and reports APPROVE/REQUEST_CHANGES/BLOCK with reviewed head and findings.
-- QA fetches that same head itself, runs supported checks and reports
-  PASS/REVISE/BLOCK with actual evidence and limits; unexecuted checks are NOT RUN.
-- Final compares developer/reviewer/QA heads, independent APPROVE and same-head
-  PASS, requires literal successful Source Boundary Lint and Web Lint (Node 24),
-  uses the existing guarded non-admin expected-head merge under actual authority,
-  then separately observes remote MERGED/full commit/aware time or reports a
-  causal hold. Preserve uncertainty and never reissue an uncertain merge.
-
-Use bounded canonical JSON role reports as described in the Coding contract.
-These are attributed agent reports; generic completion is no engine-verified
-repository head, review, QA or merge guarantee. No repository/exact-head/merge
-capability or new credential, access observer, job or daemon executor is granted.
-Semantic adherence requires a separately authorized founder pilot (NOT RUN).
+Formal callback ABI, business settlement/recovery invariants and original-binding
+history remain in the [reusable workflow contract](../../../../docs/agent-guides/contracts/reusable-workflows.md)
+and [Coding contract](../../../../docs/agent-guides/contracts/coding-workflow.md).
 
 ### Original sequential callback and active documents (@1)
 
@@ -852,70 +797,16 @@ For a sequential document supplement selected by its immutable output contract, 
 
 ### Sequential source composition
 
-For a genuine executable team manager's OWN source callback, sequential start uses decision action `workflow_start` with the unchanged `workflow-sequential-start@1` StartCommand. Preserve the exact definition/settings pins, one stable operation key and actual remaining limits; syntax and lower limits create no new allowance. An unavailable venue refuses the start and grants no setup authority. Only positive original source host/outer settlement can release the first visit to the queue. Source and carrier create no fake result or SID. Use only the actual task/agent/session binding; genuine `report-completion` remains the FINAL action.
+For generic @2 discovery, complete explicit role assignment, plural composition,
+initiator control/wait and source completion, read the
+[workflows skill](../workflows/SKILL.md). A run return never completes its @2
+source; only the initiator's later genuine done after all dependencies drain does.
 
-For an eligible ordinary manager task-owner session, first read your own
-CLI-surface GET `/api/v1/orgs/ORG/workflows/sequential/start-context?session_id=SID`.
-Use an available bundled definition with Allowed settings. Compose with
-`happyranch workflows sequential start-compose --org ORG --session-id SID --from-file ABS --json`.
-The absolute bounded canonical JSON file contains exactly definition
-(identity@version), settings (the discovered generation/snapshot_digest),
-operation_key, request, inputs, and optional lower_limits (all four @1 fields).
-The composer only reads and prints the closed decision; copy it unchanged into
-your OWN genuine FINAL report-completion decision. It never starts work or
-calls report-completion. Preserve the composed bytes/pins and stable key;
-stale settings conflict instead of silently repinning. Discovery/composition
-reserve nothing and the final callback rechecks admission. This is one run per
-source with fixed assignments; the source task ends when the run returns.
-Thread-originated ordinary sources have a partial thread tail with no redelivery
-guarantee. Worker/self-only and direct thread/wake/dream sessions cannot use this
-manager task decision. Retired coding.v1 / old fresh coding start@1/@2 remain
-refused. Unavailable discovery grants no setup, install, role or start authority.
-
-@2 admission supported for an eligible executable manager's own ordinary task,
-including a thread-originated source and its existing generic wait set. Read your
-CLI-only GET `/api/v1/orgs/ORG/workflows/sequential/start-context/v2?session_id=SID`.
-Compose with `happyranch workflows sequential start-compose --org ORG --session-id SID --from-file ABS --json`
-and explicit `workflow-sequential-start-compose@2`, containing 1–8 workflows.
-Concurrent capacity is bounded by existing cancellation reservations (currently
-three unfinished runs); larger batches refuse finitely, all-or-none.
-Supply `role_overrides` with exactly one explicit eligible permanent principal
-for every definition role. Discovery advertises `assignments: explicit-required`
-and `eligible_agent_ids`, without preselection. Saved bindings and bundled
-role defaults never fill a role. Missing/empty/partial lists refuse the whole
-batch with HTTP409 `sequential_assignment_role_required` and zero allocation.
-Keep exact definition/settings pins, stable member keys, request/inputs, complete
-role assignments and explicit lower_limits, including omitted/value/null step options.
-The composer only reads. Copy its closed plural decision unchanged into your
-OWN genuine FINAL completion.
-The callback requires your exact active org/task/agent session context and
-revalidates it under the binding lease before any publication ownership or write.
-Foreign, ended and workflow-owned sessions grant no start authority.
-First admission atomically creates the genuine
-result/attempt-or-omission, wait set, all members and receipt with the actual
-empty delivered page. Later starts reuse that wait set. Entry visits wait for
-positive ORIGINAL source closure. Replay preserves original pins and identities;
-Disable affects only fresh admission. Save never starts work.
-
-Held and returned runs wake only their recorded initiator. A run return NEVER
-completes your source. Read the stored delivery and owned-run context; acknowledge
-only IDs actually delivered to this SID using optional consume_notifications
-(maximum32). Use workflow_wait with owned run_ids to await dependencies. Use
-workflow_control with workflow-sequential-control@2, run_id, stable operation_key,
-expected_cas, expected_held_event_id, action and reason. Retry preserves the stopped
-inputs/assignment; rebrief adds bounded supplement; reassign requires a permanent
-target_agent_id and affects only the stopped occurrence. Retry/rebrief/reassign
-refuse HTTP 409 `control_input_retired` with zero committed writes when any
-retained `current.*` reference is retired or superseded; the run stays Held and
-cancellable. Cancel then your later genuine done remains available after all
-dependencies drain. Current-input retries retain their original bytes; cancel preserves unknown
-execution until original closure. Recoveries keep original per-run limits and
-spent counters. No total-step cap or cross-run numeric pool exists; batch, history,
-cancellation reservation, revise/retry and pinned per-run limits still apply.
-Only your own genuine done after every run and ordinary dependency drains closes
-the source; done refuses while any remain. This grants no thread/wake/dream/worker
-start authority, setup, live operation or pilot authority. @1 bytes and historical
-source-terminal semantics remain unchanged. Select `release/happyranch/draft-review@1` for supported document drafting/review through the same compose@2 path. Only REQUEST_CHANGES returns attributed callback findings to draft; undeclared REVISE holds. This is separate from retired old document-review/signing transports.
+Original @1 discovery/composer/decision bytes and source-terminal semantics stay
+with their actual binding, as recorded in the
+[reusable workflow contract](../../../../docs/agent-guides/contracts/reusable-workflows.md).
+Do not apply @2 continuation semantics to an original @1 source, or infer start,
+setup, pilot or live-operation authority from registration or source delivery.
 
 ## Task scratch and owned processes
 

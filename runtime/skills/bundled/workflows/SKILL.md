@@ -1,0 +1,254 @@
+---
+name: workflows
+description: Use a bundled sequential workflow for an authorized repeatable process; discover roles, compose a start, return node results, and handle initiator recovery and completion.
+---
+
+# workflows
+
+## Choose the mechanism and your lane
+
+Use a bundled sequential workflow for a well-scoped, repeatable process whose
+declared roles, inputs, outcomes and correction edges fit the authorized request.
+Keep ordinary `delegate`/`then` and disjoint `fanout` chains for open-ended work;
+use a manager-led root when scope, design or dependencies need ongoing judgment.
+These mechanisms remain supported. Do not create a parallel chain for steps
+already owned by a workflow run. This guidance grants no adoption, setup or live
+run authorization beyond your actual brief.
+
+An **initiator** must be an executable registered team manager in its own current
+ordinary decision-owning task, or that task's owned generic wait set. A task
+originally dispatched from a thread can qualify. Direct thread, working-hours
+wake, dream, recovery, worker, visit and carrier sessions cannot start a run.
+From a thread, follow the `thread` skill's self-dispatch rule first.
+
+A **node agent**, including a manager assigned Final, follows its actual trusted
+`workflow-sequential-node-brief@2`, addressed inputs and any recovery restriction.
+It returns a result; it does not start tasks or choose the next step. An actual
+historical @1 binding retains its original supplement and callback. Do not use
+this @2 recipe to reinterpret historical bytes or revive retired transports.
+
+## Discover and compose a start
+
+Read your own session's CLI-only context (empty GET body, no bearer or Origin):
+
+```http
+GET /api/v1/orgs/{org}/workflows/sequential/start-context/v2?session_id={sid}
+X-HappyRanch-Surface: cli
+```
+
+An optional `definition=identity@version` query selects one entry. Check each
+entry's `selector`, exact `pin`, `registered`, `settings.generation` and
+`settings.snapshot_digest`, `admission: Allowed`, `unavailable_cause`,
+`required_inputs`, `definition_limits` and `limits`. The context declares
+`assignments: explicit-required`; every role has `role`, `required: true`,
+`requirement`, `responsibilities` and `eligible_agent_ids`. Settings discovery
+contains only `id`, `generation` and `snapshot_digest`, with no preselected agent.
+Discovery reserves nothing and grants no install, setup or Allow authority. At this source baseline
+the generic bundled catalog contains:
+
+| Selector | Roles and responsibility |
+| --- | --- |
+| `release/happyranch/coding@3` | `developer` makes the scoped change; `reviewer` independently reviews; `qa` independently verifies; `final_manager` checks evidence and performs its authorized guarded merge. |
+| `release/happyranch/draft-review@1` | `author` drafts the addressed document; independent `reviewer` approves or returns correction findings. |
+
+Eligibility requires active executable agents in the source team: workers must
+be registered workers; Final must be its registered executable team manager.
+Respect every `independent_of` edge. Coding needs four distinct agents; Draft
+needs two distinct workers. Eligibility is rechecked at admission and recovery.
+
+Choose a permanent agent ID explicitly for **every** declared role at launch.
+Never fill a missing role from a bundle, org setting or a previous run. Use the
+discovered `eligible_agent_ids`; candidate listing is advisory and
+does not prove that a whole tuple meets independence. Settings control Allow/Disable; preserve their generation/snapshot_digest pins.
+Role agents are always assigned at launch, without defaults.
+
+Create an absolute canonical UTF-8 JSON input file: sorted keys, compact
+separators, Unicode verbatim, no duplicate keys or trailing newline; at most
+1,048,576 bytes. Shape illustration below uses synthetic identities/pins: replace
+them with your discovered settings and eligible IDs, and use limits no greater
+than the discovered effective limits, including any node revision ceilings.
+
+```json
+{"format":"workflow-sequential-start-compose@2","workflows":[{"definition":"release/happyranch/coding@3","inputs":[],"lower_limits":{"max_events":4096,"max_recoveries":4,"max_visits":16},"operation_key":"authorized-change-1","request":"Implement the authorized bounded request","role_overrides":[{"principal":"synthetic_developer","role":"developer"},{"principal":"synthetic_final_manager","role":"final_manager"},{"principal":"synthetic_qa","role":"qa"},{"principal":"synthetic_reviewer","role":"reviewer"}],"settings":{"generation":2,"snapshot_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"step_overrides":[]}]}
+```
+
+Compose through the real read-only CLI:
+
+```bash
+happyranch workflows sequential start-compose --org ORG --session-id SID --from-file /absolute/start.json --json
+```
+
+The file accepts **1–8** members with distinct stable operation keys. This is a
+batch-size bound, not eight available concurrent slots. Cancellation reservations
+currently permit at most three unfinished @2 runs in the org; history, identities
+and other finite budgets can reduce available capacity further. Oversized
+admission refuses all-or-none. Do not split a refused batch to evade a limit.
+
+Missing/empty/partial role lists refuse the whole fresh batch with
+`sequential_assignment_role_required` (HTTP 409 at callback), allocating no
+result, wait set, run or task. Duplicate or unknown role keys retain their own
+refusals and precede completeness. The compose-file model requires the field.
+
+Each member supplies selector, settings pin, key, request, `inputs`,
+`role_overrides`, `step_overrides` and explicit `lower_limits`. Extra inputs use
+`name`, `contract: bounded-text@1`, `value`; the request is its own field. Optional
+per-node model/effort edits preserve omitted/value/null: omission uses the target's
+defaults, null clears the override, and a value selects explicitly. On recovery,
+omission carries the prior tuple. Do not inherit the initiator's model selection. Launch limits must fit both the discovered
+settings ceilings and definition maxima; include any lowered `node_revisions`.
+Limits create no new allowance.
+
+The composer prints a closed decision with `action: workflow_start` and
+`workflows`: full pinned `workflow-sequential-start@2` commands. Copy that object
+unchanged into your **own genuine completion file's `decision`**, retaining the
+actual task/agent/SID and any policy assessment required by your injected ordinary
+manager contract. Submit with the `start-task` skill's final callback:
+
+```bash
+happyranch report-completion --org ORG --from-file /absolute/completion.json
+```
+
+Composition never starts work or calls completion. The real callback rechecks
+session, authority, pins, admission, assignments and budgets, then atomically
+records the result, wait set, all members and receipt. Entry nodes wait for
+positive original source closure. Preserve original input, composed decision,
+pins and keys after refusal or uncertainty; never silently repin or replay an
+ended callback. Disable affects only fresh starts, not admitted pins.
+
+## Return a node result
+
+Put a canonical UTF-8 **JSON string** in the completion file's `summary` with
+exactly `format`, `outcome`, `content_base64`, `findings`. This example is a
+causal BLOCK for a node declaring BLOCK:
+
+```json
+{"content_base64":"","findings":["Required evidence is unavailable."],"format":"workflow-sequential-callback@2","outcome":"BLOCK"}
+```
+
+The outer completion file wraps that object as a **string**, not a nested object.
+For an actual execution blocker, its synthetic shape is:
+
+```json
+{"agent":"synthetic_developer","confidence":0,"session_id":"synthetic_sid","status":"blocked","summary":"{\"content_base64\":\"\",\"findings\":[\"Required evidence is unavailable.\"],\"format\":\"workflow-sequential-callback@2\",\"outcome\":\"BLOCK\"}","task_id":"TASK-SYNTHETIC"}
+```
+
+Replace the task, SID and agent with your actual binding before submission.
+
+Encode exact output bytes as padded standard base64 without whitespace. A
+`canonical-json-object@1` output is a nonempty canonical object of at most
+**49,152 bytes**; an `immutable-document@1` output is UTF-8 of at most
+**1,048,576 bytes**. Metadata measured with empty content_base64 is at most
+**16,384 bytes**; at most 32 own finding strings, each at most 16,384 UTF-8 bytes,
+fit within that shared metadata cap. Use only a declared outcome. Advancing and
+terminal outcomes require nonempty content, including correction assessments.
+BLOCK/held/uncertain use empty content and own causal findings. Put correction
+findings in the callback array too so the engine can attribute them downstream.
+
+Keep actual task/agent/SID, preserve genuine failed/blocked causes, and use the
+final callback above. A completed negative assessment can carry its matching
+review/QA verdict; an execution failure must stay a failure. Omit `decision`,
+`manager_self_evaluation` (even null), and `waiting_on_job_ids` from a node result,
+including Final. Add no capability_claims, result/run/visit IDs or invented
+references to callback@2. After transport uncertainty preserve the exact body;
+do not automatically retry or borrow another SID. Summary has ordinary task-result visibility; do not put
+narrower private material in it. The engine composes provenance; representation
+and settlement checks do not verify repository effects or semantic truth.
+
+| Coding role | Outcome and required own evidence |
+| --- | --- |
+| Developer | `produced` or `BLOCK`. Resolve authorized repository/base SHA/worktree/scope before edits; report repository, base, full head, branch/PR, supported commands/exits and spent allowances. |
+| Reviewer | `APPROVE`, `REQUEST_CHANGES`, `BLOCK`. Fetch the selected exact head yourself; check contributor independence; report repository/base/head/PR, verdict, contributors, independence, findings, evidence and limits. |
+| QA | `PASS`, `REVISE`, `BLOCK`. Fetch that same head yourself; run supported checks; report repository/base/head/PR, verdict, commands/exits, evidence and evidence_limits. Missing checks are NOT RUN. |
+| Final manager | `merged`, `held`, `uncertain`. Compare repository/base/head/PR across all reports, independent APPROVE and same-head PASS. Require successful literal **Source Boundary Lint** and **Web Lint (Node 24)** at that head. Use the existing authorized non-admin merge guarded by expected head; separately observe remote MERGED, full merge commit and timezone-aware observation time. Report repository/base/head/PR, evidence, heads, lints, original command/receipt and remote observation. Preserve uncertainty; never reissue an uncertain Final or re-merge. |
+
+The Final manager follows the [existing guarded merge tools](../jobs/SKILL.md#pr-ci-and-guarded-merge):
+`runtime.daemon.pr_ci_waiter` observes CI only; `runtime.daemon.pr_ci_merge`
+performs the authorized expected-head action in the live Final session. Keep
+Final selection, merge and remote observation out of jobs/recovery runners.
+An uncertain original command stays uncertain after a later remote read; no
+second merge is authorized. These reports are agent evidence, not engine
+verification of external truth.
+
+Coding correction edges return to develop and retire downstream selections;
+new heads require new independent review/QA. For Draft, author returns `produced`
+with the document or BLOCK. Reviewer returns `APPROVE` / `REQUEST_CHANGES` with a
+bounded JSON assessment, or BLOCK; include the selected document reference and
+digest, findings, evidence and limits. Draft's `REVISE` is undeclared and Holds.
+
+## Handle initiator wakes and finish the wider task
+
+Read the stored **Workflow events** delivery and owned-run context in your fresh
+initiator prompt: run IDs, state, CAS, Held event, counters, limits and offered
+controls. A run return **never completes the source task or releases its ordinary
+parent**. Decide the next action for the original goal.
+
+Use a closed `workflow_control` decision, not a separate control CLI or invented
+POST. Example for an actually Held, positively settled stopped step (replace
+synthetic values with the observed context):
+
+```json
+{"action":"workflow_control","consume_notifications":[],"workflow":{"action":"retry","expected_cas":3,"expected_held_event_id":"synthetic_held_event","format":"workflow-sequential-control@2","operation_key":"recover-1","reason":"Address the recorded hold","run_id":"synthetic_owned_run"}}
+```
+
+- `retry` preserves selected inputs, assignment and prior supplement.
+- `rebrief` requires a same-goal `supplement` of at most 16,384 UTF-8 bytes.
+- `reassign` requires `target_agent_id`: an eligible permanent ID satisfying
+  independence, including prior contributors. It changes only the stopped
+  occurrence, not all future occurrences or Setup. It may include a supplement.
+- `cancel` has no supplement, target, model or effort fields. Running cancel
+  requires null expected_held_event_id; Held cancel uses its exact event ID.
+
+Controls retain original per-run limits and spent visits/events/recoveries,
+node attempts/revisions, history budgets and wider-goal allowances. There is no
+total-step cap or cross-run numeric allowance pool. Never invent retry links or
+change task numbers to replenish budgets. Retry/rebrief/reassign require positive
+original native closure. Unknown execution does not become a settled Held step.
+Any trusted read-only reconciliation restriction remains controlling: observe
+existing effects and receipts, report them, and never repeat an irreversible or
+uncertain operation to obtain a successful callback.
+
+Wait using a genuine final completion decision such as:
+
+```json
+{"action":"workflow_wait","consume_notifications":[],"run_ids":["synthetic_owned_run"]}
+```
+
+Only reference owned run IDs. Optional `consume_notifications` has at most 32
+distinct IDs actually delivered to **this SID**. Omission consumes the whole
+stored delivered page on workflow start/control/wait; `[]` consumes none. A
+notification is not settlement or completion proof. Ordinary decisions do not
+acknowledge the page.
+
+Cancel fences future work; it does not undo edits or external effects. A queued,
+never-launched step may close immediately. A launched cancellation remains
+`cancelling` until original positive closure; unknown execution stays outstanding.
+Do not create replacement work while it drains. Source cancellation also fences
+owned members. After every owned run and ordinary dependency drains, assess the
+wider goal and send your own genuine `done`; done refuses while any remain.
+
+## Refusals: read the actual cause, then choose a supported remedy
+
+These spellings come from the audited source, including wire prefixes. CLI
+diagnostics can add status/role/node suffixes. A refusal is not permission to
+install, change admission, bypass eligibility, raise budgets or mutate history.
+
+| Code(s) | Agent action |
+| --- | --- |
+| `sequential_task_session_required`, `sequential_start_context_invalid`, `sequential_source_paused` | Use only the eligible current ordinary binding and exact CLI GET; report a paused or unavailable context. Never borrow a SID. |
+| `sequential_storage_unavailable`, `sequential_definition_not_registered`, `sequential_settings_absent`, `sequential_settings_version_conflict`, `sequential_settings_disabled`, `sequential_assignments_unavailable` | Report the precise missing prerequisite to the accountable owner. Discovery supplies no setup authority. |
+| `sequential_compose_input_invalid`, `sequential_start_context_too_large`, `sequential_definition_conflict`, `sequential_release_unavailable` | Correct bounded canonical input/selector or report package/context unavailability; do not invent a fallback file or release. |
+| `sequential_settings_conflict:409` (CLI), `sequential_admission_pin_conflict`, `sequential_lower_limits_exceed_settings` | Read the exact definition's current pins/ceilings, reconcile deliberately, then compose a new authorized request. Do not silently repin uncertain work. |
+| `sequential_assignment_role_required`, `sequential_assignment_role_key`, `sequential_assignment_principal_unavailable`, `sequential_assignment_team_scope`, `sequential_assignment_role_ineligible`, `sequential_assignment_independence` | Supply the complete valid role tuple and eligible independent IDs; never select a fallback automatically. |
+| `control_cas_conflict`, `held_event_conflict`, `run_not_held`, `run_finished`, `control_in_progress` | Reread state/CAS/Held event and original receipt. Preserve in-flight controls; do not replay blindly. |
+| `control_input_retired`, `exhausted` | Retired selections cannot be recovered, and spent limits cannot be renewed. Leave Held or cancel; complete the source only after draining. |
+| `workflow_seq_workflow_run_not_owned`, `workflow_seq_initiator_consume_not_delivered`, `workflow_seq_initiator_already_consumed` | Use only this initiator's runs and this SID's unconsumed delivery. |
+| `workflow_seq_workflow_wait_without_dependency`, `workflow_seq_workflow_done_outstanding` | Wait only on real work; delay done until runs and ordinary dependencies drain. |
+| `workflow_seq_read_bytes_exhausted`, `workflow_seq_read_rows_exhausted`, `workflow_seq_read_work_exhausted`, `workflow_seq_read_sql_exhausted`, `workflow_seq_read_deadline_exhausted` | Report finite capacity/history refusal; retain cancellation capability and original limits. |
+| `workflow_sequential_callback_invalid`, `sequential_domain_transport_unavailable` | Correct the actual bound callback grammar if the same live session has a zero-write refusal; generic @2 must use existing authorized tools rather than historical repository/finalize transports. Preserve uncertain callbacks. |
+
+For formal invariants and historical binding details consult the
+[reusable workflow contract](../../../../docs/agent-guides/contracts/reusable-workflows.md)
+and [Coding contract](../../../../docs/agent-guides/contracts/coding-workflow.md).
+Keep generic task lifecycle and final callback ordering in [start-task](../start-task/SKILL.md).
+then/fanout retirement, setup/Allow changes, deployment, restart and live pilots
+remain separately authorized operations; PR1252 stays held.

@@ -159,6 +159,24 @@ SYSTEM_CONTRACTS: tuple[SystemContract, ...] = (
         ),
     ),
     SystemContract(
+        id="workflows",
+        name="Workflows",
+        description=(
+            "Bundled sequential workflow use: discovery, explicit launch roles, "
+            "node results, initiator recovery and wider-task completion."
+        ),
+        when_to_use=(
+            "Use for an authorized repeatable process that fits a bundled workflow, "
+            "a bound sequential node, or an initiator workflow wake."
+        ),
+        source_path="runtime/skills/bundled/workflows/SKILL.md",
+        contexts=(
+            SessionContext.TASK, SessionContext.THREAD, SessionContext.WAKE,
+            SessionContext.SCHEDULE, SessionContext.BOOTSTRAP,
+        ),
+        requires_repo=False,
+    ),
+    SystemContract(
         id="dream",
         name="Dream",
         description=(
