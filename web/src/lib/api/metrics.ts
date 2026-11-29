@@ -74,10 +74,23 @@ export interface HostSessionAdmission {
 }
 
 /** Live residue census/gate (survivor identities only on authed surfaces). */
+export interface HostCleanupRecovery {
+  state: 'idle' | 'checking' | 'retrying' | 'publishing_evidence' | 'unavailable';
+  /** Null means this bounded observation could not obtain an exact count. */
+  outstanding_count: number | null;
+  cause_count: number | null;
+  last_checked_at: string | null;
+  next_check_at: string | null;
+  reason: 'clear' | 'checking' | 'survivors_present' | 'evidence_pending' | 'unrelated_block' | 'coordinator_unavailable';
+  host_cause: 'inotify_watch_pressure' | null;
+}
+
 export interface HostSessionResidue {
   admission_blocked: boolean;
   block_reason: string | null;
   survivors_count: number;
+  /** Older daemons omit this: absence makes no automatic recovery claim. */
+  cleanup_recovery?: HostCleanupRecovery;
   survivors?: Array<{
     pid: number;
     start_identity: string;

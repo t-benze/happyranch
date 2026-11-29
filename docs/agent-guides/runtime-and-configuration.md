@@ -4734,6 +4734,25 @@ restart. Later lifecycle rows invalidate prior clearance. Manual Founder
 attestation keeps its already-quiescent fallback predicate. See the
 [host recovery protocol](../specs/2026-08-24-host-resource-concurrency.md) for bounds and crash semantics.
 
+### Cleanup status in Health (#1944 C12)
+
+The existing metrics/public-health `host_sessions.residue.cleanup_recovery`
+projection reports the real recovery task, full outstanding/cause counts, fixed
+reason, and known last/next check times. The Health notice refreshes on its normal
+15s poll in English and Simplified Chinese. Missing old-daemon data claims nothing;
+stopped or unavailable recovery promises no automatic checking. Survivors and
+unpublished evidence keep new sessions paused. A remaining unrelated host block
+stays visible after cleanup resolves. The projection is observation only.
+
+A bounded, read-only positive observation may additionally report
+`inotify_watch_pressure`: one same-user inotify instance holds at least 95% of
+the configured watch allowance. Low file-watch capacity can delay stop detection.
+The detector deliberately misses distributed usage, larger limits and partial or
+unreadable scans; no code means unknown, not healthy. See the
+[host cleanup notice contract](../specs/2026-08-24-host-resource-concurrency.md#cleanup-recovery-notice-1944-c12)
+for bounds. Retry and fresh live proof remain mandatory; raising limits is a
+separate Founder-reserved operation and is never performed by recovery.
+
 ### Queued thread drain (#1944 slice 4)
 
 Original no-launch drain now preserves the same pending TASK_FOLLOWUP as a real

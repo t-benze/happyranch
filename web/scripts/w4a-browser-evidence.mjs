@@ -371,6 +371,26 @@ const USAGE_ROWS = ['worker_task', 'manager_decision', 'thread_reply', 'thread_f
 const USAGE_EFFICIENCY = search => ({ ...USAGE_META, cohorts: USAGE_COHORTS, rows: new URLSearchParams(search).has('executor') ? USAGE_ROWS : [], unattributed: { current: USAGE_UNATTRIBUTED, previous: USAGE_UNATTRIBUTED } });
 const USAGE_REFRESH_FAILED = new Set();
 
+const HOST_CLEANUP_CASES = ['checking', 'retrying', 'survivor', 'publication', 'stopped', 'unavailable', 'missing', 'clear', 'unrelated', 'inotify'];
+function hostCleanupMetrics(mode) {
+  const state = mode === 'publication' ? 'publishing_evidence' : ['stopped', 'unavailable'].includes(mode) ? 'unavailable' : ['clear', 'unrelated'].includes(mode) ? 'idle' : mode === 'checking' ? 'checking' : 'retrying';
+  const recovery = {
+    state, outstanding_count: ['clear', 'unrelated'].includes(mode) ? 0 : 1,
+    cause_count: mode === 'clear' ? 0 : 1,
+    last_checked_at: '2026-11-29T02:32:51Z',
+    next_check_at: ['unavailable', 'idle'].includes(state) ? null : '2026-11-29T02:33:51Z',
+    reason: mode === 'survivor' ? 'survivors_present' : mode === 'publication' ? 'evidence_pending' : state === 'unavailable' ? 'coordinator_unavailable' : mode === 'clear' ? 'clear' : mode === 'unrelated' ? 'unrelated_block' : 'checking',
+    host_cause: mode === 'inotify' ? 'inotify_watch_pressure' : null,
+  };
+  return { ...HEALTH_SNAPSHOT, host_sessions: {
+    wired: true, backend: { name: 'linux-systemd-cgroup-v2', version: '0.1', healthy: true, probed_at: 0, capabilities: {} },
+    admission: { cap: 13, active: 0, queue_depth: 1, oldest_wait_seconds: 12, shutdown: false },
+    residue: { admission_blocked: mode !== 'clear', block_reason: 'measurement_unhealthy', survivors_count: mode === 'survivor' ? 1 : 0,
+      ...(mode === 'missing' ? {} : { cleanup_recovery: recovery }) },
+    receipts: { published_total: 1, window_size: 1, by_terminal_reason: { cancelled: 1 }, by_cleanup_status: { incomplete: 1 }, quiescent_count: 0, with_residue_count: 0 },
+  } };
+}
+
 const API_ROUTES = {
   [`/api/v1/orgs/${ORG}/usage/workload`]: USAGE_WORKLOAD,
   [`/api/v1/orgs/${ORG}/usage/efficiency`]: USAGE_EFFICIENCY,
@@ -466,6 +486,12 @@ function startServer(root) {
           // Usage-only scenario fixtures, selected by the evidence page URL.
           // These exercise ordinary shipping fetches; no app/bundle seam is added.
           const ref = new URL(request.headers.referer || 'http://127.0.0.1');
+          if (selectedSlice === 'host-cleanup' && p === '/api/v1/metrics') {
+            const mode = ref.searchParams.get('hostCleanup') || 'checking';
+            row.hostCleanup = mode;
+            response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            response.end(JSON.stringify(hostCleanupMetrics(mode))); return;
+          }
           if (selectedSlice === 'header-language' && p === `/api/v1/orgs/${ORG}/tasks/roots`) {
             response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
             response.end(JSON.stringify({ tasks: [], next_cursor: null })); return;
@@ -1066,7 +1092,7 @@ const SWITCH_ROUTES = [
 ];
 
 const selectedSlice = arg('slice', 'all');
-if (!['all', 'kb', 'usage', 'usage-fallback', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create'].includes(selectedSlice)) throw new Error('unknown --slice');
+if (!['all', 'kb', 'usage', 'usage-fallback', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice)) throw new Error('unknown --slice');
 const expectProfile = arg('expect-profile');
 const buildLog = arg('build-log') && resolve(arg('build-log'));
 if (selectedSlice === 'feature-flags' && (!['production', 'local', 'local-wh-off'].includes(expectProfile) || !buildLog || !existsSync(buildLog))) {
@@ -1095,8 +1121,8 @@ const EMPTY_ZONE_SWITCH = {
   checks: locale => [...switchUsage.checks(locale), ...emptyZoneChecks()],
   shot: 'zh-usage-empty-zone-switch-1440',
 };
-const ACTIVE_VIEWS = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-'));
-const ACTIVE_SWITCHES = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
+const ACTIVE_VIEWS = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-'));
+const ACTIVE_SWITCHES = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
 
 /** Resolve a VIEW_ROUTES key spec; a param value '@key' is itself translated. */
 function expected(locale, spec) {
@@ -1530,6 +1556,65 @@ async function main() {
       check('zero retired transport activity', transport.filter(row => JSON.stringify(row.params).includes('/assistant')), []);
       check('nonvacuous ordinary Settings HTTP', LEDGER.some(row => row.path.endsWith('/settings')), true);
       endCase();
+    } else if (selectedSlice === 'host-cleanup') {
+      const notice = `document.querySelector('main aside[aria-label]')`;
+      // Same shipped Health route and existing 15s query. Query fixture selector
+      // is read only by this server, never by the application.
+      for (const mode of HOST_CLEANUP_CASES) for (const locale of ['en', 'zh-CN']) for (const [width, height] of [[390, 844], [1440, 900]]) {
+        beginCase(`host-cleanup-${mode}-${locale}-${width}`, 'C12 real built Health notice, bilingual bounded state');
+        const page = await openPage(`${base}/orgs/${ORG}/health?hostCleanup=${mode}`, { init: seedLocale(locale), width, height });
+        const shown = !['missing', 'clear'].includes(mode);
+        const key = ['stopped', 'unavailable'].includes(mode) ? 'health.cleanup.unavailable' : mode === 'survivor' ? 'health.cleanup.survivors' : mode === 'publication' ? 'health.cleanup.publication' : mode === 'unrelated' ? 'health.cleanup.unrelated' : 'health.cleanup.checking';
+        check('ordinary metrics reached', await waitTrue(page, bodyHas(tr(locale, 'health.metric.uptime')), 'Health loaded'), true);
+        check('localized notice or intentional absence', await waitTrue(page, shown ? bodyHas(tr(locale, key)) : `!(${notice})`, 'cleanup presentation'), true);
+        check('notice count', await evaluate(page, `document.querySelectorAll('main aside[aria-label]').length`), shown ? 1 : 0);
+        check('no document overflow', await evaluate(page, `document.documentElement.scrollWidth <= innerWidth`), true);
+        if (shown) {
+          const counts = hostCleanupMetrics(mode).host_sessions.residue;
+          check('real counts in notice', await evaluate(page, `${notice}.textContent.includes(${JSON.stringify(tr(locale, 'health.cleanup.counts', { outstanding: counts.cleanup_recovery.outstanding_count, causes: counts.cleanup_recovery.cause_count, survivors: counts.survivors_count }))})`), true);
+          check('last check visible', await evaluate(page, `${notice}.textContent.includes(${JSON.stringify(tr(locale, 'health.cleanup.last', { time: '' }))})`), true);
+          const dateExpression = value => `new Intl.DateTimeFormat(${JSON.stringify(locale === 'en' ? 'en-US' : locale)}, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(${JSON.stringify(value)}))`;
+          check('last check uses the served instant', await evaluate(page, `${notice}.textContent.includes(${dateExpression(counts.cleanup_recovery.last_checked_at)})`), true);
+          if (counts.cleanup_recovery.next_check_at) check('next check uses the served instant', await evaluate(page, `${notice}.textContent.includes(${dateExpression(counts.cleanup_recovery.next_check_at)})`), true);
+          check('next check only while scheduled', await evaluate(page, `${notice}.textContent.includes(${JSON.stringify(tr(locale, 'health.cleanup.next', { time: '' }))})`), !['stopped', 'unavailable', 'unrelated'].includes(mode));
+          check('advisory inotify copy only for observed pressure', await evaluate(page, `${notice}.textContent.includes(${JSON.stringify(tr(locale, 'health.cleanup.inotify'))})`), mode === 'inotify');
+          check('no native identity/raw diagnostics/manual action', await evaluate(page, `!${notice}.querySelector('button,a,input') && !/THR-|sess-|scope|private|raw-error|token=|pid:/i.test(${notice}.textContent)`), true);
+          check('notice text stays inside viewport', await evaluate(page, `(() => { const el=${notice}; const range=document.createRange(); range.selectNodeContents(el); return [...range.getClientRects()].every(r=>r.left>=0 && r.right<=innerWidth+1); })()`), true);
+        }
+        await capture(page, `host-cleanup-${mode}-${locale}-${width}`, { mode, locale, width, height });
+        await closePage(page);
+        endCase();
+      }
+      for (const [width, height] of [[390, 844], [1440, 900]]) {
+        beginCase(`host-cleanup-locale-${width}`, 'existing Health window action, selection/focus and request-free locale switches');
+        const page = await openPage(`${base}/orgs/${ORG}/health?hostCleanup=retrying`, { init: seedLocale('en'), width, height });
+        await waitTrue(page, bodyHas(tr('en', 'health.cleanup.checking')), 'cleanup loaded');
+        // Exercise original action first; its history request is excluded from
+        // the later locale windows. The control is not replaced by the notice.
+        await clickSrc(page, `document.querySelectorAll('[role="radio"]')[0]`);
+        await sleep(700);
+        await evaluate(page, `window.cleanupControl=document.querySelector('[role="radio"][aria-checked="true"]'); window.cleanupControl.focus(); window.cleanupNotice=${notice}; true`);
+        for (const locale of ['zh-CN', 'en']) {
+          const start = LEDGER.length;
+          await crossTabSwitch(page, locale);
+          check(`${locale}: zero locale-caused HTTP between polls`, LEDGER.slice(start), []);
+          check(`${locale}: same selected control, focus and notice`, await evaluate(page, `document.activeElement===window.cleanupControl && window.cleanupControl.getAttribute('aria-checked')==='true' && ${notice}===window.cleanupNotice && localStorage.getItem('hr-health-window')==='0'`), true);
+          check(`${locale}: localized original action`, await evaluate(page, `window.cleanupControl.textContent.trim()`), tr(locale, 'health.window.1h'));
+          check(`${locale}: localized notice`, await evaluate(page, `${notice}.textContent.includes(${JSON.stringify(tr(locale, 'health.cleanup.checking'))})`), true);
+        }
+        // A separate observation window verifies the existing poll cadence;
+        // bootstrap/history traffic and the action above cannot satisfy it.
+        const start = LEDGER.length;
+        const deadline = Date.now() + 17000;
+        while (Date.now() < deadline && !LEDGER.slice(start).some(r => r.path === '/api/v1/metrics')) await sleep(100);
+        const polls = LEDGER.filter(r => r.path === '/api/v1/metrics' && r.hostCleanup === 'retrying');
+        const last = polls.slice(-2);
+        check('separate normal 15s metrics poll', last.length === 2 && last[1].t-last[0].t >= 14000 && last[1].t-last[0].t <= 17000, true);
+        check('original history-window action requested history', LEDGER.some(r => r.path === '/api/v1/metrics/history'), true);
+        await capture(page, `host-cleanup-locale-${width}`, { width, height });
+        await closePage(page);
+        endCase();
+      }
     } else if (selectedSlice === 'header-language') {
       await runHeaderLanguageCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR, selectedCase: arg('header-case', 'all') });
     } else if (selectedSlice === 'locale-activation') {

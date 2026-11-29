@@ -1059,6 +1059,175 @@ with patch.object(DaemonState, "from_runtime", side_effect=build), patch.object(
                     child.communicate(timeout=5)
 
 
+class HostCleanupProjectionTests(unittest.TestCase):
+    """C12: shipping ASGI composers + real coordinator, synthetic native I/O."""
+
+    def test_coordinator_routes_and_privacy(self) -> None:
+        import asyncio
+        from runtime.infrastructure.host_cleanup_store import CleanupOwner
+        from runtime.platform.session_backend import CapabilityReport, Capability, SurvivorRecord
+        from runtime.orchestrator import host_supervisor as host
+
+        async def run() -> None:
+            with HostCleanupObservationTests().native(terminal_at=10000) as native, tempfile.TemporaryDirectory() as scratch, patch(
+                "runtime.platform.backend_factory.select_session_backend", return_value=native.backend
+            ), patch.object(native.backend, "probe", return_value=CapabilityReport(native.backend.name, "0.1")):
+                async with fixture(Path(scratch)/"org") as (org, client):
+                    state = client._transport.app.state.daemon
+                    recovery, supervisor = state.host_cleanup_recovery, state.host_supervisor
+                    recovery.monotonic = lambda: native.clock[0]
+                    recovery.store.home.chmod(0o700)
+                    recovery.turn()
+                    owner = CleanupOwner(runtime=recovery.store.runtime, org=org.slug,
+                        database=str(Path(org.db.db_path).resolve()), agent_id="worker",
+                        session_id="sess-private", preparation_id="private-prep", attempt_id="private-attempt",
+                        thread_id="THR-private", invocation_id=1)
+                    record = HostCleanupServiceTests().record(native, store=recovery.store, owner=owner)
+                    recovery.turn()
+                    # Scheduled shipping coroutine is real; the injected clock
+                    # holds the next turn in the future while ASGI reads it.
+                    recovery.start()
+                    try:
+                        async def read(expected: str, reason: str) -> dict:
+                            for _ in range(20):
+                                authed = await client.get("/api/v1/metrics")
+                                public = await client.get("/api/v1/health", headers={"Authorization": ""})
+                                self.assertEqual((authed.status_code, public.status_code), (200, 200))
+                                view = authed.json()["host_sessions"]["residue"]["cleanup_recovery"]
+                                safe = public.json()["host_sessions"]["residue"]["cleanup_recovery"]
+                                if view["state"] == safe["state"] == expected:
+                                    break
+                                await asyncio.sleep(0.02)
+                            self.assertEqual((view["state"], view["reason"]), (expected, reason))
+                            self.assertEqual((safe["state"], safe["reason"]), (expected, reason))
+                            self.assertEqual(set(safe), {"state", "reason", "outstanding_count", "cause_count",
+                                "last_checked_at", "next_check_at", "host_cause"})
+                            for forbidden in ("alpha", "THR-private", "sess-private", "private-prep", record.target.unit,
+                                              "raw-publication-secret", "pid", "org", "unit"):
+                                self.assertNotIn(forbidden, json.dumps(safe))
+                            self.assertNotIn("survivors", public.json()["host_sessions"]["residue"])
+                            self.assertNotIn("evidence", public.json()["host_sessions"]["backend"])
+                            return view
+
+                        with patch.object(host, "_inotify_watch_pressure", return_value=False):
+                            view = await read("retrying", "checking")
+                            self.assertEqual((view["outstanding_count"], view["cause_count"]), (1, 1))
+                            self.assertIsNotNone(view["last_checked_at"])
+                            self.assertIsNotNone(view["next_check_at"])
+                            self.assertLessEqual(view["last_checked_at"], view["next_check_at"])
+                            with patch.object(native.backend, "_boot_id", return_value="different-boot"):
+                                stale = await read("retrying", "checking")
+                                self.assertIsNone(stale["last_checked_at"], "old-boot monotonic time is not a current check")
+                            self.assertEqual((await client.get("/api/v1/metrics", headers={"Authorization": ""})).status_code, 401)
+                            # In-flight native observation cannot stall a health read.
+                            recovery._io.acquire()
+                            try:
+                                busy = await read("checking", "checking")
+                                self.assertIsNone(busy["outstanding_count"])
+                            finally:
+                                recovery._io.release()
+                            receipt = dataclasses.replace(HostCleanupObservationTests().finish(native),
+                                survivors=(SurvivorRecord(123, "private-start", native.backend.name, 0, 0),))
+                            supervisor._residue.account(receipt, (Capability.KILLS_TREE_GUARANTEED,), cause_id=record.record_id)
+                            await read("retrying", "survivors_present")
+                            supervisor._residue.handle_survivor_exit(123, "private-start")
+                            recovery.turn()
+                            with patch.object(host, "_inotify_watch_pressure", return_value=True):
+                                self.assertEqual((await read("retrying", "checking"))["host_cause"], "inotify_watch_pressure")
+                            self.assertFalse(supervisor._residue.evaluate().admit, "advisory pressure cannot clear admission")
+                            # Real native observation succeeds, actual publisher fails.
+                            native.terminal_at = 0
+                            native.clock[0] += 61
+                            with patch.object(recovery, "publish_evidence", side_effect=OSError("raw-publication-secret")):
+                                recovery.turn()
+                            view = await read("publishing_evidence", "evidence_pending")
+                            self.assertEqual(view["outstanding_count"], 1)
+                            self.assertFalse(supervisor._residue.evaluate().admit)
+                    finally:
+                        await recovery.close()
+                    view = await read("unavailable", "coordinator_unavailable")
+                    self.assertIsNone(view["next_check_at"])
+                    self.assertEqual(view["outstanding_count"], 1)
+        asyncio.run(run())
+
+    def test_clear_unrelated_missing_and_inventory_bounds(self) -> None:
+        from runtime.daemon.host_session_store import compose_host_sessions_block
+        helper = HostCleanupObservationTests()
+        with helper.native(terminal_at=10000) as native, HostCleanupServiceTests().service(native) as service:
+            supervisor, recovery = service.supervisor, service.recovery
+            recovery.turn()
+            import asyncio
+            async def run() -> None:
+                recovery.start()
+                try:
+                    view = supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                    self.assertEqual((view["state"], view["outstanding_count"], view["reason"]), ("idle", 0, "clear"))
+                    supervisor._residue.note_measurement_failure("raw-unrelated-private", cause_id="independent")
+                    view = supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                    self.assertEqual((view["state"], view["outstanding_count"], view["reason"]), ("idle", 0, "unrelated_block"))
+                    self.assertIsNone(view["next_check_at"])
+                    self.assertNotIn("raw-unrelated-private", json.dumps(view))
+                    from runtime.platform.session_backend import Capability, SurvivorRecord, Receipt, CleanupStatus
+                    receipt = Receipt(backend=native.backend.name, terminal_reason="cancelled",
+                        cleanup_status=CleanupStatus.INCOMPLETE, cleanup_duration_seconds=1,
+                        quiescent=False, wall_time_seconds=1,
+                        survivors=(SurvivorRecord(321, "legacy-private", native.backend.name, 0, 0),))
+                    supervisor._residue.account(receipt, (Capability.KILLS_TREE_GUARANTEED,), cause_id="legacy")
+                    unrelated = supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                    self.assertEqual((unrelated["state"], unrelated["reason"]), ("idle", "unrelated_block"),
+                        "an active coordinator cannot promise retry for an unowned legacy survivor")
+                    # Real spool discovery, including a page beyond the detail cap.
+                    for index in range(65):
+                        HostCleanupServiceTests().record(native, record_id=f"{index:032x}")
+                    recovery.turn()
+                    recovery.turn()
+                    view = supervisor.health_snapshot()["residue"]["cleanup_recovery"]
+                    self.assertEqual(view["outstanding_count"], 65, "all records count beyond the detail cap")
+                    self.assertEqual(view["state"], "checking")
+                finally:
+                    await recovery.close()
+            asyncio.run(run())
+            state = SimpleNamespace(host_session_store=None, host_supervisor=supervisor)
+            supervisor._cleanup_recovery = None
+            self.assertEqual(compose_host_sessions_block(state, public=True)["residue"]["cleanup_recovery"]["state"], "unavailable")
+            old = supervisor.health_snapshot()
+            old["residue"].pop("cleanup_recovery")
+            with patch.object(supervisor, "health_snapshot", return_value=old):
+                self.assertNotIn("cleanup_recovery", compose_host_sessions_block(state, public=True)["residue"])
+            with patch.object(supervisor, "health_snapshot", side_effect=RuntimeError("synthetic")):
+                fallback = compose_host_sessions_block(state, public=True)["residue"]["cleanup_recovery"]
+                self.assertEqual(fallback["state"], "unavailable")
+                self.assertIsNone(fallback["next_check_at"])
+
+    def test_inotify_positive_lower_bound_and_bounds(self) -> None:
+        from runtime.orchestrator import host_supervisor as host
+        import os
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            limit, proc = root/"limit", root/"proc"
+            limit.write_text("1024")
+            (proc/"123"/"fd").mkdir(parents=True)
+            (proc/"123"/"fdinfo").mkdir()
+            for fd in ("3", "4"):
+                (proc/"123"/"fd"/fd).symlink_to("anon_inode:inotify")
+                (proc/"123"/"fdinfo"/fd).write_text("inotify wd:1\n" * 500)
+            original_open, original_scan = Path.open, os.scandir
+            def opened(path: Path, *args: Any, **kwargs: Any) -> Any:
+                return original_open(limit if str(path) == "/proc/sys/fs/inotify/max_user_watches" else path, *args, **kwargs)
+            with patch.object(Path, "open", opened), patch.object(os, "scandir", side_effect=lambda path: original_scan(proc if path == "/proc" else path)):
+                self.assertFalse(host._inotify_watch_pressure(), "never sum duplicate/inherited inotify instances")
+                (proc/"123"/"fdinfo"/"3").write_text("inotify wd:1\n" * 973)
+                self.assertTrue(host._inotify_watch_pressure(), "one instance positively proves >=95% usage")
+                with patch.object(os, "getuid", return_value=os.getuid()+1):
+                    self.assertFalse(host._inotify_watch_pressure(), "other users have separate watch allowances")
+                with patch.object(host.time, "monotonic", side_effect=[0, 1]):
+                    self.assertFalse(host._inotify_watch_pressure(), "deadline yields unknown, never a guessed cause")
+                limit.write_text("1000000")
+                self.assertFalse(host._inotify_watch_pressure(), "watch count above scan cap is unknown")
+                limit.write_text("unreadable")
+                self.assertFalse(host._inotify_watch_pressure())
+
+
 class HostCleanupServiceTests(unittest.TestCase):
     """#1944 C02/C03/C06/C07 host-side service boundaries."""
 

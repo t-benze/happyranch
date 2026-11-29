@@ -6762,3 +6762,24 @@ its optional SID is for discovery and introduces no new create authority.
 The reusable creation adapter is `runtime/task_attribute_admission.py`; its
 caller-owned writer contract is recorded in the PR3 spec. Internal knowledge
 distillation retains its prior binding transaction and legacy provenance.
+
+## Health cleanup notice (#1944 C12)
+
+The Health page consumes optional `host_sessions.residue.cleanup_recovery` from
+its existing 15s metrics poll. Checking/retrying says “Checking that a previous
+session has fully stopped; auto-retrying.” / “正在确认之前的会话已完全停止；系统会自动重试。”
+Survivor and pending-evidence variants explain paused new sessions and automatic
+checks/publication; unavailable recovery promises no retry. Known counts and
+last/next times are localized. Missing old fields claim nothing; clear state hides
+the notice; a remaining unrelated block is still shown at zero cleanup records.
+Observed inotify watch pressure adds plain-language file-watch-capacity context.
+No manual recovery action, route, new request or dependency is introduced.
+
+The public mirror shares fixed state/reason/count/time/cause fields and exposes
+no org/unit/PID/secret/raw-error detail. Null counts/times mean an unavailable
+observation. See the [host notice contract](../specs/2026-08-24-host-resource-concurrency.md#cleanup-recovery-notice-1944-c12)
+for coordinator truth and read-only detector limits. Existing browser evidence
+`web/scripts/w4a-browser-evidence.mjs --slice host-cleanup` covers every variant in
+en/zh-CN at 390x844/1440x900, original action/focus/selection preservation, no locale
+HTTP between polls and the separate existing poll cadence. Synthetic API fixtures
+establish presentation only; real coordinator/composer assertions own API truth.

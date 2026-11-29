@@ -5161,3 +5161,34 @@ revoked/terminal negatives. It adds no daemon action or CI lane. Model F's
 Full focused module, `scripts/local_ci.sh all`, OpenAPI `--check` and publication
 use persistent jobs and actual receipts as required by the explicit task brief.
 Retired units and ad hoc Product E2E remain excluded; integration stays SKIPPED.
+
+### #1944 slice 5 Health projection and browser checks
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupProjectionTests -v
+```
+
+This supported standalone selection drives real coordinator/spool discovery and
+ASGI metrics/public-health composers with synthetic native observations. It covers
+retry/survivor/publication failure/stopped states, privacy, missing old fields,
+clear/unrelated blocks, in-flight reads and complete counts beyond 64 records.
+Read-only inotify fixtures cover a positive single-instance lower bound, duplicate
+fds, different UID, deadline, unreadability and the watch scan cap. No live daemon,
+systemd control, limit change or new test seam is involved.
+
+Existing built-SPA/CDP evidence, from `web/`:
+
+```sh
+npm run build:local -- --outDir <absolute-task-scratch>/dist-local
+node scripts/w4a-browser-evidence.mjs --slice host-cleanup --dist <absolute-task-scratch>/dist-local --out <absolute-task-output>/browser --head <exact-head>
+```
+
+All checking/retrying, survivor, publication failure, stopped/unavailable, missing,
+clear, cleanup-resolved/unrelated and inotify-cause states run in en/zh-CN at
+390x844 and 1440x900. The runner retains screenshots/digests, counts/time/copy and
+overflow checks, original Health window action and selected-control/focus
+preservation, zero locale traffic between polls and a separate 15s poll ledger.
+This adds no Vitest, E2E or CI gate. Missing browser capability is NOT RUN and leaves
+UI acceptance open. Final convergence remains the full standalone module,
+`scripts/local_ci.sh all`, OpenAPI `--check`, normal hooks and exact-head hosted
+lint; durable jobs and real receipts follow the assigned session contract.

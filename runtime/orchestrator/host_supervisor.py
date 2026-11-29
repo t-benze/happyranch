@@ -66,6 +66,8 @@ Load-bearing ordering invariants (enforced here, honored by wiring):
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
 from contextlib import contextmanager
 from types import MethodType
 import threading
@@ -108,6 +110,59 @@ _MAX_RETAINED_SAMPLES = 1024
 # identity list is truncated.
 _MAX_HEALTH_EVIDENCE_CHARS = 200
 _MAX_HEALTH_SURVIVORS = 16
+
+
+def _inotify_watch_pressure() -> bool:
+    """Advisory positive lower bound, never a census or clearance certificate.
+
+    One same-user inotify instance occupying >=95% of the per-user allowance
+    proves low capacity without double-counting inherited/duplicated fds.
+    Distributed usage, unreadability and bounded partial scans prove nothing.
+    This existing health observation path never writes limits or native state.
+    """
+    deadline = time.monotonic() + 0.05
+    remaining = 8 * 1024 * 1024
+    try:
+        with Path('/proc/sys/fs/inotify/max_user_watches').open('rb') as source:
+            limit = int(source.read(32))
+        if limit <= 0 or limit > 65536:
+            return False  # Never scan an unbounded watch list.
+        threshold = (limit * 95 + 99) // 100
+        with os.scandir('/proc') as processes:
+            for index, process in enumerate(processes):
+                if index >= 256 or time.monotonic() >= deadline:
+                    break
+                if not process.name.isdecimal():
+                    continue
+                try:
+                    if process.stat(follow_symlinks=False).st_uid != os.getuid():
+                        continue
+                    with os.scandir(process.path + '/fd') as descriptors:
+                        for fd_index, fd in enumerate(descriptors):
+                            if fd_index >= 64 or time.monotonic() >= deadline:
+                                break
+                            if os.readlink(fd.path) != 'anon_inode:inotify':
+                                continue
+                            count = 0
+                            with Path(process.path, 'fdinfo', fd.name).open('rb') as info:
+                                if os.fstat(info.fileno()).st_uid != os.getuid():
+                                    continue
+                                for _ in range(65540):
+                                    line = info.readline(min(512, remaining))
+                                    remaining -= len(line)
+                                    if not line or remaining <= 0 or time.monotonic() >= deadline:
+                                        break
+                                    if line.startswith(b'inotify wd:'):
+                                        count += 1
+                                        if count >= threshold:
+                                            return True
+                            if remaining <= 0:
+                                return False
+                except (OSError, ValueError):
+                    continue
+    except (OSError, ValueError):
+        pass
+    return False
 
 
 # ── Cancellation ─────────────────────────────────────────────────────
@@ -2115,6 +2170,81 @@ class HostSessionSupervisor:
                 "remedy": "Native host owner must reconcile process residue/measurement; no caller idle assertion"})
         return tuple(result)
 
+    def _cleanup_recovery_snapshot(self, *, blocked: bool, survivors: int) -> dict:
+        """Read coordinator/accountant facts without waiting for native I/O.
+
+        Nullable counts/times mean observation unavailable, never zero. A live
+        scheduled task is required for every automatic-retry claim. Internal
+        identifiers, raw reasons/errors and native descriptors never leave here.
+        """
+        recovery = self._cleanup_recovery
+        result = {"state": "unavailable", "outstanding_count": None,
+                  "cause_count": None, "last_checked_at": None,
+                  "next_check_at": None, "reason": "coordinator_unavailable",
+                  "host_cause": None}
+        if recovery is None:
+            return result
+        # Monotonic journal values survive daemon restarts, but are meaningful
+        # only on the same host boot. Reading the boot identity is observation,
+        # outside coordinator/accountant locks and never clearance authority.
+        boot_id = self._backend._boot_id() if hasattr(self._backend, "_boot_id") else ""
+        active = (recovery._task is not None and not recovery._task.done()
+                  and not recovery._closed and recovery._stop is not None
+                  and not recovery._stop.is_set())
+        if not recovery._io.acquire(blocking=False):
+            if active:
+                result.update(state="checking" if blocked else "idle", reason="checking" if blocked else "clear")
+            return result
+        try:
+            with recovery._lock:
+                # Count the complete authoritative inventory, independently of
+                # the receipt/detail cap. Only fixed aggregates leave here.
+                records = dict(recovery._records)
+                records.update(recovery._pending)
+                records.update((key, pair[0]) for key, pair in recovery._unpublished.items())
+                records.update((key, record) for key, record in recovery._live.items()
+                               if record.causes and record.phase in ("unresolved", "publish_pending", "retiring"))
+                with self._residue._lock:
+                    result["cause_count"] = len(self._residue._cleanup_causes)
+                    discovering = "cleanup_discovery" in self._residue._cleanup_causes
+                    owned_survivors = survivors and any(
+                        identities.intersection(self._residue._survivors)
+                        for key, identities in self._residue._survivor_owners.items() if key in records)
+                result["outstanding_count"] = len(records)
+                now = recovery.monotonic()
+                wall = datetime.now(timezone.utc)
+                checked = [record.last_checked_at for record in records.values()
+                           if record.last_checked_at is not None and record.last_checked_at <= now
+                           and boot_id and record.latest_observation is not None
+                           and record.latest_observation.boot_id == boot_id]
+                due = [recovery._due[key] for key in records if key in recovery._due]
+                if checked:
+                    result["last_checked_at"] = (wall - timedelta(seconds=max(0, now - max(checked)))).isoformat()
+                if active and due:
+                    result["next_check_at"] = (wall + timedelta(seconds=max(0, min(due) - now))).isoformat()
+                if not active:
+                    return result
+                publishing = any(record.phase in ("publish_pending", "retiring")
+                                 or (record.latest_observation is not None and record.latest_observation.quiescent)
+                                 for record in records.values())
+                if publishing:
+                    result.update(state="publishing_evidence", reason="evidence_pending")
+                elif owned_survivors:
+                    result.update(state="retrying", reason="survivors_present")
+                elif discovering or (due and min(due) <= now):
+                    result.update(state="checking", reason="checking")
+                elif records:
+                    result.update(state="retrying", reason="checking")
+                elif blocked:
+                    result.update(state="idle", reason="unrelated_block")
+                else:
+                    result.update(state="idle", reason="clear")
+        finally:
+            recovery._io.release()
+        if blocked and result["state"] in ("checking", "retrying") and _inotify_watch_pressure():
+            result["host_cause"] = "inotify_watch_pressure"
+        return result
+
     def health_snapshot(self) -> dict:
         """Bounded, capability-honest live view for the operator health/metrics
         surfaces (THR-207 observability slice).
@@ -2161,6 +2291,8 @@ class HostSessionSupervisor:
             "residue": {
                 "admission_blocked": not verdict.admit,
                 "block_reason": verdict.reason,
+                "cleanup_recovery": self._cleanup_recovery_snapshot(
+                    blocked=not verdict.admit, survivors=len(survivors)),
                 "survivors_count": len(survivors),
                 "survivors": [
                     {

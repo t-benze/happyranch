@@ -474,7 +474,7 @@ successor; no manual step or restart is needed. The bounded
 [host-cleanup Model F](formal/host-cleanup/README.md) checks exact-row proof,
 append-only history, cause generations, discovery, FIFO and indefinite retry,
 with intended negative configurations. It is not Python/systemd proof. Health
-projection remains a later slice of this draft PR; queued-drain closure is described below.
+projects the live recovery owner as described below; queued-drain closure follows.
 
 An absent aggregate slice is materialized before arming, including on a fresh
 host. Start/query/path/identity readback failure refuses launch with a fixed WHY
@@ -574,6 +574,40 @@ new route, no dependency, no config change:
   text) are dropped so the public surface never leaks process identity or
   raw diagnostics; the stable backend classification (healthy / capability
   levels) stays observable.
+
+### Cleanup recovery notice (#1944 C12)
+
+`host_sessions.residue.cleanup_recovery` is an optional, fixed-shape projection
+of the coordinator and accountant, shared by authenticated metrics and public
+health. It carries `state` (`idle`, `checking`, `retrying`,
+`publishing_evidence`, `unavailable`), exact `outstanding_count` and `cause_count`,
+UTC `last_checked_at`/`next_check_at` (old-boot monotonic values are omitted), a fixed `reason`, and optional fixed
+`host_cause`. Counts cover the complete outstanding inventory, including pending
+publications and unresolved live records, deduplicated by record; they are not
+limited by the 64-receipt window. A nonblocking coordinator I/O read yields null
+counts/times while a check is in flight. No descriptor, org/unit/process identity,
+raw exception or arbitrary cause text is included in this projection.
+
+A live, scheduled recovery task is required to claim checking/retrying or evidence
+publication. A closed, stopped, failed or absent task projects `unavailable`,
+without a next-check promise. Zero cleanup records with another accountant block
+projects `idle/unrelated_block`; it does not imply admission. Older daemons may
+omit the entire field, which makes no recovery claim. Health's existing 15s poll
+renders the small English/zh-CN notice, counts and known times; there is no new
+route, manual action or locale-triggered request. Survivor and pending-evidence
+copy explains that new sessions remain paused; unavailable copy promises no retry.
+
+`host_cause=inotify_watch_pressure` is advisory evidence of low file-watch
+capacity, observed read-only in this existing health observation path. On Linux,
+one same-UID inotify instance using at least 95% of
+`/proc/sys/fs/inotify/max_user_watches` is a positive lower bound; never sum
+possibly duplicated/inherited fds. Each observation is capped at 50ms, 256 `/proc`
+entries, 64 fds/process, 65,540 fdinfo lines/instance, 8MiB total and a 65,536-watch
+allowance. Unreadable, distributed, larger-limit or out-of-budget usage stays
+unknown: absence of this advisory code does not establish available capacity.
+The UI explains that stop detection may lag and recovery keeps retrying only
+while the actual coordinator is active. The observation never supplies process
+absence proof, changes admission, raises limits or alters original durable WHY.
 
 **Boundedness is by construction:** the store retains at most 64 receipts
 (oldest dropped); aggregate maps are keyed by the fixed terminal-reason /

@@ -311,4 +311,9 @@ def _empty_residue_block() -> dict[str, Any]:
         "block_reason": None,
         "survivors_count": 0,
         "survivors": [],
+        "cleanup_recovery": {
+            "state": "unavailable", "outstanding_count": None, "cause_count": None,
+            "last_checked_at": None, "next_check_at": None,
+            "reason": "coordinator_unavailable", "host_cause": None,
+        },
     }
