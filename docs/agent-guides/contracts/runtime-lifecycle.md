@@ -31,7 +31,12 @@ excluding launch and confirming its original abandon. Recovery retries parent
 resolution within the existing bound and retires that no-launch obligation only
 after fresh exact-unit/path absence. A missing/failed original closure stays
 blocked across reconstruction; daemon death or an empty live map is insufficient.
-Failed publication retains the original acknowledgement and pending generation.
+Before each fallible arming publication, recovery retains the exact candidate and
+its predecessor. Readback reconciles a pending inode or an already replaced
+generation; neither outcome discards the genuine original no-launch acknowledgement.
+An acknowledged unbound armed generation can persist that closure while moving
+to retiring. Fresh native absence is still required before retirement; failed
+abandon or a missing acknowledgement stays blocked.
 
 Outstanding records are all due immediately on construction/startup, and retry
 forever with 1,2,5,10,30,60,60… second backoff. Discovery advances beyond 64 entries,

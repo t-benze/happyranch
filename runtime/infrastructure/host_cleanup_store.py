@@ -404,7 +404,7 @@ class HostCleanupStore:
                 or (old.original_observation is not None and old.original_observation != new.original_observation)
                 or old.reserved_unit != new.reserved_unit
                 or old.prelaunch_closed and not new.prelaunch_closed
-                or new.prelaunch_closed != old.prelaunch_closed and old.phase != "preparing"
+                or new.prelaunch_closed != old.prelaunch_closed and old.phase not in ("preparing", "armed")
                 or not old.remembered_complete and new.remembered_complete
                 or not set(old.remembered_processes).issubset(set(new.remembered_processes))
                 or not set(old.causes).issubset(set(new.causes))):

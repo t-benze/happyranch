@@ -439,6 +439,10 @@ path/changed-parent negatives refuse with a fixed WHY, using fake systemd comman
 They retain a durable `preparing` owner. The transient-query keeper reconstructs
 that record and observes automatic settlement only after original confirmed
 no-launch abandon/return and fresh absence; failed abandon remains blocked.
+Armed-generation file-fsync and post-replace directory-fsync keepers exercise both
+uncertain durable outcomes. Ordinary retries settle only with genuine no-launch
+acknowledgement and new native absence; unreadable queries and failed abandon
+keep the global block, including after reconstruction.
 An event-controlled real cancel/finalizer race holds receipt publication (including
 publisher failure) and observes no early producer/control/lease retirement.
 Shipping app lifespan holds native recovery I/O while the real org DB remains

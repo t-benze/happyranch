@@ -55,9 +55,10 @@ recovery service discovers every outstanding record, retries exact observations
 indefinitely with capped backoff, and retains independent cause generations.
 Failed persistence stays globally blocked; fresh proof cannot clear unrelated
 sampling or cleanup causes. The service joins original I/O before database close.
-Slice 3 still owns original-producer closure and exact-final-row append-only
-publication through the explicit publisher seam; until wired, uncertain records
-stay publish-pending. Health auto-retry wording is a later slice. See the
+The installed org publisher requires original-producer closure and an exact
+final lifecycle row, then appends cleanup evidence before retiring its matching
+record and control. Uncertain records stay publish-pending. Health exposes the
+global cleanup block, outstanding obligations and automatic retry status. See the
 [host protocol](../../specs/2026-08-24-host-resource-concurrency.md#exact-linux-cleanup-observations-1944-slice-1).
 
 ## Observed skill use (THR-203 step 1A)

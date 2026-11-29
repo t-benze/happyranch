@@ -15,7 +15,7 @@ from typing import Any, Callable
 import uuid
 
 from runtime.infrastructure.host_cleanup_store import (
-    CleanupCause, CleanupOwner, HostCleanupError, HostCleanupRecord, HostCleanupStore,
+    CleanupCause, CleanupOwner, HostCleanupError, HostCleanupPending, HostCleanupRecord, HostCleanupStore,
 )
 from runtime.platform.linux_systemd import LinuxSystemdBackend
 from runtime.platform.session_backend import BackendPrepareError, CleanupObservation, CleanupStatus, CleanupTarget, PendingHandle
@@ -213,11 +213,18 @@ class HostCleanupRecovery:
                     register(record)
                 generation = self.accountant.note_measurement_failure(
                     "cleanup_arm_pending", cause_id=record_id)
+                self._unpublished[record_id] = (record, None)
                 self.store.publish(record)
+                self._unpublished.pop(record_id)
                 target = self._descriptor(pending)
                 armed = record.model_copy(update={"generation": record.generation + 1,
                                                   "phase": "armed", "target": target})
+                # Publication may fail before or after replace. Keep the exact
+                # attempted generation and predecessor before either window.
+                self._unpublished[record_id] = (armed, record)
+                self._live[record_id] = armed
                 self.store.publish(armed, expected=record)
+                self._unpublished.pop(record_id)
                 record = armed
                 self._live[record_id] = record
                 if hasattr(native, "note_cleanup_record"):
@@ -227,13 +234,8 @@ class HostCleanupRecovery:
                 return record
             except BaseException:
                 self.accountant.note_measurement_failure("cleanup_arm_unavailable", cause_id=record_id)
-                # Keep the durable pre-resolution owner live until the actual
-                # supervisor tail reports whether its no-launch abandon closed.
-                # Failed writes retain the exact pending publication as before.
-                try:
-                    self.store.read(record_id)
-                except HostCleanupError:
-                    self._unpublished[record_id] = (record, None)
+                # Retain the attempted write even when readback would already
+                # see it committed. Only the real terminal tail supplies closure.
                 raise
 
     @staticmethod
@@ -346,17 +348,21 @@ class HostCleanupRecovery:
                 current = self._live.get(record.record_id)
             if current is None:
                 return
-            if current.phase == "preparing" and no_launch:
-                closed = current.model_copy(update={"generation": current.generation + 1, "prelaunch_closed": True})
-                # Do not overwrite a failed publication or infer its success.
-                if current.record_id in self._unpublished:
-                    self._unpublished[current.record_id] = (current, None)
-                    self._prelaunch_returns[current.record_id] = closed
+            if current.phase in ("preparing", "armed") and no_launch:
+                # Keep acknowledgement separate from the uncertain write. Its
+                # closing generation is derived from the reconciled candidate.
+                if current.record_id in self._unpublished or current.phase == "armed":
+                    self._prelaunch_returns[current.record_id] = current
+                    self._unpublished.setdefault(current.record_id, (current, None))
                 else:
+                    closed = current.model_copy(update={"generation": current.generation + 1, "prelaunch_closed": True})
+                    self._unpublished[current.record_id] = (closed, current)
                     try:
                         self.store.publish(closed, expected=current)
                     except BaseException:
-                        self._unpublished[current.record_id] = (closed, current)
+                        pass
+                    else:
+                        self._unpublished.pop(current.record_id)
                     current = closed
             if current.phase == "retiring":
                 self.store.retire(current)
@@ -364,8 +370,11 @@ class HostCleanupRecovery:
                 self.accountant.note_measurement_failure("cleanup_pending", cause_id=current.record_id,
                                                          generation=current.generation)
                 with self._lock:
-                    self._records[current.record_id] = current
-                    self._schedule.append(current.record_id)
+                    # An attempted generation is not yet a committed recovery
+                    # record. Its pending/retry owner must reconcile it first.
+                    if current.record_id not in self._unpublished:
+                        self._records[current.record_id] = current
+                        self._schedule.append(current.record_id)
                     self._due[current.record_id] = self.monotonic()
             with self._lock:
                 self._live.pop(record.record_id, None)
@@ -380,7 +389,8 @@ class HostCleanupRecovery:
             self._pending.update((record.record_id, record) for record in page.pending)
             for record in (*page.records, *page.pending):
                 retained = self._unpublished.get(record.record_id)
-                if retained is not None and retained[0] == record:
+                if (retained is not None and retained[0] == record
+                        and record.record_id not in self._prelaunch_returns):
                     self._unpublished.pop(record.record_id, None)
             if page.unavailable:
                 self._discovery_generation = self.accountant.note_measurement_failure(
@@ -434,10 +444,24 @@ class HostCleanupRecovery:
                 try:
                     observation = self._inspect(record)
                     if observation.quiescent or expected is not None:
-                        self.store.publish(record, expected=expected)
+                        try:
+                            committed = self.store.read(key)
+                        except HostCleanupPending as exc:
+                            if exc.record != record:
+                                raise HostCleanupError("changed pending publication")
+                            self.store.reconcile_pending(record, observation)
+                        except HostCleanupError:
+                            self.store.publish(record, expected=expected)
+                        else:
+                            if committed != record:
+                                self.store.publish(record, expected=expected)
                         del self._unpublished[key]
+                        self._pending.pop(key, None)
                         closed = self._prelaunch_returns.pop(key, None)
                         if closed is not None:
+                            closed = record.model_copy(update={"generation": record.generation + 1,
+                                "phase": "retiring" if record.phase == "armed" else record.phase,
+                                "prelaunch_closed": True})
                             self._unpublished[key] = (closed, record)
                 except Exception:
                     pass
@@ -458,6 +482,9 @@ class HostCleanupRecovery:
                         del self._pending[record.record_id]
                         closed = self._prelaunch_returns.pop(record.record_id, None)
                         if closed is not None:
+                            closed = record.model_copy(update={"generation": record.generation + 1,
+                                "phase": "retiring" if record.phase == "armed" else record.phase,
+                                "prelaunch_closed": True})
                             self._unpublished[record.record_id] = (closed, record)
                     except Exception:
                         pass  # Discovery's explicit global cause remains.

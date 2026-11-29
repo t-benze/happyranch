@@ -1742,8 +1742,10 @@ class HostCleanupServiceTests(unittest.TestCase):
 
     async def _owner_scenario(self, native: Any, root: Path, *, fail_arm: bool = False,
                               parent_failure: str | None = None, race: str | None = None,
-                              recover_parent: bool = False, abandon_failure: bool = False) -> None:
+                              recover_parent: bool = False, abandon_failure: bool = False,
+                              arm_publication_failure: str | None = None) -> None:
         import asyncio
+        import os
         import threading
         from runtime.daemon.host_cleanup_recovery import logger as cleanup_logger
         from runtime.platform.enforcement_policy import enforcement_policy_for
@@ -1758,6 +1760,8 @@ class HostCleanupServiceTests(unittest.TestCase):
             async with fixture(root/"org") as (org, client):
                 state = client._transport.app.state.daemon
                 recovery, supervisor = state.host_cleanup_recovery, state.host_supervisor
+                if arm_publication_failure is not None:
+                    recovery.monotonic = lambda: native.clock[0]
                 recovery.store.home.chmod(0o700)  # Private synthetic home, regardless of host umask.
                 self.assertTrue(list(recovery.store.discover())[-1].complete)
                 recovery.turn()
@@ -1782,6 +1786,26 @@ class HostCleanupServiceTests(unittest.TestCase):
                 waiter_entered = threading.Event()
                 publications, terminals = [], []
                 original_publish = supervisor._publisher
+                from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+                store_publish, armed_faults = HostCleanupStore.publish, []
+
+                def publish_record(store: Any, record: Any, **kwargs: Any) -> None:
+                    if record.phase != "armed" or armed_faults or arm_publication_failure is None:
+                        return store_publish(store, record, **kwargs)
+                    import stat
+                    real_fsync = os.fsync
+                    self.assertEqual(store.read(record.record_id), kwargs["expected"])
+                    self.assertEqual((kwargs["expected"].phase, kwargs["expected"].generation), ("preparing", 1))
+
+                    def fault(fd: int) -> None:
+                        directory = stat.S_ISDIR(os.fstat(fd).st_mode)
+                        if not armed_faults and directory == (arm_publication_failure == "directory_fsync"):
+                            armed_faults.append(arm_publication_failure)
+                            raise OSError("synthetic armed publication failure")
+                        real_fsync(fd)
+
+                    with patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=fault):
+                        return store_publish(store, record, **kwargs)
 
                 def publish(receipt: Any) -> None:
                     publications.append(receipt)
@@ -1868,7 +1892,7 @@ class HostCleanupServiceTests(unittest.TestCase):
                         if abandon_failure else nullcontext()
                     ), (patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=fail_fsync) if fail_arm else nullcontext()), (
                         patch.object(cleanup_logger, "warning", wraps=cleanup_logger.warning) if parent_failure else nullcontext()
-                    ) as why:
+                    ) as why, patch.object(HostCleanupStore, "publish", publish_record):
                         if race is None:
                             outcome = supervisor.run(request, launch_spec=owner.last_spec, launch_body=body,
                                                      final_prelaunch_validator=owner)
@@ -1925,7 +1949,19 @@ class HostCleanupServiceTests(unittest.TestCase):
                                     body_release.set()
                                     publication_release.set()
                                     await asyncio.gather(running, *([cancelling] if cancelling else []), return_exceptions=True)
-                    if parent_failure is not None:
+                    if arm_publication_failure is not None:
+                        self.assertEqual(armed_faults, [arm_publication_failure])
+                        self.assertIsNone(outcome.receipt)
+                        self.assertEqual(launches, [], "failed arming must exclude native launch")
+                        self.assertFalse(supervisor._residue.evaluate().admit)
+                        pages = list(recovery.store.discover())
+                        if arm_publication_failure == "file_fsync":
+                            # Both names can report the same pending obligation.
+                            self.assertEqual({(r.phase, r.generation) for p in pages for r in p.pending}, {("armed", 2)})
+                            self.assertEqual(len({r.record_id for p in pages for r in p.pending}), 1)
+                        else:
+                            self.assertEqual([(r.phase, r.generation) for p in pages for r in p.records], [("armed", 2)])
+                    elif parent_failure is not None:
                         self.assertIsNone(outcome.receipt)
                         self.assertEqual(launches, [], "unproven parent must never launch")
                         self.assertFalse(supervisor._residue.evaluate().admit)
@@ -1953,6 +1989,40 @@ class HostCleanupServiceTests(unittest.TestCase):
                 finally:
                     if owner.owner_live:
                         owner.finish(deferred=False, failed=False)
+                if arm_publication_failure is not None:
+                    from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+                    history = [tuple(row) for row in db._conn.execute("SELECT * FROM audit_log ORDER BY id")]
+                    before = len(native.calls)
+                    with patch("runtime.platform.linux_systemd.subprocess.run", side_effect=command):
+                        native.error = "error"
+                        for _ in range(3):
+                            native.clock[0] += 61
+                            recovery.turn()
+                            self.assertFalse(supervisor._residue.evaluate().admit,
+                                "no-launch acknowledgement cannot replace fresh native proof")
+                        native.error = "absent"
+                        for _ in range(12):
+                            native.clock[0] += 61
+                            recovery.turn()
+                        self.assertEqual(supervisor._residue.evaluate().admit, not abandon_failure,
+                            "armed publication must recover automatically only with original no-launch acknowledgement")
+                        self.assertGreater(len(native.calls), before)
+                        pages = list(recovery.store.discover())
+                        self.assertTrue(pages[-1].complete)
+                        records = [r for p in pages for r in p.records]
+                        self.assertEqual(len(records), 1 if abandon_failure else 0)
+                        if abandon_failure:
+                            self.assertFalse(records[0].prelaunch_closed)
+                        self.assertEqual([tuple(row) for row in db._conn.execute("SELECT * FROM audit_log ORDER BY id")], history)
+                        await recovery.close()
+                        recovery = HostCleanupRecovery(recovery.store, supervisor, monotonic=lambda: native.clock[0])
+                        state.host_cleanup_recovery = recovery
+                        for _ in range(3):
+                            native.clock[0] += 61
+                            recovery.turn()
+                        self.assertEqual(supervisor._residue.evaluate().admit, not abandon_failure,
+                            "reconstruction must preserve the no-launch acknowledgement requirement")
+                    self.assertEqual(launches, [])
                 if recover_parent:
                     from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
                     await recovery.close()
@@ -1993,6 +2063,24 @@ class HostCleanupServiceTests(unittest.TestCase):
             ) as native, tempfile.TemporaryDirectory() as scratch:
                 asyncio.run(self._owner_scenario(native, Path(scratch), parent_failure="query",
                     recover_parent=True, abandon_failure=abandon_failure))
+
+    def test_armed_file_fsync_failure_recovers_only_after_no_launch_acknowledgement(self) -> None:
+        import asyncio
+        for abandon_failure in (False, True):
+            with self.subTest(abandon_failure=abandon_failure), HostCleanupObservationTests().native(
+                terminal_at=10000.0
+            ) as native, tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(self._owner_scenario(native, Path(scratch),
+                    arm_publication_failure="file_fsync", abandon_failure=abandon_failure))
+
+    def test_armed_directory_fsync_failure_recovers_only_after_no_launch_acknowledgement(self) -> None:
+        import asyncio
+        for abandon_failure in (False, True):
+            with self.subTest(abandon_failure=abandon_failure), HostCleanupObservationTests().native(
+                terminal_at=10000.0
+            ) as native, tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(self._owner_scenario(native, Path(scratch),
+                    arm_publication_failure="directory_fsync", abandon_failure=abandon_failure))
 
     def test_cancel_finalizer_waits_for_held_receipt_publication(self) -> None:
         import asyncio
