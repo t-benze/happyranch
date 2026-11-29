@@ -461,8 +461,11 @@ retirement, revalidates the final row again, unlinks the exact record and then
 compare-clears only its captured host cause. Publication, changed-row or unlink
 failure retains the block for retry. Unrelated sampling/preparation causes stay
 closed. The normal 5s thread publisher can then republish the unchanged deferred
-successor; no manual step or restart is needed. Health projection, queued-drain
-repair and formal-model evidence remain later slices of this draft PR.
+successor; no manual step or restart is needed. The bounded
+[host-cleanup Model F](formal/host-cleanup/README.md) checks exact-row proof,
+append-only history, cause generations, discovery, FIFO and indefinite retry,
+with intended negative configurations. It is not Python/systemd proof. Health
+projection and queued-drain repair remain later slices of this draft PR.
 
 An absent aggregate slice is materialized before arming, including on a fresh
 host. Start/query/path/identity readback failure refuses launch with a fixed WHY

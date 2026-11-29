@@ -1,0 +1,123 @@
+# Host cleanup recovery: bounded Model F
+
+Issue #1944 slices 1–3b, on the retained PR1949 branch. This is a finite
+protocol model, **not a proof of Python execution, SQLite/systemd behavior,
+native containment or deployment**. TLC is review evidence; no dependency,
+CI trigger, merge gate or live recovery operation is added. Slice 4 will add
+queued-drain/no-launch deferral and `drain-no-deferral.cfg`; those are absent here.
+
+Two outstanding records represent two uncertain attempts of one invocation and
+carry immutable owner/attempt/record/target identities. Shared invocation controls
+retire only after both current-row companions and both original closures exist.
+The selected lifecycle advances once from row 1 to row 2; both rows retain the
+same uncertain attempts and sticky failed-cleanup history. Observations and
+companions bind the exact selected row. A companion sequence is append-only and
+same-key publication is idempotent. A restart retains durable obligations,
+companions, lifecycle bytes and retry index, invalidates outstanding observations,
+reconstructs causes and requires complete discovery and prior-daemon exclusion.
+Exclusion alone never substitutes for original-return or native proof.
+
+| Model action/state | Production correspondence |
+| --- | --- |
+| Initial `due` obligations / `Owner` | `HostCleanupStore`, supervisor arm-before-launch and immutable Linux descriptor/binding; initial model boundary is already armed, unresolved and producer-settled lifecycle history |
+| `Observe` / native predicates | `LinuxSystemdBackend.inspect_cleanup`; exact identity, complete readable empty census and terminal/positive-absence unit; a foreign identity is rejected |
+| `OriginalReturn` | Original runner worker acknowledgements, joined stop dispatch and positively closed effect/preparation inventory; lifecycle settlement alone is insufficient |
+| `Publish` / `history` | `ThreadMoveAdmission.publish_cleanup_evidence`: move gate → DB lock, exact-final-row recheck, append/COMMIT/readback and `(final row, attempt, record)` dedupe |
+| `AdvanceFinalRow` | New selected lifecycle row racing observation, companion publication or retirement; older evidence remains historical and loses clearance authority |
+| `RetireControl` | `ThreadMoveAdmission` retires exact live/control generation only after all uncertain attempts have companions |
+| `Retire` / `Unlink` | `HostCleanupRecovery.turn` expected-generation retirement, final-row revalidation, owned unlink and parent fsync |
+| `causes` / `NewCauseGeneration` | Accountant cause ownership; record captures generation 1, and a concurrent generation 2 must survive compare-clear |
+| `Discover` / `Restart` / `ExcludePriorDaemon` | Discovery latch through a complete inventory; startup due-now recovery and separate proven prior-daemon exclusion with retained original closure population |
+| `Retry` / `retry` / `Delays` | Cleanup backoff 1,2,5,10,30,60,60…; the model quotients intermediate delay indices to first (0) and capped (5), whose transition repeats and leaves observation enabled. These are cleanup intervals, not provider retry allowances |
+| `Admit` / `Release` / `queue` | Daemon-wide host gate plus predecessor proof coverage; two existing waiters keep order and identity, with the first lease released before the second admission |
+
+Safety checks retain every required cause until its obligation retires, preserve
+newer cause generations, require complete positive native proof and exact
+identities, reject stale-row retirement, require every record's current-row
+companion before admission, and preserve FIFO. `AppendOnly` checks the full
+transition relation for prefix preservation of both audit and lifecycle
+sequences; it does not merely compare their final lengths.
+
+`Recovery` is conditional on eventually stable terminal-empty/readable native
+state, returned original workers and dispatch/effects, successful durable writes,
+and absence of a new independent cause. The model deliberately does **not**
+force the environment, owners or storage to become ready. Weak fairness covers
+discovery, exclusion, publication, retry, control retirement, file retirement,
+unlink, admission and release.
+Strong fairness for each correct exact-target observation rules out endlessly
+choosing only foreign/mismatching observations while the target remains eligible.
+Under these assumptions both obligations retire and both FIFO waiters admit.
+A populated survivor, permanently unreadable census, unreturned producer, failed
+writes or newer independent cause may keep admission closed forever.
+
+Bounds and omissions: two records, two selected rows, first/capped retry indices
+(the four intermediate time-only delays are collapsed), one optional restart, one
+cause-generation race and two waiters. Native convergence is monotonic through
+active-empty / populated / unreadable states to clean; stuttering represents
+permanent failure. The final-row race occurs before the first unlink. An
+unexplained newer row after retirement remains blocked in production and has no
+liveness promise here. Arm/publication syscall crashes, actual time budgets,
+byte/schema validation, PID/cgroup identity authentication, SQL uncertainty,
+locks, process scheduling, preparation streams, provider effects and OS teardown
+need the separate executable tests and independent QA. Atomic actions abstract
+one observation at a time; they do not prove lock ordering or I/O cancellation.
+
+Run from this directory using the pinned [task-lifecycle TLC recipe](../task-lifecycle/README.md#run-tlc).
+Keep the jar and every distinct state directory in absolute task scratch:
+
+```sh
+curl -fL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$TASK_TMP/tla2tools.jar"
+printf '%s  %s\n' 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 "$TASK_TMP/tla2tools.jar" | sha256sum -c -
+/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-current" -config current.cfg HostCleanup
+```
+
+Repeat the final command with each config and a fresh `-metadir`. Use persistent
+jobs for these checks, inspect actual receipts, and record exits, distinct-state
+counts and wall durations. Exit 12 means an invariant counterexample; exit 13
+means a temporal counterexample. A syntax/tool failure is neither intended proof
+nor a passing model.
+
+| Config | Required outcome |
+| --- | --- |
+| `current.cfg` | All safety properties, `AppendOnly` and conditional `Recovery` pass (exit 0) |
+| `global-clear.cfg` | Clearing one record globally violates `RequiredCauses` (exit 12) |
+| `empty-active.cfg` | Accepting an empty active unit violates `NativeProofSound` (exit 12) |
+| `stale-row.cfg` | Using old-row evidence violates `ExactFinalRowRetirement` (exit 12) |
+| `finite-retry.cfg` | A finite retry cap strands a now-safe record and violates `Recovery` (exit 13) |
+
+An initial unquotiented exploratory current run exhausted the 512 MiB heap during
+liveness checking (exit 1 after 145.274s, 1,598,915 distinct states last reported).
+It is not a model PASS or counterexample. The bounded first/cap quotient removes
+intermediate time-only states; discarded transient observation snapshots are
+canonicalized after retry/publication. Final results follow below.
+
+## Executed TLC results
+
+2026-11-29, TASK-19950 / JOB-10204: pinned jar digest verified, TLC 2.19,
+OpenJDK 21.0.13.1, one worker, fp 0, seed 1, `-Xmx512m`, distinct task-scratch
+metadirs. All four negative outcomes are intentional model defects, not passes.
+
+| Config | Exit | Generated | Distinct | Wall seconds | Checked/violated property |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `current.cfg` | 0 | 1,340,959 | 174,496 | 17.572 | `All safety + AppendOnly + Recovery` |
+| `global-clear.cfg` | 12 | 109,635 | 19,590 | 1.070 | `RequiredCauses` |
+| `empty-active.cfg` | 12 | 8,723 | 2,262 | 0.717 | `NativeProofSound` |
+| `stale-row.cfg` | 12 | 199,318 | 32,693 | 1.378 | `ExactFinalRowRetirement` |
+| `finite-retry.cfg` | 13 | 419,150 | 59,652 | 5.975 | `Recovery` |
+
+The finite-retry trace ends with the environment clean/readable, both original
+returns complete, writes ready, discovery complete, exclusion proven and no new
+cause. Record 2 remains `due` at index 5; its observation is disabled, controls
+remain retained and both waiters stay queued forever. This violates `Recovery`;
+both histories remain append-only. The other traces respectively show another
+outstanding record with its cause erased, a committed fact with terminal=false,
+and an unlinked record whose only fact names the older final row.
+
+Exact argv, exits, durations, stream byte counts/hashes and raw bounded logs are
+`output/TASK-19950/tlc-2-results.json`, `tlc-job-receipt.json`,
+`tlc-*-2-stdout.log` and `model-source-hashes.json` in the dev_agent workspace
+(retrieve via task recall). The initial heap failure remains recorded separately.
+These model results do not repair or waive the post-main-merge executable fixture
+failure: the focused startup suite failed before recovery assertions because
+its shared fresh-org fixture did not explicitly initialize the workflow schema.
+C08's executable two-attempt/one-proof fixture remains outstanding.
