@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import hashlib
+import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -249,6 +251,9 @@ class ThreadAdmissionStore:
     def __init__(self, db: Any, org_slug: str) -> None:
         self.db, self.org_slug = db, org_slug
         self._lifecycle_epoch: datetime | None = None
+        # Append-only prefixes can be validated across coordinator turns. Keep
+        # only a cursor and selected final state, never an accumulated history.
+        self._cleanup_replays: OrderedDict[tuple, tuple[int, tuple[int, ThreadLifecycle] | None, bool]] = OrderedDict()
 
     def _facts_uncommitted(self, inv: Any, action: str, model: Any) -> list[tuple[int, Any]]:
         rows = self.db._conn.execute(
@@ -293,20 +298,48 @@ class ThreadAdmissionStore:
         return self._facts_uncommitted(inv, CLOSURE_ACTION, ThreadProducerClosure)
 
     def cleanup_final_uncommitted(self, inv: Any) -> tuple[int, ThreadLifecycle] | None:
+        key = (inv.thread_id, inv.id, inv.agent_name, inv.session_id)
+        after, final, _ = self._cleanup_replays.pop(key, (0, None, False))
+        if len(self._cleanup_replays) >= 64:
+            completed = next((k for k, value in self._cleanup_replays.items() if value[2]), None)
+            if completed is None:
+                return None  # Pin active scans so a large inventory cannot starve every prefix.
+            del self._cleanup_replays[completed]
+        frontier = self.db._conn.execute("SELECT id FROM audit_log WHERE task_id=? "
+            "AND action='thread_move_lifecycle' ORDER BY id DESC LIMIT 1", (inv.thread_id,)).fetchone()
+        frontier = frontier["id"] if frontier is not None else 0
         cursor = self.db._conn.execute("SELECT id,agent,CASE WHEN typeof(payload)='text' AND "
             "length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
-            "WHERE task_id=? AND action='thread_move_lifecycle' ORDER BY id LIMIT 1025",
-            (inv.thread_id,))
-        rows, size = [], 0
-        for row in cursor:
-            if len(rows) >= 1024 or type(row["payload"]) is not str:
-                raise ValueError("cleanup lifecycle history bound")
-            size += len(row["payload"].encode())
-            if size > 2 * 1024 * 1024:
-                raise ValueError("cleanup lifecycle history bound")
-            rows.append(row)
-        states = tuple(self._replay_states(inv, rows, check=lambda: None))
-        return (states[-1][0]["id"], states[-1][1]) if states else None
+            "WHERE task_id=? AND action='thread_move_lifecycle' AND id>? AND id<=? ORDER BY id LIMIT 1024",
+            (inv.thread_id, after, frontier))
+        size, started = 0, time.monotonic()
+        try:
+            for row in cursor:
+                raw = row["payload"]
+                if type(raw) is not str:
+                    raise ValueError("cleanup lifecycle row bound")
+                cost = len(raw.encode())
+                if size + cost > 2 * 1024 * 1024 or time.monotonic() - started >= 0.1:
+                    break
+                size += cost
+                # Decode EVERY sibling in the family, including a malformed
+                # tail beyond the selected invocation. Never select in SQL.
+                _, state = next(self._decode_states(inv.thread_id, (row,), check=lambda: None))
+                if state.invocation_id == inv.id:
+                    if state.agent_id != inv.agent_name or inv.session_id and state.session_id != inv.session_id:
+                        raise ValueError("invocation owner")
+                    if final is None:
+                        tuple(self._replay_selected(inv, ((row, state),), check=lambda: None))
+                    else:
+                        self._validate_append(final[1], state)
+                    final = (row["id"], state)
+                after = row["id"]
+        finally:
+            cursor.close()
+        self._cleanup_replays[key] = (after, final, after == frontier)
+        # An incomplete prefix cannot bind a final row or producer closure.
+        # The next turn continues; appends extend the validated prefix.
+        return final if after == frontier else None
 
     def cleanup_evidence_uncommitted(self, inv: Any) -> list[tuple[int, ThreadCleanupEvidence]]:
         facts = self._facts_uncommitted(inv, QUIESCENT_ACTION, ThreadCleanupEvidence)

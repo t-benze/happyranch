@@ -138,6 +138,12 @@ The later slices explicitly initialized the shared fresh-org workflow schema
 and added C08's executable two-attempt/one-proof fixture. Their executed results
 remain attributed to the later maker receipts; these TLC results alone establish
 neither executable behavior nor deployed acceptance.
+The correction keepers additionally drive real repository refresh through Linux
+durable arming, resume full-family lifecycle validation beyond 1024 rows (including
+foreign-tail and changed-final refusal), and reconcile the authentic interrupted
+initial link/unlink pair while rejecting foreign aliases and missing producer
+closure. Those executable checks own the concrete mechanisms abstracted by this
+model; the model's state bounds and executed TLC claims are unchanged.
 
 ## Slice 4 drain extension
 

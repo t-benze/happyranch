@@ -396,6 +396,11 @@ descriptor-relative no-clobber create or atomic replace, parent fsync and
 readback. Failed pending publications remain uncertainty. Successful updates
 retain the original WHY and cause generations. This is same-user durability,
 not an isolation boundary.
+The sole multi-link exception is an interrupted initial publication: exactly the
+expected committed and pending names share an owned, authentic generation-1
+preparing/armed inode with two links. A fresh native absence observation permits
+completion of the pending unlink; it never substitutes for original closure.
+Missing expected names, additional/foreign aliases or foreign content refuse.
 
 Slice 2 adds daemon-owned `HostCleanupRecovery`. After the native owner's final
 attempt commitment, Linux `prepare_cleanup_target(pending)` starts only its
@@ -447,7 +452,14 @@ failed dispatch and submission uncertainty cannot publish this closure.
 Under move gate → DB lock, the org publisher appends and reads back
 `thread_abort_predecessor_quiescent` for the exact (final row, attempt, record).
 Closed schemas, duplicate-key checks and the actual ASCII-escaped audit bytes
-are bounded to 16KiB; bounded history exhaustion refuses recovery. Each fact
+are bounded to 16KiB; bounded fact history exhaustion refuses recovery. Lifecycle
+family validation resumes across turns with unchanged 1024-row/2-MiB page bounds,
+a 100-ms yield and a bounded 64-owner cursor cache. Every sibling is decoded from
+the beginning, and only the selected owner's last validated state is retained.
+Incomplete prefixes cannot supply a final row; appended rows must be validated
+before exact-final-row binding. Active cursors are pinned; a full active cache
+refuses new scans until one completes. Completed-cursor eviction restarts
+validation. Each fact
 contains the full target, typed fresh native observations and separate original
 producer proof. Same-key retries reuse the committed fact even after uncertain
 COMMIT. Prior-daemon recovery additionally needs a genuinely proven lifetime

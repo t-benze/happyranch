@@ -223,7 +223,12 @@ class HostCleanupStore:
                         self._transition(previous, record)
                 if self._read_at(directory, pending) != (raw, signature):
                     raise HostCleanupError("pending cleanup changed")
-                os.replace(pending, name, src_dir_fd=directory, dst_dir_fd=directory)
+                if signature[5] == 2:
+                    # rename over the same inode is a no-op on POSIX. Finish
+                    # the original link/unlink publication explicitly.
+                    os.unlink(pending, dir_fd=directory)
+                else:
+                    os.replace(pending, name, src_dir_fd=directory, dst_dir_fd=directory)
                 self._inventory_generation += 1
                 os.fsync(directory)
                 if self._owned(self._read_at(directory, name)[0], record.record_id) != record:
@@ -279,12 +284,27 @@ class HostCleanupStore:
         try:
             before = os.fstat(fd)
             if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
-                    or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1
+                    or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink not in (1, 2)
                     or before.st_size > MAX_RECORD_BYTES):
                 raise HostCleanupError("unsafe cleanup record")
             with os.fdopen(fd, "rb", closefd=False) as stream:
                 data = stream.read(MAX_RECORD_BYTES + 1)
             signature = _signature(before)
+            if before.st_nlink == 2:
+                match = re.fullmatch(r"\.?([0-9a-f]{32})\.json(?:\.pending)?", name)
+                if match is None:
+                    raise HostCleanupError("foreign cleanup alias")
+                record_id = match[1]
+                committed = self._name(record_id)
+                pending = "." + committed + ".pending"
+                if name not in (committed, pending):
+                    raise HostCleanupError("foreign cleanup alias")
+                peer = pending if name == committed else committed
+                if _signature(os.stat(peer, dir_fd=directory, follow_symlinks=False)) != signature:
+                    raise HostCleanupError("foreign cleanup alias")
+                record = self._owned(data, record_id)
+                if record.generation != 1 or record.phase not in ("preparing", "armed"):
+                    raise HostCleanupError("invalid linked cleanup publication")
             if (signature != _signature(os.fstat(fd))
                     or signature != _signature(os.stat(name, dir_fd=directory, follow_symlinks=False))
                     or len(data) != before.st_size):

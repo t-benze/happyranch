@@ -270,6 +270,7 @@ class AdmissionRequest:
     cancellation: CancellationToken = field(default_factory=CancellationToken)
     agent_id: str | None = None
     move_reservation: Any = None
+    cleanup_owner: Any = None
 
     def with_retry_attempt(self, attempt: int) -> "AdmissionRequest":
         """A fresh request for a retry: same identity, original enqueue age,
@@ -278,6 +279,7 @@ class AdmissionRequest:
             org=self.org,
             agent_id=self.agent_id,
             move_reservation=self.move_reservation,
+            cleanup_owner=self.cleanup_owner,
             invocation_kind=self.invocation_kind,
             logical_id=self.logical_id,
             executor_profile=self.executor_profile,
@@ -1949,7 +1951,8 @@ class HostSessionSupervisor:
         # ── launch ──
         if self._cleanup_recovery is not None and self._backend.name == "linux-systemd-cgroup-v2":
             try:
-                ctx._cleanup_record = self._cleanup_recovery.arm(request, pending, final_prelaunch_validator,
+                ctx._cleanup_record = self._cleanup_recovery.arm(request, pending,
+                    request.cleanup_owner if request.cleanup_owner is not None else final_prelaunch_validator,
                     register=lambda record: setattr(ctx, "_cleanup_record", record))
             except Exception:
                 ctx._org_abandoned = self._safe_abandon(self._backend, pending, request.move_reservation)

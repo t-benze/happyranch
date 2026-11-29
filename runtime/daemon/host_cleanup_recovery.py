@@ -161,7 +161,17 @@ class HostCleanupRecovery:
     def _owner(self, request: Any, native: Any) -> CleanupOwner:
         if native is None:
             raise HostCleanupError("cleanup native owner unavailable")
-        if hasattr(native, "orch"):
+        if request.invocation_kind == "repository_preparation":
+            from runtime.orchestrator.workspace_adapters import _RepoPreparationEvidence
+            if not isinstance(native, _RepoPreparationEvidence) or request.logical_id not in native.pending:
+                raise HostCleanupError("cleanup repository owner unavailable")
+            native.revalidate()
+            binding, db = native.binding, native.db
+            org, agent, sid = binding["org"], binding["agent"], binding["session_id"]
+            prep, attempt = binding["invocation_id"], binding["attempt_id"]
+            thread = binding["scope"] if binding["kind"] == "thread" else None
+            invocation = binding["native_id"] if thread is not None else None
+        elif hasattr(native, "orch"):
             db, prep, attempt = native.store.db, native.identity, native.refusal_attempt_id
             org = native.store.org_slug
             thread, invocation = None, None

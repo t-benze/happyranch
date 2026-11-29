@@ -19,6 +19,9 @@ Unproven parent identity refuses launch with a recorded WHY. It proves the reser
 unit/path absent and durably arms, then launches and persists the verified live
 binding before entering the body. Failed arming cannot launch. Finish/account/
 receipt publication and original terminal bookkeeping still precede lease release.
+Repository Git children carry the original `_RepoPreparationEvidence` separately
+from their local validation callable. Arming revalidates its persisted native
+binding and pending child request; it never invents a provider attempt.
 Each independent cleanup/sampling cause retains its own generation. Fresh native
 proof clears only covered generations through the scoped re-probe path.
 
@@ -66,6 +69,18 @@ reconstruction.
 `HostCleanupRecovery.publish_evidence(record, observation)` is installed with
 strict original-return/preparation closure and exact-final-lifecycle-row companion
 commit/readback. Its absence keeps uncertain launched records pending.
+The cleanup reader validates the entire thread lifecycle family in bounded
+pages, retaining only a cursor and the selected owner's last validated state.
+Incomplete pages cannot bind a final row; later turns continue the append-only
+prefix and validate new rows before using a closure or companion. The existing
+1024-row/2-MiB bounds apply per page, with a 100-ms yield and at most 64 cached
+owners. Active scans are pinned; a full active cache refuses new scans until one
+completes. Only completed checkpoints can be evicted and restarted.
+
+An interrupted initial link/unlink publication is reconcilable only when the two
+expected owned names share one authentic generation-1 inode with exactly two
+links. Foreign aliases remain unavailable. Finishing that unlink requires a new
+native absence check and supplies no missing original-producer closure.
 The [host protocol](../../specs/2026-08-24-host-resource-concurrency.md#exact-linux-cleanup-observations-1944-slice-1)
 owns descriptor, storage, cause, retry and publication details.
 

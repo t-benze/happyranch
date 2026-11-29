@@ -452,6 +452,56 @@ def sweep(org: Any, captured: _StartupThreadReleases) -> list[str]:
 class HostCleanupRecoveryTests(unittest.TestCase):
     """C05/C08/C07 org publication; original runner and SQLite own proof."""
 
+    def test_large_thread_history_progresses_with_full_family_and_final_binding(self) -> None:
+        import asyncio
+
+        async def run(root: Path, negative: str | None) -> None:
+            async with self.scenario(root) as c:
+                db, store = c.org.db, c.admission.store
+                sibling = ThreadLifecycle(org_slug=c.org.slug, thread_id=c.inv.thread_id,
+                    invocation_id=c.inv.id+1000, agent_id="worker", session_id="sibling-session",
+                    preparation_id="sibling-preparation", retry_initialized=False)
+                for _ in range(2951):
+                    db.insert_audit_log_uncommitted(task_id=c.inv.thread_id, agent="worker",
+                        action="thread_move_lifecycle", payload=json.loads(sibling.model_dump_json()))
+                if negative == "foreign_tail":
+                    db.insert_audit_log_uncommitted(task_id=c.inv.thread_id, agent="worker",
+                        action="thread_move_lifecycle", payload=json.loads(sibling.model_copy(
+                            update={"org_slug": "foreign"}).model_dump_json()))
+                db._conn.commit()
+                before = [tuple(r) for r in db.execute("SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle'")]
+                self.assertGreater(len(before), 2951)
+                if negative is None:
+                    self.assertEqual(store.read_final_uncommitted(c.inv), c.final)
+                try:
+                    first = store.cleanup_final_uncommitted(c.inv)
+                except ValueError as exc:
+                    self.fail(f"valid first page must checkpoint rather than reject the family: {exc}")
+                self.assertIsNone(first, "a partial family cannot authorize a final-row binding")
+                if negative == "new_final":
+                    # A legal appended terminal row invalidates the old closure.
+                    db.insert_audit_log_uncommitted(task_id=c.inv.thread_id, agent="worker",
+                        action="thread_move_lifecycle", payload=json.loads(c.final[1].model_copy(
+                            update={"failed_cleanup": True}).model_dump_json()))
+                    db._conn.commit()
+                c.native.terminal_at = 0.0
+                for _ in range(16):
+                    c.native.clock[0] += 61
+                    c.recovery.turn()
+                    if c.supervisor._residue.evaluate().admit:
+                        break
+                facts = db.execute("SELECT payload FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchall()
+                self.assertEqual(c.supervisor._residue.evaluate().admit, negative is None)
+                self.assertEqual(len(facts), 1 if negative is None else 0)
+                if facts:
+                    self.assertEqual(json.loads(facts[0][0])["lifecycle_audit_id"], c.final[0])
+                self.assertEqual([tuple(r) for r in db.execute(
+                    "SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle' AND id<=?", (before[-1][0],))], before)
+
+        for negative in (None, "foreign_tail", "new_final"):
+            with self.subTest(negative=negative), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), negative))
+
     @asynccontextmanager
     async def scenario(self, root: Path, *, hold_return: bool = False,
                        two_attempts: bool = False) -> Any:
@@ -1374,6 +1424,173 @@ class HostCleanupProjectionTests(unittest.TestCase):
 
 class HostCleanupServiceTests(unittest.TestCase):
     """#1944 C02/C03/C06/C07 host-side service boundaries."""
+
+    def test_repository_refresh_carries_original_preparation_through_durable_arm(self) -> None:
+        import asyncio
+        from runtime.infrastructure.memory_collection import CollectionObserver
+        from runtime.models import TaskRecord
+        from runtime.orchestrator.task_pause import TaskInvocation
+        from runtime.orchestrator import workspace_adapters as adapters
+        from runtime.platform.enforcement_policy import enforcement_policy_for
+        from runtime.platform.process_census import ProcessObservation
+        from runtime.platform.session_backend import Capability, CapabilityLevel, CapabilityReport, PendingHandle
+        from scripts.mac_native.suite_repo_refresh import git_environment, stale_clone
+
+        async def run(root: Path) -> None:
+            with git_environment(root):
+                generated, _, _ = stale_clone(root)
+                helper = HostCleanupObservationTests()
+                with helper.native(error="absent") as native:
+                    report = CapabilityReport(native.backend.name, "0.1",
+                        {Capability.KILLS_TREE_GUARANTEED: CapabilityLevel.GUARANTEED})
+                    with patch("runtime.platform.backend_factory.select_session_backend", return_value=native.backend), patch.object(
+                        native.backend, "probe", return_value=report
+                    ):
+                        async with fixture(root/"org") as (org, client):
+                            state = client._transport.app.state.daemon
+                            recovery, supervisor = state.host_cleanup_recovery, state.host_supervisor
+                            recovery.store.home.chmod(0o700)
+                            recovery.turn()
+                            workspace = org.root/"workspaces/worker"
+                            (generated/"repos").rename(workspace/"repos")
+                            db = org.db
+                            db.insert_task(TaskRecord(id="TASK-refresh", brief="Synthetic Linux refresh",
+                                assigned_agent="worker", team="retiring"))
+                            db._memory_collection_context = SimpleNamespace(db=db,
+                                memory_collection=CollectionObserver(org=org.slug, root=org.root, db=db))
+                            owner = TaskInvocation(org.orchestrator, db.get_task("TASK-refresh"), "worker", "refresh-session")
+                            owner.prepare()
+                            children, armed = [], []
+                            command_io = subprocess.run.side_effect
+
+                            def command(argv: list[str], **kwargs: Any) -> Any:
+                                if argv[-1] == native.backend._slice_name:
+                                    return SimpleNamespace(returncode=0, stderr="", stdout=
+                                        "LoadState=loaded\nActiveState=active\nSubState=active\nInvocationID="+"b"*32+"\nControlGroup=/slice\n")
+                                if children and children[-1].poll() is not None:
+                                    native.terminal_at = 0.0
+                                return command_io(argv, **kwargs)
+
+                            def prepare(request: Any, policy: Any) -> Any:
+                                if native.cg.exists():
+                                    shutil.rmtree(native.cg)
+                                native.error = "absent"
+                                return PendingHandle(native.backend.name, native.running.token, request.logical_id,
+                                    invocation_kind="repository_preparation", executor_profile="repository_preparation")
+
+                            def launch(unit: str, slice_name: str, argv: tuple, **kwargs: Any) -> Any:
+                                records = [r for page in recovery.store.discover() for r in page.records]
+                                self.assertEqual(len(records), 1)
+                                record = records[0]
+                                self.assertEqual(record.phase, "armed", "every Git child must durably arm before launch")
+                                self.assertEqual((record.owner.preparation_id, record.owner.attempt_id,
+                                    record.owner.session_id), (owner.identity, owner.refusal_attempt_id, owner.session_id))
+                                armed.append(record.record_id)
+                                native.cg.mkdir()
+                                (native.cg/"cgroup.procs").write_text("")
+                                (native.cg/"cgroup.events").write_text("populated 0\n")
+                                policy = enforcement_policy_for("repository_preparation")
+                                for name, value in (("memory.high", policy.memory_high_bytes),
+                                        ("memory.max", policy.memory_max_bytes), ("pids.max", policy.tasks_max)):
+                                    (native.cg/name).write_text(str(value))
+                                process = subprocess.Popen(argv, cwd=kwargs["spec_cwd"], stdin=kwargs["spec_stdin"],
+                                    stdout=kwargs["spec_stdout"], stderr=kwargs["spec_stderr"], text=kwargs["spec_text"])
+                                children.append(process)
+                                native.error, native.terminal_at = "", 100000.0
+                                return process
+
+                            def process(pid: int) -> Any:
+                                return ProcessObservation(pid, 1, pid, "1", state="S") if any(
+                                    p.pid == pid and p.poll() is None for p in children) else None
+
+                            try:
+                                with patch("runtime.platform.linux_systemd.subprocess.run", side_effect=command), patch.object(
+                                    native.backend, "prepare", side_effect=prepare
+                                ), patch.object(native.backend, "_systemd_run_scope", side_effect=launch), patch.object(
+                                    native.backend, "_proc_cgroup", return_value=native.group
+                                ), patch.object(native.backend._census, "start_identity", return_value="1"), patch.object(
+                                    native.backend._census._reader, "read_process", side_effect=process
+                                ), patch.object(native.backend, "_start_exit_capture",
+                                    side_effect=lambda state, proc: state.capture_done.set()
+                                ), patch.object(recovery, "arm", wraps=recovery.arm) as arming:
+                                    try:
+                                        result = adapters.refresh_workspace_repos(workspace, preparation=owner, host_supervisor=supervisor)
+                                    except RuntimeError as exc:
+                                        self.assertGreater(arming.call_count, 0)
+                                        self.fail("shipping repository refresh failed after durable arm received "
+                                            f"{type(arming.call_args.args[2]).__name__}: {exc}")
+                                    evidence = next(iter(owner._repository_preparations.values()))
+                                    self.assertTrue(all(call.args[2] is evidence for call in arming.call_args_list))
+                                self.assertEqual(result, {"sample": True})
+                                self.assertEqual((workspace/"repos/sample/value.txt").read_text(), "second\n")
+                                self.assertGreater(len(armed), 1, "production probes and mutation children must use the same ownership seam")
+                                self.assertTrue(all(p.poll() is not None for p in children))
+                                self.assertTrue(all(e.closed for e in owner._repository_preparations.values()))
+                                self.assertTrue(supervisor._residue.evaluate().admit, supervisor._residue._cleanup_causes)
+                                self.assertEqual([r for page in recovery.store.discover() for r in page.records], [])
+                            finally:
+                                for p in children:
+                                    if p.poll() is None:
+                                        p.kill()
+                                    p.wait(timeout=2)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_interrupted_initial_link_is_owned_pending_and_requires_fresh_proof(self) -> None:
+        import os
+        from runtime.infrastructure.host_cleanup_store import (
+            CleanupOwner, HostCleanupError, HostCleanupRecord, HostCleanupStore,
+        )
+        helper = HostCleanupObservationTests()
+        for alias in ("owned_pair", "foreign_alias", "extra_alias", "foreign_content"):
+            with self.subTest(alias=alias), helper.native() as native:
+                target = helper.target(native).model_copy(update={"prelaunch_absent": True,
+                    "invocation_id": None, "cgroup_device": None, "cgroup_inode": None, "original_processes": ()})
+                owner = CleanupOwner(runtime=str(native.root), org="synthetic", database=str(native.root/"org.db"),
+                    agent_id="worker", session_id="sess-repository", preparation_id="prep", attempt_id="attempt")
+                record = HostCleanupRecord(record_id="c"*32, generation=1, phase="armed", owner=owner, target=target)
+                store = HostCleanupStore(native.root, native.root)
+                with patch("runtime.infrastructure.host_cleanup_store.os.unlink", side_effect=OSError("interrupted unlink")):
+                    with self.assertRaises(HostCleanupError):
+                        store.publish(record)
+                committed = native.root/"host-cleanup"/(record.record_id+".json")
+                pending = committed.with_name("."+committed.name+".pending")
+                self.assertEqual(committed.stat().st_ino, pending.stat().st_ino)
+                self.assertEqual(committed.stat().st_nlink, 2)
+                if alias == "foreign_alias":
+                    pending.rename(native.root/"foreign-alias")
+                elif alias == "extra_alias":
+                    os.link(committed, native.root/"foreign-alias")
+                elif alias == "foreign_content":
+                    committed.write_bytes(record.model_copy(update={"owner": owner.model_copy(
+                        update={"runtime": "/foreign-runtime"})}).to_bytes())
+                pages = list(store.discover())
+                found = [r for page in pages for r in page.pending]
+                self.assertEqual(bool(found), alias == "owned_pair", "only the authentic two expected names are reconcilable")
+                self.assertFalse(pages[-1].complete)
+                if alias != "owned_pair":
+                    continue
+                # Both names survive while native evidence is unavailable.
+                native.error = "error"
+                with self.service(native) as service:
+                    service.recovery.turn()
+                    self.assertTrue(pending.exists())
+                    self.assertFalse(service.supervisor._residue.evaluate().admit)
+                    native.error = "absent"
+                    shutil.rmtree(native.cg)
+                    service.clock[0] += 61
+                    calls = len(native.calls)
+                    service.recovery.turn()
+                    self.assertGreater(len(native.calls), calls, "reconciliation requires a new native check")
+                    self.assertFalse(pending.exists(), "same-inode rename must finish the original unlink")
+                    self.assertEqual(committed.stat().st_nlink, 1)
+                    self.assertEqual(store.read(record.record_id), record)
+                    for _ in range(5):
+                        service.clock[0] += 61
+                        service.recovery.turn()
+                    self.assertFalse(service.supervisor._residue.evaluate().admit,
+                        "recognizing publication never invents missing original-producer closure")
 
     @contextmanager
     def service(self, native: Any) -> Any:
