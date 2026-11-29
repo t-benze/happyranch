@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
 import { ApiError } from '@/lib/api/client';
 import * as api from '@/lib/api/customSkills';
+import { isOrgSecretContentRefused } from '@/lib/orgSecretRefusal';
 
 export type { CustomSkill, CustomSkillsView, EligibilityRule } from '@/lib/api/customSkills';
 
@@ -12,7 +13,7 @@ export function isCustomSkillForbidden(error: unknown): boolean {
 }
 
 export function isCustomSkillStaleRevision(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 409;
+  return error instanceof ApiError && error.status === 409 && !isOrgSecretContentRefused(error);
 }
 
 export function isCustomSkillSlugPermanentlyReserved(error: unknown): boolean {

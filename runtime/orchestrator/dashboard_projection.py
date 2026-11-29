@@ -14,6 +14,7 @@ Spec: docs/agent-guides/web-and-cli.md (THR-129 cache-only behavior)
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -194,6 +195,26 @@ class DashboardProjectionManager:
         """
         path = self.projection_path
         tmp = path.with_suffix(path.suffix + ".tmp")
+        from runtime.org_secrets.output import current_snapshot, mask
+        snapshot = current_snapshot(self.org_root)
+        # Only declared display prose: all routing, flavor, status, counters
+        # and authority/refusal codes retain their native values.
+        payload = copy.deepcopy(projection.payload)
+        for row in payload.get('escalations', []):
+            if isinstance(row.get('question'), str):
+                row['question'] = mask(row['question'], snapshot)
+            reason = row.get('escalation_reason') or {}
+            for key in ('primary', 'secondary'):
+                if isinstance(reason.get(key), str):
+                    reason[key] = mask(reason[key], snapshot)
+        for row in payload.get('pending_review_jobs', []):
+            if isinstance(row.get('title'), str):
+                row['title'] = mask(row['title'], snapshot)
+        for row in payload.get('updates_this_week', []):
+            for key in ('text', 'meta'):
+                if isinstance(row.get(key), str):
+                    row[key] = mask(row[key], snapshot)
+        projection.payload = payload
         raw = projection.model_dump_json(indent=2)
         tmp.write_text(raw, encoding="utf-8")
         os.replace(tmp, path)
@@ -251,7 +272,7 @@ class DashboardProjectionManager:
             )
             # 3. Verify serialization (model_dump_json catches serialization
             #    bugs early — we never publish something that can't be persisted).
-            _ = projection.model_dump_json()
+            # Serialization happens after display-prose masking in the writer.
             # 4. Persist to disk BEFORE publishing in memory.
             #    os.replace(tmp, path) is atomic on POSIX — the canonical file
             #    is never unlinked before the replacement exists. If replace

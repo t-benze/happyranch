@@ -105,3 +105,31 @@ SELECT org_slug, agent_name, task_id, session_context, session_id, executor,
        provider_session_id, observed_at, source_ref
 FROM skill_use_events ORDER BY id DESC LIMIT 100;
 ```
+
+### Authored adapter content and probe metadata
+
+D1 checks retained authored receipt/profile content before planning or retry
+claim. Compared canonical probe fields, including adapter version, are never
+masked: a current-value match takes the existing terminal validation failure
+without registry publication. Non-compared probe free text is span-masked.
+See [content admission](../org-secrets.md#content-admission), including the
+separate init SSE race contract. Provenance comparisons and native ownership
+remain unchanged.
+
+### Session diagnostics and final admission refusal (org secrets)
+
+Saved session, executor and cleanup diagnostics mask the current org's published
+values before tailing or saving parsed errors and failure notes. Separately,
+session-only delivered-value masking retains values from the actual final launch
+environment, including contained launches, through exception/cleanup handling
+after replacement or deletion. That retained exception custody is not a
+historical org-value registry or a rewrite of earlier saved output.
+See [org secrets](../org-secrets.md) for reserved tool/control families and limits.
+
+A typed expected prompt/environment refusal at final admission, before backend
+launch, abandons preparation and returns ordinary FAILURE with a closed reason.
+It never enters the generic unexpected-exception failed_cleanup path. Passthrough
+pre-Popen refusal can settle only the original attempt proven not launched;
+failed abandonment, prior uncertainty and all unrelated exception routes retain
+their existing conservative treatment. A clean refusal releases its owner and
+does not veto startup recovery of a later queued conversational reply.

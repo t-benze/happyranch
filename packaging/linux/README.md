@@ -10,6 +10,23 @@ invite's join/pair material, then uses the existing login-keyring save/readback.
 Failed validation requires separate fresh consent and normal Host approval;
 declining launches nothing. The client makes no Host-wide invite invalidation claim.
 
+The foreground CLI connects/recovers and observes access only. It calls
+`ClientSession.health`, then checks access at one-second intervals until
+Ctrl-C/SIGTERM or denial. It creates, prints, saves and retains no client runtime
+port/URL and does not open a browser runtime. `runtimeReachable` confirms health,
+never that the RELEASE UI loaded. Terminal copy follows the native language
+preference: “Runtime reachable.” / “运行时可连接。” and “Observing access;
+Ctrl-C disconnects.” / “正在检查访问权限；按 Ctrl-C 断开连接。”.
+Local `remove-saved` confirms only saved-access removal, never Host revocation.
+
 See the [Linux release handbook](../../docs/operations/linux-release-handbook.md)
 for supported standalone checks, custody requirements and foreground CLI usage.
 Real-network C19 acceptance is slice 7 **NOT RUN**.
+
+The opted-in daemon unit installs under graphical-session.target and retains
+linger after logout. Upgraded default-target links require explicit Settings
+Repair; package installation does not migrate consent/configuration. See the
+[keep-running lifecycle and upgrade limits](../../docs/operations/linux-release-handbook.md#keep-running-after-logout).
+Payload qualification imports cryptography/cffi/pycparser/SecretStorage/Jeepney,
+checks synthetic AES-GCM under MDWE, and requires their full wheel originals.
+No new top-level dependency or ELF admission exception is introduced.

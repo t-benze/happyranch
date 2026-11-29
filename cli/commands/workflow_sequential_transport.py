@@ -69,7 +69,9 @@ def finalize(client: httpx.Client, org: str, sid: str, command: FinalizeCommand)
         operation_key=command.operation_key, repository_path=Path(command.repository_path))
     content = b''
     outcome = 'BLOCK'
-    findings = ['Final retained ' + result.disposition + ': ' + (result.diagnostic or 'observation unavailable')]
+    findings = [{'held': 'Final retained held: local_final_unavailable',
+                 'uncertain': 'Final retained uncertain: local_final_unavailable'}.get(
+                     result.disposition, 'Final retained: local_final_unavailable')]
     if result.disposition == 'merged':
         content = _bytes(dict(format='workflow-sequential-coding-final-observation@1',
             change=selected.change.model_dump(mode='json'), selection_digest=record_digest(selected),
@@ -125,11 +127,11 @@ def cmd_workflow_sequential(args: argparse.Namespace) -> None:
             raise SystemExit(2)
         if args.sequential_command == 'finalize' and result['outcome'] != 'merged':
             raise SystemExit(2)
-    except (OSError, ValueError, TypeError, KeyError, httpx.HTTPError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, httpx.HTTPError, subprocess.SubprocessError):
         if args.sequential_command in ('repository-resolve', 'repository-bind'):
             print(f'error: sequential repository transport refused or uncertain; no automatic retry; '
-                  f'preserve the body for explicit reissue: {exc}', file=sys.stderr)
+                  'preserve the body for explicit reissue: local_transport_unavailable', file=sys.stderr)
             raise SystemExit(2) from None
         print(f'error: sequential transport refused or recording uncertain; preserve original records; '
-              f'do not reissue Final: {exc}', file=sys.stderr)
+              'do not reissue Final: local_transport_unavailable', file=sys.stderr)
         raise SystemExit(2) from None

@@ -240,6 +240,14 @@ import importlib.metadata, json, platform, sys
 from pathlib import Path
 import runtime, cli.main
 payload = Path(sys.argv[1])
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+import cryptography, _cffi_backend, cffi, pycparser, secretstorage, jeepney
+for module in (cryptography, _cffi_backend, cffi, pycparser, secretstorage, jeepney):
+    assert Path(module.__file__).resolve().is_relative_to(payload / 'python'), module.__name__
+key, nonce, value = b'k' * 32, b'n' * 12, b'synthetic release smoke'
+crypto = AESGCM(key)
+assert crypto.decrypt(nonce, crypto.encrypt(nonce, value, b'packaging'), b'packaging') == value
+print('PASS org-secret payload imports and synthetic AES-GCM; no keyring access')
 assert sys.version_info[:3] == (3, 12, 10) and not getattr(sys, 'frozen', False)
 assert Path(runtime.__file__).is_relative_to(payload / 'python')
 for name in ('runtime/skills/bundled/start-task/SKILL.md',
@@ -250,6 +258,8 @@ for name in ('runtime/skills/bundled/start-task/SKILL.md',
 info = dict(source_sha=sys.argv[2], arch=sys.argv[3], python=sys.version,
             frozen=getattr(sys, 'frozen', False), platform=platform.platform(),
             dependencies=sorted((d.metadata['Name'], d.version) for d in importlib.metadata.distributions()))
+for name in ('cryptography', 'cffi', 'pycparser', 'SecretStorage', 'jeepney'):
+    print('payload dependency:', name, importlib.metadata.version(name))
 (payload / 'build-info.json').write_text(json.dumps(info, indent=2) + '\n')
 for path in payload.rglob('*'):
     if path.is_symlink() and (path.readlink().is_absolute() or not path.resolve().is_relative_to(payload)):

@@ -12,7 +12,8 @@ Commands == {"Start", "Stop", "Restart", "KeepOn", "KeepOff", "Repair", "TurnOff
 Lifecycle == {"Start", "Stop", "Restart"}
 Admission == {"Start", "Restart"}
 Phases == {"idle", "consent", "queued", "effect", "readiness", "recheck",
-           "refresh", "publish", "finish", "unknown"}
+           "refresh", "publish", "finish", "unknown",
+           "repair-enable", "repair-remove", "repair-save"}
 Failures == {"none", "incompatible", "unreachable", "busy"}
 
 VARIABLES issued, active, phase, operation, service, transport, surface,
@@ -27,9 +28,15 @@ EmptyEmission == [state |-> "none", checked |-> FALSE, bearer |-> "empty",
 
 Init ==
     /\ issued = {} /\ active = {} /\ phase = "idle" /\ operation = "none"
-    /\ \E linger \in BOOLEAN:
-         service = [running |-> "running", enabled |-> FALSE, linger |-> linger,
-                    owned |-> FALSE, initialLinger |-> linger]
+    /\ \E linger, boot, graphical \in BOOLEAN:
+         service = [running |-> "running",
+                    enabled |-> Mode = "service" /\ (boot \/ graphical),
+                    bootLink |-> Mode = "service" /\ boot,
+                    graphicalLink |-> Mode = "service" /\ graphical,
+                    linger |-> linger, owned |-> FALSE, initialLinger |-> linger,
+                    savedBoot |-> FALSE, savedGraphical |-> FALSE,
+                    savedEnabled |-> FALSE, savedLinger |-> linger,
+                    savedOwned |-> FALSE, savedRunning |-> "running"]
     /\ transport = [checked |-> TRUE, bearer |-> "fresh", ready |-> TRUE,
                      failure |-> "none"]
     /\ surface = Main /\ readResult = "none" /\ reply = "none"
@@ -90,18 +97,56 @@ Effect ==
                /\ service' = [service EXCEPT !.running = "stopped"]
                /\ phase' = "finish"
          [] operation \in {"KeepOn", "Repair"} ->
-               /\ service' = [service EXCEPT !.enabled = TRUE, !.linger = TRUE,
-                                             !.owned = @ \/ ~service.linger]
-               /\ phase' = "finish"
+               /\ service' = [service EXCEPT !.savedBoot = service.bootLink,
+                    !.savedGraphical = service.graphicalLink, !.savedEnabled = service.enabled,
+                    !.savedLinger = service.linger, !.savedOwned = service.owned,
+                    !.savedRunning = service.running]
+               /\ phase' = "repair-enable"
          [] operation \in {"KeepOff", "TurnOff"} ->
-               /\ service' = [service EXCEPT !.enabled = FALSE, !.owned = FALSE,
+               /\ service' = [service EXCEPT !.enabled = FALSE, !.bootLink = FALSE,
+                            !.graphicalLink = FALSE, !.owned = FALSE,
                             !.linger = IF service.owned THEN FALSE ELSE @]
                /\ phase' = "finish"
     /\ UNCHANGED <<issued, active, operation, transport, surface, readResult,
                     reply, emission, background, interrupted>>
 
+\* Explicit consent/effect gate already ran. These operations never start/stop.
+RepairEnable ==
+    /\ phase = "repair-enable"
+    /\ service' = [service EXCEPT !.graphicalLink = TRUE, !.enabled = TRUE,
+          !.linger = TRUE, !.owned = @ \/ ~service.linger]
+    /\ phase' = "repair-remove"
+    /\ UNCHANGED <<issued, active, operation, transport, surface, readResult,
+                    reply, emission, background, interrupted>>
+
+RepairRemove ==
+    /\ phase = "repair-remove"
+    /\ service' = [service EXCEPT !.bootLink = FALSE]
+    /\ phase' = "repair-save"
+    /\ UNCHANGED <<issued, active, operation, transport, surface, readResult,
+                    reply, emission, background, interrupted>>
+
+RepairSave ==
+    /\ phase = "repair-save"
+    /\ phase' = "finish" /\ reply' = "repairSaved"
+    /\ UNCHANGED <<issued, active, operation, service, transport, surface,
+                    readResult, emission, background, interrupted>>
+
+RepairRollback ==
+    /\ phase \in {"repair-enable", "repair-remove", "repair-save"}
+    \* systemctl's post-enable snapshot cannot attribute a newly observed G.
+    \* Preserve G and retain the existing unknown/reconciliation owner.
+    /\ service' = [service EXCEPT !.bootLink = service.savedBoot,
+          !.enabled = service.savedBoot \/ service.graphicalLink,
+          !.linger = service.savedLinger, !.owned = service.savedOwned]
+    /\ phase' = IF service.graphicalLink /\ ~service.savedGraphical THEN "unknown" ELSE "finish"
+    /\ reply' = IF service.graphicalLink /\ ~service.savedGraphical
+                THEN "outcomeUnknown/unknown/nativeRecovery" ELSE "repairRolledBack"
+    /\ UNCHANGED <<issued, active, operation, transport, surface, readResult,
+                    emission, background, interrupted>>
+
 UnknownEffect ==
-    /\ phase \in {"effect", "finish"}
+    /\ phase \in {"effect", "finish", "repair-enable", "repair-remove", "repair-save"}
     /\ phase' = "unknown"
     /\ service' = [service EXCEPT !.running = "unknown"]
     /\ reply' = "outcomeUnknown/unknown/nativeRecovery"
@@ -203,7 +248,8 @@ StatusCompletion ==
 
 Progress == \/ \E accept \in BOOLEAN: Consent(accept)
             \/ \E allow \in BOOLEAN: WorkerGate(allow)
-            \/ Effect \/ UnknownEffect \/ Readiness \/ Recheck \/ RefreshBearer
+            \/ Effect \/ RepairEnable \/ RepairRemove \/ RepairSave \/ RepairRollback
+            \/ UnknownEffect \/ Readiness \/ Recheck \/ RefreshBearer
             \/ \E reason \in Failures \ {"none"}: NamedFailure(reason)
             \/ Publish \/ Finish
 Reconciliation == \E running \in {"running", "stopped"}: Reconcile(running)
@@ -218,8 +264,11 @@ TypeOK ==
     /\ issued \subseteq Callers /\ active \subseteq issued
     /\ phase \in Phases /\ operation \in Commands \cup {"none"}
     /\ service \in [running: {"running", "stopped", "starting", "unknown"},
-                     enabled: BOOLEAN, linger: BOOLEAN, owned: BOOLEAN,
-                     initialLinger: BOOLEAN]
+                     enabled: BOOLEAN, bootLink: BOOLEAN, graphicalLink: BOOLEAN,
+                     linger: BOOLEAN, owned: BOOLEAN, initialLinger: BOOLEAN,
+                     savedBoot: BOOLEAN, savedGraphical: BOOLEAN, savedEnabled: BOOLEAN,
+                     savedLinger: BOOLEAN, savedOwned: BOOLEAN,
+                     savedRunning: {"running", "stopped", "starting", "unknown"}]
     /\ transport \in [checked: BOOLEAN, bearer: {"fresh", "empty", "stale"},
                        ready: BOOLEAN, failure: Failures]
     /\ surface = Main
@@ -230,6 +279,15 @@ TypeOK ==
 
     /\ background \in [phase: {"unused", "admitted", "completion", "done"}, cancelled: BOOLEAN]
     /\ interrupted \in BOOLEAN
+
+FreshKeepRunning == service.enabled /\ service.linger /\ service.graphicalLink /\ ~service.bootLink
+RepairSavedNeedsGraphical == reply = "repairSaved" => FreshKeepRunning
+RepairPreservesProcess == phase \in {"repair-enable", "repair-remove", "repair-save"} =>
+    service.running = service.savedRunning
+RepairRollbackRestores == reply = "repairRolledBack" =>
+    /\ service.bootLink = service.savedBoot /\ service.graphicalLink = service.savedGraphical
+    /\ service.enabled = service.savedEnabled /\ service.linger = service.savedLinger
+    /\ service.owned = service.savedOwned /\ service.running = service.savedRunning
 
 NoStaleLocalCache == transport.bearer # "stale"
 NoReadyDuringInterruption == emission.state = "ready" => ~emission.interrupted

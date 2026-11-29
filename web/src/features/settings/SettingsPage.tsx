@@ -1,7 +1,10 @@
 /**
  * SettingsPage — full page (not dialog) with left sub-nav + field panel.
  *
- * Sub-nav: Capacity · Organization · Task attributes · Executors · Preferences.
+ * Sub-nav: Capacity · Organization · Secrets · Task attributes · Executors ·
+ * Preferences. (Org secrets v1 Slice C: Secrets follows Organization as a flat
+ * sibling; like Task attributes it has its own metadata query and
+ * `NativeRecoveryFence`, not the useSettings gate.)
  * (THR-390 PR6: Task attributes sits between Organization and Executors and
  * is shown only when the build-time flag `task_attributes_ui` is on; it has
  * its own definitions query and `NativeRecoveryFence`, not the useSettings
@@ -40,6 +43,7 @@ import {
   Terminal,
   Gauge,
   Languages,
+  KeyRound,
   Tag,
   type LucideIcon,
 } from 'lucide-react';
@@ -55,10 +59,12 @@ import { useRemoteHost } from '@/lib/remotePolicy';
 import { RemoteUnavailablePage } from '@/shared/remotePolicy/RemoteReadOnlyNote';
 import { features } from '@/config/features';
 import { TaskAttributesSection } from './task-attributes/TaskAttributesSection';
+import { SecretsSection } from './secrets/SecretsSection';
 
 const SECTIONS = [
   { key: 'daemon-capacity', labelKey: 'settings.nav.daemonCapacity', icon: Gauge },
   { key: 'organization', labelKey: 'settings.nav.organization', icon: HomeIcon },
+  { key: 'secrets', labelKey: 'settings.nav.secrets', icon: KeyRound },
   { key: 'task-attributes', labelKey: 'settings.nav.taskAttributes', icon: Tag },
   { key: 'executors', labelKey: 'settings.nav.executors', icon: Terminal },
 ] as const satisfies ReadonlyArray<{
@@ -146,6 +152,17 @@ export function SettingsPage(): JSX.Element {
           <Route path="daemon-capacity" element={gated(<DaemonCapacityPanel key={slug} />)} />
           <Route path="organization" element={gated(settingsQuery.data && <OrganizationPanel key={slug} org={settingsQuery.data.org} />)} />
           <Route path="executors" element={gated(<ExecutorsPanel key={slug} />)} />
+          {/* Org secrets v1: own metadata query + recovery fence (no useSettings gate). */}
+          <Route
+            path="secrets"
+            element={
+              <SettingsContent>
+                <NativeRecoveryFence>
+                  <SecretsSection key={slug} />
+                </NativeRecoveryFence>
+              </SettingsContent>
+            }
+          />
           {/* Own definitions query + recovery fence; absent (→ Capacity) with the flag off. */}
           {features.task_attributes_ui && (
             <Route
@@ -215,6 +232,7 @@ export function RecoverySettingsPage({ notFound }: { notFound: ReactNode }): JSX
           <Route path="daemon-capacity" element={fenced} />
           <Route path="organization" element={fenced} />
           <Route path="executors" element={fenced} />
+          <Route path="secrets" element={fenced} />
           {features.task_attributes_ui && <Route path="task-attributes" element={fenced} />}
           <Route path="*" element={<Navigate to={`${base}/preferences`} replace />} />
         </Routes>
@@ -295,6 +313,9 @@ export function SettingsPane({ section }: { section: SettingsSection }): JSX.Ele
   if (section === 'task-attributes') {
     return features.task_attributes_ui ? <NativeRecoveryFence><TaskAttributesSection /></NativeRecoveryFence> : <PreferencesPanel />;
   }
+  // Org secrets v1: own metadata query and recovery fence; the section
+  // itself names remote unavailability (no Secrets request on a remote Host).
+  if (section === 'secrets') return <NativeRecoveryFence><SecretsSection /></NativeRecoveryFence>;
   // S8-2b (v2.4 §4): the remote Host shares no Capacity reads with a
   // connected app, so that page is named unavailable, never fake values.
   if (remoteHost && section === 'daemon-capacity') {
@@ -337,6 +358,8 @@ export function SettingsPane({ section }: { section: SettingsSection }): JSX.Ele
 // ----------------------------------------------------------------
 
 import { OrganizationSection } from './sections/OrganizationSection';
+import { GuestAppsSection } from './sections/GuestAppsSection';
+import { useOrgSlugOptional } from '@/lib/orgSlug';
 import { ExecutorsSection } from './sections/ExecutorsSection';
 import { DaemonCapacitySection } from './sections/DaemonCapacitySection';
 import { PreferencesSection } from './sections/PreferencesSection';
@@ -350,6 +373,9 @@ function DaemonCapacityPanel(): JSX.Element {
 
 function OrganizationPanel({ org }: { org: OrgSettings }): JSX.Element {
   const { t } = useTranslation();
+  const scopedSlug = useOrgSlugOptional();
+  const { slug: routeSlug } = useParams<{ slug: string }>();
+  const slug = scopedSlug ?? routeSlug ?? null;
   return (
     <div className="max-w-2xl p-4 sm:p-8">
       <h2 className="font-display mb-4 text-lg font-semibold">{t('settings.panel.organization.title')}</h2>
@@ -357,6 +383,8 @@ function OrganizationPanel({ org }: { org: OrgSettings }): JSX.Element {
         {t('settings.panel.organization.description')}
       </p>
       <OrganizationSection org={org} />
+      {/* THR-362: read-only desktop-app guest setup text; calls no route. */}
+      {slug && <GuestAppsSection slug={slug} />}
     </div>
   );
 }

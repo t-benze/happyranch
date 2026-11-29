@@ -1,6 +1,8 @@
 """Runtime endpoints: info, registration, switching and operator disk sweep."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_attached
+
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -163,6 +165,7 @@ async def register_runtime(body: RuntimePath, request: Request) -> dict:
 
     daemon: DaemonState = request.app.state.daemon
     path = Path(body.path).expanduser()
+    admit_attached(daemon, body.path, str(path))
     captured = await _drain_before_swap(daemon)
     async with daemon.orgs_lock:
         # Registration writes the active registry even for the same root.
@@ -186,6 +189,7 @@ async def use_runtime(body: RuntimePath, request: Request) -> dict:
 
     daemon: DaemonState = request.app.state.daemon
     path = Path(body.path).expanduser().resolve()
+    admit_attached(daemon, body.path, str(path))
     captured = await _drain_before_swap(daemon)
     async with daemon.orgs_lock:
         _renew_swap_preflight(daemon, captured)

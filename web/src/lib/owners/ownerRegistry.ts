@@ -78,6 +78,7 @@ export type OwnerPage =
   | 'skills.customDetail'
   | 'workHours.tier'
   | 'settings.taskAttributes'
+  | 'settings.secrets'
   | 'tasks.attributes';
 
 export interface OwnerIdentity {

@@ -2801,7 +2801,10 @@ limits. Other authoring, revise, slice and total-step rules stay unchanged.
 
 The completion route authenticates the active task/session binding and validates
 submitted job waits and structured evidence before persisting a report.
-`run_step.py` consumes it into a daemon-owned transition; an agent's `blocked`
+`run_step.py` consumes the admitted report without rechecking its historical
+text against newer org-secret values, including during recovery. Undeclared
+decision members remain scanned at admission regardless of their spelling; only
+exact declared routing/proof paths are exempt. An agent's `blocked`
 report is distinct from the task's stored state. `pr_ci_merge.py` owns guarded
 merge verdict extraction: a non-null canonical structured verdict is primary;
 unusable structured values cannot fall back to prose. Its tests cover null legacy

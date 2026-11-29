@@ -12,6 +12,7 @@
  * diagnostics stay byte-for-byte verbatim.
  */
 import type { MessageKey } from '@/lib/i18n';
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 const STATUS_KEYS: Record<string, MessageKey> = {
   completed: 'dreams.status.completed',
@@ -29,6 +30,7 @@ export function dreamStatusLabel(status: string, t: (key: MessageKey) => string)
 }
 
 const DREAMS_ERROR_KEYS: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
   candidate_not_found: 'dreams.error.candidateNotFound',
   candidate_already_decided: 'dreams.error.candidateAlreadyDecided',
   candidate_already_promoted: 'dreams.error.candidateAlreadyPromoted',

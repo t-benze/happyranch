@@ -1,6 +1,8 @@
 """Original-current author reservations and proof-bound same-operation consumption."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, workflow_content
+
 import asyncio
 import base64
 import json
@@ -479,6 +481,8 @@ class WorkflowSubmissionStore:
                 raise ValueError('candidate')
         except (ValueError, UnicodeError) as exc:
             raise WorkflowActivationError('workflow_author_handoff_invalid_request') from exc
+        workflow_content(self.org.root, command)
+        admit(self.org.root, candidate)
         async with self._lock:
             async with self.org.db_lock:
                 with self.org.sessions.binding_lease(task, agent):
