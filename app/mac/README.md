@@ -1080,7 +1080,8 @@ Saved v1 IP profiles (including the original unversioned format) return the clos
 approval in a new profile. Never rewrite a v1 marker/profile into v2 or repin from
 the DNS alias. Ordinary v2 restart and same-CA leaf renewal at the same address
 need no invite. Address/home changes require a new dedicated process, flushing
-old connections/resolver caches and generating a new local port/issuer.
+old connections/resolver caches and creating a new issuer and owned in-memory
+dialer.
 
 Swift now sends the exact v2 frame below and saves version 2 plus `dialIP`
 in the protected Keychain trust record. Same-CA recovery changes only `dialIP`
