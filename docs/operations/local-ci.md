@@ -436,6 +436,9 @@ accounting, capped indefinite retries, changed generations, >64 entries and
 shutdown join. Arm-fsync failure observes the closed gate before the write fails
 and no launch. Fresh-host parent materialization arms before launch; start/query/
 path/changed-parent negatives refuse with a fixed WHY, using fake systemd commands.
+They retain a durable `preparing` owner. The transient-query keeper reconstructs
+that record and observes automatic settlement only after original confirmed
+no-launch abandon/return and fresh absence; failed abandon remains blocked.
 An event-controlled real cancel/finalizer race holds receipt publication (including
 publisher failure) and observes no early producer/control/lease retirement.
 Shipping app lifespan holds native recovery I/O while the real org DB remains
@@ -464,6 +467,12 @@ fresh absence → durable companion → original control retirement → host wai
 admission and normal 5s successor publication. Survivor, unreadable, replacement,
 held original return, final-row changes and failed/uncertain SQLite/unlink windows
 retain their respective gates. C08's
+`test_escaped_remembered_survivor_blocks_until_identity_safe_death` additionally
+observes an authenticated descendant inside the old scope, then the same live
+identity outside the empty terminal scope. Companion count stays zero and host
+admission stays closed across reconstruction and unreadable process state; fresh
+absence, matching zombie or PID reuse then permits one companion without signals.
+C08's
 `test_two_uncertain_attempts_require_both_fresh_proofs` adds an uncertain armed
 prelaunch-interruption input through the real commit/arm/settle paths before the
 contained attempt; original runner return and closure publication remain real.

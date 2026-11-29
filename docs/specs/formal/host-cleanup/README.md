@@ -62,6 +62,19 @@ locks, process scheduling, preparation streams, provider effects and OS teardown
 need the separate executable tests and independent QA. Atomic actions abstract
 one observation at a time; they do not prove lock ordering or I/O cancellation.
 
+In particular the monotonic native abstraction does not model a descendant
+leaving a scope while remaining alive. Production retains authenticated
+original/survivor PID/start identities monotonically in the durable record and
+requires fresh identity-safe checks of all of them, even outside that scope.
+The executable `test_escaped_remembered_survivor_blocks_until_identity_safe_death`
+covers live escape, reconstruction, unreadability, absence/zombie/PID reuse and
+companion publication without adding signalling authority. Identity-budget
+exhaustion stays UNKNOWN. Model F also begins after pre-arm parent resolution:
+the durable `preparing` obligation and original positive no-launch return are
+covered by `test_prelaunch_parent_failure_retries_after_original_no_launch_return`;
+fresh parent/unit/path proof cannot replace that original closure. These are
+executable contracts, not additional claims from the existing TLC results.
+
 Run from this directory using the pinned [task-lifecycle TLC recipe](../task-lifecycle/README.md#run-tlc).
 Keep the jar and every distinct state directory in absolute task scratch:
 
@@ -118,10 +131,10 @@ Exact argv, exits, durations, stream byte counts/hashes and raw bounded logs are
 `output/TASK-19950/tlc-2-results.json`, `tlc-job-receipt.json`,
 `tlc-*-2-stdout.log` and `model-source-hashes.json` in the dev_agent workspace
 (retrieve via task recall). The initial heap failure remains recorded separately.
-These model results do not repair or waive the post-main-merge executable fixture
-failure: the focused startup suite failed before recovery assertions because
-its shared fresh-org fixture did not explicitly initialize the workflow schema.
-C08's executable two-attempt/one-proof fixture remains outstanding.
+The later slices explicitly initialized the shared fresh-org workflow schema
+and added C08's executable two-attempt/one-proof fixture. Their executed results
+remain attributed to the later maker receipts; these TLC results alone establish
+neither executable behavior nor deployed acceptance.
 
 ## Slice 4 drain extension
 

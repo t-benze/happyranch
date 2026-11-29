@@ -838,23 +838,36 @@ class LinuxSystemdBackend:
         if (before != after or before.result != "ok" or before.cgroup != state.cgroup
                 or not state.invocation_id or before.invocation != state.invocation_id):
             raise BackendError("cleanup target binding is unresolved")
+        members, _, complete, identity = self._cleanup_members(state.cgroup, deadline)
+        originals = {running.root_pid: running.start_identity}
+        if (not complete or identity != (info.st_dev, info.st_ino)
+                or after != self._cleanup_unit(state.unit, deadline)
+                or running.root_pid in members and members[running.root_pid] != running.start_identity):
+            raise BackendError("cleanup target process identities are unresolved")
+        originals.update(members)
+        if len(originals) > 1024:
+            raise BackendError("cleanup target process identity budget exhausted")
         return CleanupTarget(unit=state.unit, boot_id=self._boot_id(),
             cgroup_root=os.path.realpath(self._cgroup_root), root_device=root_info.st_dev,
             root_inode=root_info.st_ino, parent_cgroup=parent,
             parent_device=parent_info.st_dev, parent_inode=parent_info.st_ino,
             expected_cgroup=state.cgroup, prelaunch_absent=False, invocation_id=before.invocation,
             cgroup_device=info.st_dev, cgroup_inode=info.st_ino,
-            original_processes=(CleanupIdentity(pid=running.root_pid, start_identity=running.start_identity),))
+            original_processes=tuple(CleanupIdentity(pid=pid, start_identity=ident)
+                                     for pid, ident in originals.items()))
 
-    def inspect_cleanup(self, target: CleanupTarget, timeout: float = 2.0) -> CleanupObservation:
+    def inspect_cleanup(self, target: CleanupTarget, timeout: float = 2.0, *,
+                        remembered_processes: tuple[CleanupIdentity, ...] = ()) -> CleanupObservation:
         """Observe one exact target without signaling or authorizing admission."""
         return self._observe_cleanup(target.unit, target.expected_cgroup,
-                                     self._monotonic() + min(max(timeout, 0.0), 2.0), target)
+                                     self._monotonic() + min(max(timeout, 0.0), 2.0), target,
+                                     remembered_processes=remembered_processes)
 
     def _observe_cleanup(self, unit: str, cg: str, deadline: float,
                          target: CleanupTarget | None = None,
                          originals: tuple[CleanupIdentity, ...] = (),
-                         expected_invocation: str | None = None) -> CleanupObservation:
+                         expected_invocation: str | None = None,
+                         remembered_processes: tuple[CleanupIdentity, ...] = ()) -> CleanupObservation:
         started = self._monotonic()
         deadline = min(deadline, started + 2.0)
         before = self._cleanup_unit(unit, deadline)
@@ -894,7 +907,10 @@ class LinuxSystemdBackend:
                 if path_result == "present":
                     matches = matches and identity == (target.cgroup_device, target.cgroup_inode)
             originals = target.original_processes
+        survivors = tuple(p for p in remembered_processes if p not in originals)
+        checks_complete = len(originals) + len(survivors) <= 1024
         checks = tuple(self._check_cleanup_process(original, deadline) for original in originals)
+        survivor_checks = tuple(self._check_cleanup_process(p, deadline) for p in survivors[:max(0, 1024-len(originals))])
         return CleanupObservation(unit=unit, started_at=started, finished_at=self._monotonic(),
             active_state=after.active, sub_state=after.sub, unit_result=after.result,
             unit_terminal=after.terminal, membership=("unreadable" if not complete else "present" if members else "empty"),
@@ -902,7 +918,7 @@ class LinuxSystemdBackend:
             members=tuple(CleanupIdentity(pid=pid, start_identity=ident) for pid, ident in sorted(members.items())),
             boot_id=boot, invocation_id=after.invocation, control_group=after.cgroup,
             cgroup_device=identity[0] if identity else None, cgroup_inode=identity[1] if identity else None,
-            original_checks=checks)
+            original_checks=checks, survivor_checks=survivor_checks, process_checks_complete=checks_complete)
 
     def _check_cleanup_process(self, original: CleanupIdentity, deadline: float) -> CleanupProcessCheck:
         result, observed_start, observed_state = "unreadable", None, None
@@ -1369,11 +1385,25 @@ class LinuxSystemdBackend:
             if remaining > 0:
                 self._systemctl(*args, timeout=remaining)
 
+        remembered: dict[CleanupIdentity, None] = {}
+        remembered_complete = True
+
         def observe(until: float) -> CleanupObservation:
+            nonlocal remembered_complete
             originals = ((CleanupIdentity(pid=running.root_pid, start_identity=running.start_identity),)
                          if running.start_identity else ())
             result = self._observe_cleanup(unit, cg, until, originals=originals,
-                                            expected_invocation=state.invocation_id)
+                expected_invocation=state.invocation_id, remembered_processes=tuple(remembered))
+            if result.identity_matches:
+                for member in result.members:
+                    if member in originals or member in remembered:
+                        continue
+                    if len(remembered) + len(originals) >= 1024:
+                        remembered_complete = False
+                        break
+                    remembered[member] = None
+            if not remembered_complete:
+                result = result.model_copy(update={"process_checks_complete": False})
             return result if running.start_identity else result.model_copy(update={"identity_matches": False})
 
         def poll(until: float) -> CleanupObservation:
@@ -1406,7 +1436,7 @@ class LinuxSystemdBackend:
             if not cleanup_observation.quiescent:
                 cleanup_observation = poll(kill_deadline)
         survivor_identities = {member.pid: member.start_identity for member in cleanup_observation.members}
-        for check in cleanup_observation.original_checks:
+        for check in (*cleanup_observation.original_checks, *cleanup_observation.survivor_checks):
             if check.result == "live":
                 survivor_identities[check.original.pid] = check.original.start_identity
         survivors = tuple(

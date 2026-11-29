@@ -388,6 +388,8 @@ class CleanupObservation(BaseModel):
     cgroup_device: int | None = Field(default=None, ge=0)
     cgroup_inode: int | None = Field(default=None, gt=0)
     original_checks: tuple[CleanupProcessCheck, ...] = Field(default=(), max_length=1024)
+    survivor_checks: tuple[CleanupProcessCheck, ...] = Field(default=(), max_length=1024)
+    process_checks_complete: bool = True
 
     @model_validator(mode="after")
     def consistent(self) -> CleanupObservation:
@@ -404,17 +406,18 @@ class CleanupObservation(BaseModel):
 
     @property
     def quiescent(self) -> bool:
-        return (self.identity_matches and self.unit_terminal
+        return (self.identity_matches and self.unit_terminal and self.process_checks_complete
                 and self.membership == "empty" and self.cgroup_result != "unknown"
-                and all(p.result in ("absent", "dead", "different_process") for p in self.original_checks))
+                and all(p.result in ("absent", "dead", "different_process")
+                        for p in (*self.original_checks, *self.survivor_checks)))
 
     @property
     def reasons(self) -> tuple[str, ...]:
         reasons = []
-        if self.membership == "present" or any(p.result == "live" for p in self.original_checks):
+        if self.membership == "present" or any(p.result == "live" for p in (*self.original_checks, *self.survivor_checks)):
             reasons.append("members_present")
-        if (self.membership == "unreadable"
-                or any(p.result == "unreadable" for p in self.original_checks)):
+        if (self.membership == "unreadable" or not self.process_checks_complete
+                or any(p.result == "unreadable" for p in (*self.original_checks, *self.survivor_checks))):
             reasons.append("members_unreadable")
         if not self.unit_terminal or not self.identity_matches:
             reasons.append("unit_active")
@@ -492,7 +495,8 @@ class CleanupInspectionBackend(Protocol):
 
     def cleanup_target(self, running: RunningHandle) -> CleanupTarget: ...
 
-    def inspect_cleanup(self, target: CleanupTarget, timeout: float = 2.0) -> CleanupObservation: ...
+    def inspect_cleanup(self, target: CleanupTarget, timeout: float = 2.0, *,
+                        remembered_processes: tuple[CleanupIdentity, ...] = ()) -> CleanupObservation: ...
 
 
 # ── Backend errors ───────────────────────────────────────────────────

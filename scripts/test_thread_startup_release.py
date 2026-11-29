@@ -98,6 +98,41 @@ class HostCleanupObservationTests(unittest.TestCase):
     def finish(self, native: Any) -> Any:
         return native.backend.finish(native.running, "cancelled", 1.0)
 
+    def test_live_binding_retains_descendant_identity_outside_scope(self) -> None:
+        from runtime.platform.process_census import ProcessObservation
+        with self.native(terminal_at=0.0) as native:
+            native.processes[456] = ProcessObservation(456, 1, 456, "22", state="S")
+            (native.cg/"cgroup.procs").write_text("456\n")
+            (native.cg/"cgroup.events").write_text("populated 1\n")
+            target = self.target(native)
+            (native.cg/"cgroup.procs").write_text("")
+            (native.cg/"cgroup.events").write_text("populated 0\n")
+            self.assertFalse(native.backend.inspect_cleanup(target).quiescent,
+                "launch binding must retain authenticated descendants that escape before recovery")
+            self.assertIn((456, "22"), [(p.pid, p.start_identity) for p in target.original_processes])
+
+    def test_finish_retains_descendant_seen_before_scope_empties(self) -> None:
+        from runtime.platform import linux_systemd
+        from runtime.platform.process_census import ProcessObservation
+        with self.native(terminal_at=0.2) as native:
+            native.processes[456] = ProcessObservation(456, 1, 456, "22", state="S")
+            (native.cg/"cgroup.procs").write_text("456\n")
+            (native.cg/"cgroup.events").write_text("populated 1\n")
+            original = linux_systemd.subprocess.run.side_effect
+
+            def command(argv: list[str], **kwargs: Any) -> Any:
+                if native.clock[0] >= 0.1:
+                    (native.cg/"cgroup.procs").write_text("")
+                    (native.cg/"cgroup.events").write_text("populated 0\n")
+                return original(argv, **kwargs)
+
+            with patch.object(linux_systemd.subprocess, "run", side_effect=command):
+                receipt = self.finish(native)
+            self.assertFalse(receipt.quiescent,
+                "teardown cannot forget a live identity between its own census samples")
+            self.assertEqual([(p.pid, p.start_identity) for p in receipt.survivors], [(456, "22")])
+            self.budgets(native)
+
     def budgets(self, native: Any) -> None:
         for at, argv, timeout in native.calls:
             self.assertIn(native.running.token, argv)
@@ -562,6 +597,65 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                         release.set()
                         final_release.set()
                         await asyncio.gather(running, return_exceptions=True)
+
+    def test_escaped_remembered_survivor_blocks_until_identity_safe_death(self) -> None:
+        import asyncio
+        from runtime.platform.process_census import ProcessObservation
+
+        async def run(root: Path, exit_kind: str) -> None:
+            async with self.scenario(root) as c:
+                c.native.terminal_at = 0.0
+                c.native.processes[456] = ProcessObservation(456, 1, 456, "22", state="S")
+                (c.native.cg/"cgroup.procs").write_text("456\n")
+                (c.native.cg/"cgroup.events").write_text("populated 1\n")
+                c.native.clock[0] += 61
+                c.recovery.turn()
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                # The same authenticated identity escapes the now-empty scope.
+                (c.native.cg/"cgroup.procs").write_text("")
+                (c.native.cg/"cgroup.events").write_text("populated 0\n")
+                calls = len(c.native.calls)
+                c.native.clock[0] += 61
+                c.recovery.turn()
+                self.assertFalse(c.supervisor._residue.evaluate().admit,
+                    "a known live survivor outside the empty scope must keep admission closed")
+                self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE "
+                    "action='thread_abort_predecessor_quiescent'").fetchone()[0], 0)
+                self.assertEqual(c.native.processes[456].state, "S")
+                # Reconstruct from durable ownership; no previous observation is proof.
+                from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+                from runtime.daemon.lifetime_lock import LockProof
+                await c.recovery.close()
+                recovery = HostCleanupRecovery(c.recovery.store, c.supervisor,
+                    monotonic=lambda: c.native.clock[0])
+                recovery.bind_orgs(c.state, LockProof(proven=False, transition_boot=False,
+                    reason="synthetic reconstruction", previous_pid=None))
+                c.state.host_cleanup_recovery = recovery
+                recovery.turn()
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                saved = recovery.store.read(c.record.record_id)
+                self.assertIn((456, "22"), [(p.pid, p.start_identity) for p in saved.remembered_processes])
+                with patch.object(c.native.backend._reader, "read_process", side_effect=OSError("synthetic unreadable")):
+                    c.native.clock[0] += 61
+                    recovery.turn()
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                if exit_kind == "absent":
+                    c.native.processes.pop(456)
+                else:
+                    c.native.processes[456] = ProcessObservation(456, 1, 456,
+                        "23" if exit_kind == "different_process" else "22",
+                        state="S" if exit_kind == "different_process" else "Z")
+                for _ in range(5):
+                    c.native.clock[0] += 61
+                    recovery.turn()
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE "
+                    "action='thread_abort_predecessor_quiescent'").fetchone()[0], 1)
+                self.assertFalse(any("stop" in argv or "kill" in argv for _, argv, _ in c.native.calls[calls:]))
+
+        for exit_kind in ("absent", "dead", "different_process"):
+            with self.subTest(exit_kind=exit_kind), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), exit_kind))
 
     def test_incomplete_zero_survivors_automatically_reopens_same_instance(self) -> None:
         import asyncio
@@ -1276,7 +1370,8 @@ class HostCleanupServiceTests(unittest.TestCase):
         self.assertFalse(accountant.evaluate().admit)
 
     async def _owner_scenario(self, native: Any, root: Path, *, fail_arm: bool = False,
-                              parent_failure: str | None = None, race: str | None = None) -> None:
+                              parent_failure: str | None = None, race: str | None = None,
+                              recover_parent: bool = False, abandon_failure: bool = False) -> None:
         import asyncio
         import threading
         from runtime.daemon.host_cleanup_recovery import logger as cleanup_logger
@@ -1398,6 +1493,8 @@ class HostCleanupServiceTests(unittest.TestCase):
                         native.backend, "_proc_cgroup", return_value=native.group
                     ), patch.object(native.backend._census, "start_identity", return_value="1"), patch.object(
                         native.backend, "_start_exit_capture"
+                    ), (patch.object(native.backend, "abandon", side_effect=OSError("synthetic abandon failure"))
+                        if abandon_failure else nullcontext()
                     ), (patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=fail_fsync) if fail_arm else nullcontext()), (
                         patch.object(cleanup_logger, "warning", wraps=cleanup_logger.warning) if parent_failure else nullcontext()
                     ) as why:
@@ -1461,7 +1558,10 @@ class HostCleanupServiceTests(unittest.TestCase):
                         self.assertIsNone(outcome.receipt)
                         self.assertEqual(launches, [], "unproven parent must never launch")
                         self.assertFalse(supervisor._residue.evaluate().admit)
-                        self.assertEqual([r for page in recovery.store.discover() for r in page.records], [])
+                        if not recover_parent:
+                            records = [r for page in recovery.store.discover() for r in page.records]
+                            self.assertEqual(len(records), 1, "failed parent resolution must retain a durable owner")
+                            self.assertEqual(records[0].phase, "preparing")
                         expected_reason = {"start": "cleanup parent start failed", "query": "cleanup parent unresolved",
                             "path": "cleanup parent identity unproven", "changed": "cleanup prelaunch absence unproven"}[parent_failure]
                         self.assertEqual([call.args[0] % call.args[1:] for call in why.call_args_list],
@@ -1482,6 +1582,25 @@ class HostCleanupServiceTests(unittest.TestCase):
                 finally:
                     if owner.owner_live:
                         owner.finish(deferred=False, failed=False)
+                if recover_parent:
+                    from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+                    await recovery.close()
+                    recovery = HostCleanupRecovery(recovery.store, supervisor, monotonic=lambda: native.clock[0])
+                    state.host_cleanup_recovery = recovery
+                    parent_failure = None
+                    before = len(native.calls)
+                    with patch("runtime.platform.linux_systemd.subprocess.run", side_effect=command):
+                        for _ in range(5):
+                            native.clock[0] += 61
+                            recovery.turn()
+                    self.assertEqual(supervisor._residue.evaluate().admit, not abandon_failure,
+                        "fresh absence needs the original positive no-launch abandon/return")
+                    self.assertGreater(len(native.calls), before)
+                    records = [r for page in recovery.store.discover() for r in page.records]
+                    self.assertEqual(len(records), 1 if abandon_failure else 0)
+                    if abandon_failure:
+                        self.assertFalse(records[0].prelaunch_closed)
+                    self.assertEqual(launches, [])
 
     def test_real_owner_arms_before_native_launch_and_binds_before_body(self) -> None:
         import asyncio
@@ -1494,6 +1613,15 @@ class HostCleanupServiceTests(unittest.TestCase):
         for failure in ("start", "query", "path", "changed"):
             with self.subTest(failure=failure), HostCleanupObservationTests().native(terminal_at=10000.0) as native, tempfile.TemporaryDirectory() as scratch:
                 asyncio.run(self._owner_scenario(native, Path(scratch), parent_failure=failure))
+
+    def test_prelaunch_parent_failure_retries_after_original_no_launch_return(self) -> None:
+        import asyncio
+        for abandon_failure in (False, True):
+            with self.subTest(abandon_failure=abandon_failure), HostCleanupObservationTests().native(
+                terminal_at=10000.0
+            ) as native, tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(self._owner_scenario(native, Path(scratch), parent_failure="query",
+                    recover_parent=True, abandon_failure=abandon_failure))
 
     def test_cancel_finalizer_waits_for_held_receipt_publication(self) -> None:
         import asyncio

@@ -1682,7 +1682,8 @@ class HostSessionSupervisor:
                 record = getattr(lease.ctx, "_cleanup_record", None)
                 if record is not None:
                     try:
-                        self._cleanup_recovery.returned(record)
+                        self._cleanup_recovery.returned(record,
+                            no_launch=not lease.ctx._org_launch_started and lease.ctx._org_abandoned)
                     except Exception:
                         self._residue.note_measurement_failure("cleanup_return_unavailable", cause_id=record.record_id)
                 lease.release()
@@ -1948,7 +1949,8 @@ class HostSessionSupervisor:
         # ── launch ──
         if self._cleanup_recovery is not None and self._backend.name == "linux-systemd-cgroup-v2":
             try:
-                ctx._cleanup_record = self._cleanup_recovery.arm(request, pending, final_prelaunch_validator)
+                ctx._cleanup_record = self._cleanup_recovery.arm(request, pending, final_prelaunch_validator,
+                    register=lambda record: setattr(ctx, "_cleanup_record", record))
             except Exception:
                 ctx._org_abandoned = self._safe_abandon(self._backend, pending, request.move_reservation)
                 ctx.freeze_terminal(TerminalReason.SPAWN_FAILURE)

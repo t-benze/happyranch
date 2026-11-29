@@ -18,7 +18,7 @@ from runtime.infrastructure.host_cleanup_store import (
     CleanupCause, CleanupOwner, HostCleanupError, HostCleanupRecord, HostCleanupStore,
 )
 from runtime.platform.linux_systemd import LinuxSystemdBackend
-from runtime.platform.session_backend import BackendPrepareError, CleanupObservation, CleanupStatus, CleanupTarget
+from runtime.platform.session_backend import BackendPrepareError, CleanupObservation, CleanupStatus, CleanupTarget, PendingHandle
 
 BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
 logger = logging.getLogger(__name__)
@@ -50,6 +50,7 @@ class HostCleanupRecovery:
         self._retry_indices: dict[str, int] = {}
         self._pending: dict[str, HostCleanupRecord] = {}
         self._unpublished: dict[str, tuple[HostCleanupRecord, HostCleanupRecord | None]] = {}
+        self._prelaunch_returns: dict[str, HostCleanupRecord] = {}
         self._prefer_pending = True
         self._closed = False
         self._task = None
@@ -181,22 +182,34 @@ class HostCleanupRecovery:
             session_id=sid, preparation_id=prep, attempt_id=attempt,
             thread_id=thread, invocation_id=invocation)
 
-    def arm(self, request: Any, pending: Any, native: Any) -> HostCleanupRecord:
+    def arm(self, request: Any, pending: Any, native: Any, *,
+            register: Callable[[HostCleanupRecord], None] | None = None) -> HostCleanupRecord:
         with self._io:
+            if self._closed:
+                raise HostCleanupError("cleanup service stopping")
+            # Attribution refusal precedes every native observation/write and
+            # cannot create an ownerless native-measurement cause.
+            owner = self._owner(request, native)
             record_id = uuid.uuid4().hex
-            record = None
+            record = HostCleanupRecord(record_id=record_id, generation=1, phase="preparing",
+                owner=owner, reserved_unit=pending.token)
+            with self._lock:
+                if self._closed:
+                    raise HostCleanupError("cleanup service stopping")
+                # Register before any fallible write and before launch.
+                self._live[record_id] = record
             try:
-                owner, target = self._owner(request, native), self._descriptor(pending)
-                record = HostCleanupRecord(record_id=record_id, generation=1, phase="armed",
-                                           owner=owner, target=target)
-                with self._lock:
-                    if self._closed:
-                        raise HostCleanupError("cleanup service stopping")
-                    # Register before any fallible write and before launch.
-                    self._live[record_id] = record
+                if register is not None:
+                    register(record)
                 generation = self.accountant.note_measurement_failure(
                     "cleanup_arm_pending", cause_id=record_id)
                 self.store.publish(record)
+                target = self._descriptor(pending)
+                armed = record.model_copy(update={"generation": record.generation + 1,
+                                                  "phase": "armed", "target": target})
+                self.store.publish(armed, expected=record)
+                record = armed
+                self._live[record_id] = record
                 if hasattr(native, "note_cleanup_record"):
                     native.note_cleanup_record(record)
                     self._producers[record_id] = native
@@ -204,11 +217,46 @@ class HostCleanupRecovery:
                 return record
             except BaseException:
                 self.accountant.note_measurement_failure("cleanup_arm_unavailable", cause_id=record_id)
-                if record is not None:
-                    with self._lock:
-                        self._live.pop(record_id, None)
-                        self._unpublished[record_id] = (record, None)
+                # Keep the durable pre-resolution owner live until the actual
+                # supervisor tail reports whether its no-launch abandon closed.
+                # Failed writes retain the exact pending publication as before.
+                try:
+                    self.store.read(record_id)
+                except HostCleanupError:
+                    self._unpublished[record_id] = (record, None)
                 raise
+
+    @staticmethod
+    def _remember(record: HostCleanupRecord, observation: CleanupObservation | None = None) -> HostCleanupRecord:
+        identities = dict.fromkeys(record.remembered_processes)
+        complete = record.remembered_complete
+        if record.target is not None:
+            identities.update(dict.fromkeys(record.target.original_processes))
+            for sample in (record.original_observation, record.latest_observation, observation):
+                if sample is not None and sample.identity_matches and sample.boot_id == record.target.boot_id:
+                    identities.update(dict.fromkeys(sample.members))
+                    identities.update(dict.fromkeys(p.original for p in sample.survivor_checks))
+                    complete = complete and sample.process_checks_complete
+        # The existing 1024 process-check budget is unchanged. Exhaustion is a
+        # durable UNKNOWN, never permission to forget identities and reopen.
+        return record.model_copy(update={"remembered_processes": tuple(identities)[:1024],
+            "remembered_complete": complete and len(identities) <= 1024})
+
+    def _inspect(self, record: HostCleanupRecord) -> CleanupObservation:
+        if record.target is None:
+            started = self.backend._monotonic()
+            target = self._descriptor(PendingHandle(self.backend.name, record.unit, record.record_id))
+            return self.backend.inspect_cleanup(target,
+                timeout=max(0.0, 2.0 - (self.backend._monotonic() - started)))
+        remembered = self._remember(record)
+        survivors = tuple(p for p in remembered.remembered_processes if p not in record.target.original_processes)
+        observation = (self.backend.inspect_cleanup(record.target, remembered_processes=survivors)
+            if survivors else self.backend.inspect_cleanup(record.target))
+        if (not remembered.remembered_complete
+                or tuple(p.original for p in observation.original_checks) != record.target.original_processes
+                or tuple(p.original for p in observation.survivor_checks) != survivors):
+            observation = observation.model_copy(update={"identity_matches": False})
+        return observation
 
     def bind(self, record: HostCleanupRecord, running: Any) -> HostCleanupRecord:
         with self._io:
@@ -247,7 +295,7 @@ class HostCleanupRecovery:
                                original_observation=observation, latest_observation=observation)
                 self.accountant.note_measurement_failure(code, cause_id=record.record_id,
                                                          generation=current.generation + 1)
-            next_record = current.model_copy(update=changes)
+            next_record = self._remember(current.model_copy(update=changes), observation)
             try:
                 self.store.publish(next_record, expected=current)
             except BaseException:
@@ -258,13 +306,25 @@ class HostCleanupRecovery:
             with self._lock:
                 self._live[record.record_id] = next_record
 
-    def returned(self, record: HostCleanupRecord) -> None:
+    def returned(self, record: HostCleanupRecord, *, no_launch: bool = False) -> None:
         """The supervisor terminal tail settled; uncertain producer proof stays pending."""
         with self._io:
             with self._lock:
                 current = self._live.get(record.record_id)
             if current is None:
                 return
+            if current.phase == "preparing" and no_launch:
+                closed = current.model_copy(update={"generation": current.generation + 1, "prelaunch_closed": True})
+                # Do not overwrite a failed publication or infer its success.
+                if current.record_id in self._unpublished:
+                    self._unpublished[current.record_id] = (current, None)
+                    self._prelaunch_returns[current.record_id] = closed
+                else:
+                    try:
+                        self.store.publish(closed, expected=current)
+                    except BaseException:
+                        self._unpublished[current.record_id] = (closed, current)
+                    current = closed
             if current.phase == "retiring":
                 self.store.retire(current)
             else:
@@ -339,10 +399,13 @@ class HostCleanupRecovery:
                 self._due[key] = self.monotonic() + BACKOFF[index]
                 self._retry_indices[key] = min(index + 1, len(BACKOFF) - 1)
                 try:
-                    observation = self.backend.inspect_cleanup(record.target)
+                    observation = self._inspect(record)
                     if observation.quiescent or expected is not None:
                         self.store.publish(record, expected=expected)
                         del self._unpublished[key]
+                        closed = self._prelaunch_returns.pop(key, None)
+                        if closed is not None:
+                            self._unpublished[key] = (closed, record)
                 except Exception:
                     pass
                 return
@@ -357,9 +420,12 @@ class HostCleanupRecovery:
                     self._due[record.record_id] = self.monotonic() + BACKOFF[index]
                     self._retry_indices[record.record_id] = min(index + 1, len(BACKOFF) - 1)
                     try:
-                        observation = self.backend.inspect_cleanup(record.target)
+                        observation = self._inspect(record)
                         self.store.reconcile_pending(record, observation)
                         del self._pending[record.record_id]
+                        closed = self._prelaunch_returns.pop(record.record_id, None)
+                        if closed is not None:
+                            self._unpublished[record.record_id] = (closed, record)
                     except Exception:
                         pass  # Discovery's explicit global cause remains.
                     return  # One native observation per turn.
@@ -383,18 +449,44 @@ class HostCleanupRecovery:
             self._retry_indices[key] = min(index + 1, len(BACKOFF) - 1)
             self._observed.pop(key, None)
             try:
-                observation = self.backend.inspect_cleanup(record.target)
+                if record.phase == "preparing" or record.prelaunch_closed:
+                    if record.target is None:
+                        target = self._descriptor(PendingHandle(self.backend.name, record.unit, record.record_id))
+                    else:
+                        if not self._inspect(record).quiescent:
+                            return
+                        target = record.target
+                    # A crash before the original positive no-launch tail is
+                    # never settled from a missing live map or daemon death.
+                    if not record.prelaunch_closed:
+                        return
+                    retiring = record.model_copy(update={"generation": record.generation + 1,
+                        "phase": "retiring", "target": target})
+                    self.store.publish(retiring, expected=record)
+                    self._records[key] = retiring
+                    self.store.retire(retiring)
+                    generation = self.accountant.note_measurement_failure("cleanup_pending", cause_id=key,
+                        generation=retiring.generation)
+                    self.accountant.handle_successful_reprobe(cause_id=key, generation=generation)
+                    del self._records[key]
+                    del self._due[key]
+                    return
+                observation = self._inspect(record)
                 phase = "publish_pending" if observation.quiescent else "unresolved"
                 if record.phase == "retiring":
                     phase = "retiring"
                 causes = record.causes or (CleanupCause(code="launch_uncertain", generation=record.generation),)
-                candidate = record.model_copy(update={"generation": record.generation + 1,
+                candidate = self._remember(record.model_copy(update={"generation": record.generation + 1,
                     "phase": phase, "causes": causes, "latest_observation": observation,
-                    "last_checked_at": self.monotonic(), "retry_index": min(index + 1, len(BACKOFF) - 1)})
+                    "last_checked_at": self.monotonic(), "retry_index": min(index + 1, len(BACKOFF) - 1)}), observation)
                 # An armed/bound crash is first made unresolved, never skipped.
                 if record.phase in ("armed", "bound"):
                     candidate = candidate.model_copy(update={"phase": "unresolved"})
-                self.store.publish(candidate, expected=record)
+                try:
+                    self.store.publish(candidate, expected=record)
+                except Exception:
+                    self._unpublished[key] = (candidate, record)
+                    raise
                 self._records[key] = candidate
                 if observation.quiescent:
                     self._observed[key] = candidate

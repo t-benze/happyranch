@@ -18,7 +18,7 @@ from typing import Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from runtime.platform.session_backend import CleanupObservation, CleanupTarget
+from runtime.platform.session_backend import CleanupIdentity, CleanupObservation, CleanupTarget
 
 MAX_RECORD_BYTES = 32768
 _ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -68,9 +68,14 @@ class HostCleanupRecord(BaseModel):
     version: int = Field(default=1, strict=True, ge=1, le=1)
     record_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     generation: int = Field(ge=1)
-    phase: Literal["armed", "bound", "unresolved", "publish_pending", "retiring"]
+    phase: Literal["preparing", "armed", "bound", "unresolved", "publish_pending", "retiring"]
     owner: CleanupOwner
-    target: CleanupTarget
+    target: CleanupTarget | None = None
+    reserved_unit: str | None = Field(default=None,
+        pattern=r"^happyranch-session-[A-Za-z0-9_.-]+\.scope$", max_length=255)
+    prelaunch_closed: bool = False
+    remembered_processes: tuple[CleanupIdentity, ...] = Field(default=(), max_length=1024)
+    remembered_complete: bool = True
     causes: tuple[CleanupCause, ...] = Field(default=(), max_length=16)
     original_observation: CleanupObservation | None = None
     latest_observation: CleanupObservation | None = None
@@ -79,10 +84,23 @@ class HostCleanupRecord(BaseModel):
 
     @model_validator(mode="after")
     def observations(self) -> HostCleanupRecord:
+        if self.target is None:
+            if (self.phase != "preparing" or self.reserved_unit is None
+                    or self.original_observation is not None or self.latest_observation is not None
+                    or self.remembered_processes):
+                raise ValueError("unowned cleanup preparation")
+        elif self.phase == "preparing" or self.reserved_unit not in (None, self.target.unit):
+            raise ValueError("changed cleanup reservation")
+        if self.prelaunch_closed and (self.reserved_unit is None or self.phase not in ("preparing", "retiring")):
+            raise ValueError("invalid no-launch closure")
+        if self.prelaunch_closed and self.target is not None and self.target.invocation_id is not None:
+            raise ValueError("no-launch closure has a launch binding")
+        if len(set(self.remembered_processes)) != len(self.remembered_processes):
+            raise ValueError("duplicate remembered identity")
         if len(set((c.code, c.generation) for c in self.causes)) != len(self.causes):
             raise ValueError("duplicate cleanup cause")
         for observation in (self.original_observation, self.latest_observation):
-            if observation is not None and observation.unit != self.target.unit:
+            if observation is not None and (self.target is None or observation.unit != self.target.unit):
                 raise ValueError("foreign cleanup observation")
         if self.phase == "bound" and self.target.invocation_id is None:
             raise ValueError("missing bound generation")
@@ -94,6 +112,10 @@ class HostCleanupRecord(BaseModel):
                 self.original_observation is None or self.original_observation.quiescent):
             raise ValueError("missing original incomplete observation")
         return self
+
+    @property
+    def unit(self) -> str:
+        return self.target.unit if self.target is not None else self.reserved_unit
 
     def to_bytes(self) -> bytes:
         data = json.dumps(self.model_dump(mode="json"), sort_keys=True,
@@ -180,7 +202,7 @@ class HostCleanupStore:
 
     def reconcile_pending(self, record: HostCleanupRecord, observation: CleanupObservation) -> None:
         """Finish an exact valid publication only after new native absence proof."""
-        if observation.unit != record.target.unit or not observation.quiescent:
+        if observation.unit != record.unit or not observation.quiescent:
             raise HostCleanupError("pending cleanup lacks fresh proof")
         name = self._name(record.record_id)
         pending = "." + name + ".pending"
@@ -192,7 +214,7 @@ class HostCleanupStore:
                 try:
                     previous = self._owned(self._read_at(directory, name)[0], record.record_id)
                 except FileNotFoundError:
-                    if record.phase != "armed" or record.generation != 1:
+                    if record.phase not in ("preparing", "armed") or record.generation != 1:
                         raise HostCleanupError("pending cleanup lost predecessor")
                 else:
                     if previous != record:
@@ -299,8 +321,8 @@ class HostCleanupStore:
         data = record.to_bytes()
         self._owned(data, record.record_id)
         if expected is None:
-            if record.phase != "armed" or record.generation != 1:
-                raise HostCleanupError("initial cleanup record must be armed")
+            if record.phase not in ("preparing", "armed") or record.generation != 1:
+                raise HostCleanupError("initial cleanup record must be preparing or armed")
         else:
             self._owned(expected.to_bytes(), expected.record_id)
             self._transition(expected, record)
@@ -347,7 +369,8 @@ class HostCleanupStore:
 
     @staticmethod
     def _transition(old: HostCleanupRecord, new: HostCleanupRecord) -> None:
-        allowed = {"armed": {"bound", "unresolved", "retiring"},
+        allowed = {"preparing": {"preparing", "armed", "retiring"},
+                   "armed": {"bound", "unresolved", "retiring"},
                    "bound": {"unresolved", "retiring"},
                    "unresolved": {"unresolved", "publish_pending"},
                    "publish_pending": {"unresolved", "publish_pending", "retiring"},
@@ -355,9 +378,20 @@ class HostCleanupStore:
         if (old.record_id != new.record_id or old.owner != new.owner
                 or new.generation != old.generation + 1 or new.phase not in allowed[old.phase]
                 or (old.original_observation is not None and old.original_observation != new.original_observation)
+                or old.reserved_unit != new.reserved_unit
+                or old.prelaunch_closed and not new.prelaunch_closed
+                or new.prelaunch_closed != old.prelaunch_closed and old.phase != "preparing"
+                or not old.remembered_complete and new.remembered_complete
+                or not set(old.remembered_processes).issubset(set(new.remembered_processes))
                 or not set(old.causes).issubset(set(new.causes))):
             raise HostCleanupError("invalid cleanup transition")
         if old.target != new.target:
+            if old.target is None:
+                if new.target is None or new.target.unit != old.reserved_unit or new.target.invocation_id is not None:
+                    raise HostCleanupError("changed cleanup reservation")
+                if new.phase == "retiring" and not new.prelaunch_closed:
+                    raise HostCleanupError("missing original no-launch closure")
+                return
             fields = {"invocation_id", "cgroup_device", "cgroup_inode", "original_processes"}
             if (old.target.invocation_id is not None or new.target.invocation_id is None
                     or old.target.model_dump(exclude=fields) != new.target.model_dump(exclude=fields)):

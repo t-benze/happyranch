@@ -8,7 +8,11 @@ lifespan starts its due-now loop before worker admission; `close_all` joins its
 original native/file operation before closing org databases. Cancellation or a
 cancelled future is never the join proof. Recovery consumes no provider/host lease.
 
-The supervisor commits native attempt ownership. Linux first materializes only
+The supervisor commits native attempt ownership. Before Linux resolves its
+parent, a durable `preparing` record binds the genuine owner and reserved unit.
+An attribution refusal precedes all recovery-native I/O and creates no ownerless
+measurement cause; the ordinary supervisor no-launch abandon still runs.
+Linux first materializes only
 its configured aggregate slice and positively reads back its parent identity and
 actual ControlGroup; this prelaunch step never manipulates a session scope.
 Unproven parent identity refuses launch with a recorded WHY. It proves the reserved exact
@@ -18,23 +22,41 @@ receipt publication and original terminal bookkeeping still precede lease releas
 Each independent cleanup/sampling cause retains its own generation. Fresh native
 proof clears only covered generations through the scoped re-probe path.
 
+Parent-resolution failure keeps the durable preparation scheduled. Only the
+original supervisor terminal tail can persist `prelaunch_closed`, after positively
+excluding launch and confirming its original abandon. Recovery retries parent
+resolution within the existing bound and retires that no-launch obligation only
+after fresh exact-unit/path absence. A missing/failed original closure stays
+blocked across reconstruction; daemon death or an empty live map is insufficient.
+Failed publication retains the original acknowledgement and pending generation.
+
 Outstanding records are all due immediately on construction/startup, and retry
 forever with 1,2,5,10,30,60,60… second backoff. Discovery advances beyond 64 entries,
 retaining global uncertainty until a complete stable inventory; corrupt entries
 do not hide later valid records. Live/unreadable/changed-generation targets retain
 the daemon-wide block. Exact observation grants no authority to signal a replacement.
 
+The record monotonically remembers every authenticated original/survivor
+`(pid,start_identity)` within the existing process-check budget, including members
+first seen on a later retry. Each retry checks those identities even outside the
+now-empty scope. A live or unreadable remembered process blocks both companion
+publication and cause retirement; only fresh absence, matching-identity zombie
+state, or a positively different start identity excludes that process. Original
+launch checks remain bound to the immutable descriptor; separate survivor checks
+travel in the fresh observation. The 1024-check and 32-KiB record limits remain;
+exhausted identity coverage is durable UNKNOWN and cannot authorize admission.
+
 Focused shipping-lifespan evidence holds original recovery I/O and observes the
 org database remaining readable until that I/O returns. Child-crash evidence
 owns a private real daemon lock and producer, then obtains a new lock after the
 child exits before reconstructing state; a supplied proof Boolean is not used.
-These checks cover host arming/binding/pending-write windows. Org companion
-transaction windows remain slice 3.
+These checks cover host arming/binding/pending-write windows. The companion
+selection also covers org transaction windows and remembered survivors after
+reconstruction.
 
-Slice 3 must install `HostCleanupRecovery.publish_evidence(record, observation)`
-with strict original-return/preparation closure and exact-final-lifecycle-row
-companion commit/readback. Its default absence keeps uncertain records pending;
-this intermediate slice grants no proof-free admission or thread-veto clearance.
+`HostCleanupRecovery.publish_evidence(record, observation)` is installed with
+strict original-return/preparation closure and exact-final-lifecycle-row companion
+commit/readback. Its absence keeps uncertain launched records pending.
 The [host protocol](../../specs/2026-08-24-host-resource-concurrency.md#exact-linux-cleanup-observations-1944-slice-1)
 owns descriptor, storage, cause, retry and publication details.
 
