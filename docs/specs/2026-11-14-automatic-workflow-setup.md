@@ -658,54 +658,35 @@ Focused `--bootstrap-precommit` observes actual target validation, permit/deadli
 refusal, rollback and attempted-COMMIT uncertainty. `--bootstrap-journal` checks
 the externally consumed wire/storage contract with synthetic phase inputs and
 real private files/fsync calls; it does not prove installation, native-owner
-qualification or closure. These owners are not yet mounted in an automatic
-startup caller. The following historical checkpoint implemented verified-backup
-construction; writable FIRST/NEXT rehearsal (retired by P05), parent supervision,
-final registration/status integration and the <=10s
-all-org/listener acceptance remain required before the A4 PR becomes ready.
+qualification or closure. These retained owners are unmounted. The following
+historical checkpoint
+records verified-backup construction, retired by P07 after P02 disconnected
+existing-org upgrades; writable FIRST/NEXT rehearsal was retired by P05.
 
-### A4 coherent source and verified-backup checkpoint
+<a id="a4-coherent-source-and-verified-backup-checkpoint"></a>
 
-`BootstrapSource` now owns the pre-checkpoint stage under the caller's original
-EX descriptor. Effect-free construction precedes fallible opens; original native
-connections are retained before their first PRAGMA and closed once. A close
-failure retains the original cause and handle; failed owners cannot retry.
-This stage grants no original-host/producer qualification or source write.
+### A4 coherent source and verified backup retired (P07)
 
-The source is a native mode=ro/query_only coherent snapshot, including committed
-WAL. It uses the original complete install reader, streaming SQL/storage-type/
-cell/rowid inventory and full source physical check. Main/WAL observations remain
-fixed; SQLite's own snapshot admission may update its SHM read marks while
-retaining its inode/type/size. A cleanly closed WAL-mode image may acquire only
-an empty WAL and a regular 32KiB SHM during that native admission. No existing
-companion may disappear or change identity. All signatures are fixed afterwards.
-Hot journals, unexplained sidecars or drift refuse without checkpoint/repair.
+The original checkpoint introduced `BootstrapSource`: a coherent query-only WAL
+snapshot, exact typed inventory and independent native backup, with file/directory
+fsync, SHA-256 and full physical/inventory verification before `backup_verified`.
+Original handles and partial images stayed in custody on failure; the stage
+never granted restore, checkpoint, replay or original-host qualification.
 
-P05 removes the combined DB/temp/backup/rehearsal volume policy and its nine
-owned backup cases. The retained native backup owner still requires backup
-free space >=B+1GiB before creating the backup inode; its original B<=32GiB,
-source/custody and deadline checks remain. This backup-only observation reserves
-no blocks against ENOSPC.
-The owner then creates an exclusive independent 0600 file and uses native online backup. Only
-the backup is normalized to DELETE journal mode, positively closed, fsynced,
-hashed and closed again before independent RO reopening. Full backup integrity
-shares the original cumulative physical ledger; complete readers and exact
-source inventory must match. A second descriptor/hash observation, positive
-closure and directory fsync precede backup_verified publication. Any failure
-retains the partial backup/attempt and refuses further work. No automatic
-restore, overwrite, unlink or retry is added.
+After P02 disconnects existing-org upgrades and P03 retires the private helper,
+P07 removes this unmounted source/backup owner and its 14 owned
+`--bootstrap-backup[=CASE]` cases. P05 already removed the combined-volume policy
+and its nine cases. The remaining backup-space policy retires with the source owner. No replacement automatic backup is introduced.
+Existing images, attempt evidence, dormant Coding v1 seeds and stored history
+remain untouched; their presence grants no cleanup, restore or retry authority.
 
-Focused `--bootstrap-backup[=CASE]` extends the existing shell fixture with actual
-committed WAL, exact typed native canaries, independent inventory mismatch,
-source/destination initialization failures, source/backup physical refusals,
-file/directory fsync failures, space/deadline refusal, original close uncertainty
-and a backup symlink. These cases observe no source COMMIT/checkpoint/mutation
-and no installed claim. The 14 retained cases keep the separate backup-space
-and deadline refusals; passive original-call observations stay test-side.
-This owner remains unmounted with the
-rest of A4. Positive original-owner qualification, parent supervision, final
-registration/status integration and whole-startup acceptance remain required.
-The offline interface and its explicit guards are unchanged.
+The shared I1a fixture and actual install-integrity source/target assertions,
+complete load/reader exhaustion checks and I1b daily read-only checker remain
+with their current owners. P08 still owns `BootstrapSelection`/`BootstrapDiscovery`;
+P09 still owns `BootstrapStartup`/`BootstrapAttempt` and evidence residue.
+Their shared file/companion, directory/close helpers and module imports stay
+until those owners retire them. The offline interface retains its own explicit
+backup and guards; no live setup operation follows from this source retirement.
 
 <a id="a4-private-writable-rehearsal-checkpoint"></a>
 

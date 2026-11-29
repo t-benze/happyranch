@@ -18,28 +18,29 @@ Backout disables fresh admission while preserving/draining admitted history;
 it cannot authorize an old binary over schema2, automatic restore or downgrade.
 This source checkpoint performs no live installation or database mutation.
 
-## Backup directory permissions and diagnostics
+## Retained backup evidence and directory diagnostics
 
-The automatic backup directory defaults to
+P07 removes automatic source acquisition and backup creation after P02 disconnects
+existing-org upgrades and P03 retires the helper. Existing backup images and
+attempt evidence remain untouched; they grant no restore, retry or cleanup
+authority. The unmounted phase publisher still uses the historical namespace
 `~/.happyranch/backups/workflow-sequential/<runtime-key>/<org>/<attempt-id>/`.
 Every component created below the daemon home (`backups`, `workflow-sequential`,
 the runtime key, org and attempt directory) must be a real directory, owned by
 the daemon user, with mode **0700**. Existing wrong-mode directories are refused,
 not chmodded or repaired; symlinks and wrong owners/types also remain refused.
 
-The installer logs the exact failed path, check and underlying exception.
+The retained path helpers log the exact failed path, check and underlying exception.
 Creation failures identify `mkdir` or parent `fsync`, the literal target and parent,
 and available metadata for both. Failed no-follow opens retain observed mode, UID
 and type; unavailable observations are explicit. Private namespace expectations
 are `0700`, daemon UID and directory; ordinary ancestors have no private-mode or
 owner expectation. Diagnostic metadata never grants retry or repair authority.
-The private helper's filesystem diagnostics reach daemon stderr (captured in
-`daemon.log` by the standard launcher). An early guard covers helper imports and
-execution: an escaping failure logs only its exception type, never exception
-values or a traceback. Logs contain filesystem metadata or that sanitized cause,
-not settings, credentials or database contents. Public setup status/result reason
-codes and shapes remain unchanged; consult the log for the specific cause behind
-a coarse refusal.
+The former private helper routed these diagnostics to daemon stderr; P03 retired
+that helper. Retained diagnostics contain filesystem metadata, not settings,
+credentials or database contents. The remaining phase publisher, directory
+checks and evidence readers stay under P09; no automatic caller or new backup
+is introduced.
 
 ## Explicit schema2 reference target (S2a)
 
@@ -333,11 +334,11 @@ for their historical boundary before startup integration. These source
 owners grant no live install, restart, restore or retry authority.
 
 The draft source/backup checkpoint introduced the then-unmounted
-`BootstrapSource` pre-checkpoint owner:
+`BootstrapSource` pre-checkpoint owner, retired by P07:
 native coherent RO WAL snapshot, exact preservation inventory, exclusive native
 online backup, file/directory fsync and independent RO full-integrity/inventory/
-hash verification before backup_verified. Its failed/partial backup is retained;
-original close uncertainty never becomes retry authority. The [source/backup
+hash verification before backup_verified. Existing failed/partial backups remain
+retained; original close uncertainty never becomes retry authority. The [source/backup
 checkpoint](../specs/2026-11-14-automatic-workflow-setup.md#a4-coherent-source-and-verified-backup-checkpoint)
 records the then-remaining volume, rehearsal and startup integration gates.
 The offline commands below still require their own explicit checkpointed image and guards.
