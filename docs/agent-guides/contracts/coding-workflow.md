@@ -52,6 +52,15 @@ original projection, exact bytes/IDs, narrower cumulative allowances, refusals
 and unknown Final effects. Generic names or outputs confer no Coding authority.
 See [the final reader map](reusable-workflows.md#s9-final-reader-parity-and-naming-deferral).
 
+P50.retire removes the A4-only bootstrap regressions and old Coding audit-removal
+campaign after P02 disconnects automatic existing-org upgrades. Current
+cancellation, corruption and privacy coverage stays in `scripts/test_task_cancel.py`
+with direct final-v2 storage; the schema shell retains supported sequential SQL
+exhaustion under the original A/B/C/L meters. Shared startup/thread release checks
+remain in `scripts/test_thread_startup_release.py`. See
+[focused verification](../../operations/local-ci.md#workflow-coverage-after-a4-retirement).
+This retirement changes no runtime reader or dormant bundled Coding v1 seed.
+
 The role-report contract below is the current generic Coding data convention;
 the historical domain capabilities apply only to actual old bindings. S9 grants
 no public @2 start, live pilot or uncertain-merge retry. Separate R2 setup/roles/Allow
