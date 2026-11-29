@@ -13,9 +13,12 @@
  * the catalog; interval/window/days/timezone config values stay verbatim.
  */
 import type { MessageKey, MessageParams } from '@/lib/i18n';
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 import type { EffectiveSchedule } from './merge';
 
-const WORK_HOURS_ERROR_KEYS: Record<string, MessageKey> = {};
+const WORK_HOURS_ERROR_KEYS: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
+};
 
 export type WorkHoursErrorView = { kind: 'message'; key: MessageKey } | { kind: 'raw'; text: string };
 

@@ -19,6 +19,13 @@ with an HTTP 200 SSE `data` event whose object is
 `{"agent":"<agent>","phase":"error","detail":"org_secret_content_refused"}`,
 without `done`/`all_done`. Consume this as the existing streaming failure.
 
+Web composers and forms map the code, never the server message, through their
+existing feature error maps (`web/src/lib/orgSecretRefusal.ts` supplies the
+shared `common.orgSecretContentRefused` catalog key, EN/ZH). The refusal renders
+in the form's existing error slot; the draft, attachments and selections stay
+as typed, no success toast fires and nothing is retried. The submitted text is
+never echoed into the error, console or logs.
+
 Input-bearing validation errors are closed at their owner boundary. Conformance
 unknown steps/envelope versions/usage keys retain status and fixed categories;
 KB duplicate responses omit retained titles/candidates. Task-attribute invalid
@@ -490,7 +497,8 @@ The Settings dialog body is `features/settings/SettingsDialogBody.tsx`,
 composed by `routes.tsx` so neither feature imports the other. Its nav follows
 v2.4 §2: This app → Language; This computer → HappyRanch on this computer;
 Runtime settings (with the current org named in full) → Capacity, Executors,
-Organization, Secrets, Coding; Open Connection. Panes are
+Organization, Secrets, then Task attributes only with the `task_attributes_ui`
+build flag on (there is no Coding page); Open Connection. Panes are
 the existing sections through `SettingsPane` (same loading/error/recovery
 gates as the page), so there is one Settings editor. Runtime pages with no
 org in Main show the recovery panel during a recovery state, otherwise an
@@ -506,7 +514,11 @@ The page reads `local.status` and `local.update.status` on open and when
 `app.status` local running changes, and shows Checking, Off/Running/Starting/
 Unknown, foreground (running inside this app: every control unavailable), the
 keep-running switch (Off / Fully on / mixed Partly on with Repair and Turn off;
-unknown is never shown as Off) and update status (Update installed emphasises
+unknown is never shown as Off; Linux hints say the opted-in daemon starts at
+desktop login, not boot, so it is unavailable after a reboot until login; the
+Partly on hint names the older start-at-boot setup, says Repair moves it to
+desktop login without starting/stopping/restarting HappyRanch, and that closing
+the app while Partly on stops HappyRanch) and update status (Update installed emphasises
 Restart). Restart HappyRanch is always visible (THR-371) and disabled only
 while checking, busy, unknown, unsupported or unresolved; it restarts the
 service only, never the app or this dialog. Native owns consent and the one

@@ -35,6 +35,7 @@ import { useTranslation } from '@/hooks/i18n';
 import { ApiError } from '@/lib/api';
 import type { DaemonCapacitySnapshot, DaemonCapacityWrite } from '@/lib/api/types';
 import { translate, type Locale, type MessageKey, type MessageParams } from '@/lib/i18n';
+import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 import {
   ackContextOf,
   baseFromSnapshot,
@@ -240,6 +241,9 @@ function classifySaveError(error: unknown): SaveOutcome {
       kind: 'rejected',
       message: copy('settings.capacity.error.unauthorized'),
     };
+  }
+  if (isOrgSecretContentRefused(error)) {
+    return { kind: 'rejected', message: copy(ORG_SECRET_CONTENT_REFUSED_KEY) };
   }
   if (error.code === 'environment_confirmation_required') {
     return {

@@ -40,6 +40,7 @@ import {
 } from './model';
 import { Callout, LockedRow, StateBadge, TYPE_KEY, constraintSummary, formatWhen, typeLabel } from './parts';
 import type { ListNotice } from './TaskAttributesSection';
+import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 interface Draft {
   name: string;
@@ -135,7 +136,8 @@ type Status =
   | { s: 'archived'; current: AttributeDefinitionRead }
   | { s: 'echoMismatch'; current: AttributeDefinitionRead }
   | { s: 'permRevoked' }
-  | { s: 'refused' };
+  | { s: 'refused' }
+  | { s: 'secretRefused' };
 
 interface Sent {
   body: Record<string, unknown>;
@@ -332,6 +334,8 @@ export function DefinitionEditorDialog(props: {
   };
 
   const handleFailure = (error: unknown): void => {
+    // Org-secret refusal: nothing saved; keep the draft editable for correction.
+    if (isOrgSecretContentRefused(error)) return setStatus({ s: 'secretRefused' });
     const failure = classifyWriteError(error, mode);
     if (failure.kind === 'unknown') {
       observedDefinitionsRef.current = null;
@@ -857,6 +861,8 @@ function StatusNotices({
       return <Callout tone="danger" role="alert">{t('settings.taskAttributes.editor.permRevoked', { org: slug })}</Callout>;
     case 'refused':
       return <Callout tone="danger" role="alert">{t('settings.taskAttributes.editor.refused')}</Callout>;
+    case 'secretRefused':
+      return <Callout tone="danger" role="alert">{t(ORG_SECRET_CONTENT_REFUSED_KEY)}</Callout>;
     default:
       return null;
   }

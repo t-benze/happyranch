@@ -7,6 +7,7 @@ import { ApiError, type IdentityView } from '@/lib/api';
 import { useIdentities, useReadIdentities, useRenameIdentity, isEditableAddressableName, identityText } from '@/hooks/identities';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n';
+import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 type Notice = { key: MessageKey; current?: IdentityView };
 type Draft = { value: string; expected: number | null; notice?: Notice };
@@ -57,7 +58,7 @@ export function AddressableNameEditor({ canonicalId, kind = 'agent' }: { canonic
       const stale = error instanceof ApiError && error.code === 'stale_identity_revision';
       const definitive = error instanceof ApiError && error.status < 500 && !stale;
       if (definitive) {
-        const key: MessageKey = error.status === 403 ? 'identity.denied' : error.code === 'identity_name_unavailable' ? 'identity.collision' : error.status === 404 ? 'identity.absent' : 'identity.grammar';
+        const key: MessageKey = isOrgSecretContentRefused(error) ? ORG_SECRET_CONTENT_REFUSED_KEY : error.status === 403 ? 'identity.denied' : error.code === 'identity_name_unavailable' ? 'identity.collision' : error.status === 404 ? 'identity.absent' : 'identity.grammar';
         notice(captured, { key });
       } else {
         try {

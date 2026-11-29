@@ -14,6 +14,7 @@
  */
 import type { ScheduleStatus } from '@/lib/api/types'
 import type { MessageKey, MessageParams } from '@/lib/i18n'
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal'
 import { toneFor, type Tone } from '@/design-system/patterns/semanticTone'
 
 export type Translate = (key: MessageKey, params?: MessageParams) => string
@@ -107,6 +108,7 @@ export function shortDayLabel(day: string, t: Translate): string {
 }
 
 const TODOS_ERROR_KEYS: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
   invalid_fire_at: 'todos.error.invalidFireAt',
   explicit_null: 'todos.error.explicitNull',
   not_found: 'todos.error.notFound',

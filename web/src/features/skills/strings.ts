@@ -10,11 +10,13 @@
  * byte-for-byte verbatim.
  */
 import type { MessageKey, MessageParams } from '@/lib/i18n';
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 export type Translate = (key: MessageKey, params?: MessageParams) => string;
 
 /** Product codes the Skills UI owns copy for. Any other code renders raw. */
 const SKILL_ERROR_KEYS: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
   invalid_slug: 'skills.create.error.invalidSlug',
   slug_permanently_reserved: 'skills.create.error.reserved',
   not_found: 'skills.detail.loadErrorBody',
