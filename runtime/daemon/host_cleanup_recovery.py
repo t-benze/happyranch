@@ -243,10 +243,16 @@ class HostCleanupRecovery:
         if record.target is not None:
             identities.update(dict.fromkeys(record.target.original_processes))
             for sample in (record.original_observation, record.latest_observation, observation):
-                if sample is not None and sample.identity_matches and sample.boot_id == record.target.boot_id:
+                if sample is None or sample.unit != record.target.unit:
+                    continue
+                # These checks carry identities authenticated before this sample,
+                # independently of its final unit query. Never lose that provenance
+                # (or an exhausted coverage marker) when the query is unknown.
+                identities.update(dict.fromkeys(p.original for p in sample.survivor_checks))
+                complete = complete and sample.process_checks_complete
+                if sample.identity_matches and sample.boot_id == record.target.boot_id:
                     identities.update(dict.fromkeys(sample.members))
-                    identities.update(dict.fromkeys(p.original for p in (*sample.original_checks, *sample.survivor_checks)))
-                    complete = complete and sample.process_checks_complete
+                    identities.update(dict.fromkeys(p.original for p in sample.original_checks))
         # The existing 1024 process-check budget is unchanged. Exhaustion is a
         # durable UNKNOWN, never permission to forget identities and reopen.
         return record.model_copy(update={"remembered_processes": tuple(identities)[:1024],

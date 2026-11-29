@@ -504,7 +504,7 @@ class HostCleanupRecoveryTests(unittest.TestCase):
 
     @asynccontextmanager
     async def scenario(self, root: Path, *, hold_return: bool = False,
-                       two_attempts: bool = False) -> Any:
+                       two_attempts: bool = False, final_members: tuple[int, ...] = ()) -> Any:
         import asyncio
         import threading
         from runtime.daemon import thread_runner as runner
@@ -645,7 +645,7 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                         record = next(r for page in recovery.store.discover() for r in page.records
                                       if r.target.unit == native.running.token)
                         self.assertFalse(record.original_observation.quiescent)
-                        self.assertEqual(record.original_observation.members, ())
+                        self.assertEqual(tuple(p.pid for p in record.original_observation.members), final_members)
                         self.assertFalse(supervisor._residue.evaluate().admit)
                         final = admission.store.read_final_uncommitted(db.get_invocation_any_status(token))
                         self.assertTrue(final[1].producer_settled)
@@ -659,6 +659,110 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                         release.set()
                         final_release.set()
                         await asyncio.gather(running, return_exceptions=True)
+
+    def test_original_finish_query_failure_retains_authenticated_survivor(self) -> None:
+        import asyncio
+        from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+        from runtime.platform.process_census import ProcessObservation
+
+        original_native = HostCleanupObservationTests.native
+
+        async def run(root: Path, final_query: str) -> None:
+            authenticated = []
+
+            @contextmanager
+            def native_with_finish_fault(test: Any, **kwargs: Any) -> Any:
+                with original_native(test, **kwargs) as native:
+                    original_finish = native.backend.finish
+
+                    def finish(*args: Any, **finish_kwargs: Any) -> Any:
+                        original_observe = native.backend._observe_cleanup
+
+                        def observe(*args: Any, **observe_kwargs: Any) -> Any:
+                            if not authenticated:
+                                native.processes[456] = ProcessObservation(456, 1, 456, "22", state="S")
+                                (native.cg/"cgroup.procs").write_text("456\n")
+                                (native.cg/"cgroup.events").write_text("populated 1\n")
+                            value = original_observe(*args, **observe_kwargs)
+                            if not authenticated:
+                                self.assertTrue(value.identity_matches)
+                                self.assertEqual([(p.pid, p.start_identity) for p in value.members], [(456, "22")])
+                                authenticated.append(value)
+                                # 456 escapes; only later native queries fail or
+                                # identify a foreign scope with its own member.
+                                if final_query == "foreign":
+                                    native.generation = "b"*32
+                                    native.processes[789] = ProcessObservation(789, 1, 789, "33", state="S")
+                                    (native.cg/"cgroup.procs").write_text("789\n")
+                                else:
+                                    native.error = "error"
+                                    (native.cg/"cgroup.procs").write_text("")
+                                    (native.cg/"cgroup.events").write_text("populated 0\n")
+                                    if final_query == "boot_unknown":
+                                        native.backend._boot_id.return_value = ""
+                            return value
+
+                        with patch.object(native.backend, "_observe_cleanup", side_effect=observe):
+                            return original_finish(*args, **finish_kwargs)
+
+                    with patch.object(native.backend, "finish", side_effect=finish):
+                        yield native
+
+            with patch.object(HostCleanupObservationTests, "native", native_with_finish_fault):
+                async with self.scenario(root, final_members=(789,) if final_query == "foreign" else ()) as c:
+                    original = c.record.original_observation
+                    self.assertFalse(original.identity_matches)
+                    self.assertEqual([(p.original.pid, p.original.start_identity) for p in original.survivor_checks],
+                        [(456, "22")])
+                    history = [tuple(r) for r in c.org.db.execute(
+                        "SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle'")]
+                    c.native.error, c.native.generation, c.native.terminal_at = "", "a"*32, 0.0
+                    c.native.backend._boot_id.return_value = authenticated[0].boot_id
+                    (c.native.cg/"cgroup.procs").write_text("")
+                    (c.native.cg/"cgroup.events").write_text("populated 0\n")
+                    for _ in range(5):
+                        c.native.clock[0] += 61
+                        c.recovery.turn()
+                    self.assertFalse(c.supervisor._residue.evaluate().admit,
+                        "original finish's earlier authenticated live survivor must keep the host blocked")
+                    self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE "
+                        "action='thread_abort_predecessor_quiescent'").fetchone()[0], 0)
+                    saved = c.recovery.store.read(c.record.record_id)
+                    self.assertEqual([(p.pid, p.start_identity) for p in saved.remembered_processes],
+                        [(123, "1"), (456, "22")], "foreign final membership must not become remembered provenance")
+                    # Reconstruction preserves ownership, but fresh process
+                    # reads still decide clearance; disk checks are no proof.
+                    await c.recovery.close()
+                    recovery = HostCleanupRecovery(c.recovery.store, c.supervisor,
+                        monotonic=lambda: c.native.clock[0])
+                    recovery.bind_orgs(c.state, LockProof(False, False, "synthetic reconstruction", None))
+                    c.state.host_cleanup_recovery = recovery
+                    recovery.turn()
+                    self.assertFalse(c.supervisor._residue.evaluate().admit)
+                    self.assertEqual(c.native.processes[456].state, "S")
+                    c.native.processes.pop(456)
+                    for _ in range(5):
+                        c.native.clock[0] += 61
+                        recovery.turn()
+                    self.assertTrue(c.supervisor._residue.evaluate().admit,
+                        "fresh absence must automatically clear the remembered escaped process")
+                    self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE "
+                        "action='thread_abort_predecessor_quiescent'").fetchone()[0], 1)
+                    self.assertEqual([tuple(r) for r in c.org.db.execute(
+                        "SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle'")], history)
+                    self.assertFalse(any(page.records or page.pending for page in recovery.store.discover()))
+                    if final_query == "foreign":
+                        self.assertEqual(c.native.processes[789].state, "S")
+                    c.org.db.record_conversational_arrival(thread_id=c.inv.thread_id, speaker="founder",
+                        kind=ThreadMessageKind.MESSAGE, body_markdown="Private successor", recipients=["worker"])
+                    token = c.org.db.get_reply_delivery_state(c.inv.thread_id, "worker").queued_invocation_token
+                    successor = c.admission.reserve(token)
+                    successor.before_fifo()
+                    successor.finish(deferred=True, failed=False)
+
+        for final_query in ("error", "foreign", "boot_unknown"):
+            with self.subTest(final_query=final_query), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch), final_query))
 
     def test_escaped_remembered_survivor_blocks_until_identity_safe_death(self) -> None:
         import asyncio

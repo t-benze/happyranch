@@ -1404,6 +1404,9 @@ class LinuxSystemdBackend:
                 if running.start_identity else ())
             result = self._observe_cleanup(unit, cg, until, originals=originals,
                 expected_invocation=state.invocation_id, remembered_processes=tuple(remembered))
+            # survivor_checks carries the earlier authenticated set even when
+            # this final query fails or sees a replacement. Only matching samples
+            # can add current members; recovery must retain the earlier checks.
             if result.identity_matches:
                 for member in result.members:
                     if member in originals or member in remembered:

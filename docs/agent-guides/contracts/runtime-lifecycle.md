@@ -42,10 +42,13 @@ the daemon-wide block. Exact observation grants no authority to signal a replace
 The record monotonically remembers every authenticated original/survivor
 `(pid,start_identity)` within the existing process-check budget, including members
 first seen on a later retry. Each retry checks those identities even outside the
-now-empty scope. A live or unreadable remembered process blocks both companion
-publication and cause retirement; only fresh absence, matching-identity zombie
-state, or a positively different start identity excludes that process. Original
-launch checks remain bound to the immutable descriptor; separate survivor checks
+now-empty scope. Earlier authenticated identities travel in finish's survivor
+checks even if its final unit query fails or sees a replacement; recovery retains
+those identities and incomplete coverage monotonically. Membership from that
+unmatched final sample supplies no new identities. A live or unreadable remembered
+process blocks both companion publication and cause retirement; only fresh absence,
+matching-identity zombie state, or a positively different start identity excludes
+that process. Original launch checks remain bound to the immutable descriptor; separate survivor checks
 travel in the fresh observation. The 1024-check and 32-KiB record limits remain;
 exhausted identity coverage is durable UNKNOWN and cannot authorize admission.
 The bounded launch-identity capture and original finish-state transfer serialize
