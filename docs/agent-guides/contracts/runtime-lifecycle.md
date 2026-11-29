@@ -45,6 +45,9 @@ state, or a positively different start identity excludes that process. Original
 launch checks remain bound to the immutable descriptor; separate survivor checks
 travel in the fresh observation. The 1024-check and 32-KiB record limits remain;
 exhausted identity coverage is durable UNKNOWN and cannot authorize admission.
+The bounded launch-identity capture and original finish-state transfer serialize
+under the backend's launch-state lock; finish checks those identities before its
+own receipt can report CLEAN and trigger the ordinary retirement tail.
 If the larger snapshot exceeds the byte budget, the previous immutable descriptor
 and published original WHY remain, optional latest data is discarded, and coverage
 is durably marked UNKNOWN within that same cap. Reconstruction cannot turn the

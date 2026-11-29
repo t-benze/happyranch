@@ -209,6 +209,7 @@ class _LaunchState:
     invocation_id: str = ""
     observation: _KernelObservation | None = None
     capture_done: threading.Event = field(default_factory=threading.Event)
+    cleanup_processes: tuple[CleanupIdentity, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -813,8 +814,16 @@ class LinuxSystemdBackend:
         """Capture a verified live binding; slice 2 owns prelaunch arming."""
         with self._launched_lock:
             state = self._launched.get(running.token)
-        if state is None or running.backend != self.name:
-            raise BackendError("cleanup target has no original launch binding")
+            if state is None or running.backend != self.name:
+                raise BackendError("cleanup target has no original launch binding")
+            # Finish takes this same original state. Serialize the bounded
+            # capture with its pop so no authenticated launch member can arrive
+            # after finish has already taken a root-only identity snapshot.
+            target = self._capture_cleanup_target(running, state)
+            state.cleanup_processes = target.original_processes
+            return target
+
+    def _capture_cleanup_target(self, running: RunningHandle, state: _LaunchState) -> CleanupTarget:
         deadline = self._monotonic() + 2.0
         before = self._cleanup_unit(state.unit, deadline)
         root_process = self._reader.read_process(running.root_pid)
@@ -1390,8 +1399,9 @@ class LinuxSystemdBackend:
 
         def observe(until: float) -> CleanupObservation:
             nonlocal remembered_complete
-            originals = ((CleanupIdentity(pid=running.root_pid, start_identity=running.start_identity),)
-                         if running.start_identity else ())
+            originals = state.cleanup_processes or (
+                (CleanupIdentity(pid=running.root_pid, start_identity=running.start_identity),)
+                if running.start_identity else ())
             result = self._observe_cleanup(unit, cg, until, originals=originals,
                 expected_invocation=state.invocation_id, remembered_processes=tuple(remembered))
             if result.identity_matches:

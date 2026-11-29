@@ -110,6 +110,8 @@ class HostCleanupObservationTests(unittest.TestCase):
             self.assertFalse(native.backend.inspect_cleanup(target).quiescent,
                 "launch binding must retain authenticated descendants that escape before recovery")
             self.assertIn((456, "22"), [(p.pid, p.start_identity) for p in target.original_processes])
+            self.assertFalse(self.finish(native).quiescent,
+                "original teardown must check every authenticated launch-bound descendant too")
 
     def test_finish_retains_descendant_seen_before_scope_empties(self) -> None:
         from runtime.platform import linux_systemd
