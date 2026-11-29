@@ -231,7 +231,7 @@ native-writer reservation. A retained-source refusal inside an existing
 validation interval leaves only the same reservation/settlement actions as
 that owner's ordinary refusal, with no business content or capability change.
 
-`happyranch agents init` checks all targets before starting its stream. A
+`happyranch init-agent` checks all targets before starting its stream. A
 retained match returns the common 409 with no workspace mkdir or audit rows.
 If a definition changes after that admission, the first fresh read inside the
 writer checks it before mkdir or the `starting` event. A match stops that agent
