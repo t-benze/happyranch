@@ -325,35 +325,23 @@ failure, manifest failure after mkdir, and retained roots/audits after admission
 No provider or serving daemon runs; retired units, general integration and Product
 E2E remain excluded.
 
-## Focused A4 carry-forward, no-effect refusal and live owners
+## Workflow coverage after A4 retirement
 
-`uv run --frozen pytest scripts/test_workflow_bootstrap.py -v --tb=short`
-uses the existing standalone synthetic-org venue to drive the real bootstrap
-worker and ordinary startup loader without a serving daemon. It checks first and
-latched second boot, fresh SH attachment, persisted refusal reason/unchanged
-latch, unknown holds, exact historical disk-sweep exemption boundaries, retained
-pending-source ownership without adoption, registration against 3600 native
-writer history rows under default budgets, and installed second-boot no-op.
-Unresolved native recovery receipts on terminal tasks install byte-identically;
-pending, in-progress and escalated tasks refuse with fallback on both boots.
-The live-producer negative holds a real mounted preparation and original SH
-while startup refuses EX and loads the old layout. No executor is launched.
-The remaining `test_installed_legacy_writers` case runs the actual A4
-worker/registration on the private legacy DB before exercising Coding's retained
-writer COMMIT, compatibility/ownership reopens and settings reads. Current
-cancellation, corruption and privacy assertions now live in
-`scripts/test_task_cancel.py`, initialized directly at final v2 without A4.
-The historical
-no-sequential branch checks SQL exhaustion under injected retained-reader work
-with the original L meter/deadline. These are standalone no-lifespan
-checks, outside retired units and general integration.
+P02 disconnects existing-org automatic workflow upgrades. The A4-only bootstrap
+regressions and old Coding audit-removal campaign are retired by P50.retire.
+Current cancellation, corruption and privacy assertions remain in
+[`scripts/test_task_cancel.py`](#focused-founder-cancellation-coverage-596-minimal-wake),
+using direct final-v2 storage without A4. The schema shell's
+`--sequential-sql-exhaustion` selection retains real VM exhaustion under the
+original A/B/C/L meters, unchanged refusal and caller-transaction ownership.
+Shared startup/thread release checks remain in `scripts/test_thread_startup_release.py`.
+The no-upgrade startup proof remains
+`bash scripts/test-daemon-startup-timing.sh --no-upgrade`.
 
-`--bootstrap-owners=CASE` also checks carried-forward native histories/legacy,
-unchanged source bytes, writer/lease refusals and unchanged time/SQL limits.
-The existing `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --bootstrap-startup=history`
-(and `ex`, `backup`, `history_precommit`, `commit_uncertain`, and discovery-close
-selections) retains mounted startup coverage. These are focused scripts, outside
-retired Python units, skipped general integration and scheduled Product E2E.
+The separate `--bootstrap-owners=CASE` schema-shell checks retain carried-forward
+native histories/legacy, unchanged source bytes, writer/lease refusals and
+unchanged time/SQL limits. These focused scripts stay outside retired Python
+units, skipped general integration and scheduled Product E2E.
 
 ## Focused repository refresh (THR-381)
 
@@ -1520,17 +1508,6 @@ final reviewed head. Local `scripts/local_ci.sh boundary-lint`, normal hooks,
 independent review/QA and hosted Source Boundary Lint / Web Lint (Node 24)
 remain required. The timing script's separate rediscovery observations retain
 their original queue/order/error and latency limitations.
-
-Focused audit-removal observation: run
-`bash scripts/test-coding-audit-removal.sh` locally with frozen Python3.14.
-Disposable SQLite drives production `validate_coding_data`: deep ordinary and
-unrecognised coding audit payloads are accepted, while unknown tasks/task_results
-coding rows still refuse. Retained checks cover accepted built-in history, shared
-budget exhaustion and bounded non-audit refusal cleanup. This replaces the former
-prefilter/watermark corpus because that behavior was deliberately removed, not
-because its baseline spy-signature failure was repaired or ignored. No daemon,
-retired Python unit suite, general integration, E2E or CI trigger is added.
-Restart timing remains a separately authorized Founder observation.
 
 Focused ordinary-authority omission observation: run
 `bash scripts/test-authority-v2-ordinary-omission.sh` locally with frozen

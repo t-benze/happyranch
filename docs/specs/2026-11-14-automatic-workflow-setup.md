@@ -1137,6 +1137,9 @@ The task-cancel route logs the reconciliation code, task ID, exception/cause
 class names and declared categorical authority code before each opaque
 cancellation 409. Exception text, tracebacks and stored input values are excluded.
 
-Standalone regression cases live in `scripts/test_workflow_bootstrap.py` and
-`scripts/test_task_cancel.py`; see the focused commands in
-[Local CI](../operations/local-ci.md#focused-a4-carry-forward-no-effect-refusal-and-live-owners).
+Current cancellation, corruption and privacy regressions live in
+`scripts/test_task_cancel.py`, using direct final-v2 storage. The A4-only
+bootstrap remainder is retired by P50.retire after P02 disconnects its startup
+path; the historical delivery sections above remain provenance. See
+[Local CI](../operations/local-ci.md#workflow-coverage-after-a4-retirement) for the
+retained SQL-exhaustion and shared startup/thread release coverage.
