@@ -26,6 +26,8 @@ class MainHostTests(unittest.TestCase):
             desktop.mkdir(parents=True)
             (desktop / 'native-connection-bridge.v1.json').write_bytes(
                 (Path(__file__).parents[3] / 'protocol/native-connection-bridge.v1.json').read_bytes())
+            (desktop / 'native-connection-bridge.v2.json').write_bytes(
+                (Path(__file__).parents[3] / 'protocol/native-connection-bridge.v2.json').read_bytes())
             client = SimpleNamespace(prompt=None, model=SimpleNamespace(confirming_target=False, host_prompt_document=None))
             bridge = self.app.host_adapter = host_bridge.HostBridge(client, prefix, lambda en, zh: en)
             bus = bridge.connection = Bus()
@@ -62,8 +64,301 @@ class MainHostTests(unittest.TestCase):
                 self.assertEqual(self.call("host.enable"), [(False, dict(code="enablePreparationFailed",
                     category=category, effect="unknown", recovery="nativeRecovery"))])
 
+    def main_bridge(self):
+        import host_bridge
+        from test_connection_cli import Bus
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        desktop = Path(scratch.name) / 'share/happyranch/desktop'
+        desktop.mkdir(parents=True)
+        for version in ('v1', 'v2'):
+            (desktop / f'native-connection-bridge.{version}.json').write_bytes(
+                (Path(__file__).parents[3] / f'protocol/native-connection-bridge.{version}.json').read_bytes())
+        client = SimpleNamespace(prompt=None, model=SimpleNamespace(confirming_target=False, host_prompt_document=None))
+        bridge = self.app.host_adapter = host_bridge.HostBridge(client, Path(scratch.name), lambda en, zh: en)
+        bus = bridge.connection = Bus()
+        parent = SimpleNamespace(get_display=lambda: SimpleNamespace(is_closed=lambda: False))
+        self.app.view.get_toplevel = lambda: parent
+        def javascript(*args):
+            self.delivered.append(args[2].unpack())
+            if args[6] is not None:
+                args[6](self.app.view, object(), None)
+        self.app.view.call_async_javascript_function = javascript
+        self.app.view.call_async_javascript_function_finish = lambda _result: SimpleNamespace(
+            is_boolean=lambda: True, to_boolean=lambda: True)
+        self.addCleanup(bridge.detach, self.app)
+        return bridge, bus, desktop
+
+    @staticmethod
+    def drain():
+        context = GLib.MainContext.default()
+        while context.pending():
+            context.iteration(False)
+
+    def test_main_actions_terminal_and_new_attempt(self):
+        from test_connection_cli import terminal_frame
+        pairs = [('host.cancelInvite', 'CancelInvite', 'cancelInviteCompleted'),
+                 ('host.retryPolicyRenewal', 'RetryPolicyRenewal', 'policyRenewalCompleted'),
+                 ('host.recoverInvite', 'RecoverInvite', 'recoverInviteCompleted')]
+        for command, method, code in pairs:
+            for category in (None, 'failed', 'refused', 'partial_cleanup', 'uncertain'):
+                with self.subTest(command=command, category=category):
+                    bridge, bus, _ = self.main_bridge()
+                    replies = self.call(command)
+                    self.drain()
+                    self.assertEqual(replies, [], 'accepted is not terminal')
+                    self.assertTrue(bridge.busy)
+                    self.assertIs(bridge.client.model.host_prompt_document, self.app)
+                    observer = bridge.enable_observer
+                    self.assertEqual(observer.deadline - observer.started, 122)
+                    self.assertEqual(observer.cutoff - observer.started, 120)
+                    data = dict(method=method, correlation=dict(serial=17, owner=':1.100'),
+                                outcome='completed' if category is None else 'failed')
+                    if category is not None:
+                        data['category'] = category
+                    bus.signal(json.dumps(data))
+                    self.drain()
+                    expected = (True, dict(schema=2, command=command, code=code, effect='unknown', recovery='refresh'))
+                    if category:
+                        expected = (False, dict(code='outcomeUnknown', effect='unknown', recovery='nativeRecovery')
+                            if category == 'uncertain' else dict(code='lifecycleFailed', category=category,
+                                effect='unknown', recovery='nativeRecovery'))
+                    self.assertEqual(replies, [expected])
+                    self.assertFalse(bridge.busy)
+                    self.assertIsNone(bridge.client.model.host_prompt_document)
+                    self.assertEqual(bridge.host_epoch, 2)
+                    self.assertEqual([entry[3] for entry in bus.calls], [method])
+                    self.assertEqual(bus.calls[0][4:6], (None, '(s)'))
+                    self.assertEqual(bus.calls[0][7], 122000)
+                    self.assertFalse(bus.filters or bus.subscriptions or bus.handlers)
+                    # A separate user intent gets a new serial. The old signal
+                    # cannot settle it or change its original cutoff.
+                    next_reply = self.call('host.recoverInvite')
+                    self.drain()
+                    next_observer = bridge.enable_observer
+                    self.assertEqual(next_observer.message.get_serial(), 18)
+                    original_deadline = next_observer.deadline
+                    bus.signal(json.dumps(data))
+                    self.drain()
+                    self.assertEqual(next_reply, [])
+                    self.assertEqual(next_observer.deadline, original_deadline)
+                    bus.signal(json.dumps(dict(method='RecoverInvite', correlation=dict(serial=18, owner=':1.100'), outcome='completed')))
+                    self.drain()
+                    self.assertEqual(next_reply, [(True, dict(schema=2, command='host.recoverInvite',
+                        code='recoverInviteCompleted', effect='unknown', recovery='refresh'))])
+                    self.assertEqual([entry[3] for entry in bus.calls], [method, 'RecoverInvite'])
+
+    def test_main_actions_admission(self):
+        bridge, bus, desktop = self.main_bridge()
+        for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite'):
+            for data in (' { }', '{"schema":2}', 'null', '[]', '{"x":1,"x":2}', '{', '"{}"', ' ' * 1025):
+                with self.subTest(command=command, data=data[:24]):
+                    self.assertEqual(self.call(command, data), [(False, dict(code='invalidRequest', effect='none', recovery='refresh'))])
+            self.assertEqual(self.call(command, token='stale')[0][1]['code'], 'invalidRequest')
+        self.assertEqual(bus.calls, [])
+        for prompt in ('prompt', 'confirming_target', 'host_prompt_document', 'display'):
+            if prompt == 'prompt':
+                bridge.client.prompt = object()
+            elif prompt == 'display':
+                self.app.view.get_toplevel = lambda: SimpleNamespace(get_display=lambda: None)
+            else:
+                setattr(bridge.client.model, prompt, True)
+            result = self.call('host.cancelInvite')
+            self.assertEqual(result[0][1]['code'], 'unavailable' if prompt == 'display' else 'busy')
+            bridge.client.prompt = None
+            bridge.client.model.confirming_target = False
+            bridge.client.model.host_prompt_document = None
+        self.assertEqual(bus.calls, [])
+        bridge.main_protocol = None
+        self.assertEqual(self.call('host.recoverInvite'), [(False, dict(code='unavailable', effect='none', recovery='refresh'))])
+        self.assertEqual(bus.calls, [])
+
+    def test_main_actions_installed_resource_admission(self):
+        import host_bridge
+        from test_connection_cli import Bus
+        bridge, _, desktop = self.main_bridge()
+        resource = desktop / "native-connection-bridge.v2.json"
+        original = resource.read_bytes()
+        for mode in ("missing", "corrupt", "aliased"):
+            with self.subTest(mode=mode):
+                resource.unlink()
+                if mode == "corrupt":
+                    resource.write_text("{")
+                elif mode == "aliased":
+                    resource.symlink_to(Path(__file__).resolve().parents[3] / "protocol/native-connection-bridge.v2.json")
+                try:
+                    actual = self.app.host_adapter = host_bridge.HostBridge(bridge.client, desktop.parents[2], lambda en, zh: en)
+                    actual.connection = Bus()
+                    self.assertIsNone(actual.main_protocol)
+                    self.assertEqual(self.call("host.recoverInvite"), [(False, dict(code="unavailable", effect="none", recovery="refresh"))])
+                    self.assertEqual(actual.connection.calls, [])
+                finally:
+                    if resource.exists() or resource.is_symlink():
+                        resource.unlink()
+                    resource.write_bytes(original)
+
+    def test_main_status_projection_reaches_wire(self):
+        from datetime import datetime, timezone
+        import time
+        from unittest.mock import patch
+        import host_bridge
+        bridge, bus, _ = self.main_bridge()
+        traces = []
+        now = int(time.time())
+        for setup in ("ready", "renewal_failed"):
+            legacy = "ready" if setup == "ready" else "paused"
+            bus.snapshot = dict(phase=legacy, ready=legacy == "ready", devices=[], pending=None, selected=None)
+            fallback = dict(setup=legacy, runtime="available" if legacy == "ready" else "offline",
+                observation="known", devices=[], pending=None, selected=None, inviteState="unknown", expiresAt=None)
+            for age in (0, 30, 31):
+                for ports in ("absent", "valid", "malformed"):
+                    detail = dict(version=2, **{name: dict(state="unknown", age_seconds=None)
+                        for name in ("setup", "runtime", "invite", "address", "policy", "cleanup")})
+                    detail["setup"] = dict(state=setup, age_seconds=age)
+                    detail["invite"] = dict(state="cancelled", age_seconds=0, deadline_utc_seconds=None)
+                    if ports != "absent":
+                        detail["firewall"] = dict(state="clear", age_seconds=0, ports={
+                            "28443/tcp": "added", "23478/udp": "added" if ports == "valid" else "malformed"})
+                    bus.status_detail = detail
+                    before = len(bus.calls)
+                    result = self.call("host.status")
+                    self.drain()
+                    expected = dict(fallback)
+                    if age <= 30 and ports != "malformed":
+                        expected.update(inviteState="cancelled")
+                        if setup == "renewal_failed":
+                            expected.update(setup="renewal_failed", devices=None)
+                        if ports == "valid":
+                            expected.update(firewallWarning="clear", firewallPorts={"28443/tcp": "added", "23478/udp": "added"})
+                    self.assertEqual(result, [(True, expected)], (setup, age, ports))
+                    self.assertEqual([row[3] for row in bus.calls[before:]], ["Status", "StatusV2"])
+                    traces.append(dict(case=setup+"-"+str(age)+"-"+ports, raw=self.wire[-1][1], expected=expected))
+        bus.snapshot = dict(phase="ready", ready=True, devices=[], pending=None, selected=None)
+        detail.pop("firewall", None)
+        detail["setup"] = dict(state="ready", age_seconds=0)
+        for invite_age in (0, 30, 31):
+            detail["invite"] = dict(state="cancelled", age_seconds=invite_age, deadline_utc_seconds=None)
+            bus.status_detail = detail
+            result = self.call("host.status")
+            self.drain()
+            self.assertEqual(result[0][1]["inviteState"], "cancelled" if invite_age <= 30 else "unknown")
+        for state, expiry, expected_state in (("consumed", None, "used"), ("pending_approval", now+120, "issued"),
+                                             ("issued", now-1, "expired"), ("issued", now, "expired"),
+                                             ("issued", None, "unknown"), ("issued", True, "unknown"),
+                                             ("issued", "invalid", "unknown"), ("cancelled", now+120, "unknown")):
+            detail["invite"] = dict(state=state, age_seconds=0, deadline_utc_seconds=expiry)
+            bus.status_detail = detail
+            with patch.object(host_bridge._contract.time, "time", return_value=now):
+                result = self.call("host.status")
+                self.drain()
+            self.assertEqual(result[0][1]["inviteState"], expected_state)
+            self.assertEqual(result[0][1]["expiresAt"], datetime.fromtimestamp(expiry, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if expected_state == "issued" else None)
+        target = os.environ.get("MAIN_HOST_STATUS_TRACE")
+        if target:
+            Path(target).write_text(json.dumps(traces, ensure_ascii=False, indent=2) + "\n")
+
+    def test_main_actions_malformed_projection_is_unknown_and_secret_free(self):
+        bridge, bus, _ = self.main_bridge()
+        for result, error in ((dict(secret="SYNTHETIC_PRIVATE_CANARY"), None),
+                              (None, dict(secret="SYNTHETIC_PRIVATE_CANARY")),
+                              (None, dict(code="lifecycleFailed", category="partial_cleanup", effect="none", recovery="nativeRecovery"))):
+            bridge.host_request = lambda _method, finish, **kwargs: finish(result, error)
+            output = self.call("host.recoverInvite")
+            self.assertEqual(output, [(False, dict(code="unavailable", effect="unknown", recovery="nativeRecovery"))])
+            self.assertNotIn("SYNTHETIC_PRIVATE_CANARY", json.dumps(output))
+        self.assertEqual(bus.calls, [])
+
+    def test_main_action_reply_fence_failure_is_unknown(self):
+        for mode in ("async", "missing", "sync"):
+            with self.subTest(mode=mode):
+                bridge, bus, _ = self.main_bridge()
+                def fence(*args):
+                    if mode == "sync":
+                        raise GLib.Error("synthetic retired relay")
+                    args[6](self.app.view, object(), None)
+                def finish(_result):
+                    if mode == "async":
+                        raise GLib.Error("synthetic retired relay")
+                    return SimpleNamespace(is_boolean=lambda: True, to_boolean=lambda: False)
+                self.app.view.call_async_javascript_function = fence
+                self.app.view.call_async_javascript_function_finish = finish
+                result = self.call("host.recoverInvite")
+                self.drain()
+                bus.signal(json.dumps(dict(method="RecoverInvite", correlation=dict(serial=17, owner=":1.100"),
+                                           outcome="completed")))
+                self.drain()
+                self.assertEqual(result, [(False, dict(code="documentChanged", effect="unknown", recovery="nativeRecovery"))])
+                self.assertFalse(bridge.busy)
+                self.assertEqual([call[3] for call in bus.calls], ["RecoverInvite"])
+
+    def test_main_actions_pending_ownership(self):
+        bridge, bus, _ = self.main_bridge()
+        old_events = []
+        bridge.subscribers[self.app] = dict(current=lambda: True, emit=old_events.append)
+        bridge.observe_host(bridge.protocol.host_unavailable())
+        replies = self.call('host.recoverInvite')
+        self.drain()
+        self.assertEqual(old_events, [], 'queued old-epoch status is retired at the mutation boundary')
+        self.assertEqual(self.call('host.cancelInvite'), [(False, dict(code='busy', effect='none', recovery='refresh'))])
+        self.assertEqual(len(bus.calls), 1)
+        for correlation in (dict(serial=16, owner=':1.100'), dict(serial=17, owner=':1.999')):
+            bus.signal(json.dumps(dict(method='RecoverInvite', correlation=correlation, outcome='completed')))
+        self.drain()
+        self.assertEqual(replies, [])
+        observer = bridge.enable_observer
+        GLib.source_remove(observer.timer)
+        observer._expired()
+        self.assertEqual(replies, [(False, dict(code='outcomeUnknown', effect='unknown', recovery='nativeRecovery'))])
+        self.assertFalse(bridge.busy)
+        self.assertEqual(bridge.host_epoch, 2)
+        self.assertFalse(bus.filters or bus.subscriptions or bus.handlers)
+
+    def test_main_action_survives_enable_unsubscribe(self):
+        bridge, bus, _ = self.main_bridge()
+        self.subscribe("host.enableFinished")
+        enabled = self.call("host.enable")
+        self.drain()
+        self.assertEqual(len(enabled), 1)
+        self.assertEqual(self.call("host.cancelInvite")[0][1]["code"], "busy")
+        bus.signal(json.dumps(dict(method="Enable", correlation=dict(serial=17, owner=":1.100"), outcome="completed")))
+        self.drain()
+        self.assertTrue(bridge.enable_observer.closed)
+        recovered = self.call("host.recoverInvite")
+        self.drain()
+        observer = bridge.enable_observer
+        self.subscribe("host.enableFinished", False)  # Dialog unmount, not document retirement.
+        self.assertFalse(observer.closed)
+        self.assertTrue(bridge.busy)
+        self.assertEqual(recovered, [])
+        bus.signal(json.dumps(dict(method="RecoverInvite", correlation=dict(serial=18, owner=":1.100"), outcome="completed")))
+        self.drain()
+        self.assertEqual(recovered, [(True, dict(schema=2, command="host.recoverInvite",
+            code="recoverInviteCompleted", effect="unknown", recovery="refresh"))])
+
+    def test_invite_sheet_close_only_clears_local_presentation(self):
+        from host_bridge import InviteSheet
+        changes, sends = [], []
+        sheet = InviteSheet.__new__(InviteSheet)
+        sheet.closed, sheet.copied, sheet.text = False, False, "hrinvite2:synthetic_close_canary"
+        sheet.source = GLib.timeout_add(60000, lambda: False)
+        sheet.label = SimpleNamespace(set_text=lambda value: changes.append(("text", value)))
+        sheet.copy = SimpleNamespace(set_sensitive=lambda value: changes.append(("copy", value)))
+        sheet.dialog = SimpleNamespace(destroy=lambda: changes.append(("destroy", True)))
+        sheet.owner = SimpleNamespace(GLib=GLib, invite_sheet=sheet,
+            host_request=lambda *args, **kwargs: sends.append(args),
+            Gtk=SimpleNamespace(ResponseType=SimpleNamespace(APPLY=1, CLOSE=2)))
+        sheet.response(None, 2)
+        self.assertTrue(sheet.closed)
+        self.assertEqual(sheet.text, "")
+        self.assertIsNone(sheet.source)
+        self.assertIsNone(sheet.owner.invite_sheet)
+        self.assertEqual(changes, [("text", ""), ("copy", False), ("destroy", True)])
+        self.assertEqual(sends, [])
+
     def setUp(self):
         events.EventTests.setUp(self)
+        self.wire = []
         self.app.connection_protocol = native._contract.Protocol(Path(__file__).parents[3] /
             'protocol/native-connection-bridge.v1.json')
         self.app.view.get_toplevel = lambda: SimpleNamespace(get_visible=lambda: True)
@@ -71,8 +366,11 @@ class MainHostTests(unittest.TestCase):
 
     def call(self, command, data="{}", token=None):
         outcomes = []
-        reply = SimpleNamespace(return_value=lambda raw: outcomes.append((True, json.loads(raw))),
-            return_error_message=lambda raw: outcomes.append((False, json.loads(raw))))
+        def receive(ok, raw):
+            self.wire.append((ok, raw))
+            outcomes.append((ok, json.loads(raw)))
+        reply = SimpleNamespace(return_value=lambda raw: receive(True, raw),
+            return_error_message=lambda raw: receive(False, raw))
         value = SimpleNamespace(is_string=lambda: True, get_context=lambda: None,
             to_string=lambda: json.dumps(dict(token=token or self.app.bridge_token, command=command, data=data)))
         self.app.bridge_message(self.app.controller, value, reply)
@@ -229,6 +527,8 @@ class SharedHostTests(unittest.TestCase):
             desktop.mkdir(parents=True)
             (desktop / 'native-connection-bridge.v1.json').write_bytes(
                 (Path(__file__).parents[3] / 'protocol/native-connection-bridge.v1.json').read_bytes())
+            (desktop / 'native-connection-bridge.v2.json').write_bytes(
+                (Path(__file__).parents[3] / 'protocol/native-connection-bridge.v2.json').read_bytes())
             client = SimpleNamespace(prompt=None, model=SimpleNamespace(confirming_target=False, host_prompt_document=None))
             bridge = host_bridge.HostBridge(client, prefix, lambda en, zh: en)
             bus = bridge.connection = Bus()
@@ -363,6 +663,8 @@ class SharedHostTests(unittest.TestCase):
             desktop.mkdir(parents=True)
             (desktop / 'native-connection-bridge.v1.json').write_bytes(
                 (Path(__file__).parents[3] / 'protocol/native-connection-bridge.v1.json').read_bytes())
+            (desktop / 'native-connection-bridge.v2.json').write_bytes(
+                (Path(__file__).parents[3] / 'protocol/native-connection-bridge.v2.json').read_bytes())
             client = SimpleNamespace(prompt=None, model=SimpleNamespace(confirming_target=False, host_prompt_document=None))
             main = host_bridge.shared_bridge(client, prefix, lambda en, zh: en)
             window = host_bridge.shared_bridge(client, prefix, lambda en, zh: en)

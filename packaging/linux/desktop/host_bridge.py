@@ -123,6 +123,11 @@ class HostBridge:
         self.Gio, self.GLib, self.Gtk = Gio, GLib, Gtk
         self.client, self.tr = client, tr
         self.protocol = _contract.Protocol(prefix / "share/happyranch/desktop/native-connection-bridge.v1.json")
+        try:
+            self.main_protocol = _contract.MainHostProtocol(
+                prefix / "share/happyranch/desktop/native-connection-bridge.v2.json")
+        except (OSError, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+            self.main_protocol = None
         self.connection = None
         self.cancellable = Gio.Cancellable()
         self.wait_source = None
@@ -212,14 +217,21 @@ class HostBridge:
         return False
 
     def host_request(self, method: str, finish: object, *, owner: object,
-                     current: object, window: object, terminal_current: object = None) -> None:
+                     current: object, window: object, terminal_current: object = None,
+                     main_action: bool = False) -> None:
+        if main_action and (method not in _contract.MAIN_HOST_ACTIONS.values() or self.main_protocol is None):
+            finish(None, "unavailable")
+            return
+        if main_action and self.enable_observer is not None and not self.enable_observer.closed:
+            finish(None, "busy")
+            return
         if self.busy:
             if method == "Status" and self.host_status_waiters is not None and len(self.host_status_waiters) < 8:
                 self.host_status_waiters.append((self.host_epoch, finish, owner, current, window))
             else:
                 finish(None, "busy")
             return
-        mutation = method in _contract.HOST_MUTATIONS
+        mutation = method in _contract.HOST_MUTATIONS or main_action
         display = window.get_display()
         if mutation and (display is None or display.is_closed()):
             finish(None, "unavailable", "none", "nativePermission")
@@ -234,11 +246,22 @@ class HostBridge:
         self.cancellable = self.Gio.Cancellable()
         if mutation:
             model.host_prompt_document = owner
+        if main_action:
+            # The new held call belongs to the Main document, independently of
+            # the dialog's Enable event subscription and its previous owner.
+            self.enable_owner = None
+            self.host_epoch += 1
+            self.host_snapshot = self.protocol.host_unavailable()
         waiters = [] if method == "Status" else None
         self.host_status_waiters = waiters
         observation_epoch = self.host_epoch
 
         def complete(*outcome: object) -> None:
+            if self.active_operation is not operation:
+                return
+            if main_action:
+                self.host_epoch += 1
+                self.host_snapshot = self.protocol.host_unavailable()
             if method == "Status" and observation_epoch != self.host_epoch:
                 outcome = (None, "unavailable")
             self.busy, self.operation_owner = False, None
@@ -261,7 +284,11 @@ class HostBridge:
                         waiter(None, "unavailable")
                 waiters.clear()
 
-        self.cancel_request = lambda: complete(None, "outcomeUnknown", "unknown", "nativeRecovery")
+        def cancel() -> None:
+            if main_action and self.enable_observer is not None:
+                self.enable_observer.close()
+            complete(None, "outcomeUnknown", "unknown", "nativeRecovery")
+        self.cancel_request = cancel
 
         def show_invite(text: str, expires_at: int, deadline: float) -> None:
             if not current():
@@ -290,7 +317,8 @@ class HostBridge:
                                lambda: self.active_operation is operation and current(), observe,
                                display_invite=show_invite,
                                terminal=terminal if subscriber is not None else None,
-                               terminal_current=terminal_live if method == "Enable" else None)
+                               terminal_current=terminal_live if method == "Enable" else None,
+                               main_action=main_action)
 
     def show_invite(self, text: str, expires_at: int, deadline: float, window: object) -> None:
         if self.invite_sheet is not None:

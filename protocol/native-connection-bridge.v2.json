@@ -2,6 +2,41 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "HappyRanch native connection bridge v2 payloads",
   "description": "Target contract: app.status result / app.stateChanged data, app.dialogRequested or app.lifecycleRequested data, app.ownersChanged args, or a native HTTP error body. Not a v1 transport envelope or an implementation claim. Event delivery, owner gates, HTTP status, header admission, generation lifetime and commit ordering are specified in docs/specs/2026-11-17-web-native-bridge.md.",
+  "mainHostCommands": {
+    "host.cancelInvite": {
+      "args": {
+        "$ref": "#/$defs/mainHostEmptyArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/mainHostCancelInviteResult"
+      },
+      "error": {
+        "$ref": "#/$defs/mainHostActionError"
+      }
+    },
+    "host.retryPolicyRenewal": {
+      "args": {
+        "$ref": "#/$defs/mainHostEmptyArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/mainHostPolicyRenewalResult"
+      },
+      "error": {
+        "$ref": "#/$defs/mainHostActionError"
+      }
+    },
+    "host.recoverInvite": {
+      "args": {
+        "$ref": "#/$defs/mainHostEmptyArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/mainHostRecoverInviteResult"
+      },
+      "error": {
+        "$ref": "#/$defs/mainHostActionError"
+      }
+    }
+  },
   "oneOf": [
     { "$ref": "#/$defs/appState" },
     { "$ref": "#/$defs/appRelaunch" },
@@ -14,9 +49,301 @@
     { "$ref": "#/$defs/localKeepRunningSet" },
     { "$ref": "#/$defs/localUpdateStatusResult" },
     { "$ref": "#/$defs/appLocaleSet" },
-    { "$ref": "#/$defs/appLocaleSetResult" }
+    { "$ref": "#/$defs/appLocaleSetResult" },
+    { "$ref": "#/$defs/mainHostActionResult" },
+    { "$ref": "#/$defs/mainHostActionError" }
   ],
   "$defs": {
+    "mainHostEmptyArgs": {
+      "$ref": "#/$defs/appRelaunch"
+    },
+    "mainHostActionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "command",
+        "code",
+        "effect",
+        "recovery"
+      ],
+      "properties": {
+        "schema": {
+          "type": "integer",
+          "const": 2
+        },
+        "command": {
+          "enum": [
+            "host.cancelInvite",
+            "host.retryPolicyRenewal",
+            "host.recoverInvite"
+          ]
+        },
+        "code": {
+          "enum": [
+            "cancelInviteCompleted",
+            "policyRenewalCompleted",
+            "recoverInviteCompleted"
+          ]
+        },
+        "effect": {
+          "const": "unknown"
+        },
+        "recovery": {
+          "const": "refresh"
+        }
+      },
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "host.cancelInvite"
+            },
+            "code": {
+              "const": "cancelInviteCompleted"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "host.retryPolicyRenewal"
+            },
+            "code": {
+              "const": "policyRenewalCompleted"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "host.recoverInvite"
+            },
+            "code": {
+              "const": "recoverInviteCompleted"
+            }
+          }
+        }
+      ]
+    },
+    "mainHostCancelInviteResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/mainHostActionResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "host.cancelInvite"
+            },
+            "code": {
+              "const": "cancelInviteCompleted"
+            }
+          }
+        }
+      ]
+    },
+    "mainHostPolicyRenewalResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/mainHostActionResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "host.retryPolicyRenewal"
+            },
+            "code": {
+              "const": "policyRenewalCompleted"
+            }
+          }
+        }
+      ]
+    },
+    "mainHostRecoverInviteResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/mainHostActionResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "host.recoverInvite"
+            },
+            "code": {
+              "const": "recoverInviteCompleted"
+            }
+          }
+        }
+      ]
+    },
+    "mainHostActionError": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "effect",
+            "recovery"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "invalidRequest",
+                "unsupportedCommand",
+                "busy",
+                "stateChanged",
+                "expired"
+              ]
+            },
+            "effect": {
+              "const": "none"
+            },
+            "recovery": {
+              "const": "refresh"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "effect",
+            "recovery"
+          ],
+          "properties": {
+            "code": {
+              "const": "unavailable"
+            },
+            "effect": {
+              "const": "none"
+            },
+            "recovery": {
+              "enum": [
+                "refresh",
+                "nativePermission"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "effect",
+            "recovery"
+          ],
+          "properties": {
+            "code": {
+              "const": "permissionDenied"
+            },
+            "effect": {
+              "const": "none"
+            },
+            "recovery": {
+              "const": "nativePermission"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "effect",
+            "recovery",
+            "category"
+          ],
+          "properties": {
+            "code": {
+              "const": "hostStateUnrecognized"
+            },
+            "effect": {
+              "const": "none"
+            },
+            "recovery": {
+              "const": "refresh"
+            },
+            "category": {
+              "enum": [
+                "residue",
+                "owner",
+                "provenance",
+                "custody",
+                "inventory",
+                "quiescence",
+                "timeout",
+                "status_unavailable",
+                "invite_rate_limited",
+                "unverified",
+                "not_applicable"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "effect",
+            "recovery",
+            "category"
+          ],
+          "properties": {
+            "code": {
+              "const": "lifecycleFailed"
+            },
+            "effect": {
+              "const": "unknown"
+            },
+            "recovery": {
+              "const": "nativeRecovery"
+            },
+            "category": {
+              "enum": [
+                "failed",
+                "refused",
+                "partial_cleanup"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "effect",
+            "recovery"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "outcomeUnknown",
+                "documentChanged",
+                "unavailable"
+              ]
+            },
+            "effect": {
+              "const": "unknown"
+            },
+            "recovery": {
+              "const": "nativeRecovery"
+            }
+          }
+        }
+      ]
+    },
     "appRelaunch": {
       "description": "app.relaunch arguments and intent acknowledgement are exactly {}. Linux Main calls the existing request_lifecycle('relaunch'); confirmation, owner gates and relaunch_assets still apply. Only offered when appState.app_relaunch is true. Valid: {}. Invalid: {\"extra\":true}, [], null.",
       "type": "object",

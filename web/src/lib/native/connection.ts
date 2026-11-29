@@ -3,9 +3,10 @@
  * (THR-387 S6-W3; bridge spec §12 "Main document admission").
  *
  * Main admits the v1 `client.*` and `host.*` commands (#1782) plus
- * `client.commitSwitch`. Results keep their v1 shapes
+ * `client.commitSwitch` and three Main-only v2 host actions. V1 results keep their shapes
  * (`protocol/native-connection-bridge.v1.json` `$defs`); refusals arrive as
- * the Main error envelope `{code, effect, recovery[, side]}`.
+ * the Main error envelope `{code, effect, recovery[, side]}`. The new host
+ * actions use separate closed v2 result/error parsers and a document owner.
  *
  * - Every call goes through the ONE detected bridge (`nativeBridge()` in
  *   `./target`), so `__setNativeBridgeForTests` covers it. Nothing here reads
@@ -13,10 +14,10 @@
  * - Parsers accept only the closed shapes the dialog uses. Anything else is
  *   `null` (results) or the closed fallback failure (refusals); raw native
  *   text is never shown.
- * - No state lives here: the dialog re-reads native state on open and after
- *   every action, so closing it drops nothing native holds.
+ * - Main-only v2 host calls retain bounded ownership and partial outcomes for
+ *   this document. Opening the dialog reads current native state; it never replays a call.
  *
- * Pure apart from the bridge accessor (no React/DOM).
+ * No React/DOM; a bounded document owner is shared by the facade and reads.
  */
 import { nativeBridge } from './target';
 
@@ -41,7 +42,25 @@ export type HostCommand =
   | 'host.approveDevice'
   | 'host.rejectDevice'
   | 'host.nextDevice'
-  | 'host.revokeDevice';
+  | 'host.revokeDevice'
+  | MainHostAction;
+
+export type MainHostAction = 'host.cancelInvite' | 'host.retryPolicyRenewal' | 'host.recoverInvite';
+const MAIN_HOST_CODES = {
+  'host.cancelInvite': 'cancelInviteCompleted',
+  'host.retryPolicyRenewal': 'policyRenewalCompleted',
+  'host.recoverInvite': 'recoverInviteCompleted',
+} as const;
+export function isMainHostAction(command: ConnectionCommand): command is MainHostAction {
+  return Object.hasOwn(MAIN_HOST_CODES, command);
+}
+export interface MainHostActionResult {
+  schema: 2;
+  command: MainHostAction;
+  code: typeof MAIN_HOST_CODES[MainHostAction];
+  effect: 'unknown';
+  recovery: 'refresh';
+}
 
 export type ConnectionCommand = ClientCommand | HostCommand;
 
@@ -101,8 +120,16 @@ export interface HostDevice {
 export type FirewallWarning = 'likely_blocked' | 'unverified' | 'clear';
 const FIREWALL_WARNINGS: readonly string[] = ['likely_blocked', 'unverified', 'clear'];
 
+export type FirewallPortState = 'added' | 'preexisting_not_owned' | 'blocked_by_existing'
+  | 'skipped_ufw_absent' | 'skipped_ufw_inactive' | 'skipped_ufw_lock_unavailable' | 'skipped_subnet_rejected'
+  | 'pending' | 'add_intent' | 'remove_intent' | 'removed' | 'unverified';
+const FIREWALL_PORT_STATES: readonly string[] = ['added', 'preexisting_not_owned', 'blocked_by_existing',
+  'skipped_ufw_absent', 'skipped_ufw_inactive', 'skipped_ufw_lock_unavailable', 'skipped_subnet_rejected',
+  'pending', 'add_intent', 'remove_intent', 'removed', 'unverified'];
+
 export interface HostSnapshot {
   firewallWarning?: FirewallWarning;
+  firewallPorts?: Record<'28443/tcp' | '23478/udp', FirewallPortState>;
   setup: HostSetup;
   runtime: Runtime;
   observation: Observation;
@@ -143,7 +170,7 @@ export interface ConnectionFailure {
   effect: Effect;
   recovery: Recovery;
   side?: 'host' | 'app' | 'unknown';
-  category?: 'residue' | 'owner' | 'provenance' | 'custody' | 'inventory' | 'quiescence' | 'timeout' | 'status_unavailable' | 'invite_rate_limited' | 'unknown' | 'unverified' | 'not_applicable' | 'turn_off_then_on' | PreparationCategory;
+  category?: 'residue' | 'owner' | 'provenance' | 'custody' | 'inventory' | 'quiescence' | 'timeout' | 'status_unavailable' | 'invite_rate_limited' | 'unknown' | 'unverified' | 'not_applicable' | 'turn_off_then_on' | PreparationCategory | 'failed' | 'refused' | 'partial_cleanup';
 }
 
 export type PreparationCategory =
@@ -239,7 +266,11 @@ function isClient(value: unknown): value is ClientSnapshot {
 
 function isHost(value: unknown): value is HostSnapshot {
   const keys = ['setup', 'runtime', 'observation', 'devices', 'pending', 'selected', 'inviteState', 'expiresAt'];
-  if (!closed(value, keys) && !closed(value, [...keys, 'firewallWarning'])) return false;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const optional = ['firewallWarning', 'firewallPorts'].filter((key) => key in value);
+  if (!closed(value, [...keys, ...optional])) return false;
+  if ('firewallPorts' in value && (!closed(value.firewallPorts, ['28443/tcp', '23478/udp'])
+      || !Object.values(value.firewallPorts).every((state) => oneOf(state, FIREWALL_PORT_STATES)))) return false;
   if ('firewallWarning' in value && !oneOf(value.firewallWarning, FIREWALL_WARNINGS)) return false;
   return (
     oneOf(value.setup, SETUP) &&
@@ -389,7 +420,7 @@ export function parseConnectionFailure(error: unknown): ConnectionFailure {
   const value = json(error);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return UNKNOWN_FAILURE;
   const obj = value as Obj;
-  if (obj.code === 'enableCompleted') return UNKNOWN_FAILURE;
+  if (obj.code === 'enableCompleted' || Object.values(MAIN_HOST_CODES).some((code) => code === obj.code)) return UNKNOWN_FAILURE;
   if (obj.code === 'enablePreparationFailed') {
     if (!closed(obj, ['code', 'category', 'effect', 'recovery'])
         || !oneOf(obj.category, PREPARATION_CATEGORIES)
@@ -413,6 +444,70 @@ export function parseConnectionFailure(error: unknown): ConnectionFailure {
     failure.category = (oneOf(obj.category, categories) && obj.category !== 'unknown' ? obj.category : 'unverified') as ConnectionFailure['category'];
   }
   return failure;
+}
+
+/** The three Main rejections have their own closed v2 contract. */
+export function parseMainHostFailure(raw: unknown): ConnectionFailure {
+  const obj = json(raw);
+  if (!closed(obj, ['code', 'effect', 'recovery']) && !closed(obj, ['code', 'effect', 'recovery', 'category'])) return UNKNOWN_FAILURE;
+  const categorized = 'category' in obj;
+  const known = (!categorized && obj.effect === 'none' && obj.recovery === 'refresh'
+      && oneOf(obj.code, ['invalidRequest', 'unsupportedCommand', 'busy', 'stateChanged', 'expired']))
+    || (!categorized && obj.code === 'unavailable' && obj.effect === 'none' && oneOf(obj.recovery, ['refresh', 'nativePermission']))
+    || (!categorized && obj.code === 'permissionDenied' && obj.effect === 'none' && obj.recovery === 'nativePermission')
+    || (categorized && obj.code === 'hostStateUnrecognized' && obj.effect === 'none' && obj.recovery === 'refresh'
+      && oneOf(obj.category, ['residue', 'owner', 'provenance', 'custody', 'inventory', 'quiescence', 'timeout',
+        'status_unavailable', 'invite_rate_limited', 'unverified', 'not_applicable']))
+    || (categorized && obj.code === 'lifecycleFailed' && obj.effect === 'unknown' && obj.recovery === 'nativeRecovery'
+      && oneOf(obj.category, ['failed', 'refused', 'partial_cleanup']))
+    || (!categorized && oneOf(obj.code, ['outcomeUnknown', 'documentChanged', 'unavailable'])
+      && obj.effect === 'unknown' && obj.recovery === 'nativeRecovery');
+  return known ? obj as unknown as ConnectionFailure : UNKNOWN_FAILURE;
+}
+
+export function parseMainHostResult(command: MainHostAction, raw: unknown): MainHostActionResult | null {
+  const value = json(raw);
+  return closed(value, ['schema', 'command', 'code', 'effect', 'recovery']) && value.schema === 2
+    && value.command === command && value.code === MAIN_HOST_CODES[command]
+    && value.effect === 'unknown' && value.recovery === 'refresh' ? value as unknown as MainHostActionResult : null;
+}
+
+export interface MainHostOutcome {
+  command: MainHostAction;
+  result?: MainHostActionResult;
+  failure?: ConnectionFailure;
+}
+export interface MainHostActionState {
+  pending: MainHostAction | null;
+  outcome: MainHostOutcome | null;
+  partialActive: boolean;
+  cleanupUnknown: boolean;
+  revision: number;
+  boundaryTime: number;
+  fresh: Pick<HostSnapshot, 'setup' | 'inviteState' | 'expiresAt'> | null;
+}
+// Main-document lifetime: no dialog state or browser storage can erase an
+// original call, its partial history or its post-terminal observation fence.
+let mainHostState: MainHostActionState = { pending: null, outcome: null, partialActive: false,
+  cleanupUnknown: false, revision: 0, boundaryTime: 0, fresh: null };
+const mainHostListeners = new Set<() => void>();
+export const mainHostActionSnapshot = (): MainHostActionState => mainHostState;
+export function subscribeMainHostActions(listener: () => void): () => void {
+  mainHostListeners.add(listener);
+  return () => { mainHostListeners.delete(listener); };
+}
+function updateMainHost(patch: Partial<MainHostActionState>): void {
+  mainHostState = { ...mainHostState, ...patch };
+  for (const listener of mainHostListeners) listener();
+}
+export function observeMainHost(snapshot: HostSnapshot, revision: number): void {
+  if (revision !== mainHostState.revision || mainHostState.pending || snapshot.observation !== 'known') return;
+  updateMainHost({ fresh: { setup: snapshot.setup, inviteState: snapshot.inviteState, expiresAt: snapshot.expiresAt },
+    partialActive: mainHostState.partialActive
+    && !['issued', 'recovered', 'none'].includes(snapshot.inviteState) });
+}
+export function beginMainHostRead(): void {
+  if (mainHostState.fresh) updateMainHost({ fresh: null });
 }
 
 /** A refused native call. `failure` is the parsed envelope; the message stays empty. */
@@ -441,11 +536,37 @@ export function isReadCommand(command: ConnectionCommand): boolean {
 export async function callConnection(command: ConnectionCommand, args: Record<string, string> = {}): Promise<string> {
   const native = nativeBridge();
   if (!native) throw new ConnectionRefusal({ code: 'unsupportedCommand', effect: 'none', recovery: 'none' });
+  const main = isMainHostAction(command) ? command : null;
+  if (main && mainHostState.pending) throw new ConnectionRefusal({ code: 'busy', effect: 'none', recovery: 'refresh' });
+  if (command.startsWith('host.') && !isReadCommand(command)) {
+    updateMainHost({ revision: mainHostState.revision + 1, boundaryTime: Date.now(), fresh: null,
+      partialActive: command === 'host.recoverInvite' && mainHostState.partialActive,
+      ...(main ? { pending: main, outcome: null } : { outcome: null }) });
+  }
   const data = JSON.stringify(args);
+  let outcome: MainHostOutcome | null = null;
   try {
-    return await native.call(command, data);
+    const raw = await native.call(command, data);
+    if (main) {
+      const result = parseMainHostResult(main, raw);
+      if (!result) throw new ConnectionRefusal(UNKNOWN_FAILURE);
+      outcome = { command: main, result };
+    }
+    return raw;
   } catch (error) {
-    throw new ConnectionRefusal(parseConnectionFailure(error));
+    const failure = error instanceof ConnectionRefusal ? error.failure
+      : main ? parseMainHostFailure(error) : parseConnectionFailure(error);
+    if (main) outcome = { command: main, failure };
+    throw new ConnectionRefusal(failure);
+  } finally {
+    if (main && outcome) {
+      const partial = outcome.failure?.code === 'lifecycleFailed' && outcome.failure.category === 'partial_cleanup'
+        && command !== 'host.retryPolicyRenewal';
+      updateMainHost({ pending: null, outcome, revision: mainHostState.revision + 1,
+        boundaryTime: Date.now(), fresh: null,
+        partialActive: outcome.failure?.code === 'documentChanged' ? false : mainHostState.partialActive || partial,
+        cleanupUnknown: mainHostState.cleanupUnknown || partial });
+    }
   }
 }
 
