@@ -269,10 +269,11 @@ createRoot(el).render(
 function pw(session, args) {
   return new Promise((res, rej) => {
     const proc = spawn('playwright-cli', [`-s=${session}`, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let err = '';
+    let err = '', out = '';
+    proc.stdout.on('data', (d) => (out += d));
     proc.stderr.on('data', (d) => (err += d));
     proc.on('exit', (code) =>
-      code === 0 ? res() : rej(new Error(`playwright-cli ${args[0]} failed (${code}): ${err}`)),
+      code === 0 ? res(out) : rej(new Error(`playwright-cli ${args[0]} failed (${code}): ${err}\n${out.slice(-8192)}`)),
     );
     proc.on('error', rej);
   });
@@ -290,6 +291,7 @@ function pw(session, args) {
  * @param {boolean}  [opts.appTheme]         true: flip via localStorage+reload (app modes);
  *                                           false: theme is baked into the URL (standalone modes)
  * @param {string[][]} [opts.prep]           extra playwright-cli arg arrays run before the shot
+ * @param {string} [opts.prepEvidence]       save preparation stdout (DOM/ledger/font metrics)
  * @param {number}   [opts.settleMs]         wait before shot (default 800)
  * @param {string}   [opts.session]          playwright-cli session name (default 'sshot')
  * @returns {Promise<string>} the PNG path
@@ -301,6 +303,7 @@ export async function capture({
   theme,
   appTheme = true,
   prep = [],
+  prepEvidence,
   settleMs = 800,
   session = 'sshot',
 }) {
@@ -313,7 +316,9 @@ export async function capture({
       await pw(session, ['localstorage-set', 'happyranch.theme', theme]);
       await pw(session, ['reload']);
     }
-    for (const step of prep) await pw(session, step);
+    const evidence = [];
+    for (const step of prep) evidence.push(await pw(session, step));
+    if (prepEvidence) await writeFile(prepEvidence, evidence.join('\n'));
     if (settleMs) await sleep(settleMs);
     await pw(session, ['screenshot', `--filename=${out}`]);
   } finally {

@@ -168,6 +168,7 @@ class HeaderTests(unittest.TestCase):
             for name in ("host_bridge.py", "connection_contract.py"):
                 shutil.copy2(Path(__file__).with_name(name), installed / name)
             shutil.copy2(Path(__file__).parents[3] / "protocol/native-connection-bridge.v1.json", installed)
+            shutil.copy2(Path(__file__).parents[3] / "protocol/native-connection-bridge.v2.json", installed)
             (installed / "app_scheme_webkit.py").write_text(
                 "from header_fixture import scheme, attempts\nORIGIN='happyranch-app://app'\n"
                 + ("def AppScheme(*args, **kwargs):\n attempts.append(args)\n raise ValueError('unavailable')\n" if scheme_failure else

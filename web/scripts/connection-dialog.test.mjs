@@ -34,6 +34,125 @@ const conn = await import('../src/lib/native/connection.ts');
 const target = await import('../src/lib/native/target.ts');
 const owners = await import('../src/lib/native/owners.ts');
 
+if (process.env.MAIN_HOST_STATUS_TRACE) test('A07 actual Main Status/StatusV2 wire reaches the parser', () => {
+  const trace=JSON.parse(readFileSync(process.env.MAIN_HOST_STATUS_TRACE,'utf8'));
+  assert.equal(trace.length,18);
+  for(const row of trace) {
+    assert.deepEqual(conn.parseHostSnapshot(row.raw),row.expected,row.case);
+    const snapshot=JSON.parse(row.raw);
+    assert.deepEqual(conn.parseHostEvent(JSON.stringify({version:1,sequence:1,observedAt:'2030-01-01T00:00:00Z',snapshot})).snapshot,row.expected,row.case);
+  }
+});
+
+test('Main v2 fixed results, closed failures and firewallPorts parser boundary', () => {
+  for (const [command, code] of [
+    ['host.cancelInvite', 'cancelInviteCompleted'],
+    ['host.retryPolicyRenewal', 'policyRenewalCompleted'],
+    ['host.recoverInvite', 'recoverInviteCompleted'],
+  ]) {
+    const result = {schema:2,command,code,effect:'unknown',recovery:'refresh'};
+    assert.deepEqual(conn.parseMainHostResult(command, JSON.stringify(result)), result);
+    for (const patch of [{schema:true},{schema:'2'},{code:'enableCompleted'},{effect:'confirmed'},
+      {recovery:'none'},{secret:'SYNTHETIC_PRIVATE_CANARY'},{command:'host.replaceFailed'}]) {
+      assert.equal(conn.parseMainHostResult(command, JSON.stringify({...result,...patch})), null);
+    }
+    assert.deepEqual(conn.parseMainHostFailure(JSON.stringify(result)), conn.UNKNOWN_FAILURE);
+    assert.deepEqual(conn.parseConnectionFailure(JSON.stringify({code,effect:'unknown',recovery:'refresh'})), conn.UNKNOWN_FAILURE);
+  }
+  for (const category of ['failed','refused','partial_cleanup']) {
+    const error = {code:'lifecycleFailed',category,effect:'unknown',recovery:'nativeRecovery'};
+    assert.deepEqual(conn.parseMainHostFailure(JSON.stringify(error)), error);
+    for (const patch of [{effect:'none'},{category:'uncertain'},{side:'host'},{recovery:'refresh'}]) {
+      assert.deepEqual(conn.parseMainHostFailure(JSON.stringify({...error,...patch})), conn.UNKNOWN_FAILURE);
+    }
+  }
+  const states = ['added','preexisting_not_owned','blocked_by_existing','skipped_ufw_absent',
+    'skipped_ufw_inactive','skipped_ufw_lock_unavailable','skipped_subnet_rejected','pending',
+    'add_intent','remove_intent','removed','unverified'];
+  const variants = [host(), ...states.map(state=>host({firewallPorts:{'8443/tcp':state,'3478/udp':state}})),
+    host({firewallWarning:'clear',firewallPorts:{'8443/tcp':'added','3478/udp':'preexisting_not_owned'}})];
+  for (const snapshot of variants) {
+    assert.deepEqual(conn.parseHostSnapshot(JSON.stringify(snapshot)),snapshot);
+    assert.deepEqual(conn.parseHostEvent(JSON.stringify({version:1,sequence:1,observedAt:'2030-01-01T00:00:00Z',snapshot})).snapshot,snapshot);
+  }
+  for (const firewallPorts of [null,[],{}, {'8443/tcp':'added'}, {'8443/tcp':'added','3478/udp':'wrong'},
+    {'8443/tcp':'added','3478/udp':'added',extra:'added'}, {'8443/tcp':true,'3478/udp':'added'}]) {
+    const snapshot=host({firewallPorts});
+    assert.equal(conn.parseHostSnapshot(JSON.stringify(snapshot)),null);
+    assert.equal(conn.parseHostEvent(JSON.stringify({version:1,sequence:1,observedAt:'2030-01-01T00:00:00Z',snapshot})),null);
+  }
+});
+
+test('Main v2 exact finite offers use only known setup/invite observations', () => {
+  const future='2099-01-01T00:00:00Z';
+  assert.equal(model.hostView(host({inviteState:'issued',expiresAt:future}),false).cancelInvite,true);
+  for (const inviteState of ['none','used','expired','unknown','recovered','cancelled','minting','encoding','pairing','refused','uncertain']) {
+    const view=model.hostView(host({inviteState}),false);
+    assert.equal(view.cancelInvite,false,inviteState);
+    assert.equal(view.recoverInvite,['used','expired','minting','encoding','pairing','refused','uncertain'].includes(inviteState),inviteState);
+  }
+  for (const setup of ['off','pending','ready','paused','failed','unknown','prepared_no_receipt','failed_uncertain',
+    'partial_cleanup','runtime_unavailable','setup_unverified','renewal_failed']) {
+    assert.equal(model.hostView(host({setup,runtime:'offline'}),false).retryPolicyRenewal,setup==='renewal_failed',setup);
+  }
+  for (const observation of ['stale','unavailable']) {
+    for (const snapshot of [host({observation,inviteState:'issued',expiresAt:future}),host({observation,inviteState:'used'}),
+      host({observation,setup:'renewal_failed'})]) {
+      const view=model.hostView(snapshot,false,true);
+      assert.equal(view.cancelInvite||view.recoverInvite||view.retryPolicyRenewal,false);
+    }
+  }
+  assert.equal(model.hostView(host({inviteState:'cancelled'}),false,false).recoverInvite,false);
+  assert.equal(model.hostView(host({inviteState:'cancelled'}),false,true).recoverInvite,true);
+  assert.equal(model.hostView(host({inviteState:'cancelled'}),true,true).recoverInvite,false);
+});
+
+test('Main v2 retained partial history, new explicit attempt and stale read fence', async () => {
+  for (const initial of ['host.cancelInvite','host.recoverInvite']) {
+    const calls=[];
+    let complete, partial=true;
+    target.__setNativeBridgeForTests({on(){return ()=>{};},async call(command,data){
+      calls.push({command,data});
+      if(command==='host.enable') return '{}';
+      if(partial) throw JSON.stringify({code:'lifecycleFailed',category:'partial_cleanup',effect:'unknown',recovery:'nativeRecovery'});
+      return new Promise(resolve=>{complete=()=>resolve(JSON.stringify({schema:2,command,code:'recoverInviteCompleted',effect:'unknown',recovery:'refresh'}));});
+    }});
+    await conn.callConnection('host.enable');
+    await assert.rejects(conn.callConnection(initial));
+    let owner=conn.mainHostActionSnapshot();
+    assert.equal(owner.partialActive,true);
+    assert.equal(owner.cleanupUnknown,true);
+    assert.equal(owner.fresh,null);
+    const cancelled=conn.parseHostSnapshot(JSON.stringify(host({inviteState:'cancelled',firewallPorts:{'8443/tcp':'added','3478/udp':'added'}})));
+    conn.observeMainHost(cancelled,owner.revision-1);
+    assert.equal(conn.mainHostActionSnapshot().fresh,null);
+    conn.observeMainHost(cancelled,owner.revision);
+    assert.equal(model.hostView(cancelled,false,conn.mainHostActionSnapshot().partialActive).recoverInvite,true);
+    conn.beginMainHostRead();
+    assert.equal(conn.mainHostActionSnapshot().partialActive,true);
+    conn.observeMainHost(cancelled,owner.revision);
+    partial=false;
+    const pending=conn.callConnection('host.recoverInvite');
+    assert.equal(conn.mainHostActionSnapshot().pending,'host.recoverInvite');
+    await assert.rejects(conn.callConnection('host.recoverInvite'),e=>e.failure.code==='busy');
+    conn.observeMainHost(cancelled,owner.revision);
+    assert.equal(conn.mainHostActionSnapshot().fresh,null);
+    complete();await pending;
+    owner=conn.mainHostActionSnapshot();
+    assert.equal(owner.partialActive,true);
+    assert.equal(owner.fresh,null);
+    conn.observeMainHost(cancelled,owner.revision);
+    assert.equal(conn.mainHostActionSnapshot().partialActive,true);
+    conn.observeMainHost(host({inviteState:'recovered'}),owner.revision);
+    assert.equal(conn.mainHostActionSnapshot().partialActive,false);
+    assert.equal(conn.mainHostActionSnapshot().cleanupUnknown,true);
+    conn.observeMainHost(cancelled,owner.revision);
+    assert.equal(conn.mainHostActionSnapshot().partialActive,false,'later cancelled cannot revive an old partial ceremony');
+    assert.deepEqual(calls,[{command:'host.enable',data:'{}'},{command:initial,data:'{}'},{command:'host.recoverInvite',data:'{}'}]);
+    target.__setNativeBridgeForTests(null);
+  }
+});
+
 const client = (over = {}) => ({
   stage: 'idle', runtime: 'unknown', savedAccess: 'saved', route: 'unknown', observedAt: null, observation: 'known',
   computers: [{ computerRef: 'ref_1', label: 'Saved computer 2' }], activeComputerRef: null, expiresAt: null, comparisonPhrase: null, ...over,

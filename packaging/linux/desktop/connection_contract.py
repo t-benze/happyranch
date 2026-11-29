@@ -23,8 +23,11 @@ HOST_METHODS = {"host.status": "Status", "host.nextDevice": "NextDevice",
                 "host.turnOff": "Disable", "host.createInvite": "IssueInvite"}
 HOST_MUTATIONS = frozenset({"ApprovePending", "RejectPending", "RevokeSelected",
                             "Enable", "Disable", "IssueInvite"})
-# Only these three lifecycle methods have v1 window commands. The other four
-# remain CLI opt-in only; all consumers share the same original helper budgets.
+# Main-only v2 actions never enter the v1 command/capability map.
+MAIN_HOST_ACTIONS = {"host.cancelInvite": "CancelInvite",
+                     "host.retryPolicyRenewal": "RetryPolicyRenewal",
+                     "host.recoverInvite": "RecoverInvite"}
+# Only these three lifecycle methods have v1 window commands.
 WINDOW_LIFECYCLE = frozenset({"Enable", "Disable", "IssueInvite"})
 CLI_LIFECYCLE_TIMEOUTS = {"Enable": 482000, "ReplaceFailed": 482000, "Disable": 302000,
                           "IssueInvite": 122000, "CancelInvite": 122000,
@@ -674,16 +677,161 @@ class Protocol:
                     inviteState="unknown", expiresAt=None, host=snapshot, client=None)
 
 
+class MainHostProtocol(Protocol):
+    """Only the installed, fixed Main v2 map; not a general v2 validator."""
+
+    def __init__(self, path: Path) -> None:
+        if path.resolve(strict=True) != path:
+            raise ValueError("aliased Main resource")
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size > 128 * 1024:
+                raise ValueError("invalid Main resource")
+            raw = stream.read(128 * 1024 + 1)
+            after = os.fstat(stream.fileno())
+            if (len(raw) != before.st_size or
+                    (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) !=
+                    (after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                raise ValueError("Main resource changed")
+        self.load(raw)
+
+    def load(self, raw: bytes) -> None:
+        self.schema = parse_json(raw.decode("utf-8"), 128 * 1024)
+        names = {"host.cancelInvite": "mainHostCancelInviteResult",
+                 "host.retryPolicyRenewal": "mainHostPolicyRenewalResult",
+                 "host.recoverInvite": "mainHostRecoverInviteResult"}
+        expected = {command: {key: {"$ref": "#/$defs/" + name} for key, name in (
+            ("args", "mainHostEmptyArgs"), ("result", result), ("error", "mainHostActionError"))}
+            for command, result in names.items()}
+        if type(self.schema) is not dict or self.schema.get("mainHostCommands") != expected:
+            raise ValueError("invalid Main command map")
+        self.commands = expected
+        definitions = self.schema.get("$defs")
+        allowed = {"appRelaunch", "mainHostEmptyArgs", "mainHostActionResult", "mainHostActionError", *names.values()}
+        if type(definitions) is not dict or not allowed <= definitions.keys():
+            raise ValueError("missing Main definition")
+        visited = set()
+
+        def inspect(schema: object, depth: int = 0) -> None:
+            if (depth > 32 or type(schema) is not dict or not schema or not set(schema) <= {
+                    "$ref", "type", "const", "enum", "required", "properties", "additionalProperties",
+                    "anyOf", "allOf", "description", "examples"}):
+                raise ValueError("unsupported Main definition")
+            if "$ref" in schema:
+                ref = schema["$ref"]
+                if type(ref) is not str or ref not in {"#/$defs/" + name for name in allowed} or len(schema) != 1:
+                    raise ValueError("invalid Main reference")
+                name = ref.split("/")[-1]
+                if name in visited:
+                    raise ValueError("cyclic Main reference")
+                visited.add(name)
+                inspect(definitions[name], depth + 1)
+                visited.remove(name)
+            if "type" in schema and schema["type"] not in ("object", "integer", "string", "null"):
+                raise ValueError("unsupported Main type")
+            if "additionalProperties" in schema and schema["additionalProperties"] is not False:
+                raise ValueError("open Main definition")
+            if "const" in schema and type(schema["const"]) not in (str, int):
+                raise ValueError("invalid Main constant")
+            if "enum" in schema and (type(schema["enum"]) is not list or not schema["enum"]
+                    or any(type(value) is not str for value in schema["enum"])):
+                raise ValueError("invalid Main enum")
+            if "properties" in schema:
+                if type(schema["properties"]) is not dict:
+                    raise ValueError("invalid Main properties")
+                for child in schema["properties"].values():
+                    inspect(child, depth + 1)
+            if "required" in schema and (type(schema["required"]) is not list
+                    or any(type(key) is not str for key in schema["required"])
+                    or not set(schema["required"]) <= schema.get("properties", {}).keys()):
+                raise ValueError("invalid Main required keys")
+            for key in ("anyOf", "allOf"):
+                if key in schema:
+                    if type(schema[key]) is not list or not schema[key]:
+                        raise ValueError("invalid Main alternatives")
+                    for child in schema[key]:
+                        inspect(child, depth + 1)
+        for name in allowed:
+            inspect({"$ref": "#/$defs/" + name})
+        if definitions["mainHostEmptyArgs"] != {"$ref": "#/$defs/appRelaunch"}:
+            raise ValueError("invalid Main arguments")
+        def closed_object(node: dict, keys: set) -> bool:
+            return (node.get("type") == "object" and node.get("additionalProperties") is False
+                    and set(node.get("properties", {})) == keys
+                    and set(node.get("required", ())) == keys and len(node.get("required", ())) == len(keys))
+        empty = definitions["appRelaunch"]
+        if (empty.get("type") != "object" or empty.get("additionalProperties") is not False
+                or empty.get("properties") != {} or empty.get("required", []) != []
+                or not set(empty) <= {"type", "additionalProperties", "properties", "required", "description", "examples"}):
+            raise ValueError("open Main arguments")
+        result = definitions["mainHostActionResult"]
+        pairs = [{"type": "object", "properties": {"command": {"const": command},
+            "code": {"const": CLI_COMPLETION_CODES[MAIN_HOST_ACTIONS[command]]}}} for command in names]
+        if (not closed_object(result, {"schema", "command", "code", "effect", "recovery"})
+                or result["properties"] != {
+                    "schema": {"type": "integer", "const": 2}, "command": {"enum": list(names)},
+                    "code": {"enum": [CLI_COMPLETION_CODES[MAIN_HOST_ACTIONS[c]] for c in names]},
+                    "effect": {"const": "unknown"}, "recovery": {"const": "refresh"}}
+                or result.get("anyOf") != pairs):
+            raise ValueError("invalid Main result contract")
+        for name, pair in zip(names.values(), pairs):
+            if definitions[name] != {"allOf": [{"$ref": "#/$defs/mainHostActionResult"}, pair]}:
+                raise ValueError("invalid Main named result")
+        expected_errors = {(code, "none", "refresh", None)
+            for code in ("invalidRequest", "unsupportedCommand", "busy", "stateChanged", "expired", "unavailable")}
+        expected_errors |= {("unavailable", "none", "nativePermission", None),
+                            ("permissionDenied", "none", "nativePermission", None)}
+        expected_errors |= {("hostStateUnrecognized", "none", "refresh", category)
+                            for category in HOST_STATE_CATEGORIES - {"unknown"}}
+        expected_errors |= {("lifecycleFailed", "unknown", "nativeRecovery", category)
+                            for category in CLI_FAILURE_CATEGORIES - {"uncertain"}}
+        expected_errors |= {(code, "unknown", "nativeRecovery", None)
+                            for code in ("outcomeUnknown", "documentChanged", "unavailable")}
+        actual_errors = set()
+        error = definitions["mainHostActionError"]
+        if set(error) != {"anyOf"}:
+            raise ValueError("invalid Main error contract")
+        for alternative in error["anyOf"]:
+            props = alternative.get("properties", {})
+            keys = {"code", "effect", "recovery"} | ({"category"} if "category" in props else set())
+            if (not closed_object(alternative, keys)
+                    or set(alternative) != {"type", "additionalProperties", "required", "properties"}):
+                raise ValueError("open Main error")
+            values = {key: ([node["const"]] if "const" in node else node.get("enum", []))
+                      for key, node in props.items()}
+            for code in values["code"]:
+                for effect in values["effect"]:
+                    for recovery in values["recovery"]:
+                        for category in values.get("category", [None]):
+                            actual_errors.add((code, effect, recovery, category))
+        if actual_errors != expected_errors:
+            raise ValueError("invalid Main error vocabulary")
+        self.validate({}, self.commands["host.cancelInvite"]["args"])
+
+    @classmethod
+    def from_bytes(cls, raw: bytes) -> MainHostProtocol:
+        protocol = cls.__new__(cls)
+        protocol.load(raw)
+        return protocol
+
+    def error(self, value: dict) -> dict:
+        self.validate(value, self.schema["$defs"]["mainHostActionError"])
+        parse_json(json.dumps(value), 1024)
+        return value
+
+
 def request_host(self: object, method: str, complete: object, current: object, observe: object,
                  *, allow_reconnect: bool = True, cli_lifecycle: bool = False,
                  display_invite: object = None, terminal: object = None,
-                 terminal_current: object = None) -> None:
+                 terminal_current: object = None, main_action: bool = False) -> None:
     """Fixed helper transaction shared by the window and standalone CLI owner.
 
     The caller owns lifetime/admission; this owner owns the dedicated bus,
     closed projection, acknowledgement and loss semantics. Never retry mutations.
     """
-    lifecycle = method in WINDOW_LIFECYCLE or cli_lifecycle and method in CLI_LIFECYCLE_TIMEOUTS
+    held_main = main_action and method in MAIN_HOST_ACTIONS.values()
+    lifecycle = method in WINDOW_LIFECYCLE or cli_lifecycle and method in CLI_LIFECYCLE_TIMEOUTS or held_main
     if method not in HOST_METHODS.values() and not lifecycle:
         complete(None, "unavailable")
         return
@@ -831,12 +979,13 @@ def request_host(self: object, method: str, complete: object, current: object, o
     def call(called: str) -> None:
         nonlocal deadline
         try:
-            if called == "Enable" or cli_lifecycle and called in ('Disable', *CLI_COMPLETION_CODES):
+            if called == "Enable" or cli_lifecycle and called in ('Disable', *CLI_COMPLETION_CODES) or held_main:
                 previous = getattr(self, "enable_observer", None)
                 if previous is not None:
                     previous.close()
                 self.enable_observer = EnableTerminalObserver(self, complete, failed,
-                    terminal_current or current, terminal, cli=cli_lifecycle, admission_current=current, method=called)
+                    terminal_current or current, terminal, cli=cli_lifecycle or held_main,
+                    admission_current=current, method=called)
                 self.enable_observer.start()
                 return
             if lifecycle and deadline is None:

@@ -146,18 +146,28 @@ CLI entries include Linux 5a/5b and Mac foreground client 5c ([platform dispatch
 - [Mac foreground client CLI](../../app/mac/Sources/HappyRanchApp/ConnectionCLI.swift) mirrors 5b grammar, closed stdout, exit codes and invocation-only ownership. Hidden terminal input is limited to 5500 bytes/120 seconds; saved selection is at most 32 records/120 seconds per input, default Cancel, exact protected-item reread. The same app executable preserves Keychain ACL identity; no signing/IPC/daemon/DIY substitute. `runtimeReachable` is never a loaded-UI Connected claim. Dispatched storage/deletion settles before independently bounded teardown; unknown cleanup remains explicit. Swift tests and native/live acceptance are NOT RUN on the Linux maker host; unsigned workflow builds release app only.
 - PR provenance was checked with `git log`/`git blame`: schema/facade #1647; Linux loader/read-only host #1648; Mac loader/read-only client #1654; Linux client lifecycle/events #1675; Linux saved access #1689; client screens #1691; host screens #1694; fixed host mutations/events #1696; host CLI #1698; foreground client CLI #1705. Mac 3b-2a #1668 is merged; Mac CLI 5c is merged #1716; Mac web 3b-2b is source in this PR (TASK-17695).
 
-## Planned, not in v1 schema
+## Main-only v2 Linux source (TASK-19975)
 
-The following names are **reserved proposals**, not callable commands. Linux lifecycle integration is planned under THR-327 / TASK-17385 (slice 2b); the spec retains historical backend references to TASK-16779. Mac host remains deferred under founder option B.
+V1 remains byte-unchanged at 19 commands / 3 events. A separate fixed v2 `mainHostCommands` map is consumed by Linux Main `AppScheme.bridge_message` → `HostBridge.host_request(main_action=True)` → the existing terminal observer/helper. It is not added to v1 hello or the retained Mac shell.
 
-| Capability | Spec quote and section | Schema gap / required mapping |
-| --- | --- | --- |
-| Host invite cancel/replacement (H09) | §7: “Host invite invalidation/replacement (H09) … are required for B”; §8 H09: “explicit host cancellation lacks a supported method.” | Proposed `host.cancelInvite` is absent. Replacement must invalidate prior invite/pending authority; closing the native sheet only hides it. |
-| Recognized FAILED-SETUP replacement / interrupted recovery (H04/X02) | §8 H04: “No helper method or recognized-replacement result”; §7: “Act only on positively recognized owned state.” | Proposed `host.replaceFailed` is absent. Preserve runtime/org data and unrelated installations; unknown residue remains operator recovery. |
-| H20 address refresh | §8 H20: “Host address observation and fixed RefreshHomeAddress absent at seam.” | Proposed `host.refreshHomeAddress` is absent. §7/§9 require native address derivation, fresh authorization, old-invite invalidation and a fresh invite with updated details. |
-| Policy-renewal recovery (H19/X07) | §8 H19: “renewal cause/deadline and RetryPolicyRenewal are absent at seam.” | Proposed `host.retryPolicyRenewal` is absent. §7 limits renewal to the identical valid shipped policy while preserving revocations. |
+| App command | Existing helper / offer |
+| --- | --- |
+| host.cancelInvite | CancelInvite; fresh known ready/issued unexpired invite after native InviteSheet Close, including pending-approval projection. |
+| host.retryPolicyRenewal | RetryPolicyRenewal; fresh named setup renewal_failed only. |
+| host.recoverInvite | RecoverInvite; fresh known ready spent/interrupted invite, or retained own partial Cancel/Recover terminal plus newer known cancelled observation. Cancelled alone is insufficient. |
 
-[Spec §7](2026-11-17-web-native-bridge.md#internal-transport-schema) explicitly says these four proposed names “are **not v1 callable names**”; §9 requires versioned fixed CLI mappings too. Registered CLI recovery placeholders remain unavailable, not implementations.
+Each exact-empty Main call freshly requests interactive authorization and awaits its original correlated terminal (120-second cutoff / 122-second deadline). Completed and uncertain-error receipts retain unknown effects until a newer relevant read; proven pre-effect refusals retain none. Dialog reopen/locale and read-only Check again preserve partial history; no automatic replay or issuance. Installed v2 copy/loading/admission/fingerprint are required. Source delivery is distinct from real helper/polkit, cleanup, grants, renewal and packaged acceptance.
+
+F3 compatibility correction: native and v1 schema already export optional firewallPorts; web previously rejected it. The Main parser now accepts absent/valid closed two-port states and rejects malformed variants. No firewall behavior or port changes.
+
+## Planned app actions, outside v1
+
+| Capability | Current source / disposition |
+| --- | --- |
+| Recognized FAILED-SETUP replacement / interrupted recovery (H04/X02) | Existing ReplaceFailed helper and replace-failed CLI; host.replaceFailed app command is DEFERRED/CLI-only pending founder THR-387 seq212. No app stub, schema entry or offer. Never derive recognition from stopped service. |
+| H20 address refresh | host.refreshHomeAddress / RefreshHomeAddress is absent and uncallable, B13-deferred. No app/helper/CLI implementation is implied. |
+
+Cancel/Recover/renewal are built as Main v2 source above; the former blanket claim that CLI recovery placeholders were unavailable is superseded by the existing seven fixed CLI mappings. Mac hosting remains deferred; Mac Relaunch/keep-running are dropped.
 
 Additional §7–10 findings, **not additional approved schema commands**:
 

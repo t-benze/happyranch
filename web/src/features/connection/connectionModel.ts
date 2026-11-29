@@ -327,6 +327,9 @@ export const ACTION_LABEL: Record<ConnectionCommand, MessageKey> = {
   'host.rejectDevice': 'connection.host.hReject',
   'host.nextDevice': 'connection.host.hNextDevice',
   'host.revokeDevice': 'connection.host.hRevoke',
+  'host.cancelInvite': 'connection.host.cancelInvite',
+  'host.retryPolicyRenewal': 'connection.host.retryPolicyRenewal',
+  'host.recoverInvite': 'connection.host.recoverInvite',
 };
 
 const CLIENT_ERROR: Record<string, MessageKey> = {
@@ -372,6 +375,9 @@ const HOST_STATE_ERROR: Record<string, MessageKey> = {
 export function errorKey(command: ConnectionCommand, code: string, category?: ConnectionFailure['category']): MessageKey {
   if (command === 'host.enable' && code === 'enablePreparationFailed' && category) {
     return ('connection.host.enableFailure.' + category) as MessageKey;
+  }
+  if (command.startsWith('host.') && code === 'lifecycleFailed' && ['failed', 'refused', 'partial_cleanup'].includes(category ?? '')) {
+    return ('connection.host.lifecycleFailed.' + category) as MessageKey;
   }
   if (command.startsWith('host.') && code === 'hostStateUnrecognized' && category) {
     return HOST_STATE_ERROR[category] ?? HOST_STATE_ERROR.unknown;
@@ -488,6 +494,9 @@ export interface HostView {
   enable: boolean;
   approve: boolean;
   createInvite: boolean;
+  cancelInvite: boolean;
+  retryPolicyRenewal: boolean;
+  recoverInvite: boolean;
   checkAgain: boolean;
   /** Devices list, selection and Turn off apply (ready / paused). */
   manage: boolean;
@@ -504,7 +513,7 @@ export interface HostView {
  * longer proves the current state: show "not confirmed" and no lifecycle
  * controls until a fresh observation.
  */
-export function hostView(snapshot: HostSnapshot, unconfirmed: boolean): HostView {
+export function hostView(snapshot: HostSnapshot, unconfirmed: boolean, partialActive = false): HostView {
   const phase = unconfirmed || snapshot.observation === 'unavailable' ? 'unknown' : snapshot.setup;
   const requester = phase === 'ready' ? (snapshot.pending?.label ?? null) : null;
   const runtime = snapshot.observation === 'known' ? snapshot.runtime : 'unknown';
@@ -525,7 +534,12 @@ export function hostView(snapshot: HostSnapshot, unconfirmed: boolean): HostView
   };
   let [badge, tone, title, lead] = table[phase];
   if (unconfirmed) lead = 'connection.host.hLeadUnconfirmed';
-  else if (requester !== null) {
+  else if (partialActive && phase === 'ready' && snapshot.inviteState === 'cancelled') {
+    badge = 'connection.host.hBadgeRepair';
+    tone = 'attention';
+    title = 'connection.host.partialCancelledTitle';
+    lead = 'connection.host.partialCancelledBody';
+  } else if (requester !== null) {
     badge = 'connection.host.hBadgeApproval';
     tone = 'attention';
     title = 'connection.host.hTitleRequest';
@@ -558,7 +572,14 @@ export function hostView(snapshot: HostSnapshot, unconfirmed: boolean): HostView
     enable: ['off', 'prepared_no_receipt', 'failed_uncertain', 'runtime_unavailable'].includes(phase),
     approve: requester !== null,
     createInvite: phase === 'ready' && requester === null && !issued,
-    checkAgain: phase !== 'off' && phase !== 'ready',
+    cancelInvite: !unconfirmed && snapshot.observation === 'known' && phase === 'ready' && issued
+      && snapshot.expiresAt !== null && Date.parse(snapshot.expiresAt) > Date.now(),
+    retryPolicyRenewal: !unconfirmed && snapshot.observation === 'known' && phase === 'renewal_failed',
+    recoverInvite: !unconfirmed && snapshot.observation === 'known' && phase === 'ready' && snapshot.expiresAt === null
+      && (['used', 'expired', 'minting', 'encoding', 'pairing', 'refused', 'uncertain'].includes(snapshot.inviteState)
+        || (partialActive && snapshot.inviteState === 'cancelled')),
+    checkAgain: (phase !== 'off' && phase !== 'ready') || snapshot.inviteState === 'unknown'
+      || snapshot.inviteState === 'cancelled' || partialActive,
     manage: phase === 'ready' || phase === 'paused',
     turnOff: ['ready', 'paused', 'failed_uncertain', 'runtime_unavailable', 'partial_cleanup', 'setup_unverified', 'renewal_failed'].includes(phase),
     invite: phase !== 'ready' ? null : issued ? 'issued' : snapshot.inviteState === 'expired' ? 'expired' : snapshot.inviteState === 'used' ? 'used' : null,

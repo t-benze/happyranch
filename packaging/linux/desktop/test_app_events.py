@@ -139,7 +139,7 @@ const contexts=handlers.map(h=>{
  c.window=c.top=c;
  c.webkit={messageHandlers:{appBridge:{postMessage:raw=>{
   const item=JSON.parse(raw);native.push(item);
-  if(item.command && (sources.case.startsWith('retirement-') || sources.case==='locale' || sources.case==='enable'))
+  if(item.command && (sources.case.startsWith('retirement-') || sources.case==='locale' || sources.case==='enable' || sources.case==='main-host'))
    return new Promise((resolve,reject)=>{c.finish=resolve;c.refuse=reject;});
   return item.command ? Promise.reject(new Error(JSON.stringify(c.failure || {code:'permissionDenied',effect:'unknown',recovery:'nativeRecovery'}))) : Promise.resolve('{}');
  }}}};return vm.createContext(c);
@@ -160,6 +160,34 @@ contexts.forEach((c,i)=>c.callbacks=handlers[i].get('message'));
  return;
  }
  vm.runInContext('hrAppBridge.admit(hrAppBridge.token)',contexts[1]);
+ if(sources.case==='main-host'){
+  vm.runInContext("globalThis.hosts=[];happyranchConnection.on('host.stateChanged',raw=>hosts.push(raw));",contexts[0]);
+  for(const [command,code] of [['host.cancelInvite','cancelInviteCompleted'],['host.retryPolicyRenewal','policyRenewalCompleted'],['host.recoverInvite','recoverInviteCompleted']]){
+   contexts[0].command=command;
+   const before=native.length, count=contexts[0].hosts.length;
+   const pending=vm.runInContext("happyranchConnection.call(command,'{}')",contexts[0]);
+   assert.equal(native.length,before+1);assert.equal(native.at(-1).data,'{}');
+   await vm.runInContext("hrAppBridge.emit('host.stateChanged','old-during',null,'0')",contexts[1]);
+   assert.equal(contexts[0].hosts.length,count);
+   vm.runInContext("hrAppBridge.fenceHost('2')",contexts[1]);
+   const complete={schema:2,command,code,effect:'unknown',recovery:'refresh'};
+   contexts[1].finish(JSON.stringify(complete));assert.deepEqual(JSON.parse(await pending),complete);
+   await vm.runInContext("hrAppBridge.emit('host.stateChanged','old-after',null,'1')",contexts[1]);
+   assert.equal(contexts[0].hosts.length,count);
+   await vm.runInContext("hrAppBridge.emit('host.stateChanged','new',null,'2')",contexts[1]);
+   assert.equal(contexts[0].hosts.at(-1),'new');
+   for(const category of ['failed','refused','partial_cleanup']){
+    const error={code:'lifecycleFailed',category,effect:'unknown',recovery:'nativeRecovery'};
+    const call=vm.runInContext("happyranchConnection.call(command,'{}').catch(raw=>JSON.parse(raw))",contexts[0]);
+    contexts[1].refuse(new Error(JSON.stringify(error)));
+    assert.equal(JSON.stringify(await call),JSON.stringify(error));
+   }
+   const bad=vm.runInContext("happyranchConnection.call(command,'{}').catch(raw=>JSON.parse(raw))",contexts[0]);
+   contexts[1].refuse(new Error(JSON.stringify({code:'lifecycleFailed',category:'partial_cleanup',effect:'none',recovery:'nativeRecovery',secret:'SYNTHETIC_PRIVATE_CANARY'})));
+   assert.equal(JSON.stringify(await bad),'\u007b"code":"outcomeUnknown","effect":"unknown","recovery":"nativeRecovery"}');
+  }
+  return;
+ }
  if(sources.case==='relaunch'){
   const before=native.length;
   await vm.runInContext("happyranchConnection.call('app.relaunch','{}').catch(()=>{})",contexts[0]);
@@ -328,7 +356,8 @@ contexts.forEach((c,i)=>c.callbacks=handlers[i].get('message'));
             Path(target).write_text(json.dumps(trace, sort_keys=True) + "\n")
 
     def retirement_boundary(self, case: str) -> None:
-        for command in ('host.revokeDevice', 'host.enable', 'host.turnOff', 'host.createInvite',
+        for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite',
+                        'host.revokeDevice', 'host.enable', 'host.turnOff', 'host.createInvite',
                         'host.approveDevice', 'host.rejectDevice', 'client.removeSaved', 'client.retrySave',
                         'client.acceptInvite', 'client.retry', 'client.connectSaved', 'client.cancelAttempt',
                         'client.commitSwitch', 'client.disconnect', 'app.ownersChanged',
@@ -348,6 +377,36 @@ contexts.forEach((c,i)=>c.callbacks=handlers[i].get('message'));
 
     def test_enable_reply_precedes_terminal_event(self):
         self.connection_boundary('enable')
+
+    def test_main_host_root_schema(self):
+        script = r'''
+const fs=require('node:fs'),assert=require('node:assert/strict'),Ajv=require('./web/node_modules/ajv');
+const schema=JSON.parse(fs.readFileSync('protocol/native-connection-bridge.v2.json','utf8').replaceAll('#/$defs/','#/definitions/'));
+schema.definitions=schema.$defs;delete schema.$defs;delete schema.$schema;
+const ajv=new Ajv({allErrors:true});ajv.addSchema(schema,'bridge');const root=ajv.getSchema('bridge');
+assert.ok(root({}),JSON.stringify(root.errors));
+assert.ok(root(JSON.parse(fs.readFileSync(0,'utf8'))),JSON.stringify(root.errors));
+for(const [command,code,name] of [['host.cancelInvite','cancelInviteCompleted','mainHostCancelInviteResult'],
+ ['host.retryPolicyRenewal','policyRenewalCompleted','mainHostPolicyRenewalResult'],
+ ['host.recoverInvite','recoverInviteCompleted','mainHostRecoverInviteResult']]){
+ const valid=ajv.getSchema('bridge#/definitions/'+name);
+ const result={schema:2,command,code,effect:'unknown',recovery:'refresh'};
+ assert.ok(valid(result),JSON.stringify(valid.errors));assert.ok(root(result),JSON.stringify(root.errors));
+ for(const patch of [{code:'enableCompleted'},{effect:'confirmed'},{schema:true},{extra:'synthetic'}]){
+  assert.equal(valid({...result,...patch}),false);assert.equal(root({...result,...patch}),false);
+ }
+}
+for(const category of ['failed','refused','partial_cleanup']){
+ const error={code:'lifecycleFailed',category,effect:'unknown',recovery:'nativeRecovery'};
+ assert.ok(root(error),JSON.stringify(root.errors));assert.equal(root({...error,effect:'none'}),false);
+}
+'''
+        result = subprocess.run(['node', '-e', script], input=json.dumps(self.app.status()),
+            cwd=Path(__file__).parents[3], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_main_host_relay_fence_and_closed_errors(self):
+        self.connection_boundary('main-host')
 
     def test_connection_command_admission(self):
         self.connection_boundary('commands')

@@ -2249,6 +2249,9 @@ binding is covered in the slice 2b-2 section below.
 
 ## Fixed Linux helper source (THR-327 slice 3a)
 
+Current Linux Main v2 (TASK-19975) consumes CancelInvite, RecoverInvite and RetryPolicyRenewal through a separate fixed three-command map with exact empty args, existing fresh interactive authorization and terminal-awaited unknown-effect receipts. V1 bytes/hello and helper/polkit policy are unchanged. ReplaceFailed remains CLI-only/pending THR-387 seq212; H20 is absent. Web accepts the existing optional F3 firewallPorts closed vocabulary as well as field absence; it never uses ports as cleanup evidence. Named renewal_failed is the sole renewal offer. Recover requires a fresh ready spent/interrupted invite, or a retained own partial terminal plus a newer known cancelled read. Partial history survives dialog/locale changes; Check again only reads. A contextless cancelled observation never proves cleanup or enables that continuation. Detailed Main resource/fingerprint, stale-read and closed-error rules are in the connection bridge spec; live/polkit/package acceptance remains separate.
+
+
 I5b delivers the Linux host CLI's seven zero-input lifecycle mappings:
 `enable` → Enable, `turn-off` → Disable, `create-invite` → IssueInvite,
 `cancel-invite` → CancelInvite, `replace-failed` → ReplaceFailed,
@@ -2272,7 +2275,7 @@ The CLI subscribes before its single send and consumes the authenticated unicast
 within the original operation budget. Enable and Disable preserve their typed
 terminal results; CancelInvite, RecoverInvite, RetryPolicyRenewal and admitted
 ReplaceFailed report their named completion or known failure. Effect remains
-`unknown`. Uncertain work maps to `outcomeUnknown` for the four CLI-only methods;
+`unknown`. Uncertain work maps to `outcomeUnknown` for these four CLI methods;
 valid Enable/Disable receipts preserve typed uncertainty, while a lost/invalid/late
 receipt or transport loss retains `outcomeUnknown` / exit 1; the fallback margin
 for live-caller revalidation adds no receipt grace. There is no polling or redispatch. Private worker outcomes and
@@ -3773,7 +3776,7 @@ Lost receipt retains `outcomeUnknown`; no poll, reconnect or mutation replay is
 added. GUI Disable still uses its admission and fresh Status observations;
 it cannot consume the Enable-only window event.
 
-The four CLI-only methods use the same original connection, method/serial/owner
+The four additional CLI methods use the same original connection, method/serial/owner
 correlation, subscribe-before-send ordering and single receipt consumption.
 ReplaceFailed keeps its original 480s budget (482s fallback); CancelInvite,
 RecoverInvite and RetryPolicyRenewal keep 120s (122s fallback). Their worker
@@ -3920,9 +3923,11 @@ m:ss countdown, and provides Close. Expiry drops the text and disables Copy;
 expiry/close best-effort clears the clipboard only while it still
 holds our copied text. Close does not cancel the invite, and other apps/clipboard
 history can retain a copy. No desktop means unavailable/nativePermission before
-dispatch. ReplaceFailed/CancelInvite/RecoverInvite/RetryPolicyRenewal remain
-CLI-only, RefreshHomeAddress remains B13-deferred, Mac host remains closed,
-and StatusV2 consumption remains deferred (the window still reads Status v1).
+dispatch. At I5c delivery those four methods were CLI-only and StatusV2 was
+deferred. Current Main v2 adds CancelInvite/RecoverInvite/RetryPolicyRenewal
+with existing StatusV2 setup/invite observations and optional firewall data;
+ReplaceFailed remains CLI-only/pending, RefreshHomeAddress B13-deferred and Mac
+host closed. See the current Main v2 paragraph above; I5c facts remain historical.
 No schema, helper, polkit, run-as, sandbox, IPC, daemon route, dependency or
 packaging-list change is part of I5c. Source and synthetic/native-widget evidence
 do not establish genuine helper/polkit, packaged or cross-device acceptance.

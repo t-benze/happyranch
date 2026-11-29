@@ -227,6 +227,7 @@ APP_PAGE = r"""(() => {
     const empty = ['app.status','app.relaunch','client.status','client.acceptInvite','client.retry',
       'client.savedComputers','client.cancelAttempt','client.commitSwitch','client.disconnect',
       'client.health','client.retrySave','host.status','host.enable','host.turnOff','host.createInvite',
+      'host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite',
       'host.approveDevice','host.rejectDevice','host.nextDevice','host.revokeDevice'];
     let args;
     // Native owns closed parsing, including duplicate-key detection. Preserve
@@ -282,6 +283,8 @@ APP_RELAY = r"""(() => {
   const queued = [];
   const localeReplies = [];
   const enableReplies = [];
+  const hostCalls = new Set();
+  const mainHostActions = ['host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite'];
   let enableEpoch = 0, enableContext = null, hostObservation = 0;
   const send = item => {
     if (admitted) return native.postMessage(JSON.stringify({token, ...item}));
@@ -306,7 +309,11 @@ APP_RELAY = r"""(() => {
       if (enableContext !== null) { enableEpoch++; enableReplies.length = 0; }
       enableContext = context;
     }
+  }, fenceHost:observation => {
+    const epoch = Number(observation);
+    if (Number.isSafeInteger(epoch) && epoch >= hostObservation) hostObservation = epoch;
   }, emit:async (event, raw, context, observation = '0') => {
+    if (event === 'host.stateChanged' && hostCalls.size) return;
     const epoch = Number(observation);
     if (['host.stateChanged','host.enableFinished'].includes(event)
         && (!Number.isSafeInteger(epoch) || epoch < hostObservation || epoch < 0)) return;
@@ -361,11 +368,14 @@ APP_RELAY = r"""(() => {
         'client.retry','client.savedComputers','client.connectSaved','client.cancelAttempt',
         'client.commitSwitch','client.disconnect','client.health','client.removeSaved','client.retrySave',
         'host.status','host.enable','host.turnOff','host.createInvite','host.approveDevice','host.rejectDevice',
+        'host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite',
         'host.nextDevice','host.revokeDevice','app.ownersChanged','app.locale.set',
         'local.status','local.start','local.stop','local.restart','local.keepRunning.set',
         'local.repair','local.turnOff','local.update.status'].includes(item.command) || typeof item.data !== 'string'
         || typeof item.id !== 'string' || !/^r[0-9]{1,16}$/.test(item.id)) return;
     let raw, ok = true, delivery, enableDelivery;
+    const mainHost = mainHostActions.includes(item.command);
+    if (mainHost) hostCalls.add(item.id);
     if (item.command === 'app.locale.set') {
       delivery = {};
       delivery.promise = new Promise(resolve => { delivery.resolve = resolve; });
@@ -409,8 +419,26 @@ APP_RELAY = r"""(() => {
             && detail.recovery === 'nativeRecovery') result.category = detail.category;
         else Object.assign(result, {code:'outcomeUnknown',effect:'unknown',recovery:'nativeRecovery'});
       }
-      raw = JSON.stringify(result);
+      if (mainHost) {
+        const keys = Object.keys(detail).sort().join(',');
+        const plain = keys === 'code,effect,recovery';
+        const categorized = keys === 'category,code,effect,recovery';
+        const none = detail.effect === 'none';
+        const known = (plain && none && detail.recovery === 'refresh'
+            && ['invalidRequest','unsupportedCommand','busy','stateChanged','expired'].includes(detail.code))
+          || (plain && none && detail.code === 'unavailable' && ['refresh','nativePermission'].includes(detail.recovery))
+          || (plain && none && detail.code === 'permissionDenied' && detail.recovery === 'nativePermission')
+          || (categorized && none && detail.code === 'hostStateUnrecognized' && detail.recovery === 'refresh'
+            && ['residue','owner','provenance','custody','inventory','quiescence','timeout','status_unavailable',
+              'invite_rate_limited','unverified','not_applicable'].includes(detail.category))
+          || (categorized && detail.code === 'lifecycleFailed' && detail.effect === 'unknown'
+            && detail.recovery === 'nativeRecovery' && ['failed','refused','partial_cleanup'].includes(detail.category))
+          || (plain && ['outcomeUnknown','documentChanged','unavailable'].includes(detail.code)
+            && detail.effect === 'unknown' && detail.recovery === 'nativeRecovery');
+        raw = JSON.stringify(known ? detail : {code:'outcomeUnknown',effect:'unknown',recovery:'nativeRecovery'});
+      } else raw = JSON.stringify(result);
     }
+    if (mainHost) hostCalls.delete(item.id);
     if (active && typeof raw === 'string' && new TextEncoder().encode(raw).length <= 32768)
       window.postMessage({channel:'hr-app-reply', id:item.id, raw, ok}, location.origin);
     if (enableDelivery) {
@@ -868,6 +896,82 @@ class AppScheme:
             item = _contract.parse_json(value.to_string(), 4096)
             if type(item) is not dict or item.get("token") != self.bridge_token:
                 raise ValueError("stale document")
+            if item.get("command") in _contract.MAIN_HOST_ACTIONS:
+                if (set(item) != {"token", "command", "data"} or type(item["data"]) is not str
+                        or type(_contract.parse_json(item["data"], 1024)) is not dict or item["data"] != "{}"):
+                    raise ValueError("invalid Main host arguments")
+                command = item["command"]
+                document, token, generation = self.document, self.bridge_token, self.generation
+                protocol = getattr(self.host_adapter, "main_protocol", None)
+                settled = False
+
+                def finish_main(result: object = None, error: str | dict | None = None,
+                                effect: str = "none", recovery: str | None = None) -> None:
+                    nonlocal settled
+                    if settled:
+                        return
+                    settled = True
+                    detail = None
+                    try:
+                        if error:
+                            detail = dict(error) if type(error) is dict else {"code": error}
+                            detail.setdefault("effect", effect)
+                            detail.setdefault("recovery", recovery or (
+                                "nativeRecovery" if detail["effect"] == "unknown" else
+                                "nativePermission" if detail["code"] == "permissionDenied" else "refresh"))
+                        if protocol is None:
+                            detail = dict(code="unavailable", effect="none", recovery="refresh")
+                        elif detail is not None:
+                            protocol.error(detail)
+                        else:
+                            result = protocol.result(command, {"schema": 2, "command": command, **result})
+                    except (ValueError, TypeError, KeyError, UnicodeError):
+                        detail = dict(code="unavailable", effect="unknown", recovery="nativeRecovery")
+
+                    def deliver(view: object = None, fenced: object = None, _data: object = None) -> None:
+                        nonlocal detail
+                        if fenced is not None:
+                            try:
+                                checked = view.call_async_javascript_function_finish(fenced)
+                                if not checked.is_boolean() or not checked.to_boolean():
+                                    raise ValueError("retired Main relay")
+                            except (self.GLib.Error, ValueError):
+                                detail = dict(code="documentChanged", effect="unknown", recovery="nativeRecovery")
+                        if (self.closed or document != self.document or token != self.bridge_token
+                                or generation != self.generation):
+                            reply.return_error_message(json.dumps(dict(code="documentChanged",
+                                effect="unknown", recovery="nativeRecovery")))
+                        elif detail is not None:
+                            reply.return_error_message(json.dumps(detail))
+                        else:
+                            reply.return_value(self.JSC.Value.new_string(value.get_context(), json.dumps(result)))
+
+                    if self.closed or document != self.document or token != self.bridge_token or protocol is None:
+                        deliver()
+                    else:
+                        # Fence the isolated relay BEFORE resolving this original
+                        # native promise. Each relay call keeps its own pending ID;
+                        # a concurrent busy refusal cannot release another call.
+                        fields = self.GLib.Variant("a{sv}", {
+                            "token": self.GLib.Variant("s", token),
+                            "observation": self.GLib.Variant("s", str(self.host_adapter.host_epoch))})
+                        try:
+                            self.view.call_async_javascript_function(
+                                "if (globalThis.hrAppBridge?.token !== token) return false; "
+                                "globalThis.hrAppBridge.fenceHost(observation); return true;",
+                                -1, fields, WORLD, ORIGIN + "/", None, deliver, None)
+                        except self.GLib.Error:
+                            detail = dict(code="documentChanged", effect="unknown", recovery="nativeRecovery")
+                            deliver()
+
+                if protocol is None:
+                    finish_main(None, "unavailable")
+                else:
+                    protocol.validate({}, protocol.commands[command]["args"])
+                    self.host_adapter.host_request(_contract.MAIN_HOST_ACTIONS[command], finish_main,
+                        owner=self, current=lambda: not self.closed and document == self.document
+                            and token == self.bridge_token, window=self.view.get_toplevel(), main_action=True)
+                return True
             if item.get("command") in LOCAL_COMMANDS:
                 local_command = True
                 if set(item) != {"token", "command", "data"} or type(item["data"]) is not str:
