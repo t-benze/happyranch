@@ -1,6 +1,8 @@
 """Task submission and inspection endpoints."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, admit_async, completion_content, decision_attachments
+
 from runtime.infrastructure.memory_collection import CensusReadUnavailable
 from runtime.infrastructure.db.authority_v2_admission import omitted_completion_replay_matches
 
@@ -698,6 +700,7 @@ def persist_root_task(
                 org, assigned, body.model, body.reasoning_effort, 'founder',
                 definitions=definitions if assigned == candidate_owner else None,
             )
+            admit(org.root, body.brief, body.attributes, body.model)
             db._conn.execute('BEGIN IMMEDIATE')
             try:
                 if admit_attributes:
@@ -795,6 +798,11 @@ async def submit_task(body: SubmitTask, org: OrgDep, request: Request) -> dict:
                 "content_type": content_type,
             })
 
+    await admit_async(org.root, body.brief, body.attributes, body.model)
+    for item in prevalidated_attachments:
+        content = await asyncio.to_thread(
+            _task_attachment_store(org).path_for(item["ref"].storage_key).read_bytes)
+        await admit_async(org.root, item["display_name"], item["content_type"], content)
     try:
         async with org.db_lock:
             # The lock acquisition may yield to a roster writer. Validate the
@@ -1711,18 +1719,9 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
         except ValidationError as exc:
             # exc.errors() contains ValueError objects in ctx which are
             # not JSON-serializable — stringify for the HTTP response.
-            serializable_errors = []
-            for e in exc.errors():
-                se = {k: v for k, v in e.items() if k != "ctx"}
-                se["msg"] = str(e["msg"])
-                serializable_errors.append(se)
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": "local_ci_invalid",
-                    "errors": serializable_errors,
-                },
-            )
+            raise HTTPException(status_code=400, detail={'code': 'local_ci_invalid'}) from None
+    await asyncio.to_thread(completion_content, org.root, body, workflow=workflow_draft)
+    await asyncio.to_thread(decision_attachments, org.root, org.db, body.decision)
     local_ci_json = _json.dumps(local_ci.model_dump()) if local_ci is not None else None
     decision_json = _json.dumps(decision_payload) if decision_payload is not None else None
     from runtime.workflows.coding_start import CodingStartError
@@ -1900,6 +1899,7 @@ async def submit_progress(task_id: str, body: ProgressBody, org: OrgDep) -> dict
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "recovery_purpose_forbidden"},
         )
+    await admit_async(org.root, body.message)
     async with org.db_lock:
         AuditLogger(org.db).log_progress(
             task_id=task_id, agent=body.agent, message=message,
@@ -2018,6 +2018,7 @@ async def resolve_escalation_in_process(
                 status_code=409,
                 detail={"code": "task_not_escalated", "current_status": task.status.value},
             )
+        await admit_async(org.root, rationale, brief)
         trimmed = rationale.strip()
 
         if decision == "supersede":
@@ -2626,6 +2627,7 @@ async def revisit_from_notification(
                     changes.get("reasoning_effort", predecessor.reasoning_effort_override),
                     "founder" if selection_changes is not None else predecessor.override_source,
                 )
+                await admit_async(org.root, founder_note, predecessor.brief, selection.get('model_override'))
                 new_id = org.db.next_task_id()
                 # Track family tasks closed during the db lock so tail handling
                 # (parent-wake, thread-followup) can be applied after release.
@@ -2803,6 +2805,8 @@ async def cancel_task(
         from runtime.orchestrator.run_step import _kill_jobs_for_terminating_task
 
         root = org.db.get_task(task_id)
+        if root is not None:
+            await admit_async(org.root, body.rationale)
         if root is None:
             raise HTTPException(status_code=404, detail=f"task {task_id} not found")
         from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
@@ -3118,6 +3122,7 @@ async def upload_task_attachment(
         )
 
     display_name = file.filename or "attachment"
+    await admit_async(org.root, display_name, file.content_type, content)
     try:
         sanitize_display_name(display_name)
     except TaskAttachmentInvalidName:

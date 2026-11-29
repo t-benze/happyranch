@@ -16,6 +16,8 @@ They are mounted under ``/api/v1/orgs/{slug}`` like every other per-org route.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_async
+
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -276,6 +278,7 @@ async def reconcile_portability(
                 detail={"code": "bad_disposition", "disposition": body.disposition},
             )
 
+        await admit_async(org.root, body.evidence)
         request_hash = hashlib.sha256(
             json.dumps(body.model_dump(), sort_keys=True).encode("utf-8")
         ).hexdigest()

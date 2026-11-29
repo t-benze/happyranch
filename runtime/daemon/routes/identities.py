@@ -5,6 +5,8 @@ trust surface, which cannot cryptographically identify a human holding it.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_async
+
 import re
 from typing import Literal, get_args
 
@@ -220,6 +222,7 @@ def _rename_body(raw: object, request: Request) -> RenameBody:
 
 
 async def _rename(org, kind: str, canonical_id: str, body: RenameBody) -> IdentityView:
+    await admit_async(org.root, body.addressable_name)
     try:
         subject = await rename_owner(org, kind=kind, canonical_id=canonical_id,
                                      label=body.addressable_name,

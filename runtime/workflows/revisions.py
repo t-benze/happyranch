@@ -5,6 +5,8 @@ nor staging supplies a callback, result, human signature or execution proof.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, workflow_content
+
 import asyncio
 import base64
 import json
@@ -557,6 +559,8 @@ class WorkflowRevisionStore:
                     if len(ctxraw) > 1048576:
                         raise WorkflowActivationError('workflow_activation_context_too_large')
                     ctxid = _id('workflow-context', instance['id'], digest(ctxraw))
+                    workflow_content(self.org.root, command)
+                    admit(self.org.root, old['candidate_bytes'], feedback, revision_brief(ctx, old['candidate_bytes']))
                     task_id = self.db.next_task_id()
                     task = TaskRecord(id=task_id, assigned_agent=first['assigned_principal'], team=_record(conn, 'tasks', first['task_id'])['team'],
                         brief=revision_brief(ctx, old['candidate_bytes']), task_type='subtask')
@@ -666,6 +670,8 @@ class WorkflowRevisionStore:
                         if conn.execute('SELECT 1 FROM workflow_submission_operations WHERE org_slug=? AND principal=? AND operation_key=?',
                                         (self.org.slug, agent, command['operation_key'])).fetchone():
                             raise WorkflowActivationError('workflow_document_revision_operation_conflict')
+                        workflow_content(self.org.root, command)
+                        admit(self.org.root, content(command))
                         refuse_document_review()
                         sid = _id('workflow-submission', row['instance_id'], 2, self.org.slug, agent, command['operation_key'], 'workflow-author-revision@1')
                         submission = dict(id=sid, instance_id=row['instance_id'], revision=2, submission_bytes=content(command),

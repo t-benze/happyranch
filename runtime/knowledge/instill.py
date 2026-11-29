@@ -10,6 +10,8 @@ External same-UID/multiprocess filesystem writers are not fenced by these locks.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, command_scope
+
 import hashlib
 import json
 import os
@@ -128,9 +130,16 @@ class InstillLifecycle:
                         if json.loads(original['confirmation_json']) != body.model_dump():
                             raise ImportError('knowledge_import_confirmation_conflict')
                         return self.store.projection(original['operation_id'])
-                    self._selection(recipient_id, body)
-                    self._admit(recipient_id)
+                    selected = self._selection(recipient_id, body)
+                    memory = self._admit(recipient_id)
+                    memory.check_proposed()
+                    admit(self.org.root, [item.model_dump(mode='json') for item in selected.values()])
                     source_id = self.archives.get_archive(body.archive_id)['source_id']
+                    prospective = dict(source_id=source_id, archive_id=body.archive_id,
+                                       archive_version=body.archive_version, recipient_id=recipient_id)
+                    first = int(memory.next_id().split('-')[1])
+                    memory.check_batch([self._entry(prospective, item, f'MEM-{first + index:03d}')
+                                        for index, item in enumerate(selected.values())])
                     operation = self.store.create(recipient_id, source_id, body)
                     return self._run(operation)
 
@@ -272,10 +281,24 @@ class InstillLifecycle:
                                     topic=entry.topic, tags=entry.tags, source_task=None)
         return ImportItemResult(item_id=item.item_id, outcome='Imported', memory_id=row['memory_id'], reason=reason)
 
+    @command_scope()
     def _run(self, operation: dict) -> ImportOperation:
         confirmation = InstillConfirmation.model_validate_json(operation['confirmation_json'])
         items = self._selection(operation['recipient_id'], confirmation)
         results = [ImportItemResult.model_validate(r) for r in json.loads(operation['results_json'])]
+        memory = self._admit(operation['recipient_id'])
+        memory.check_proposed()
+        admit(self.org.root, [item.model_dump(mode='json') for item in items.values()])
+        first = int(memory.next_id().split('-')[1])
+        proposed = []
+        for index, item in enumerate(items.values()):
+            row = self.store.item(operation, item.item_id)
+            if row is not None:
+                admit(self.org.root, row['expected_content'])
+                proposed.append(memory._parse(row['expected_content']))
+            else:
+                proposed.append(self._entry(operation, item, f'MEM-{first + index:03d}'))
+        memory.check_batch(proposed)
         self.store.save_results(operation['operation_id'], results, terminal=False)
         stopped: str | None = None
         for index, item_id in enumerate(confirmation.item_ids):

@@ -1,9 +1,9 @@
-# Org secrets backend v1 (Slice A)
+# Org secrets backend v1 (Slices A, B and D1)
 
 Founder THR-400 seq35/38: each org stores encrypted values on this machine.
 Names and update times stay visible while locked, and Delete still works.
-New/Replace require the OS key. The later slices own the Settings page,
-post guards and broader saved-output masking. Slice A
+New/Replace require the OS key. Slice C owns the Settings page; D1 adds
+content admission and D2 owns broader saved-output masking. Slice A
 already masks session diagnostic tails, saved failure notes and errors using only
 the exact values delivered to that invocation; this is best effort, not a guarantee
 against transformed, partial or deliberately disclosed values.
@@ -191,6 +191,113 @@ exceptions and supervisor error text are masked before runtime persistence.
 Contained launches use the final spec's values, even after a store replacement.
 The active scope is dropped at invocation exit; original attempt cleanup callbacks
 retain only that attempt's bounded custody. Later sessions do not inherit it.
+
+## Content admission
+
+Runtime-mediated authored posts use a current-value snapshot for their attached
+org. Matching is an exact UTF-8 substring comparison at every legal nonempty
+length, including one byte. Case, whitespace, Unicode normalization and line
+endings are preserved. Decoded fields are independent; unrelated fields are not
+joined to manufacture a match. A short or common value can prevent ordinary
+posts. Use **Replace value** in Settings > Secrets to change that value.
+
+Admission reads the authoritative store once for the whole command. New
+admissions after Replace/Delete use the new current values; a command already
+admitted can finish with its original snapshot. Running sessions can retain old
+values, which the current-only post guard no longer matches.
+
+A genuinely unreadable `key_locked` store allows posts without matching. This
+is a protection gap, including for old running sessions. A usable retained
+in-memory key continues matching after the backing keyring locks. Other store
+failures close admission with HTTP 503 `store_unavailable`.
+
+A matched authored command is refused before its first content write or
+downstream effect, without adding a refusal audit row. The fixed response is
+HTTP 409 with `Cache-Control: no-store`:
+
+```json
+{"detail":{"code":"org_secret_content_refused","message":"This content may contain an org secret. Remove sensitive content before posting. Short secret values can match ordinary text. Replace the value in Settings > Secrets."}}
+```
+
+The Chinese copy is: 此内容可能包含组织密钥。请移除敏感内容后再发布。较短的密钥值也可能匹配普通文本。请在“设置 > 密钥”中替换该值。
+No rejected text, secret name, match location or count is returned. Keep an
+unsent draft for correction; do not report a successful save or replay it
+automatically. Fixed protocol text and the redaction marker are constants;
+single-character values may also occur incidentally in those constants.
+
+A refused change may still leave the normal per-change lock bookkeeping
+record, never the content. Authored request content is checked before the
+native-writer reservation. A retained-source refusal inside an existing
+validation interval leaves only the same reservation/settlement actions as
+that owner's ordinary refusal, with no business content or capability change.
+
+`happyranch init-agent` checks all targets before starting its stream. A
+retained match returns the common 409 with no workspace mkdir or audit rows.
+If a definition changes after that admission, the first fresh read inside the
+writer checks it before mkdir or the `starting` event. A match stops that agent
+with HTTP 200 and the existing SSE data event:
+
+```text
+data: {"agent":"<agent>","phase":"error","detail":"org_secret_content_refused"}
+```
+
+There is no `done` or `all_done`; the CLI exits nonzero. This read-only refusal
+settles normally. A later match on the post-clone reread prevents prompt
+materialization, with the owner's existing post-effect uncertainty disposition.
+Completed earlier agents in a bulk init remain completed.
+
+Direct-connect retained authored inputs are checked before planning, retry
+claim or probe. An adapter whose reported version contains a stored secret
+value is rejected at probe; replace the secret or the adapter version. Canonical
+and exactly compared probe fields are never masked. Their rejection uses the
+existing terminal probe-failure transition, without publishing an adapter or
+changing the provenance comparisons. Non-compared probe free text uses
+`[REDACTED_ORG_SECRET]` in its saved/public projections.
+
+This safeguard covers runtime-mediated content. Arbitrary same-user files,
+provider-owned storage, arbitrary transformed/encoded values and historical saved content
+remain outside this exact-match admission guarantee. Saved-output masking is a
+separate boundary from refusing authored input. Documented JSON escapes and
+workflow base64 document carriers are decoded at their native admission boundary;
+that schema-defined content is checked without changing canonical bytes/digests.
+Multipart uploads stage at most five 10MiB files in RAM before any disk spool,
+attachment allocation or shared-artifact lookup. Attachment bytes are checked
+regardless of MIME. Retained titles and authored metadata copied into a new
+memory/KB index or adapter audit are checked before the compound write.
+Dream completion and memory imports check the retained index and every intermediate
+reflection index, including topic headings and inline compaction, before creating a founder thread or
+reserving an import. Memory previews/writes share one command clock and the
+same compaction configuration; preview uses the native eligibility/protection
+rules without evicting or auditing. A refused dream leaves memory, threads, audits and dream state
+unchanged; a clean retry creates one founder thread. Saved Todo briefs, then legs
+and workflow inputs are checked again before a new copy is materialized. Native owner failure
+and settlement paths retain their existing disposition; no replay is added.
+Conformance errors use fixed categories; invalid attribute fields use the fixed
+`body` error path, and KB duplicate errors omit retained titles/candidates. KB search warnings and
+default-team conflict/readiness diagnostics use fixed categories while retaining
+their original status and committed/ready facts.
+Guest MCP messages retain their separate JSON-RPC protocol and principal; they
+are outside this authored-post refusal guarantee.
+
+Completion and decision controls exempt only declared routing/proof fields at
+their exact schema paths and declared container/scalar types. A malformed array,
+object or proof field loses all exemptions below that path and is scanned in full.
+Extra members and arbitrary maps are scanned, including
+keys named `proof` or ending in `_id`, `_digest`, `_sha256` or `_base64`. Original
+reference/proof bytes are never rewritten. An accepted callback is historical:
+normal consumption and recovery do not rescan its text against newer values.
+This also applies to fanout decisions/join context, sequential result acceptance
+and Distill result reconciliation. New retained-definition or future-chain copies
+keep their own admission checks; saved-result output masking belongs to D2.
+
+
+The boolean matcher scans in 256KiB blocks with at most 128 stored values
+(131072 aggregate value bytes), retaining at most 65535 boundary bytes. Large
+HTTP upload/post adapters stage and scan large payloads off the event loop;
+existing synchronous domain writers retain their original serialization. This bounds incremental matching work
+and buffering, without promising a latency threshold or shrinking accepted posts.
+General saved logs, transcripts, usage projections and CLI diagnostic receipts
+remain the separate D2 delivery; this D1 boundary does not claim those sinks.
 
 ## Session coverage and holds
 

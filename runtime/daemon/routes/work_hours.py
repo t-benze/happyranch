@@ -12,6 +12,8 @@ so it has no web mirror.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_async
+
 from runtime.orchestrator.team_move import DeferredTeamMove
 
 import os
@@ -204,6 +206,7 @@ async def spawn_work_hour(
                 status_code=409, detail={"code": "agent_team_unresolved", "agent": agent},
             )
 
+        await admit_async(org.root, body.summary, [routine.brief for routine in body.routines])
         # Validate-then-create: Pydantic has already validated the whole payload
         # (summary non-empty, >=1 routine, each brief non-empty) before any task
         # is born. If creation still fails partway, already-created root tasks are

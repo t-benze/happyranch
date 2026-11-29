@@ -602,6 +602,8 @@ def create_app(state: DaemonState) -> FastAPI:
     # seq141 submission endpoint — isolated from master-bearer auth;
     # accepts ONLY registration-token auth (loopback + hrreg_ token).
     app.include_router(adapters.submit_router, prefix="/api/v1", tags=["adapters"])
+    from runtime.daemon.content_boundary import install_content_boundaries
+    install_content_boundaries(app)
     from runtime.daemon.routes import web_static
     web_static.register(app, settings=state.settings)
     return app

@@ -14,6 +14,17 @@ All code under the shared OS account can read them; this is no isolation or
 use-only guarantee. Standalone local jobs receive no additional org-store
 injection, and inherited environment is not stripped or isolated by this policy.
 
+Authored runtime posts, callbacks, job scripts and uploaded bytes containing a
+currently stored org-secret value are refused with HTTP 409
+`org_secret_content_refused`; the error never repeats the content. Remove the
+sensitive text before deliberately submitting a correction. Every nonempty
+length matches, so short/common values can block ordinary text; use Replace in
+Settings > Secrets. Replace/Delete changes future admissions only. Accepted
+callbacks remain historical during consumption/recovery. Extra decision members
+are scanned regardless of their names; only declared routing/proof paths are exempt.
+An unreadable locked key allows posts without matching; a usable retained key still matches.
+Other store failures return closed 503. See [org secrets](../../../../docs/agent-guides/org-secrets.md).
+
 ## Steps
 
 1. **Parse parameters.** Extract `task_id`, `session_id`, `brief`, and (when present) `role_guidance` from the prompt above. Hold `session_id` in a variable for the lifetime of this session — every callback to `happyranch` must include it. When the `role_guidance` block is absent (typical worker spawn), treat `brief` as your complete per-task instruction.

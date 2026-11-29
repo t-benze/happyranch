@@ -10,8 +10,12 @@ import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 from runtime.daemon import direct_connect_projection
+from runtime.org_secrets.content import admit_attached
+from runtime.org_secrets.matching import Snapshot
+from runtime.org_secrets.names import SecretError
 from runtime.daemon.direct_connect_store import DirectConnectAuthorityStore
 
 if TYPE_CHECKING:
@@ -24,18 +28,24 @@ logger = logging.getLogger("happyranch.daemon.direct_connect_projection_sweep")
 def _sweep_once(
     store: DirectConnectAuthorityStore,
     profile_coordinator=None,
+    *, content_snapshot: Callable[[], Snapshot],
 ) -> None:
     """Project only the latest accepted candidate per parent lifecycle."""
     for operation_id in store.list_latest_operations_pending_projection():
         try:
+            snapshot = content_snapshot()
             if profile_coordinator is None:
-                direct_connect_projection.project(store, operation_id)
+                direct_connect_projection.project(store, operation_id, content_snapshot=snapshot)
             else:
                 direct_connect_projection.project(
                     store,
                     operation_id,
                     profile_coordinator=profile_coordinator,
+                    content_snapshot=snapshot,
                 )
+        except SecretError:
+            # Retained authored input is refused before a plan/claim/probe.
+            logger.warning("direct-connect content admission refused")
         except Exception:
             logger.exception("direct-connect projection sweep failed for operation %s", operation_id)
 
@@ -54,6 +64,7 @@ async def direct_connect_projection_sweep_loop(
                 _sweep_once,
                 store,
                 state.profile_coordinator,
+                content_snapshot=lambda: admit_attached(state),
             )
         duration = time.monotonic() - t0
         state.metrics_registry.record_loop_tick(

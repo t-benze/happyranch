@@ -1,6 +1,8 @@
 """Cross-org endpoints: list, init, unload."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_attached
+
 import logging
 import re
 import shutil
@@ -163,6 +165,13 @@ async def init_org(body: InitOrgBody, request: Request) -> dict:
     from runtime.infrastructure.org_access_fence import org_access, OrgAccessHeld
     state: DaemonState = request.app.state.daemon
     _require_runtime(state)
+    admit_attached(state, body.slug)
+    if body.from_example is not None:
+        source = Path(body.from_example).expanduser() / 'org'
+        if source.is_dir():
+            for path in source.rglob('*'):
+                if path.is_file():
+                    admit_attached(state, path.relative_to(source).as_posix(), path.read_bytes())
     if (not _SLUG_RE.match(body.slug) or body.slug in _RESERVED
             or body.slug in state.orgs):
         return await _init_org_fenced(body, request)

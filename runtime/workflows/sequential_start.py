@@ -1,6 +1,9 @@
 """Result-owned sequential admission; source settlement and publication are separate."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, workflow_content
+from runtime.org_secrets.names import SecretError
+
 import hashlib
 import json
 import sqlite3
@@ -344,6 +347,10 @@ def start_in_writer(conn: sqlite3.Connection, *, org: Any, claim: RetryClaim, de
             parent_task_id=carrier.id, assigned_agent=bound[node.role]['name'], team=bound[node.role]['team'],
             task_type='subtask', brief='Sequential node ' + node.id + '; follow only the bound node brief and domain supplement.')
         _source(conn, org, claim, invocation, capture, revise_limit, budget)
+        # The command came from an already-admitted callback; only the newly
+        # selected definition/task materialization gets a fresh admission.
+        workflow_content(org.root, compiled.definition.model_dump(mode='json'))
+        admit(org.root, carrier.brief, visit.brief)
         action = _claim_action(org, claim)
         budget.check()
     ids = admit_uncommitted(conn, org.db, org_slug=org.slug, compiled=compiled, settings_row=setting,
@@ -402,6 +409,8 @@ def consume_start(dispatcher: Any, claim: RetryClaim, decision: NextStep,
         return dispatcher._on_loop(_consume(dispatcher, claim, decision, report, current_invocation()))
     except SequentialRefusal:
         raise
+    except SecretError as exc:
+        raise SequentialRefusal(exc.code) from None
     except (ValueError, OSError, sqlite3.Error, WorkflowAuthorityError, PauseControlError):
         raise SequentialRefusal('sequential_start_unavailable') from None
 
@@ -631,6 +640,8 @@ def prepare_generic_start(org: Any, *, start: bytes, source: Any) -> Any:
         compiled, _, snapshot = _generic_selection(conn, org_slug=org.slug, command=command, budget=budget)
     # No SQL snapshot, publication/profile lease or writer spans these resource
     # reads. The current capture and pin are authenticated again at admission.
+    workflow_content(org.root, command.model_dump(mode='json'))
+    workflow_content(org.root, compiled.definition.model_dump(mode='json'))
     resolved = resolve_assignments(compiled, command, defaults=snapshot.bindings, capture=capture,
                                    org_slug=org.slug, team=source.team)
     raw = assignment_bytes(resolved)
