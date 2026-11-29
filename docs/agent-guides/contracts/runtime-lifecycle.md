@@ -262,15 +262,14 @@ Original-owner qualification and helper supervision were incomplete at that
 checkpoint. All-org/listener timing acceptance remains separate; the checkpoint
 alone authorized no setup effects.
 
-Historical prerequisite checkpoint: the THR-380 carry-forward contract above
-supersedes the original strict native producer/thread/Pause/repository idle
-requirements. `BootstrapSource.open` still qualifies its coherent query-only
-snapshot before effects, and the actual writer repeats the startup gate before
-COMMIT. Complete schema/Pause validation and typed inventory remain mandatory;
-shared native replay readers keep their original semantics outside this gate.
-The existing `--bootstrap-owners[=CASE]` table covers unchanged history bytes,
-carried-forward prefixes/legacy, original writer/lease refusal, query-only,
-deadline, SQL exhaustion and no same-source replay.
+Historical prerequisite checkpoint: THR-380 superseded the original strict
+native producer/thread/Pause/repository idle requirements. After P02 disconnected
+automatic upgrades, P06 retires the remaining upgrade-only source census and
+A4-N owners table; the writer's repeated pre-COMMIT gate was retired in P04.
+These installation checks are no longer a startup prerequisite. Complete
+schema/Pause validation and typed inventory remain under their existing owners;
+shared native replay readers retain their current semantics, original custody
+and uncertainty. Retirement grants no native settlement, retry or transfer.
 
 > Moved verbatim from the repository-root `AGENTS.md` on 2026-10-30. Sections keep
 > their original relative order. Where a later section says it supersedes or
