@@ -3,10 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
-if [[ "${1:-}" == "--startup_budget" ]]; then
-    exec bash scripts/test-workflow-schema-load.sh --automatic-schema2=startup_budget
-fi
-uv run --frozen --python 3.14 python - <<'PY'
+uv run --frozen --python 3.14 python - "$@" <<'PY'
 import ast
 import asyncio
 import importlib.abc
@@ -22,6 +19,8 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 from datetime import datetime, timezone
+from contextlib import ExitStack
+import sqlite3
 
 
 class ImportObservation(importlib.abc.MetaPathFinder):
@@ -46,6 +45,92 @@ stream = io.StringIO()
 handler = logging.StreamHandler(stream)
 entry.logger.addHandler(handler)
 entry.logger.setLevel(logging.INFO)
+
+# P02: exercise the actual startup build without listeners, workers or providers.
+# Observe workflow storage independently of the retired upgrade implementation.
+from runtime.daemon.routes.orgs import _seed_skeleton
+from runtime.daemon.org_state import OrgState
+from runtime.infrastructure.database import Database
+from runtime.infrastructure.workflow_schema import (
+    initialize_complete_org_schema, initialize_fresh_org_database, install_sequential_schema,
+    sequential_storage_inventory, _coding_org_identity, _schema_snapshot,
+)
+from runtime.orchestrator._paths import OrgPaths
+from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
+from runtime.platform.passthrough_backend import PassthroughBackend
+from runtime.runtime import RuntimeDir
+
+
+class NoStartupUpgrade(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname: str, path: object = None, target: object = None) -> None:
+        if fullname == 'runtime.infrastructure.workflow_sequential_bootstrap':
+            raise AssertionError('startup attempted retired workflow upgrade')
+
+
+def workflow_snapshot(path: Path) -> tuple:
+    with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as conn:
+        objects = tuple(conn.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema "
+            "WHERE name LIKE 'workflow_%' ORDER BY type,name"))
+        rows = {name: tuple(conn.execute('SELECT rowid,* FROM "' + name + '" ORDER BY rowid'))
+                for kind, name, _, _ in objects if kind == 'table'}
+        return objects, rows
+
+
+for slug in ('bare', 'legacy', 'schemaone', 'current'):
+    with tempfile.TemporaryDirectory(prefix='p02-no-upgrade-') as scratch:
+        home = Path(scratch).resolve()
+        runtime = RuntimeDir.init(home / 'runtime')
+        (home / 'runtimes.yaml').write_text(json.dumps(dict(
+            active=str(runtime.root), registered=[str(runtime.root)])))
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}))
+            stack.enter_context(patch('runtime.platform.backend_factory.select_session_backend',
+                                      return_value=PassthroughBackend()))
+            root = runtime.orgs_dir / slug
+            _seed_skeleton(root, from_example=None)
+            db = (initialize_fresh_org_database(root / 'happyranch.db', expected_org_slug=slug)
+                  if slug == 'current' else Database(root / 'happyranch.db'))
+            try:
+                if slug in ('legacy', 'schemaone'):
+                    initialize_complete_org_schema(db, expected_org_slug=slug, layout='J')
+                initialize_fresh_reviewer_agents(OrgPaths(root), db)
+            finally:
+                db.close()
+            if slug != 'bare':
+                # Normalize ordinary, retained startup extensions/registration.
+                org = OrgState.load(slug=slug, root=root, settings=entry.Settings())
+                if slug == 'schemaone':
+                    with _schema_snapshot(org.db._conn):
+                        identity = _coding_org_identity(org.db._conn, expected_org_slug=slug, expected_path=str(org.db.db_path))
+                        inventory = sequential_storage_inventory(org.db._conn)
+                    def offline() -> None:
+                        assert _coding_org_identity(org.db._conn, expected_org_slug=slug, expected_path=str(org.db.db_path)) == identity
+                    assert install_sequential_schema(org.db._conn, expected_org_slug=slug, expected_path=str(org.db.db_path),
+                        source_identity=identity, source_inventory=inventory, offline_check=offline) == 'installed'
+                org.close()
+                if slug == 'schemaone':
+                    org = OrgState.load(slug=slug, root=root, settings=entry.Settings())
+                    org.close()
+            before = workflow_snapshot(root / 'happyranch.db')
+            guard = NoStartupUpgrade()
+            sys.meta_path.insert(0, guard)
+            state = None
+            try:
+                state = entry._build_state(entry.Settings())
+                assert set(state.orgs) == (set() if slug == 'bare' else {slug}), state.broken_orgs
+                assert set(state.broken_orgs) == ({slug} if slug == 'bare' else set()), state.broken_orgs
+                assert workflow_snapshot(root / 'happyranch.db') == before, slug
+                assert not (home / 'backups/workflow-sequential').exists()
+                assert not list(home.rglob('hold.json'))
+                print('PASS P02:', slug, 'real build; expected attachment/hold; workflow rows/schema unchanged; no upgrade/backup/hold')
+            finally:
+                sys.meta_path.remove(guard)
+                if state is not None:
+                    asyncio.run(state.close_all())
+
+assert sys.argv[1:] in ([], ['--no-upgrade']), 'unknown startup-timing selection'
+if sys.argv[1:] == ['--no-upgrade']:
+    raise SystemExit(0)
 
 from runtime.orchestrator.orchestrator import Orchestrator
 from runtime.workflows import recovery
@@ -91,7 +176,6 @@ for org_slug in ('alpha', 'beta'):
 
 app = SimpleNamespace(state=SimpleNamespace(daemon=SimpleNamespace(
     _cleanup_diagnostics=None, _thread_release_service=None,
-    _workflow_bootstrap=None,
     metrics_store=None, _metrics_serving=False,
 )))
 
