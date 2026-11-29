@@ -1578,7 +1578,7 @@ function DetailColumn({
                 {t('threads.page.rail.invite')}
               </button>
             )}
-            {/* Invite desktop app (THR-362 §4.2) — beside Invite participant,
+            {/* Invite external agent (THR-362 §4.2) — beside Invite participant,
                 same dashed rail button; hidden through remote access. */}
             {open && manageGuests && (
               <button

@@ -144,7 +144,7 @@ stanza for a founder who would rather add the server to a project of their own.
 
 ### 4.2 Invite
 
-On the thread detail page, the participants rail gains **Invite desktop app**
+On the thread detail page, the participants rail gains **Invite external agent**
 next to the existing Invite button. The dialog asks for:
 
 - the app (Codex desktop; Claude desktop is listed as "untested");
@@ -659,7 +659,7 @@ new count, last active and listening update without a post. Strings live in the 
 locale catalogs (`web/src/lib/i18n/locales/en.ts`, `zh-CN.ts`);
 `features/threads/strings.ts` only re-exports error helpers.
 
-- Participants rail: **Invite desktop app** button; guest seats listed under the
+- Participants rail: **Invite external agent** button; guest seats listed under the
   agents in their own "Guests" group, each with label, state (invited / joined /
   listening / ended), expiry, "read to #n · m new", **Copy nudge**, **New code**
   (while invited) and **Revoke**.
