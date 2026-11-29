@@ -147,6 +147,9 @@ workflow_document_revision_operations table. F/E/G/H independent readers remain;
 H literal r1/unique intent and every old schema/data byte are preserved. A2 fresh
 POST `/orgs` creates J + Coding + sequential storage + ownership-2; startup
 with an absent DB stays historical. Existing startup/reopen/enable only validates.
+The A4 existing-org upgrade provider and evidence publisher are retired through
+P09; current readiness stays in `runtime/daemon/workflow_setup_status.py`, while
+ordinary startup custody, A1 fences and direct-v2 creation retain their owners.
 Explicit owned idle H→I operator source is
 `scripts/migrate_workflow_document_revision_schema.py --org-root ABSOLUTE_ORG_ROOT
 --org-slug ORG [--check]`. No live migration was executed. Even empty I needs a
