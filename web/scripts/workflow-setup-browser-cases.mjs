@@ -9,6 +9,9 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const OTHER = 'workflow-other';
 
 export function createWorkflowSetupFixture(seed, baseAgent, org) {
+  // Independent baseline databases reuse IDs; namespace only the browser copy.
+  seed = copy(seed);
+  seed.history?.forEach((detail, index) => { detail.run.id += `-history-${index + 1}`; });
   let current, definitionMode, readMode, mutationMode, lookupMode;
   let held = [], heldLookups = [], heldReads = [], originals = new Map();
   const json = (res, status, body) => {
@@ -133,9 +136,12 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
         return true;
       }
       const run = seed.history?.find(d => leaf.endsWith('/runs/'+d.run.id));
-      // The private exporter uses its own org slug; keep every admitted field
-      // unchanged while addressing this controlled response to the browser org.
-      if (run) { json(res, 200, { ...run, org_slug: slug }); return true; }
+      // The private exporter uses its own org slug; address this controlled
+      // response to the browser org.
+      if (run) {
+        row.history = { id: run.run.id, outcome: run.run.terminal_outcome, assignments: copy(run.assignments) };
+        json(res, 200, { ...run, org_slug: slug }); return true;
+      }
       if (leaf.endsWith('/runs')) { json(res, 200, { format: 'workflow-sequential-runs-view@2', org_slug: slug, storage: 'readable', runs: [] }); return true; }
       return false;
     },
@@ -155,6 +161,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   const featureReads = from => ledger.slice(from).filter(r => r.path.includes('/workflows/sequential/'));
   const label = (key, locale = 'en') => tr(locale, `seqwf.setup.${key}`);
   const button = (key, locale = 'en') => BUTTON(label(key, locale));
+  const screenshotPaths = new Set();
   const locked = (key, locale = 'en') => `!${button(key, locale)} || ${button(key, locale)}.getAttribute('aria-disabled') === 'true'`;
   const text = value => `document.body.textContent.includes(${quote(value)})`;
   async function open(options = {}, { locale = 'en', theme = 'light', width = 1440 } = {}) {
@@ -181,6 +188,9 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     await pause(250);
   }
   async function shot(page, name, meta = {}) {
+    const path = `${name}.png`;
+    check('screenshot path is unique', screenshotPaths.has(path), false);
+    screenshotPaths.add(path);
     await capture(page, name, { scope: 'ordinary-dist/shipping-provider/synthetic-api', ...meta });
   }
 
@@ -443,12 +453,17 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   if (want('W06')) {
     beginCase('W06-history-fixture', 'baseline-produced finished run exports are available');
     check('baseline history exports present',f.seed.history?.length,4);
+    check('history run routes are unique',new Set(f.seed.history.map(detail => detail.run.id)).size,4);
+    check('both cancelled exports present',f.seed.history.filter(detail => detail.run.terminal_outcome === 'cancelled').length,2);
     endCase();
     for (const locale of ['en','zh-CN']) for (const width of [1440,390]) for (const detail of f.seed.history) {
       beginCase(`W06-${locale}-${width}-${detail.run.id}`, 'historical assignments render independently of current role-free settings');
       f.reset();
+      const from = ledger.length;
       const page = await openPage(`${base}/orgs/${org}/workflows/runs/${detail.run.id}`, {width,height:width===390?844:900,init:seedLocale(locale)});
       check('assignments fetched',await waitTrue(page,`Boolean(document.getElementById('seqwf-v2-assignments'))`,'assignments fetched'),true);
+      check('selected history record served',ledger.slice(from).filter(row => row.path.endsWith(`/views/v2/runs/${detail.run.id}`)).map(row => row.history),
+        [{ id: detail.run.id, outcome: detail.run.terminal_outcome, assignments: detail.assignments }]);
       for (const assignment of detail.assignments) {
         const expected = assignment.role==='author' || assignment.role==='developer' ? 's3_author' : assignment.role==='reviewer' ? 's3_review' : assignment.role==='qa' ? 's3_alt' : 's3_manager';
         check('baseline principal and org origin',[assignment.principal,assignment.principal_source],[expected,'org']);
