@@ -195,13 +195,8 @@ source checkpoint; they supply no native-owner qualification or installed result
 Automatic startup integration and installation were incomplete then; see the
 [source/backup checkpoint](../../specs/2026-11-14-automatic-workflow-setup.md#a4-coherent-source-and-verified-backup-checkpoint).
 
-`BootstrapSource.backup` itself now enforces the complete shared-device volume
-policy before exclusive backup inode creation, rather than trusting its caller
-to perform that admission. The original DB/temp, backup and rehearsal allowances
-remain unchanged, with the least observed free space on each device. Refusal or
-I/O failure creates no backup connection and leaves source values untouched;
-descriptor-close uncertainty retains original custody. The later writer recheck
-remains required and uses current observations under the same deadline.
+P05 retires the combined DB/temp/backup/rehearsal volume policy. The separate
+native backup-headroom check and original custody remain with P07.
 
 At the rehearsal checkpoint, the then-unmounted `BootstrapRehearsal` retained
 each private raw connection and OrgState construction owner before fallible setup,
@@ -212,10 +207,8 @@ only positively closed, identity-matching scratch can be removed. No producer or
 listener is started and no copied uncertainty is cleared. All rehearsal/copy/
 close work charges the original pre-COMMIT window. Private success never proves
 original live host/native closure. Coordinator mounting was incomplete at that
-checkpoint; whole-startup acceptance remains a separate observation. The existing
-shell's `--bootstrap-rehearsal[=CASE]`
-observes the actual loads, native progress exhaustion, metadata/image drift,
-original authority refusal and closure custody.
+checkpoint; whole-startup acceptance remained a separate observation. P05 retires
+this private provider and its `--bootstrap-rehearsal[=CASE]` selection.
 
 At the writer checkpoint, the then-unmounted `BootstrapInstall` required the same
 original source/attempt and positively closed FIRST/NEXT rehearsal. It retains the native writer before

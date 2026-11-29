@@ -146,9 +146,9 @@ an existing WAL into the original DB file. Known COMMIT alone permits checkpoint
 
 Backups remain at
 `<daemon_home>/backups/workflow-sequential/<sha256(canonical-runtime-root)>/<org>/<attempt-id>/before.db`.
-The helper runs actual writable FIRST/NEXT rehearsal with unchanged default
-readers, installs, independently reopens, then invokes the A2 qualified
-`SequentialBuiltinStore` through the real unpublished org loader under a duplicate
+The historical helper ran writable FIRST/NEXT rehearsal (retired by P05) with
+unchanged default readers, installed, independently reopened, then invoked the
+A2 qualified `SequentialBuiltinStore` through the real unpublished org loader under a duplicate
 of the same original EX. Registration adds only the reviewed definition bytes;
 missing settings remain Disabled and roles unset. Positive original close and an
 empty-task/daemon `workflow_setup_registered` audit in workflow-free
@@ -218,9 +218,9 @@ original prefix. Its singleton whole-row gate is materialized once instead of
 being flattened into every projected cell. Strict validation, live safety checks
 and the default SQL, time, row and byte limits are unchanged.
 
-Rehearsal loads private disposable copies. Registration and subsequent ordinary
-load run the unchanged Pause owner's normal boot recovery. Acceptance compares
-all `task_pause_controls` typed rows after install/registration/normal load with
+The historical rehearsal loaded private disposable copies; P05 retires it.
+Registration and subsequent ordinary load run the unchanged Pause owner's normal
+boot recovery. Acceptance compares all `task_pause_controls` typed rows after install/registration/normal load with
 an identical source copy given an ordinary old-layout fallback load. Every other
 retained table must equal the preboot source, apart from intended sequential
 additions. Observe this boundary at the ordinary loader return; later daemon
@@ -659,9 +659,9 @@ refusal, rollback and attempted-COMMIT uncertainty. `--bootstrap-journal` checks
 the externally consumed wire/storage contract with synthetic phase inputs and
 real private files/fsync calls; it does not prove installation, native-owner
 qualification or closure. These owners are not yet mounted in an automatic
-startup caller. The following checkpoint implements verified-backup construction;
-writable FIRST/NEXT rehearsal, parent supervision, final registration/status
-integration and the <=10s
+startup caller. The following historical checkpoint implemented verified-backup
+construction; writable FIRST/NEXT rehearsal (retired by P05), parent supervision,
+final registration/status integration and the <=10s
 all-org/listener acceptance remain required before the A4 PR becomes ready.
 
 ### A4 coherent source and verified-backup checkpoint
@@ -681,15 +681,11 @@ an empty WAL and a regular 32KiB SHM during that native admission. No existing
 companion may disappear or change identity. All signatures are fixed afterwards.
 Hot journals, unexplained sidecars or drift refuse without checkpoint/repair.
 
-After durable intent, the owner checks B<=32GiB and the complete combined volume
-policy before creating the backup inode: backup free>=B+1GiB; each distinct
-DB/SQLite-temp device free>=2B+64MiB+1GiB+observed sidecars; rehearsal free>=B+64MiB.
-Requirements add on shared devices, with DB/temp counted once when colocated;
-the least observed free space for a device must cover its sum. SQLITE_TMPDIR
-must already name a literal private writable directory before SQLite work.
-Unavailable space/custody refuses without a backup file or connection. Writer
-admission repeats the policy against current observations. The unchanged
-backup-only check also remains; no observation reserves blocks against ENOSPC.
+P05 removes the combined DB/temp/backup/rehearsal volume policy and its nine
+owned backup cases. The retained native backup owner still requires backup
+free space >=B+1GiB before creating the backup inode; its original B<=32GiB,
+source/custody and deadline checks remain. This backup-only observation reserves
+no blocks against ENOSPC.
 The owner then creates an exclusive independent 0600 file and uses native online backup. Only
 the backup is normalized to DELETE journal mode, positively closed, fsynced,
 hashed and closed again before independent RO reopening. Full backup integrity
@@ -704,69 +700,24 @@ committed WAL, exact typed native canaries, independent inventory mismatch,
 source/destination initialization failures, source/backup physical refusals,
 file/directory fsync failures, space/deadline refusal, original close uncertainty
 and a backup symlink. These cases observe no source COMMIT/checkpoint/mutation
-and no installed claim. The same table also covers insufficient shared-device
-sum, a lower intermediate free-space observation, separately deficient DB/temp/
-backup/rehearsal devices, exact shared/separate positive boundaries and volume
-I/O refusal before any backup inode/connection. Device/space faults and passive
-original-call observations stay test-side. This owner remains unmounted with the
+and no installed claim. The 14 retained cases keep the separate backup-space
+and deadline refusals; passive original-call observations stay test-side.
+This owner remains unmounted with the
 rest of A4. Positive original-owner qualification, parent supervision, final
 registration/status integration and whole-startup acceptance remain required.
 The offline interface and its explicit guards are unchanged.
 
-### A4 private writable rehearsal checkpoint
+<a id="a4-private-writable-rehearsal-checkpoint"></a>
 
-`BootstrapRehearsal` now composes the verified-image capacity stage. Its original
-`BootstrapSource` and `BootstrapAttempt` must still hold the same EX descriptor,
-deadline, source fingerprint and backup_verified hash. Construction is effect-free;
-the caller retains the owner before `run`. It creates a private never-served
-scratch directory, checks free space >=B+64MiB, and copies only canonical `org/`
-metadata plus the original settings-seed/reviewer-rename sentinels and verified
-`before.db` bytes. Literal no-follow traversal, regular single-link file checks,
-hash/identity revalidation, <=8192 metadata entries, <=32 directory depth,
-<=1MiB per metadata file and <=16MiB aggregate metadata bound acquisition. These
-are rehearsal refusal boundaries, not increases to any runtime read limit.
-No workspaces, task outputs, caches, task attachments or live user home are copied.
-The configured temp directory is canonicalized before scratch creation; a location
-inside the original runtime or backup tree, or an output/artifact/attachment
-directory component, refuses before allocation. Aliased canonical temp roots
-still undergo the original literal no-follow directory traversal.
+### A4 private writable rehearsal retired (P05)
 
-The private installer uses the SAME original cumulative install allowance and
-physical ledger/deadline. Actual writable `OrgState.load` FIRST then NEXT runs on
-the same installed image, without ownership_sql_limit overrides, preseeded ready
-caches or successful validator stubs. Both loads perform their real recovery,
-naming, native and A2 catalog tails. The exact reviewed catalog pins and source/
-backup fingerprints accompany the local receipt; metadata drift, original
-authority refusal or default read exhaustion cannot become successful capacity.
-The caller still owns classification of causal exhaustion versus native/authority
-failure and visible holds. A count or RO timing is never qualification.
-
-Every private native connection is retained before PRAGMA; each OrgState load's
-original construction/attachment owner is retained before the call. Each close
-is attempted once. Unknown closure keeps the original object/descriptor and
-scratch, never a blind retry or automatic deletion. Positively closed scratch is
-removed only at its original directory identity. All work charges the original
-pre-COMMIT deadline; parent supervision must still bound uninterruptible native
-work. A completed private rehearsal cannot authorize source effects until that
-private owner closes positively and the coordinator rechecks original owners,
-space, source/backup, target default reader, phase and COMMIT reserve.
-
-Focused `--bootstrap-rehearsal[=CASE]` uses a genuine `_seed_skeleton(None)` plus
-native J/Pause/reviewer/ownership fixture. It observes same-image writable
-FIRST/NEXT and actual default 32M/A-B-C budgets; first/next native SQL exhaustion;
-real private install-integrity refusal; metadata alias/drift and changed verified
-backup; space/deadline/unsafe-scratch-location refusal; partial constructor
-closure; original authority failure; and unknown private-close retention without replay. Source SQL/types/
-cells/rowids and main-file bytes stay exact, and no source phase advances to
-pre_commit. This is the commissioned standalone shell venue, not the retired
-Python unit or skipped general integration suite.
-
-The automatic caller remains unmounted. Positive original host/native/producer/
-Pause/preparation/profile/remote/registry qualification, combined volume policy,
-source checkpoint/writer/target/COMMIT composition, parent permit/kill custody,
-post-COMMIT closure/registration/audit/status and continuous all-org/listener
-acceptance remain required. No live installation, restart, deployment, Allow,
-role assignment or task execution is authorized by this source checkpoint.
+P05 removes the unmounted `BootstrapRehearsal` after P02 disconnects existing-org
+upgrades and P03 retires the helper. Its private writable FIRST/NEXT, scratch
+copy/custody and combined-volume policy are historical behavior; the owned
+`--bootstrap-rehearsal[=CASE]` selection retires with them. Ordinary load/freshness,
+actual default SQL exhaustion, current native integrity and definition-only
+registration remain with their existing providers. No replacement rehearsal or
+live setup operation is introduced.
 
 ### A4 read-only startup selection checkpoint
 
@@ -819,15 +770,10 @@ P03 retires their helper caller. The owned `--bootstrap-install[=CASE]` tests
 retire with them. Current definition-only registration, ordinary load/integrity
 checks and original default budgets remain with their existing providers.
 
-`require_bootstrap_space` requires the supervised helper's explicitly selected
-absolute private writable `SQLITE_TMPDIR`, literal no-follow source/backup/temp
-parents and the actual Python rehearsal-temp volume. With checkpoint-equivalent
-B<=32GiB, backup reserves B+1GiB; DB/temp reserves 2B+64MiB+1GiB+observed sidecar
-bytes once on each distinct DB/temp device; rehearsal adds B+64MiB. Additional
-backup/rehearsal requirements sum even when devices are shared. All observations
-charge the original pre-COMMIT deadline. The coordinator must call this before
-backup; writer admission repeats it after rehearsal. Headroom is policy, not a
-block reservation or protection against subsequent ENOSPC.
+P05 removes `require_bootstrap_space` and its call before native backup.
+The former summed DB/temp/backup/rehearsal headroom policy has no current
+caller or supported selection. The separate native backup-headroom check and
+all remaining backup logic stay with P07.
 
 ### A4 original discovery and upgrade-window checkpoint
 
@@ -868,8 +814,9 @@ native fences/SQLite and the real full OrgState loader own the observations;
 test-side faults/clocks never substitute a successful validator. The rows cover
 fresh SH/EX routing, installed no-install work, original allowance exhaustion,
 contention fallback, returned-fence custody, exact one-shot transfer, real normal
-load/SQLite failure and foreign/EX refusal. Existing selection/install/rehearsal
-keepers retain their distinct source/storage/COMMIT contracts.
+load/SQLite failure and foreign/EX refusal. Retained selection/native backup
+keepers retain their distinct source/storage contracts; P04/P05 retire the
+original install/rehearsal selections.
 
 Automatic startup mounting, original-host/native/producer/Pause/preparation/
 profile/remote/registry qualification, supervised helper/COMMIT/kill/reap custody,
