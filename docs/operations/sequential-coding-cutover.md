@@ -400,7 +400,10 @@ authorizes live changes. Independent review/QA/guarded merge remain source gates
 
 ## I1a sequential storage prerequisite
 
-The offline sequential storage installer now requires native full integrity on
+P10 retires the standalone CLI protocol described here; physical integrity
+primitives and fresh-org target validation remain. P11 owns retained providers.
+
+The former offline sequential storage installer required native full integrity on
 the coherent source, RO/query-only backup, writer-source snapshot and writable
 target, all before COMMIT, sharing one cumulative 640M integrity ledger and the
 original 900s operation deadline. No ownership/inventory allowance is widened.

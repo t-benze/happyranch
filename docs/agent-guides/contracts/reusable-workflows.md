@@ -1506,7 +1506,8 @@ allocator, route or startup SQL. U2b originally added only the explicit operator
 script described below; the bounded startup composition is described below.
 These source units do not close U2,
 M1, AC5, AC8 or AC12. TASK-14576 under root TASK-14563 adds the
-readers-only composition below; TASK-14597 adds U2b installer/check source.
+readers-only composition below; TASK-14597 added the now-retired U2b
+installer/check source.
 Real installation and U3 producers remain separate.
 
 `runtime/infrastructure/workflow_sequential_schema.py` owns a separate version1
@@ -1627,8 +1628,8 @@ wrong/missing/stray marks and bindings to missing tasks in the same call, with
 Cross-family conflicts still refuse, though an earlier retained family validator
 may supply the first code. A selected v1 mark still uses the existing scalar
 reader. There is no
-source adoption or native task encoding change. The explicit U2b installer below
-rebuilds this companion while preserving every v1 mark; adoption belongs to U3.
+source adoption or native task encoding change. The retired U2b installer
+rebuilt this companion while preserving every v1 mark; adoption belongs to U3.
 
 **Complete reader composition (TASK-14576):** the standalone reader first
 validates the entire sequential structure and data/ownership closure. It then
@@ -1718,10 +1719,11 @@ with Coding schema only use this path. Literal I plus the extension without
 Coding refuses with `ValueError('workflow_schema_object_set_mismatch')` through
 the reopened source read, before automatic Coding DDL, conversion or binding
 refresh. The original transaction rolls back and unpublished load closes its DB.
-I is never relabeled J. Operator remediation is to restore the verified
-pre-install backup, boot normally once, stop, then use the reviewed installer
-under its original prerequisites. No new command or live operation is authorized;
-installer-side literal-I refusal remains separate follow-up F-M1-I-INSTALL.
+I is never relabeled J. The historical installer-era remediation was to restore
+the verified pre-install backup, boot normally once, stop, then use the reviewed installer
+under its original prerequisites. P10 retires that procedure; no current
+installation or recovery command is authorized here.
+The original installer-side literal-I refusal was recorded as F-M1-I-INSTALL.
 
 With no reserved sequential object, the selector ends only its own read
 snapshot before invoking the exact original expression with its original
@@ -3178,8 +3180,9 @@ Disabled pins still refuse. Existing limits and R-M3-2 per-read allowances remai
 
 Offline setup/admission below remains separate authority. Source delivery and
 out-of-repo SYNTHETIC diagnostics do not prove live installation, loaded identity,
-native/V3/V5/M4 or operator acceptance. TASK-15719 repairs the installer ceiling through its own finite operator allowance
-and complete preservation; copy execution is separate from live acceptance. See the
+native/V3/V5/M4 or operator acceptance. TASK-15719 historically repaired the
+retired installer's ceiling through its own finite operator allowance and complete
+preservation; copy execution is separate from live acceptance. See the
 [compatibility table/full caller inventory](../../specs/2026-11-12-sequential-coding-u9.md)
 and [operator install/backout](../../operations/sequential-coding-cutover.md).
 
@@ -3213,7 +3216,7 @@ SQL/identity, verified backup and lifecycle rereads enclose one writer/COMMIT.
 TASK-15618 sizes this operator for retained ordinary history with one original
 900-second cooperative deadline, a streamed <=32GiB backup hash in 4MiB chunks,
 and a 640M-step ownership SQL guard; default readers keep 32M. The separate
-installer now independently selects its own operator allowance. The existing
+retired installer independently selected its own operator allowance. The existing
 8192-row/64MiB workflow acquisition limits remain. An INSERT-only SQLite authorizer
 and exact expected append comparison protect all original rows and SQL. Replay/
 readback need no backup hash. See the [sizing and caller inventory](../../specs/2026-11-12-sequential-coding-u9.md#retained-history-repair-task-15618).
@@ -3221,8 +3224,8 @@ TASK-15719 sizes the installer separately without changing shared default budget
 or omitting any retained table. Exit4 retains
 COMMIT/rollback/close/delivery/post-publication uncertainty, with no automatic retry.
 It installs no schema, creates no marker/run/task or native/remote action, converts
-no old Explicit setting and runs nothing at startup. Installation remains the
-existing explicit offline schema path. See the
+no old Explicit setting and runs nothing at startup. Installation used the
+now-retired explicit offline schema path. See the
 [operator procedure](../../operations/sequential-coding-cutover.md).
 
 The original TASK-15616 setup unit was inert. TASK-15624 now supplies the paired
@@ -3280,7 +3283,10 @@ network/effect, historical evidence or live deployment change follows.
 
 ## I1a offline installation integrity
 
-The explicit sequential installer checks full native integrity on source,
+P10 retires the standalone CLI protocol described here; physical integrity
+primitives and fresh-org target validation remain. P11 owns retained providers.
+
+The former explicit sequential installer checked full native integrity on source,
 RO/query-only backup, writer source and actual writable target before any
 COMMIT. One cumulative integrity ledger is capped at 640M VM steps over the
 original offline 900s operation, separate from all logical/ownership/inventory
@@ -3288,7 +3294,7 @@ budgets. Non-ok and unavailable results refuse with sanitized stage/cause;
 owned rollback, close and independent original-inventory equality are required
 for `not_installed`, otherwise disposition is `unknown`. There is no new
 post-COMMIT physical veto or restore. I2 removes inline physical checks; the
-daily advisory report is I1b, and automatic bootstrap is A4. See the
+daily advisory report is I1b, and automatic A4 bootstrap is retired. See the
 [I1a contract](../../specs/2026-11-14-automatic-workflow-setup.md).
 
 
