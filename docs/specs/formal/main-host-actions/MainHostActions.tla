@@ -18,8 +18,8 @@ Click == /\ ~pending /\ ~retired /\ attempt < 3
          /\ UNCHANGED <<partial, cleanupUnknown, sourceEpoch, observation, retired>>
 Terminal == /\ pending /\ remaining > 0
             /\ \E outcome \in {"partial", "completed", "denied", "lost"}:
-                /\ partial' = partial \/ outcome = "partial"
-                /\ cleanupUnknown' = cleanupUnknown \/ outcome = "partial"
+                /\ partial' = (partial \/ outcome = "partial")
+                /\ cleanupUnknown' = (cleanupUnknown \/ outcome = "partial")
             /\ pending' = FALSE /\ epoch' = epoch + 1
             /\ fresh' = FALSE /\ offered' = FALSE
             /\ UNCHANGED <<attempt, sourceEpoch, observation, intents, sends, remaining, retired>>
