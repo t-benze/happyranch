@@ -1454,11 +1454,11 @@ full review and scoped QA precede manager guarded merge.
 
 ## S2a schema2 reference (inert)
 
-THR-336 / TASK-17139 adds a separately selected schema2 reference. The existing
-installer accepts `--schema-version 2`; omission still selects schema1 for
-compatibility. P01 fresh-org creation directly selects schema2/ownership2;
-A4/S2b startup paths remain mounted until later cleanup units. This source
-change grants no live installation, migration,
+THR-336 / TASK-17139 added a separately selected schema2 reference. The former
+standalone installer accepted `--schema-version 2`; omission selected schema1 for
+compatibility. P10 retires that CLI. P01 fresh-org creation directly selects
+schema2/ownership2; existing-org startup validates without installing or upgrading.
+This source change grants no live installation, migration,
 restart, @2 admission, controls or inbox processing.
 
 Schema2 removes singleton source-task/result uniqueness for engine version2 and
@@ -1481,15 +1481,16 @@ execution authority. S2a originally refused all populated @2 runtime history. S3
 its inert first-admission assignments, as described above; later units own the
 remaining semantic writers/readers. @1 semantics never interpret @2 rows.
 
-An absent sequential family installs schema2 directly when explicitly selected.
-An installed schema1 upgrades only with zero runs **and zero history** (visits,
-outputs, evidence, events and outbox), after the existing verified backup and
-complete source checks. Any active or finished @1 history returns
-`workflow_seq_nonempty_upgrade_refused` unchanged. Upgrade rebuilds only the
+Historical installer contract (retired by P10): an absent sequential family
+installed schema2 directly when explicitly selected. An installed schema1 upgraded
+only with zero runs **and zero history** (visits, outputs, evidence, events and
+outbox), after the existing verified backup and
+complete source checks. Any active or finished @1 history returned
+`workflow_seq_nonempty_upgrade_refused` unchanged. Upgrade rebuilt only the
 marker, runs, visits, outputs, events, outbox and ownership companion; definitions,
 settings, original-save operations, evidence, all other SQL and typed cells/rowids
-are preserved exactly. Fresh and upgraded targets match one independent complete
-reference. Full FK checks, original physical install checks, rollback/uncertainty
+were preserved exactly. Fresh and upgraded targets matched one independent
+complete reference. Full FK checks, original physical install checks, rollback/uncertainty
 handling and all existing allowances remain. There is no downgrade or restore.
 
 The original schema1 constants/readers remain available and unchanged in meaning.
@@ -1824,8 +1825,8 @@ The script prints `canonical_sha256` with the original storage receipt.
 Every mismatch refuses with exit 1 and zero new rows. A2: `StorageSettings`
 and `_bytes` are imported read-only from the unchanged history owner.
 
-The existing sequential storage must already be installed through the explicit
-offline installer. The publisher refuses agent task environment markers,
+The publisher requires already-installed complete sequential storage; it does
+not install or upgrade it. The publisher refuses agent task environment markers,
 live-account daemon/org paths, unlisted/aliased runtime roots, unstopped daemon
 controls, invalid definitions/bindings/independence, and incompatible storage.
 The persistent live homes retain the realpaths of `<passwd-home>/.happyranch`
