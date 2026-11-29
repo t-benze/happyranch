@@ -69,14 +69,14 @@ test('Main v2 fixed results, closed failures and firewallPorts parser boundary',
   const states = ['added','preexisting_not_owned','blocked_by_existing','skipped_ufw_absent',
     'skipped_ufw_inactive','skipped_ufw_lock_unavailable','skipped_subnet_rejected','pending',
     'add_intent','remove_intent','removed','unverified'];
-  const variants = [host(), ...states.map(state=>host({firewallPorts:{'8443/tcp':state,'3478/udp':state}})),
-    host({firewallWarning:'clear',firewallPorts:{'8443/tcp':'added','3478/udp':'preexisting_not_owned'}})];
+  const variants = [host(), ...states.map(state=>host({firewallPorts:{'28443/tcp':state,'23478/udp':state}})),
+    host({firewallWarning:'clear',firewallPorts:{'28443/tcp':'added','23478/udp':'preexisting_not_owned'}})];
   for (const snapshot of variants) {
     assert.deepEqual(conn.parseHostSnapshot(JSON.stringify(snapshot)),snapshot);
     assert.deepEqual(conn.parseHostEvent(JSON.stringify({version:1,sequence:1,observedAt:'2030-01-01T00:00:00Z',snapshot})).snapshot,snapshot);
   }
-  for (const firewallPorts of [null,[],{}, {'8443/tcp':'added'}, {'8443/tcp':'added','3478/udp':'wrong'},
-    {'8443/tcp':'added','3478/udp':'added',extra:'added'}, {'8443/tcp':true,'3478/udp':'added'}]) {
+  for (const firewallPorts of [null,[],{}, {'28443/tcp':'added'}, {'28443/tcp':'added','23478/udp':'wrong'},
+    {'28443/tcp':'added','23478/udp':'added',extra:'added'}, {'28443/tcp':true,'23478/udp':'added'}]) {
     const snapshot=host({firewallPorts});
     assert.equal(conn.parseHostSnapshot(JSON.stringify(snapshot)),null);
     assert.equal(conn.parseHostEvent(JSON.stringify({version:1,sequence:1,observedAt:'2030-01-01T00:00:00Z',snapshot})),null);
@@ -123,7 +123,7 @@ test('Main v2 retained partial history, new explicit attempt and stale read fenc
     assert.equal(owner.partialActive,true);
     assert.equal(owner.cleanupUnknown,true);
     assert.equal(owner.fresh,null);
-    const cancelled=conn.parseHostSnapshot(JSON.stringify(host({inviteState:'cancelled',firewallPorts:{'8443/tcp':'added','3478/udp':'added'}})));
+    const cancelled=conn.parseHostSnapshot(JSON.stringify(host({inviteState:'cancelled',firewallPorts:{'28443/tcp':'added','23478/udp':'added'}})));
     conn.observeMainHost(cancelled,owner.revision-1);
     assert.equal(conn.mainHostActionSnapshot().fresh,null);
     conn.observeMainHost(cancelled,owner.revision);
@@ -489,7 +489,7 @@ test('host view: approval, invite, unconfirmed and manage flags', async () => {
 test('host state categories survive parsing and select bilingual GUI copy', async () => {
   const en = (await import('../src/lib/i18n/locales/en.ts')).default;
   const zh = (await import('../src/lib/i18n/locales/zh-CN.ts')).default;
-  for (const category of ['residue', 'owner', 'provenance', 'custody', 'inventory', 'quiescence', 'timeout', 'status_unavailable', 'invite_rate_limited', 'unknown', 'unverified', 'not_applicable']) {
+  for (const category of ['residue', 'owner', 'provenance', 'custody', 'inventory', 'quiescence', 'timeout', 'status_unavailable', 'invite_rate_limited', 'unknown', 'unverified', 'not_applicable', 'turn_off_then_on']) {
     const input = { code: 'hostStateUnrecognized', effect: 'none', recovery: 'refresh', category };
     const failure = conn.parseConnectionFailure(JSON.stringify(input));
     assert.deepEqual(failure, { ...input, category: category === 'unknown' ? 'unverified' : category });
@@ -499,6 +499,10 @@ test('host state categories survive parsing and select bilingual GUI copy', asyn
     assert.equal(typeof en[key], 'string');
     assert.equal(typeof zh[key], 'string');
     assert.notEqual(en[key], zh[key]);
+    if (category === 'turn_off_then_on') {
+      assert.equal(en[key], 'This home network was set up by an older version. Reinstall the previous version, Turn off there, then install this version and Turn on.');
+      assert.equal(zh[key], '此家庭网络由旧版本设置。请重新安装之前的版本，在旧版本中关闭家庭网络，然后安装此版本并开启。');
+    }
     const { HostView } = await import('../connection/src/host.ts');
     const { catalogs } = await import('../connection/src/strings.ts');
     for (const [locale, reason] of [['en', en[key]], ['zh-CN', zh[key]]]) {
@@ -550,8 +554,8 @@ test('host firewall advice preserves READY and renders bilingual LAN-only action
     for (const locale of ['en', 'zh-CN']) {
       const reason = catalogs[locale][key];
       assert.match(reason, locale === 'en' ? /home LAN only/ : /仅允许家庭局域网/);
-      assert.match(reason, /8443\/tcp/);
-      assert.match(reason, /3478\/udp/);
+      assert.match(reason, /28443\/tcp/);
+      assert.match(reason, /23478\/udp/);
       if (category === 'likely_blocked') assert.match(reason, locale === 'en' ? /probably/ : /可能/);
       const receiver = { snapshot, unconfirmed: false, confirm: null,
         pendingLabel: () => null, limited: () => false,

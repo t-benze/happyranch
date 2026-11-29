@@ -20,8 +20,8 @@ const api = (globalThis as any).hostActionCase = {
   readFailure: input.initial === 'no-current', forbiddenNetwork: 0,
   setPorts(kind: string) {
     delete this.snapshot.firewallPorts;
-    if (kind === 'valid') this.snapshot.firewallPorts = { '8443/tcp': 'added', '3478/udp': 'added' };
-    if (kind === 'malformed') this.snapshot.firewallPorts = { '8443/tcp': 'added', '3478/udp': 'wrong' };
+    if (kind === 'valid') this.snapshot.firewallPorts = { '28443/tcp': 'added', '23478/udp': 'added' };
+    if (kind === 'malformed') this.snapshot.firewallPorts = { '28443/tcp': 'added', '23478/udp': 'wrong' };
   },
   status(overrides: object, offset = 1000) {
     const frame = { version: 1, sequence: ++this.sequence, observedAt: new Date(Date.now() + offset).toISOString(),

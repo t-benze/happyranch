@@ -218,7 +218,7 @@ class MainHostTests(unittest.TestCase):
                     detail["invite"] = dict(state="cancelled", age_seconds=0, deadline_utc_seconds=None)
                     if ports != "absent":
                         detail["firewall"] = dict(state="clear", age_seconds=0, ports={
-                            "8443/tcp": "added", "3478/udp": "added" if ports == "valid" else "malformed"})
+                            "28443/tcp": "added", "23478/udp": "added" if ports == "valid" else "malformed"})
                     bus.status_detail = detail
                     before = len(bus.calls)
                     result = self.call("host.status")
@@ -229,7 +229,7 @@ class MainHostTests(unittest.TestCase):
                         if setup == "renewal_failed":
                             expected.update(setup="renewal_failed", devices=None)
                         if ports == "valid":
-                            expected.update(firewallWarning="clear", firewallPorts={"8443/tcp": "added", "3478/udp": "added"})
+                            expected.update(firewallWarning="clear", firewallPorts={"28443/tcp": "added", "23478/udp": "added"})
                     self.assertEqual(result, [(True, expected)], (setup, age, ports))
                     self.assertEqual([row[3] for row in bus.calls[before:]], ["Status", "StatusV2"])
                     traces.append(dict(case=setup+"-"+str(age)+"-"+ports, raw=self.wire[-1][1], expected=expected))

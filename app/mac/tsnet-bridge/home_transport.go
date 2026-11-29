@@ -40,7 +40,7 @@ func admitHomeTransport(der []byte, fingerprint, dialIP string, now time.Time) (
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
-	return roots, net.JoinHostPort(ip.String(), "8443"), nil
+	return roots, net.JoinHostPort(ip.String(), "28443"), nil
 }
 
 // homeTransport holds one immutable admitted remote profile. Keys are generated
@@ -127,7 +127,7 @@ func (h *homeTransport) Dial(network, address string) (net.Conn, error) {
 func (h *homeTransport) DialContext(caller context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil || (network != "tcp" && network != "tcp4") ||
-		(host != homeControlName && host != h.dialIP) || (port != "443" && port != "8443") {
+		(host != homeControlName && host != h.dialIP) || (port != "443" && port != "28443") {
 		return nil, errHomeTransport
 	}
 	ctx, cancel := context.WithTimeout(caller, homeSetupTimeout)

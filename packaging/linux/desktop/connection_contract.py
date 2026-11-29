@@ -35,7 +35,7 @@ CLI_LIFECYCLE_TIMEOUTS = {"Enable": 482000, "ReplaceFailed": 482000, "Disable": 
 FIREWALL_ADVISORIES = frozenset({"likely_blocked", "clear", "unverified"})
 FIREWALL_STATES = FIREWALL_ADVISORIES | {"unknown", "stale"}
 HOST_STATE_CATEGORIES = frozenset({"residue", "owner", "provenance", "custody", "inventory",
-                                    "quiescence", "timeout", "status_unavailable", "invite_rate_limited", "unknown", "unverified", "not_applicable"})
+                                    "quiescence", "timeout", "status_unavailable", "invite_rate_limited", "unknown", "unverified", "not_applicable", "turn_off_then_on"})
 PREPARATION_CATEGORIES = frozenset({
     "deb-layout-required", "issuer-state-uncertain", "account-shape",
     "account-receipt-uncertain", "foreign-unit", "foreign-custody", "publication-uncertain",
@@ -617,7 +617,7 @@ class Protocol:
                 raise ValueError('invalid firewall detail')
             if 'ports' in firewall:
                 ports = firewall['ports']
-                if (type(ports) is not dict or set(ports) != {'8443/tcp', '3478/udp'}
+                if (type(ports) is not dict or set(ports) != {'28443/tcp', '23478/udp'}
                         or any(type(s) is not str or s not in {'added', 'preexisting_not_owned',
                             'blocked_by_existing', 'skipped_ufw_absent', 'skipped_ufw_inactive', 'skipped_ufw_lock_unavailable',
                             'skipped_subnet_rejected', 'pending', 'add_intent', 'remove_intent',
@@ -782,8 +782,11 @@ class MainHostProtocol(Protocol):
             for code in ("invalidRequest", "unsupportedCommand", "busy", "stateChanged", "expired", "unavailable")}
         expected_errors |= {("unavailable", "none", "nativePermission", None),
                             ("permissionDenied", "none", "nativePermission", None)}
+        # The Main v2 vocabulary is fixed independently of v1/CLI additions.
         expected_errors |= {("hostStateUnrecognized", "none", "refresh", category)
-                            for category in HOST_STATE_CATEGORIES - {"unknown"}}
+                            for category in ("residue", "owner", "provenance", "custody", "inventory",
+                                "quiescence", "timeout", "status_unavailable", "invite_rate_limited",
+                                "unverified", "not_applicable")}
         expected_errors |= {("lifecycleFailed", "unknown", "nativeRecovery", category)
                             for category in CLI_FAILURE_CATEGORIES - {"uncertain"}}
         expected_errors |= {(code, "unknown", "nativeRecovery", None)

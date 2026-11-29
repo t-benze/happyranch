@@ -7,7 +7,7 @@ from ipaddress import ip_address, ip_network
 from runtime.remote_access.home_activation import HomeActivationError
 
 COMMENT = 'happyranch-home-headscale'
-PORTS = ((8443, 'tcp'), (3478, 'udp'))
+PORTS = ((28443, 'tcp'), (23478, 'udp'))
 STATES = frozenset({'pending', 'add_intent', 'added', 'preexisting_not_owned',
     'blocked_by_existing', 'skipped_ufw_absent', 'skipped_ufw_inactive', 'skipped_ufw_lock_unavailable',
     'skipped_subnet_rejected', 'remove_intent', 'removed', 'unverified'})

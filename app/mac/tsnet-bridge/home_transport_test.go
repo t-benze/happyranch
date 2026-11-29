@@ -108,8 +108,8 @@ func TestHomeTransportAdmission(t *testing.T) {
 	for _, ip := range []string{"10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.40"} {
 		t.Run("valid-"+ip, func(t *testing.T) {
 			roots, endpoint, err := admitHomeTransport(ca.der, transportFingerprint(ca.der), ip, now)
-			if err != nil || endpoint != ip+":8443" || len(roots.Subjects()) != 1 {
-				t.Fatal("valid home admission or fixed 8443 mapping failed")
+			if err != nil || endpoint != ip+":28443" || len(roots.Subjects()) != 1 {
+				t.Fatal("valid home admission or fixed 28443 mapping failed")
 			}
 		})
 	}
@@ -128,7 +128,7 @@ func TestHomeTransportAdmission(t *testing.T) {
 		{"trailing-der", append(append([]byte{}, ca.der...), 0), "", "192.168.1.40"},
 		{"pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.der}), "", "192.168.1.40"},
 	}
-	for _, ip := range []string{"127.0.0.1", "0.0.0.0", "8.8.8.8", "100.64.0.1", "169.254.1.1", "172.32.0.1", "::1", "fc00::1", "::ffff:192.168.1.40", "control.happyranch.invalid", "192.168.1.40:8443", "192.168.001.40"} {
+	for _, ip := range []string{"127.0.0.1", "0.0.0.0", "8.8.8.8", "100.64.0.1", "169.254.1.1", "172.32.0.1", "::1", "fc00::1", "::ffff:192.168.1.40", "control.happyranch.invalid", "192.168.1.40:28443", "192.168.001.40"} {
 		cases = append(cases, struct {
 			name   string
 			der    []byte
@@ -152,7 +152,7 @@ func TestHomeTransportAdmission(t *testing.T) {
 	}
 }
 
-// The production constructor always admits RFC1918:8443. Tests replace only an
+// The production constructor always admits RFC1918:28443. Tests replace only an
 // instance's private endpoint, before dialing, with an owned loopback
 // fake. There is no production dialer hook, test flag or alternative API.
 func transportForTest(t *testing.T, ca transportTestCA, endpoint string) *homeTransport {
@@ -162,7 +162,7 @@ func transportForTest(t *testing.T, ca transportTestCA, endpoint string) *homeTr
 		t.Fatal("transport creation failed")
 	}
 	t.Cleanup(func() { h.Close() })
-	if h.upstream != "192.168.1.40:8443" {
+	if h.upstream != "192.168.1.40:28443" {
 		t.Fatal("constructor lost admitted literal endpoint")
 	}
 	h.mu.Lock()
@@ -271,7 +271,7 @@ func localTransportTLS(t *testing.T, h *homeTransport, raw net.Conn) *tls.Conn {
 }
 
 func TestHomeTransportEndToEnd(t *testing.T) {
-	for _, authority := range []string{homeControlName + ":443", homeControlName + ":8443", "192.168.1.40:443", "192.168.1.40:8443"} {
+	for _, authority := range []string{homeControlName + ":443", homeControlName + ":28443", "192.168.1.40:443", "192.168.1.40:28443"} {
 		t.Run(authority, func(t *testing.T) {
 			ca := makeTransportCA(t, true)
 			leaf := transportLeaf(t, ca, "valid")
@@ -352,7 +352,7 @@ func TestHomeTransportLeafRefusals(t *testing.T) {
 			}
 			p := startTransportPeer(t, leaf, echoTransport)
 			h := transportForTest(t, home, p.listener.Addr().String())
-			_, err := connectTransport(t, h, homeControlName+":8443")
+			_, err := connectTransport(t, h, homeControlName+":28443")
 			h.Close()
 			p.close()
 			if err == nil {
@@ -377,7 +377,8 @@ func TestHomeTransportDestinationRefusals(t *testing.T) {
 	p := startTransportPeer(t, transportLeaf(t, ca, "valid"), echoTransport)
 	h := transportForTest(t, ca, p.listener.Addr().String())
 	for _, tc := range [][2]string{
-		{"tcp", "attacker.invalid:8443"}, {"tcp", "192.168.1.41:8443"},
+		{"tcp", "attacker.invalid:28443"}, {"tcp", "192.168.1.41:28443"},
+		{"tcp", homeControlName + ":8443"}, {"tcp", "192.168.1.40:8443"},
 		{"tcp", homeControlName + ":80"}, {"tcp", homeControlName + ":444"},
 		{"tcp", "127.0.0.1:443"}, {"tcp", "[::1]:443"},
 		{"tcp", "user@" + homeControlName + ":443"}, {"tcp", homeControlName},
@@ -427,7 +428,7 @@ func TestHomeTransportHandshakeBeforeReturn(t *testing.T) {
 		err  error
 	}
 	result := make(chan dialResult, 1)
-	go func() { conn, err := connectTransport(t, h, homeControlName+":8443"); result <- dialResult{conn, err} }()
+	go func() { conn, err := connectTransport(t, h, homeControlName+":28443"); result <- dialResult{conn, err} }()
 	select {
 	case <-accepted:
 	case <-time.After(time.Second):
@@ -473,7 +474,7 @@ func TestHomeTransportHalfCloseResponse(t *testing.T) {
 		}
 	})
 	h := transportForTest(t, ca, p.listener.Addr().String())
-	raw, err := connectTransport(t, h, homeControlName+":8443")
+	raw, err := connectTransport(t, h, homeControlName+":28443")
 	if err != nil {
 		close(release)
 		t.Fatal("owned dial failed")
@@ -520,7 +521,7 @@ func TestHomeTransportClose(t *testing.T) {
 			ca := makeTransportCA(t, true)
 			p := startTransportPeer(t, transportLeaf(t, ca, "valid"), echoTransport)
 			h := transportForTest(t, ca, p.listener.Addr().String())
-			raw, err := connectTransport(t, h, homeControlName+":8443")
+			raw, err := connectTransport(t, h, homeControlName+":28443")
 			if err != nil {
 				t.Fatal("owned dial failed")
 			}
@@ -587,7 +588,7 @@ func TestHomeTransportSetupCancellation(t *testing.T) {
 			defer cancel()
 			result := make(chan error, 1)
 			go func() {
-				c, err := h.DialContext(ctx, "tcp", homeControlName+":8443")
+				c, err := h.DialContext(ctx, "tcp", homeControlName+":28443")
 				if c != nil {
 					c.Close()
 				}

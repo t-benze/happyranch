@@ -129,7 +129,7 @@ const FIREWALL_PORT_STATES: readonly string[] = ['added', 'preexisting_not_owned
 
 export interface HostSnapshot {
   firewallWarning?: FirewallWarning;
-  firewallPorts?: Record<'8443/tcp' | '3478/udp', FirewallPortState>;
+  firewallPorts?: Record<'28443/tcp' | '23478/udp', FirewallPortState>;
   setup: HostSetup;
   runtime: Runtime;
   observation: Observation;
@@ -170,7 +170,7 @@ export interface ConnectionFailure {
   effect: Effect;
   recovery: Recovery;
   side?: 'host' | 'app' | 'unknown';
-  category?: 'residue' | 'owner' | 'provenance' | 'custody' | 'inventory' | 'quiescence' | 'timeout' | 'status_unavailable' | 'invite_rate_limited' | 'unknown' | 'unverified' | 'not_applicable' | PreparationCategory | 'failed' | 'refused' | 'partial_cleanup';
+  category?: 'residue' | 'owner' | 'provenance' | 'custody' | 'inventory' | 'quiescence' | 'timeout' | 'status_unavailable' | 'invite_rate_limited' | 'unknown' | 'unverified' | 'not_applicable' | 'turn_off_then_on' | PreparationCategory | 'failed' | 'refused' | 'partial_cleanup';
 }
 
 export type PreparationCategory =
@@ -269,7 +269,7 @@ function isHost(value: unknown): value is HostSnapshot {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const optional = ['firewallWarning', 'firewallPorts'].filter((key) => key in value);
   if (!closed(value, [...keys, ...optional])) return false;
-  if ('firewallPorts' in value && (!closed(value.firewallPorts, ['8443/tcp', '3478/udp'])
+  if ('firewallPorts' in value && (!closed(value.firewallPorts, ['28443/tcp', '23478/udp'])
       || !Object.values(value.firewallPorts).every((state) => oneOf(state, FIREWALL_PORT_STATES)))) return false;
   if ('firewallWarning' in value && !oneOf(value.firewallWarning, FIREWALL_WARNINGS)) return false;
   return (
@@ -440,7 +440,7 @@ export function parseConnectionFailure(error: unknown): ConnectionFailure {
   }
   if ('category' in obj && obj.code !== 'hostStateUnrecognized') return UNKNOWN_FAILURE;
   if (obj.code === 'hostStateUnrecognized') {
-    const categories = ['residue', 'owner', 'provenance', 'custody', 'inventory', 'quiescence', 'timeout', 'status_unavailable', 'invite_rate_limited', 'unknown', 'unverified', 'not_applicable'];
+    const categories = ['residue', 'owner', 'provenance', 'custody', 'inventory', 'quiescence', 'timeout', 'status_unavailable', 'invite_rate_limited', 'unknown', 'unverified', 'not_applicable', 'turn_off_then_on'];
     failure.category = (oneOf(obj.category, categories) && obj.category !== 'unknown' ? obj.category : 'unverified') as ConnectionFailure['category'];
   }
   return failure;
