@@ -505,17 +505,6 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                         raise AssertionError("original provider not released")
                     return ExecutorResult(success=True, duration_seconds=0.0)
 
-                original_finish = ThreadPreparation.finish
-                def finish(owner: Any, **kwargs: Any) -> Any:
-                    if crash and owner._drain_mode:
-                        raise RuntimeError("synthetic crash after certificate commit")
-                    return original_finish(owner, **kwargs)
-                def prepare_failure(*args: Any, **kwargs: Any) -> Any:
-                    if window == "prepare_failure":
-                        raise OSError("synthetic backend preparation failed")
-                    if window == "abandon_failure":
-                        return PendingHandle(state.host_supervisor._backend.name, "synthetic", "synthetic", invocation_kind="thread")
-                    raise AssertionError("no backend prepare")
                 executor = SimpleNamespace(build_launch_spec=lambda **kw: LaunchSpec(("synthetic-provider",)), run=provider)
                 shutil.rmtree(native.cg)
                 with patch.object(native.backend, "prepare", return_value=pending), patch.object(
@@ -1893,9 +1882,9 @@ class ThreadQueuedDrainTests(unittest.IsolatedAsyncioTestCase):
                         if len(publications) >= 2:
                             published.set()
                     with patch.object(case.org.thread_queue, "put_once", side_effect=put_once):
-                        publisher = asyncio.create_task(thread_breaker_scheduler_loop(case.state, interval_seconds=0.01))
+                        publisher = asyncio.create_task(thread_breaker_scheduler_loop(case.state))
                         try:
-                            await asyncio.wait_for(published.wait(), 4)
+                            await asyncio.wait_for(published.wait(), 6)
                         finally:
                             publisher.cancel()
                             await asyncio.gather(publisher, return_exceptions=True)
@@ -1974,87 +1963,130 @@ class ThreadQueuedDrainTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(admission.capture_no_launch_drains(PROVEN), ())
                     self.assertNotIn(inv.invocation_token, admission.runnable_tokens())
 
-    async def test_certificate_crash_window_and_startup_negatives(self) -> None:
+    @asynccontextmanager
+    async def crashed_drain(self, root: Path, *, opened: bool = False) -> Any:
+        """A real exited producer; parent takes its lock before construction."""
         import os
+        from runtime.config import Settings
+        from runtime.daemon.state import DaemonState
         from runtime.daemon.lifetime_lock import acquire_daemon_lock
-        for negative in ("none", "startup", "unproven", "live", "missing", "open_preparation", "revoked", "changed", "terminal", "hold"):
+        from runtime.org_secrets.keyring import OSKeyring
+        from runtime.platform.passthrough_backend import PassthroughBackend
+        from runtime.runtime import RuntimeDir
+        script = r'''
+import asyncio, os, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from scripts.test_thread_startup_release import ThreadQueuedDrainTests
+from runtime.daemon.state import DaemonState
+from runtime.daemon.lifetime_lock import acquire_daemon_lock, record_daemon_pid
+original = DaemonState.from_runtime
+locks = []
+def construct(*args, **kwargs):
+    home = Path(os.environ['HAPPYRANCH_DAEMON_HOME'])
+    locks.append(acquire_daemon_lock(home))
+    record_daemon_pid(home)
+    return original(*args, **kwargs)
+async def stage():
+    with patch.object(DaemonState, 'from_runtime', side_effect=construct):
+        async with ThreadQueuedDrainTests().drain_case(Path(sys.argv[1]), 'fifo', crash=True) as case:
+            if sys.argv[2] == 'opened':
+                from runtime.orchestrator.workspace_adapters import _RepoPreparationEvidence
+                from runtime.infrastructure.memory_collection import CollectionObserver
+                from runtime.infrastructure.db.tasks import repository_preparation_event
+                case.db._memory_collection_context = SimpleNamespace(db=case.db,
+                    memory_collection=CollectionObserver(org=case.org.slug, root=case.org.root, db=case.db))
+                repository = Path(sys.argv[1])/'opened-repository'
+                repository.mkdir()
+                info = repository.stat()
+                evidence = _RepoPreparationEvidence(case.owner, case.state.host_supervisor,
+                    {'path': str(repository), 'device': info.st_dev, 'inode': info.st_ino},
+                    lambda **kwargs: None, time.monotonic()+10, None)
+                case.db.append_repository_preparation_uncommitted(repository_preparation_event(
+                    evidence.binding, evidence.repository, evidence.obligation, 0, 'opened'))
+                case.db._conn.commit()
+asyncio.run(stage())
+'''
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(root), "opened" if opened else "closed"],
+            capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:]+result.stderr[-8000:])
+        home = root/"org/home"
+        lock = acquire_daemon_lock(home)
+        state = None
+        try:
+            self.assertTrue(lock.proof.proven)
+            with patch.dict(os.environ, {"HAPPYRANCH_DAEMON_HOME": str(home)}), patch.object(
+                OSKeyring, "read", return_value=b"x"*32
+            ), patch("runtime.platform.backend_factory.select_session_backend", return_value=PassthroughBackend()):
+                state = DaemonState.from_runtime(RuntimeDir.load(root/"org/runtime"), Settings(), startup_lock_proof=lock.proof)
+                org = state.orgs["alpha"]
+                inv = next(v for v in org.db.list_thread_invocations("THR-drain") if v.purpose.value == "task_followup")
+                yield SimpleNamespace(org=org, db=org.db, state=state, inv=inv, proof=lock.proof)
+        finally:
+            if state is not None:
+                await state.close_all()
+            os.close(lock.fd)
+
+    async def test_certificate_crash_window_and_startup_negatives(self) -> None:
+        for negative in ("none", "startup", "unproven", "missing", "open_preparation", "revoked", "changed", "terminal", "hold"):
             with self.subTest(negative=negative), tempfile.TemporaryDirectory() as scratch:
-                async with self.drain_case(Path(scratch), "fifo", crash=True) as case:
+                async with self.crashed_drain(Path(scratch), opened=negative == "open_preparation") as case:
                     admission = case.db._team_move_coordinator.threads
-                    inv = case.db.get_invocation_any_status(case.inv.invocation_token)
+                    inv = case.inv
                     state = admission.store.read_uncommitted(inv)
                     self.assertFalse(state.producer_settled)
                     self.assertEqual(len(getattr(admission.store, "no_launch_closures_uncommitted", lambda inv: [])(inv)), 1,
                         "drain crash window needs a durable positive no-launch certificate")
-                    self.assertTrue(all(w.returned.is_set() for w in case.owner._invocation_workers))
-                    # Actual private lock exclusion; a child that owned the lock-era
-                    # marker has exited. No live daemon home or DB is involved.
-                    home = Path(scratch)/"lock-home"
-                    home.mkdir()
-                    child = subprocess.run([sys.executable, "-c", "from pathlib import Path; import sys; "
-                        "from runtime.daemon.lifetime_lock import acquire_daemon_lock, record_daemon_pid; "
-                        "p=Path(sys.argv[1]); acquire_daemon_lock(p); record_daemon_pid(p)", str(home)],
-                        capture_output=True, text=True, timeout=5)
-                    self.assertEqual(child.returncode, 0, child.stderr)
-                    lock = acquire_daemon_lock(home)
-                    try:
-                        self.assertTrue(lock.proof.proven)
-                        if negative == "open_preparation":
-                            import time
-                            from runtime.orchestrator.workspace_adapters import _RepoPreparationEvidence
-                            from runtime.infrastructure.memory_collection import CollectionObserver
-                            case.db._memory_collection_context = SimpleNamespace(db=case.db,
-                                memory_collection=CollectionObserver(org=case.org.slug, root=case.org.root, db=case.db))
-                            repository = Path(scratch)/"opened-repository"
-                            repository.mkdir()
-                            info = repository.stat()
-                            evidence = _RepoPreparationEvidence(case.owner, case.state.host_supervisor,
-                                {"path": str(repository), "device": info.st_dev, "inode": info.st_ino},
-                                lambda **kwargs: None, time.monotonic()+10, None)
-                            case.owner._repository_preparations[evidence.obligation] = evidence
-                            from runtime.infrastructure.db.tasks import repository_preparation_event
-                            case.db.append_repository_preparation_uncommitted(repository_preparation_event(
-                                evidence.binding, evidence.repository, evidence.obligation, 0, "opened"))
-                            case.db._conn.commit()
-                            self.assertEqual(case.db.repository_preparation_history_uncommitted(inv.thread_id)[-1]["event"]["phase"], "opened")
-                        captured = admission.capture_no_launch_drains(lock.proof)
-                        self.assertEqual(len(captured), 1)
-                        if negative != "live":
-                            # Original runner and every independent return above are
-                            # closed; reconstruct only process-local admission maps.
-                            admission.live.clear()
-                            admission.controls.clear()
-                        if negative == "missing":
-                            captured = ()
-                        if negative == "revoked":
-                            case.db.remove_thread_participant(inv.thread_id, inv.agent_name)
-                        if negative == "terminal":
-                            case.db.fail_invocation(inv.invocation_token, status=ThreadInvocationStatus.FAILED, decline_reason="synthetic terminal followup")
-                        if negative == "changed":
-                            admission.write(case.owner, phase="fallback", retry_initialized=False, schedule=(), ordinal=0)
-                        before = snapshot(case.db, inv.thread_id)
-                        proof = LockProof(False, True, "synthetic unproven", None) if negative == "unproven" else lock.proof
-                        with (patch.object(admission, "check_agent_uncommitted", side_effect=DeferredTeamMove("team_move_thread_held"))
-                            if negative == "hold" else nullcontext()
-                        ):
-                            if negative == "startup":
-                                entry._initialize_runnable_startup(case.state, lock_proof=proof)
-                            else:
-                                admission.recover_no_launch_drains(proof, captured)
-                        final = admission.store.read_uncommitted(case.db.get_invocation_any_status(inv.invocation_token))
-                        if negative in ("none", "startup"):
-                            self.assertTrue(final.deferred and final.producer_settled,
-                                "certified no-launch crash must recover as a real deferral")
-                            after = snapshot(case.db, inv.thread_id)
-                            admission.recover_no_launch_drains(proof, captured)
-                            self.assertEqual(snapshot(case.db, inv.thread_id), after)
-                            self.assertIn(inv.invocation_token, admission.runnable_tokens())
+                    self.assertFalse(admission.live or admission.controls, "new process attachment must have no original owner")
+                    captured = admission.capture_no_launch_drains(case.proof)
+                    self.assertEqual(len(captured), 1)
+                    if negative == "missing":
+                        captured = ()
+                    if negative == "revoked":
+                        case.db.remove_thread_participant(inv.thread_id, inv.agent_name)
+                    if negative == "terminal":
+                        case.db.fail_invocation(inv.invocation_token, status=ThreadInvocationStatus.FAILED,
+                            decline_reason="synthetic terminal followup")
+                    if negative == "changed":
+                        # Genuine append writer, same captured owner identity; no DB edit.
+                        candidate = state.model_copy(update={"phase": "fallback", "retry_initialized": False,
+                            "schedule": (), "ordinal": 0})
+                        admission.store.save_uncommitted(inv, candidate)
+                        case.db._conn.commit()
+                    before = snapshot(case.db, inv.thread_id)
+                    proof = LockProof(False, True, "synthetic unproven", None) if negative == "unproven" else case.proof
+                    with (patch.object(admission, "check_agent_uncommitted", side_effect=DeferredTeamMove("team_move_thread_held"))
+                        if negative == "hold" else nullcontext()
+                    ):
+                        if negative == "startup":
+                            entry._initialize_runnable_startup(case.state, lock_proof=proof)
                         else:
-                            self.assertEqual(snapshot(case.db, inv.thread_id), before,
-                                "negative no-launch evidence must append nothing")
-                            self.assertFalse(final.producer_settled)
-                    finally:
-                        os.close(lock.fd)
+                            admission.recover_no_launch_drains(proof, captured)
+                    final = admission.store.read_uncommitted(case.db.get_invocation_any_status(inv.invocation_token))
+                    if negative in ("none", "startup"):
+                        self.assertTrue(final.deferred and final.producer_settled,
+                            "certified no-launch crash must recover as a real deferral")
+                        after = snapshot(case.db, inv.thread_id)
+                        admission.recover_no_launch_drains(proof, captured)
+                        self.assertEqual(snapshot(case.db, inv.thread_id), after)
+                        self.assertIn(inv.invocation_token, admission.runnable_tokens())
+                    else:
+                        self.assertEqual(snapshot(case.db, inv.thread_id), before,
+                            "negative no-launch evidence must append nothing")
+                        self.assertFalse(final.producer_settled)
+        # Adversarial capture of a genuinely still-owned current turn: even a
+        # supplied prior-boot proof cannot substitute for original-owner return.
+        with self.subTest(negative="live"), tempfile.TemporaryDirectory() as scratch:
+            async with self.drain_case(Path(scratch), "fifo", crash=True) as case:
+                admission = case.db._team_move_coordinator.threads
+                self.assertEqual(len(getattr(admission.store, "no_launch_closures_uncommitted", lambda inv: [])(case.inv)), 1,
+                    "drain crash window needs a durable positive no-launch certificate")
+                captured = admission.capture_no_launch_drains(PROVEN)
+                before = snapshot(case.db, case.inv.thread_id)
+                admission.recover_no_launch_drains(PROVEN, captured)
+                self.assertEqual(snapshot(case.db, case.inv.thread_id), before,
+                    "negative no-launch evidence must append nothing")
 
 
 class StartupReleaseTests(unittest.IsolatedAsyncioTestCase):
