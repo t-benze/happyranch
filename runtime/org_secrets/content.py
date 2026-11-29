@@ -171,7 +171,9 @@ _ACTIVATION = {
 }
 _EVALUATION = {**dict.fromkeys(('activation_id', 'contract_digest', 'contract_id', 'contract_version',
     'executor_kind', 'manager_session_id', 'model_id', 'policy_digest', 'provider_id', 'release_id',
-    'root_task_id'), _REFERENCE), **dict.fromkeys(('activation_epoch', 'policy_version'), _INTEGER)}
+    'root_task_id', 'policy_version'), _REFERENCE), 'activation_epoch': _INTEGER}
+# The native v1 proof uses a string policy_version; v2 declares an integer.
+_EVALUATION_V2 = {**_EVALUATION, 'policy_version': _INTEGER}
 _PROTOCOLS = {
     'workflow-sequential-start@1': _SEQUENTIAL_START,
     'workflow-sequential-start@2': {**{key: rule for key, rule in _SEQUENTIAL_START.items() if key != 'bindings'},
@@ -300,7 +302,10 @@ def completion_content(root: Path, body: object, *, workflow: bool = False) -> N
 
     admit(root, *fields(body, 'output_summary', 'risks_flagged', 'dependencies',
                        'suggested_reviewer_focus', 'verdict', 'output_dir'))
-    refuse(snapshot_for(root), authored_control(getattr(body, 'manager_self_evaluation', None), shape=_EVALUATION))
+    evaluation = getattr(body, 'manager_self_evaluation', None)
+    evaluation_shape = (_EVALUATION_V2 if isinstance(evaluation, dict)
+                        and evaluation.get('contract_id') == 'authority_policy_v2' else _EVALUATION)
+    refuse(snapshot_for(root), authored_control(evaluation, shape=evaluation_shape))
     decision = getattr(body, 'decision', None)
     workflow_content(root, decision.model_dump(mode='json') if hasattr(decision, 'model_dump') else decision, decision=True)
     if workflow:

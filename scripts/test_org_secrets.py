@@ -343,6 +343,35 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(tuple(rows(org, table) for table in ('tasks', 'task_results', 'audit_log')) == before)
                         self.assertEqual(org.sessions.get_active(task_id, 'manager'), sid)
 
+    async def test_content_completion_legacy_evaluation_proof_type(self) -> None:
+        from scripts.test_agent_retirement import fixture
+        from runtime.models import ManagerSelfEvaluation, TaskRecord, TaskStatus
+        from runtime.orchestrator.active_authority_policy import SESSION_POLICY_BINDING_ACTION
+        async with fixture(self.root / 'content-legacy-evaluation') as (org, client):
+            task_id, sid = 'TASK-legacy-proof', 'synthetic-legacy-proof'
+            org.db.insert_task(TaskRecord(id=task_id, assigned_agent='manager', team='retiring',
+                brief='Clean task', status=TaskStatus.IN_PROGRESS, current_session_id=sid))
+            org.sessions.set_active(task_id, 'manager', sid, org_slug=org.slug)
+            org.db.insert_audit_log(task_id, 'manager', SESSION_POLICY_BINDING_ACTION,
+                dict(session_id=sid, mode='db_release'))
+            value = 'SyntheticLegacyPolicyVersionProof'
+            evaluation = ManagerSelfEvaluation(contract_id='synthetic-v1', contract_version='v1',
+                contract_digest='a' * 64, root_task_id=task_id, manager_session_id=sid,
+                release_id='synthetic-release', policy_version=value, policy_digest='b' * 64,
+                activation_id='synthetic-activation', activation_epoch=1, provider_id='synthetic-provider',
+                executor_kind='synthetic-executor', model_id='synthetic-model', disposition='continue_same_root',
+                clause_id='synthetic-clause', action='continue_same_root', confidence=0.8).model_dump(mode='json')
+            store_for(org.root).mutate('create', 'SYNTH_NAME', value, operation())
+            with patch('runtime.daemon.routes.tasks.enqueue_task'):
+                response = await client.post(f'/api/v1/orgs/alpha/tasks/{task_id}/completion', json=dict(
+                    agent='manager', session_id=sid, status='completed', confidence=80,
+                    output_summary='Clean summary', decision=dict(action='done', summary='Clean done'),
+                    manager_self_evaluation=evaluation))
+            self.assertEqual(response.status_code, 200)
+            result = org.db.get_latest_task_result(task_id, 'manager', sid)
+            self.assertTrue(json.loads(result['decision_json'])['_manager_self_evaluation'] == evaluation)
+            self.assertIsNone(org.sessions.get_active(task_id, 'manager'))
+
     async def test_content_workflow_malformed_declared_shapes(self) -> None:
         from scripts.test_agent_retirement import fixture, rows
         async with fixture(self.root / 'content-malformed-workflow') as (org, client):
