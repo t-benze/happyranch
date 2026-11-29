@@ -213,10 +213,10 @@
         "firewallPorts": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["8443/tcp", "3478/udp"],
+          "required": ["28443/tcp", "23478/udp"],
           "properties": {
-            "8443/tcp": { "$ref": "#/$defs/firewallPortState" },
-            "3478/udp": { "$ref": "#/$defs/firewallPortState" }
+            "28443/tcp": { "$ref": "#/$defs/firewallPortState" },
+            "23478/udp": { "$ref": "#/$defs/firewallPortState" }
           }
         },
         "firewallWarning": {
@@ -546,7 +546,8 @@
                 "invite_rate_limited",
                 "unknown",
                 "unverified",
-                "not_applicable"
+                "not_applicable",
+                "turn_off_then_on"
               ]
             },
             "code": {

@@ -21,7 +21,7 @@ FIREWALL_PORT_STATES = frozenset({'added', 'preexisting_not_owned', 'blocked_by_
 
 
 def validate_firewall_ports(value: object) -> None:
-    if (type(value) is not dict or value.keys() != {'8443/tcp', '3478/udp'}
+    if (type(value) is not dict or value.keys() != {'28443/tcp', '23478/udp'}
             or any(type(s) is not str or s not in FIREWALL_PORT_STATES for s in value.values())):
         raise StatusError()
 
