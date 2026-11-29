@@ -274,6 +274,7 @@ present DB path/device/inode. Nothing here restores a backup or authorizes live
 maintenance. The automatic startup caller was incomplete at that checkpoint;
 P08 retires selection and P09 removes the remaining startup scaffolding.
 
+<a id="explicit-offline-guards"></a>
 ### Historical standalone installer guards
 
 The following records the retired CLI's preservation protocol. It supplies no

@@ -325,8 +325,8 @@ operation custody throughout. No PR1252 action is part of this procedure.
    print(json.dumps(after[1], sort_keys=True))
    PYTHON
    ```
-4. Take a NEW verified checkpointed backup matching the installed source. Register
-   the reviewed release with no admission/default changes:
+4. Use the verified checkpointed backup above, still matching the installed
+   source. Register the reviewed release with no admission/default changes:
 
    ```sh
    python scripts/setup_sequential_coding.py register --runtime-root /home/benze/.happyranch/runtime --org happyranch --confirm-cooperative-offline --backup /absolute/private-backup/pre-register.db --backup-sha256 NEW_VERIFIED_SHA256
