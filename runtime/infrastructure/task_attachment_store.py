@@ -172,7 +172,6 @@ class TaskAttachmentStore:
 
     def __init__(self, root: Path) -> None:
         self._root = root
-        self._root.mkdir(parents=True, exist_ok=True)
 
     def path_for(self, storage_key: str) -> Path:
         """Return the file path for a storage_key.

@@ -1,6 +1,8 @@
 """Own selected sequential task transport. No bearer/browser or effect executor."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit
+
 import sqlite3
 from typing import Annotated
 
@@ -108,6 +110,7 @@ async def _read(request: Request, response: Response, org: OrgDep, sid: str,
             def invoke() -> bytes:
                 revalidate()
                 _repository_owner(org, task_id, principal, sid, allow_held=repository_operation == 'bind')
+                admit(org.root, declaration.repo_key, declaration.base, declaration.scope)
                 # Selection can change after this read; the unchanged service
                 # rechecks it under its existing transient publication lease.
                 service = SequentialRepositoryPreflight(org)

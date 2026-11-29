@@ -7,6 +7,17 @@ The nightly `system_tmp` report is bounded and read-only, including when tools
 hard-code `/tmp`; it changes no active-task/root/job retention rule. See
 [temporary storage](agent-executors-and-permissions.md#task-temporary-storage-thr-307-seq430).
 
+## Org-secret admission of authored content
+
+[Content admission](org-secrets.md#content-admission) covers runtime-mediated
+thread/task/KB/memory posts and their compound destinations, including uploads
+regardless of MIME. Dream reflections, retained index text and every intermediate
+reflection index are preflighted before the optional founder thread or first memory
+write. Accepted completions stay historical during normal consumption and recovery.
+Future Todo/then/workflow copies recheck current values. Existing native lock bookkeeping and
+post-effect failure dispositions remain; the common refusal adds no audit action.
+Saved logs/transcripts and CLI diagnostic receipts remain D2.
+
 ## Older document-review transports removed — THR-336 msg157, P1a/P1b
 
 P1b removes POST `/workflows/reviews/human-receipts`, POST

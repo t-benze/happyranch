@@ -1,5 +1,22 @@
 # Web And CLI
 
+## Org-secret content errors (D1)
+
+Runtime-mediated authored writes may return HTTP 409 with `Cache-Control:
+no-store` and `detail={"code":"org_secret_content_refused","message":<fixed
+English copy>}`. The exact EN/ZH copy, current-only/key-locked limitations and
+error shapes are in [org secrets](org-secrets.md#content-admission). Preserve
+the same-org unsent draft for correction; no automatic replay or saved indication.
+Agent init checks every target before streaming; a racing change instead stops
+with an HTTP 200 SSE `data` event whose object is
+`{"agent":"<agent>","phase":"error","detail":"org_secret_content_refused"}`,
+without `done`/`all_done`. Consume this as the existing streaming failure.
+
+Input-bearing validation errors are closed at their owner boundary. Conformance
+unknown steps/envelope versions/usage keys retain status and fixed categories;
+KB duplicate responses omit retained titles/candidates. Task-attribute invalid
+field maps use the fixed `body` path rather than user-supplied constraint keys.
+
 ## Thread guest seat CLI (THR-362 slice 1)
 
 Founder commands, under `happyranch threads guests` (each accepts `--org SLUG`):

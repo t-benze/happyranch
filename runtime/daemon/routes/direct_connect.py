@@ -1,6 +1,9 @@
 """Slice-A direct custom-CLI ingress: durable receipt, never projection or launch."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_attached, fields
+from runtime.org_secrets.names import SecretError
+
 import hashlib
 import json
 import logging
@@ -232,6 +235,9 @@ async def connect(request: Request) -> dict[str, str]:
         raw = await request.json()
         body = DirectConnectRequest.model_validate(raw)
 
+        admit_attached(daemon, body.metadata, str(expected_wrapper), authority.intended_profile_name,
+                       [fields(child, 'executable', 'slot', 'version_probe_argv')
+                        for child in body.manifest.upgradeable_children])
         # Validate the server-fixed wrapper destination first.
         wrapper_hash, wrapper_facts = _artifact_facts(
             expected_wrapper, expected_path=expected_wrapper
@@ -333,6 +339,8 @@ async def connect(request: Request) -> dict[str, str]:
             workspace_adapter_id=body.manifest.workspace_adapter_id,
             identity_hash=identity_hash, identity_blob=identity_blob, now=now,
         )
+    except SecretError:
+        raise
     except json.JSONDecodeError as error:
         detail = f"invalid direct manifest JSON: {error.msg} (line {error.lineno}, column {error.colno})"
         logger.warning("Direct manifest rejected (%s): %s", type(error).__name__, detail)

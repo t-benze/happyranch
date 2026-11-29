@@ -5,6 +5,8 @@ performed here. Refusals must escape the writer and roll back its transaction.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import workflow_content
+
 import hashlib
 import json
 import sqlite3
@@ -126,6 +128,7 @@ def prepare_control(org: object, *, command_bytes: bytes, compiled: object) -> C
         start = parse_generic_start(run['start_bytes'])
         resolved = json.loads(run['assignment_snapshot_bytes'])
         history = _engine_rows(conn, 'workflow_seq_assignments', budget, 'run_id=?', (run['id'],))
+    workflow_content(org.root, command.model_dump(mode='json'))
     if assignment is not None:
         node = next(node for node in compiled.definition.nodes if node.id == assignment['node'])
         target = command.target_agent_id if command.action == 'reassign' else assignment['principal']

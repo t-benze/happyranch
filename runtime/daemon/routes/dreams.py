@@ -1,6 +1,8 @@
 """Dream endpoints: private scheduled agent reflection."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_async, fields
+
 import asyncio
 from datetime import datetime, timezone
 from functools import partial
@@ -20,7 +22,7 @@ from runtime.daemon.routes.threads import (
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.dream_store import DreamStore
 from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
-from runtime.infrastructure.memory_migration import migrate_workspace
+from runtime.infrastructure.memory_migration import migrate_workspace, check_workspace_content
 from runtime.models import DreamKbCandidate, DreamStatus
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.org_config import OrgConfig, load_org_config, resolve_org_setting_threads
@@ -156,6 +158,23 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
         if dream.status != DreamStatus.RUNNING:
             raise HTTPException(status_code=400, detail={"code": "dream_not_running", "status": dream.status.value})
 
+        await admit_async(org.root, body.summary,
+                          [fields(item, "slug", "title", "topic", "body") for item in body.learnings],
+                          [fields(item, "slug", "title", "topic", "rationale", "body_markdown") for item in body.kb_candidates],
+                          *fields(body.founder_thread, "subject", "body_markdown"))
+        # Preflight every reflection and intermediate index before the first thread,
+        # migration or memory write in this compound completion.
+        workspace = org.root / "workspaces" / dream.agent_name
+        check_workspace_content(workspace)
+        source = workspace / ('memory' if (workspace / 'memory').exists() else 'learnings')
+        compaction_config = load_org_config(OrgPaths(root=org.root)).memory_compaction
+        preview = MemoryStore(source, compaction_config=compaction_config)
+        first = int(preview.next_id().split('-')[1])
+        preview.check_batch([MemoryItem(
+            id=f"MEM-{first + index:03d}", slug=item.slug, title=item.title,
+            topic=item.topic, body=item.body if item.body.endswith('\n') else item.body + '\n',
+            source_task=dream_id,
+        ) for index, item in enumerate(body.learnings)], agent=dream.agent_name)
         founder_thread_id = None
         founder_thread_seq: int | None = None
         founder_thread_preview = ""
@@ -185,7 +204,7 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
             memory_dir = workspace / "memory"
             memory_dir.mkdir(parents=True, exist_ok=True)
             store = MemoryStore(
-                memory_dir, compaction_config=load_org_config(OrgPaths(root=org.root)).memory_compaction,
+                memory_dir, compaction_config=compaction_config,
                 on_auto_compaction=partial(AuditLogger(org.db).log_memory_compaction,
                                            agent=dream.agent_name, reason="compaction (auto_trigger)"),
             )

@@ -1,6 +1,8 @@
 """Shared knowledge-base endpoints."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit
+
 import logging
 from typing import Optional
 
@@ -143,15 +145,15 @@ def _kb_write(
     org: OrgState, entry: KBEntry, agent: str, force_new_sibling: bool
 ) -> KBEntry:
     store = _store(org)
+    admit(org.root, entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.body)
     try:
         store.validate_slug(entry.slug)
     except InvalidSlug as exc:
         raise HTTPException(status_code=400, detail={"code": "invalid_slug", "message": str(exc)})
     if store.path_for(entry.slug).exists():
-        existing = store.read_entry(entry.slug)
         raise HTTPException(
             status_code=409,
-            detail={"code": "slug_exists", "slug": entry.slug, "existing_title": existing.title},
+            detail={"code": "slug_exists"},
         )
     if not force_new_sibling:
         dups = store.find_near_duplicates(title=entry.title, tags=entry.tags)
@@ -160,19 +162,15 @@ def _kb_write(
                 status_code=409,
                 detail={
                     "code": "near_duplicate",
-                    "candidates": [
-                        {"slug": d.slug, "title": d.title, "similarity": d.similarity}
-                        for d in dups
-                    ],
                     "suggestion": "update",
                 },
             )
     try:
         written = store.write_entry(entry, agent=agent)
-    except SlugExists as exc:
+    except SlugExists:
         raise HTTPException(
             status_code=409,
-            detail={"code": "slug_exists", "slug": exc.slug, "existing_title": exc.existing_title},
+            detail={"code": "slug_exists"},
         )
     except InvalidEntry as exc:
         _raise_invalid_entry(exc)

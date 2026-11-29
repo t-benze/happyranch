@@ -1,6 +1,8 @@
 """Custom attributes: existing authority, org-local reads and atomic audited edits."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, fields
+
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 import json
 import sqlite3
@@ -51,7 +53,7 @@ class AttributeRoute(APIRoute):
             except (TeamMoveError, DeferredTeamMove) as exc:
                 response = JSONResponse({"detail": {"code": exc.code}}, status_code=409)
             except RequestValidationError as exc:
-                errors = {".".join(str(p) for p in e["loc"]): [e["type"]] for e in exc.errors()}
+                errors = {"body": ["invalid_request"]}
                 response = JSONResponse({"detail": {"code": "attribute_validation_failed", "errors": errors}}, status_code=422)
             response.headers.update(_NO_STORE)
             return response
@@ -86,7 +88,7 @@ def _query(request: Request, allowed: set[str]) -> str | None:
     seen = set()
     for key, _ in request.query_params.multi_items():
         if key in seen or key not in allowed:
-            _error(422, "attribute_validation_failed", errors={key: ["duplicate_or_unsupported_query"]})
+            _error(422, "attribute_validation_failed", errors={"query": ["duplicate_or_unsupported_query"]})
         seen.add(key)
     return request.query_params.get("session_id")
 
@@ -95,7 +97,7 @@ def _pairs(items):
     result = {}
     for key, value in items:
         if key in result:
-            raise AttributeValidationError({key: ["duplicate_json_member"]})
+            raise AttributeValidationError({"body": ["duplicate_json_member"]})
         result[key] = value
     return result
 
@@ -105,7 +107,7 @@ async def _body(request: Request, model, *, human=False) -> dict:
         raw = json.loads(await request.body(), object_pairs_hook=_pairs,
                          parse_constant=lambda _: _invalid_json())
     except AttributeValidationError as exc:
-        _error(422, "attribute_validation_failed", errors=exc.errors)
+        _error(422, "attribute_validation_failed", errors={"body": ["invalid_request"]})
     except (ValueError, UnicodeError, RecursionError):
         _error(422, "attribute_validation_failed", errors={"body": ["invalid_json"]})
     if human and isinstance(raw, dict) and raw.keys() & _BINDING_FIELDS:
@@ -115,7 +117,7 @@ async def _body(request: Request, model, *, human=False) -> dict:
     except ValidationError as exc:
         errors = {}
         for item in exc.errors(include_input=False, include_context=False):
-            path = ".".join(str(part) for part in item["loc"]) or "body"
+            path = "body"
             errors.setdefault(path, []).append(item["type"])
         _error(422, "attribute_validation_failed", errors=errors)
 
@@ -325,11 +327,14 @@ async def _definition_write(request, org, model, operation, definition_id=None):
         _error(403, "human_only")
     _require_human(_check_optional_token(request.headers.get("authorization")))
     command = await _body(request, model, human=True)
+    admit(org.root, command)
     try:
         async with _access(org, None):
             try:
                 with org.db._attribute_writer():
                     before = None if definition_id is None else org.db.get_task_attribute_definition(definition_id)
+                    admit(org.root, command, None if before is None else {key: before.get(key)
+                          for key in ('key', 'name', 'description', 'constraints')})
                     fields = {key: value for key, value in command.items() if key != "expected_version"}
                     if operation == "create":
                         after = org.db._create_task_attribute_definition_uncommitted(**fields)
@@ -347,7 +352,7 @@ async def _definition_write(request, org, model, operation, definition_id=None):
                         owner = org.db._attribute_key_owner(command["key"])
                         if owner is not None:
                             _error(409, "key_reserved", current=_definition_read(org, owner["definition_id"], human=True))
-                _error(422, "attribute_validation_failed", errors=exc.errors)
+                _error(422, "attribute_validation_failed", errors={"body": ["invalid_request"]})
             except AttributeStoreError as exc:
                 if exc.code in ("definition_version_conflict", "definition_archived", "definition_structure_frozen"):
                     with org.db._attribute_reader():
@@ -388,12 +393,13 @@ async def _task_route(request, org, task_id, session_id, *, changes=None, histor
                         editability = _task_editability(request, org, task_id, session_id, context)
                         if not editability["can_edit"]:
                             _error(403, editability["refusal_reason"]["code"])
+                        admit(org.root, [fields(change, 'value', 'note', 'reason') for change in changes])
                         org.db._write_task_attribute_changes_uncommitted(task_id, changes,
                             actor_id="founder" if session_id is None else context[2],
                             actor_kind="founder" if session_id is None else "agent")
                         result = _task_read(request, org, task_id, session_id, context, names)
                 except AttributeValidationError as exc:
-                    _error(422, "attribute_validation_failed", errors=exc.errors)
+                    _error(422, "attribute_validation_failed", errors={"body": ["invalid_request"]})
                 except AttributeStoreError as exc:
                     if exc.code in ("definition_version_conflict", "value_revision_conflict", "definition_archived"):
                         with org.db._attribute_reader():

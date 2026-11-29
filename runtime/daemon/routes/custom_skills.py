@@ -1,6 +1,8 @@
 """THR-055 B2 custom-skill API: no proposal state or lifecycle coupling."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, fields
+
 from runtime.orchestrator.producer_move import native_writer
 
 import hashlib
@@ -332,6 +334,7 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
         requested_description = body.get("description")
         if not skill_slug or not body.get("name") or not skill_md: _error("invalid_request", 422)
         _reject_invalid_logical_slug(skill_slug)
+        admit(org.root, *fields(body, 'slug', 'name', 'description', 'skill_md'))
         with native_writer(org.db, publisher='custom_skill:create_agent_custom_skill') as writer:
             with writer.validation():
                 if org.sessions.get_active(task_id, agent) != session_id: _error("session_not_current", 403)
@@ -439,6 +442,7 @@ def create_human(slug: str, body: dict = Body(...), org: OrgDep = None, _: None 
     requested_description = body.get("description")
     if not skill_slug or not body.get("name") or not skill_md: _error("invalid_request", 422)
     _reject_invalid_logical_slug(skill_slug)
+    admit(org.root, *fields(body, 'slug', 'name', 'description', 'skill_md'))
     with native_writer(org.db, publisher='custom_skill:create_human') as writer:
         validation_result = service.validate_package(
             org, slug=skill_slug, name=body["name"], skill_md=skill_md, writer=writer,
@@ -493,6 +497,7 @@ def detail(skill_id: str, org: OrgDep, _: None = Depends(_require_human)):
 def patch_metadata(skill_id: str, body: dict = Body(...), org: OrgDep = None, _: None = Depends(_require_human)):
     allowed = {key: body[key] for key in ("name", "description") if key in body}
     if not allowed: _error("invalid_request", 422)
+    admit(org.root, allowed)
     with native_writer(org.db, publisher='custom_skill:patch_metadata') as writer:
         with org.db._lock:  # Same connection fence as artifact readers/writers.
             conn=getattr(org.db,"_conn",org.db); conn.execute("BEGIN IMMEDIATE")
@@ -504,6 +509,7 @@ def patch_metadata(skill_id: str, body: dict = Body(...), org: OrgDep = None, _:
                     row = service.current(conn, skill_id)
                     if row is None: _error("not_found", 404)
                     _mutable(row)
+                    admit(org.root, allowed)
                     if "description" in allowed:
                         supplied = allowed["description"]
                         if row["validation_state"] == "valid":
@@ -534,6 +540,7 @@ def patch_metadata(skill_id: str, body: dict = Body(...), org: OrgDep = None, _:
 
 @router.post("/{skill_id}/versions", status_code=201)
 def add_version(skill_id: str, body: dict = Body(...), org: OrgDep = None, _: None = Depends(_require_human)):
+    admit(org.root, *fields(body, 'skill_md', 'description'))
     with native_writer(org.db, publisher='custom_skill:add_version') as writer:
         with writer.validation():
             row=service.current(org.db,skill_id)
@@ -543,6 +550,7 @@ def add_version(skill_id: str, body: dict = Body(...), org: OrgDep = None, _: No
             requested_description=body.get("description")
             if not skill_md: _error("invalid_request",422)
             _reject_invalid_logical_slug(row["slug"])
+            admit(org.root, row['slug'], row['name'])
         validation_result = service.validate_package(
             org, slug=row["slug"], name=row["name"], skill_md=skill_md, writer=writer,
         )
@@ -604,11 +612,13 @@ def version_diff(skill_id: str, a: int, b: int, org: OrgDep, _: None = Depends(_
 
 @router.post("/{skill_id}/retire")
 def retire(skill_id: str, body: dict = Body(default={}), org: OrgDep = None, _: None = Depends(_require_human)):
+    admit(org.root, body.get('reason', ''))
     with native_writer(org.db, publisher='custom_skill:retire') as writer:
         with writer.validation():
             row=service.current(org.db,skill_id)
             if row is None: _error("not_found",404)
             _mutable(row)
+            admit(org.root, body.get('reason', ''))
         with org.db._lock:  # Same connection fence as artifact readers/writers.
             conn=getattr(org.db,"_conn",org.db); conn.execute("BEGIN IMMEDIATE")
             try:
@@ -713,6 +723,7 @@ def preview(skill_id: str, proposed: list[dict], org: OrgDep, _: None = Depends(
 
 @router.put("/{skill_id}/eligibility")
 def put_eligibility(skill_id: str, proposed: list[dict], org: OrgDep, if_match: str | None = Header(None), _: None = Depends(_require_human)):
+    admit(org.root, proposed)
     with native_writer(org.db, publisher='custom_skill:put_eligibility') as writer:
         with org.db._lock:  # Same connection fence as artifact readers/writers.
             conn = getattr(org.db, "_conn", org.db); conn.execute("BEGIN IMMEDIATE")
@@ -728,6 +739,7 @@ def put_eligibility(skill_id: str, proposed: list[dict], org: OrgDep, if_match: 
                     for rule in proposed:
                         target = rule.get("scope_target")
                         if rule.get("scope_type") == "agent" and target not in known or rule.get("scope_type") == "team" and target not in teams: _error("unknown_target", 422)
+                    admit(org.root, proposed)
                     impact = _preview(org, row, proposed)
                 service.replace_rules(conn, skill_id=skill_id, actor="founder", revision=row["version_id"], rules=proposed, newly_visible=impact["newly_visible"], newly_hidden=impact["newly_hidden"]); conn.commit()
             except Exception: conn.rollback(); raise

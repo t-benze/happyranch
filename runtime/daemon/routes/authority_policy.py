@@ -1,6 +1,8 @@
 """Read-only, team-scoped authority-policy projection."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, fields, workflow_content
+
 from runtime.orchestrator.team_move import DeferredTeamMove
 
 import json
@@ -597,6 +599,8 @@ def create_team_escalation_policy_release(
 ) -> dict:
     team, _ = _manager_surface(org, agent_name)
     policy = _legacy_policy_or_404(team)
+    admit(org.root, *fields(body, 'title', 'normative_text', 'continuation_phrase'),
+          [clause.model_dump(mode='json') for clause in body.clauses])
     _validate_legacy_policy_body(body, policy)
     try:
         store = AuthorityPolicyStore(org.db)
@@ -785,6 +789,7 @@ async def create_and_activate_team_escalation_policy_v2(
     """
     team, _ = _manager_surface(org, agent_name)
     data = await _decode_control_body(request, V2PairedControlBody, team=team)
+    workflow_content(org.root, data)
     try:
         async with org.workflow_authority.supported_change_async(
             publisher="create_and_activate_team_escalation_policy_v2",

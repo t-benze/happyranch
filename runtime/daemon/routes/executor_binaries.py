@@ -12,10 +12,12 @@ auth like other /api/v1 routes.
 
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_attached
+
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from runtime.daemon.auth import require_token
@@ -125,7 +127,7 @@ def list_binaries() -> BinaryRegistryList:
         }
     },
 )
-def register_binary(body: RegisterBinaryRequest) -> RegisterBinaryResponse:
+def register_binary(body: RegisterBinaryRequest, request: Request) -> RegisterBinaryResponse:
     """Register or update the absolute binary path for an executor kind.
 
     Validates BEFORE storing:
@@ -142,6 +144,7 @@ def register_binary(body: RegisterBinaryRequest) -> RegisterBinaryResponse:
     mkdir/.tmp/write surface — a test/repro can never mutate production
     registry state through the daemon route.
     """
+    admit_attached(request.app.state.daemon, body.path)
     try:
         validated_path = validate_binary(body.path)
     except ValueError as exc:

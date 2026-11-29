@@ -6,6 +6,8 @@ No callback handler or execution/permission path is added here.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import workflow_content
+
 import json
 from typing import TYPE_CHECKING
 
@@ -56,6 +58,7 @@ class DistillLifecycle:
                     raise ArchiveError('knowledge_submission_conflict')
             else:
                 capture = capture_retired_source(self.org.root, body.source_id)
+                workflow_content(self.org.root, capture.model_dump(mode='json'))
                 operation = self.store.submit(body.submission_id, capture, confirmation,
                                               processor_id=body.processor_id)
             if operation['state'] == 'Queued':
@@ -83,6 +86,7 @@ class DistillLifecycle:
         if processor is None:
             self.store.fail(operation['operation_id'], 'processor_missing_choose_existing_owner')
             return
+        workflow_content(self.org.root, capture.model_dump(mode='json'))
         self.store.select_processor(operation['operation_id'], processor)
         if processor == 'founder':
             self.store.fail(operation['operation_id'], 'processor_ineligible_choose_existing_owner')
@@ -147,6 +151,7 @@ class DistillLifecycle:
         if task is None or task.assigned_agent != operation['processor_id'] or task.parent_task_id is not None:
             self.store.observe(operation_id, 'task_binding_unavailable', operation['session_id'])
             return
+        # Accepted processor results are historical, including during reconciliation.
         session_id = task.current_session_id
         if session_id != operation['session_id'] or operation['phase'] == 'awaiting_task':
             self.store.observe(operation_id, 'awaiting_terminal_task', session_id)

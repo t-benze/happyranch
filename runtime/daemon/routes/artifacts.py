@@ -1,6 +1,8 @@
 """Bearer-protected, org-owned artifact admission and lifecycle projections."""
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_async
+
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
@@ -58,7 +60,7 @@ async def artifact_error_boundary(request: Request) -> AsyncIterator[None]:
     except RequestValidationError as exc:
         if '/artifacts' not in request.url.path:
             raise
-        fields = {'.'.join(str(part) for part in error['loc']):error['type'] for error in exc.errors()}
+        fields = {'body': 'invalid_request'}
         raise HTTPException(422,detail={'code':'artifact_metadata_invalid','fields':fields}) from exc
 
 
@@ -73,15 +75,16 @@ async def put_artifact(
     reason: str | None = Query(None), expires_at: str | None = Query(None),
     operation_id: str | None = Query(None),
 ) -> dict:
-    service = artifact_service(org)
     effective_name = name or file.filename or ''
+    content = await file.read(MAX_ARTIFACT_BYTES+1)
+    if len(content) > MAX_ARTIFACT_BYTES:
+        raise HTTPException(413, detail={'code': 'artifact_too_large'})
+    await admit_async(org.root, effective_name, file.filename, purpose, reason, content)
+    service = artifact_service(org)
     try:
         service.store.validate_name(effective_name)
         metadata = service.metadata(agent=agent,task_id=task_id,thread_id=thread_id,purpose=purpose,
             retention=retention,reason=reason,expires_at=expires_at,provisional=request.headers.get("X-HappyRanch-Surface") != "cli")
-        content = await file.read(MAX_ARTIFACT_BYTES+1)
-        if len(content) > MAX_ARTIFACT_BYTES:
-            raise SharedArtifactError(413,'artifact_too_large',max_bytes=MAX_ARTIFACT_BYTES)
         return await asyncio.to_thread(service.put,effective_name,content,metadata,operation_id=operation_id)
     except (SharedArtifactError, InvalidArtifactName) as exc:
         if isinstance(exc,SharedArtifactError) and exc.detail['code'] == 'artifact_quota_exceeded':
@@ -103,6 +106,7 @@ async def _grant(org: OrgState, name: str, body: ArtifactGrantBody, *, restore: 
     try:
         if body.expires_at is None:
             raise SharedArtifactError(422,'artifact_metadata_required',missing_fields=['expires_at'])
+        await admit_async(org.root, body.continuing_use, body.reason)
         return await asyncio.to_thread(artifact_service(org).renew,name,agent=body.agent,continuing_use=body.continuing_use,
             expires_at=body.expires_at,retention=body.retention,reason=body.reason,restore=restore)
     except (SharedArtifactError,InvalidArtifactName) as exc:
