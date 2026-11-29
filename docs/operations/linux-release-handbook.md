@@ -267,6 +267,22 @@ oracle cannot produce a zero-listener acceptance. QA can also run directly:
 python3 -B scripts/mac_native/probe.py --suite client-census --output /absolute/probe.json
 ```
 
+The native suite provisions the SHA256-pinned Go from
+`scripts/mac_native/toolchain-pins.json` through the existing toolchain provisioner.
+Helper preparation and builds use its private GOROOT/GOPATH/GOCACHE/GOMODCACHE
+under the suite scratch, `GOTOOLCHAIN=local`, `GOWORK=off` and
+`GOFLAGS="-mod=readonly -modcacherw"`; no host Go or inherited module cache is used.
+The Linux command keeps its existing toolchain/cache behavior. Every helper build
+step and native Swift compile records full stdout/stderr byte counts and SHA256s.
+On nonzero exit, the report also keeps each stream's last 4096 bytes, decoded as
+UTF-8 with replacement, so `probe.json` retains the failure reason.
+Portable checks for these report and provisioning contracts run without Darwin,
+network access or tool installation:
+
+```sh
+python3 -B -m unittest scripts.mac_native.test_client_census scripts.mac_native.test_toolchain scripts.mac_native.test_provisioning -v
+```
+
 This adds no Jenkins configuration, submission, CI trigger or product E2E run.
 The native fixture directly owns the production pipe transport rather than
 launching the app or claiming App/WebKit GUI coverage. Linux WebKit inclusion

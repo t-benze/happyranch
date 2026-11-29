@@ -25,11 +25,23 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build_helpers(scratch: Path, report: dict) -> tuple[Path, Path]:
-    go = shutil.which("go")
+def build_receipt(argv: list[str], cwd: Path, result: subprocess.CompletedProcess) -> dict:
+    row = dict(argv=argv, cwd=str(cwd), exit_code=result.returncode)
+    for name in ("stdout", "stderr"):
+        raw = getattr(result, name)
+        row[name + "_bytes"] = len(raw)
+        row[name + "_sha256"] = hashlib.sha256(raw).hexdigest()
+        if result.returncode:
+            row[name + "_tail"] = raw[-4096:].decode("utf-8", errors="replace")
+    return row
+
+
+def build_helpers(scratch: Path, report: dict, build_env: dict[str, str] | None = None) -> tuple[Path, Path]:
+    go = str(Path(build_env["GOROOT"]) / "bin/go") if build_env is not None else shutil.which("go")
     if go is None:
         raise RuntimeError("existing Go toolchain unavailable")
-    env = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly")
+    env = (dict(build_env) if build_env is not None else
+           dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-mod=readonly"))
     commands = [([go, "version"], ROOT),
                 ([sys.executable, "-I", "app/mac/tsnet-bridge/third_party/prepare_tailscale.py", "--go", go], ROOT),
                 ([sys.executable, "-I", "app/mac/tsnet-bridge/third_party/prepare_tailscale.py", "--verify"], ROOT)]
@@ -39,9 +51,7 @@ def build_helpers(scratch: Path, report: dict) -> tuple[Path, Path]:
                      ([go, "test", "-c", "-trimpath", "-o", str(fixture), "."], bridge)])
     for argv, cwd in commands:
         result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=600)
-        report.setdefault("build_commands", []).append(dict(argv=argv, cwd=str(cwd), exit_code=result.returncode,
-            stdout_bytes=len(result.stdout), stderr_bytes=len(result.stderr),
-            stdout_sha256=hashlib.sha256(result.stdout).hexdigest(), stderr_sha256=hashlib.sha256(result.stderr).hexdigest()))
+        report.setdefault("build_commands", []).append(build_receipt(argv, cwd, result))
         if result.returncode:
             raise RuntimeError("census helper build failed; see command receipt")
     return fixture, shipping
@@ -125,9 +135,10 @@ def host_run(argv: list[str], env: dict, fixture: dict, case: str, report: dict)
 
 
 def run(scratch: Path, report: dict, test_helper: Path | None = None,
-        shipping_helper: Path | None = None, native_host: Path | None = None) -> None:
+        shipping_helper: Path | None = None, native_host: Path | None = None,
+        build_env: dict[str, str] | None = None) -> None:
     if test_helper is None or shipping_helper is None:
-        test_helper, shipping_helper = build_helpers(scratch, report)
+        test_helper, shipping_helper = build_helpers(scratch, report, build_env)
     report["binaries"] = {name: dict(path=str(path), sha256=digest(path)) for name, path in
                           (("test", test_helper), ("shipping", shipping_helper))}
     fixture_path = scratch / "fixture.json"
