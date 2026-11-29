@@ -1361,9 +1361,9 @@ class LinuxSystemdBackend:
         kernel measurement from ``pids.current`` or a sampled fallback."""
         samples = tuple(samples or ())
         unit = running.token
+        started = self._monotonic()
         with self._launched_lock:
             state = self._launched.pop(unit, None)
-        started = self._monotonic()
         if state is None:
             state = _LaunchState(unit=unit, cgroup="", root_pid=running.root_pid, started_at=started)
         cg = state.cgroup

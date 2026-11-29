@@ -110,8 +110,18 @@ class HostCleanupObservationTests(unittest.TestCase):
             self.assertFalse(native.backend.inspect_cleanup(target).quiescent,
                 "launch binding must retain authenticated descendants that escape before recovery")
             self.assertIn((456, "22"), [(p.pid, p.start_identity) for p in target.original_processes])
-            self.assertFalse(self.finish(native).quiescent,
+            @contextmanager
+            def delayed_acquisition() -> Any:
+                native.clock[0] += 0.75  # Bounded original capture still owns the lock.
+                yield
+
+            started = native.clock[0]
+            with patch.object(native.backend, "_launched_lock", delayed_acquisition()):
+                receipt = self.finish(native)
+            self.assertFalse(receipt.quiescent,
                 "original teardown must check every authenticated launch-bound descendant too")
+            self.assertLessEqual(native.clock[0] - started, 2.0 + 1e-9,
+                "launch-state transfer wait must consume the existing TERM/KILL budget")
 
     def test_finish_retains_descendant_seen_before_scope_empties(self) -> None:
         from runtime.platform import linux_systemd
