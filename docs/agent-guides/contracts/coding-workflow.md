@@ -2,6 +2,17 @@
 
 ## R2 B2+B3 Start@2
 
+THR-336 msg472 current precedence for Coding v3: each launch must supply all four
+`role_overrides` (`developer`, `reviewer`, `qa`, `final_manager`) using explicit
+eligible permanent IDs. All four must be distinct. Discover candidates through
+start-context/v2 (`assignments: explicit-required`), then compose the complete
+list with exact pins and lower_limits. Empty/absent/partial lists refuse HTTP409
+`sequential_assignment_role_required` with zero batch allocation. Saved bindings
+and bundle defaults never fill fresh roles. Historical sections below retain
+attributed earlier rules; finished runs keep their original assignments/bytes.
+Setup UI/Save still use bindings until PR B removes them. The initiator supplies
+each fresh run's role selections separately.
+
 @2 admission supported for eligible own-source manager sessions. Discovery and
 composition only read; genuine completion admits all members and their receipt
 atomically. Held recovery uses existing retry/rebrief/step-local reassign/cancel;

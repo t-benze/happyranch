@@ -7,11 +7,11 @@ from typing import Annotated, Literal
 import httpx
 from pydantic import Field, field_serializer, model_validator
 
-from runtime.workflows.sequential_assignments import validate_assignment_keys
+from runtime.workflows.sequential_assignments import parse_assignment_start, require_explicit_roles
 from runtime.workflows.sequential_contracts import (
     BindingClaim, Closed, GenericLimits, GenericStepOverride, InputValue, SettingsPin, Text, Token,
 )
-from runtime.workflows.sequential_definition import generic_limits, parse_generic_start, validate_generic_start
+from runtime.workflows.sequential_definition import generic_limits, validate_generic_start
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _generic_limits_value
 from runtime.workflows.sequential_release import generic_start_catalog
 from runtime.workflows.sequential_start import _batch_decision
@@ -84,17 +84,19 @@ def compose_v2(client: httpx.Client, org: str, sid: str, command: ComposeInputV2
             raise ValueError('sequential_definition_conflict')
         # Preserve omission/value/null for target executor options, including
         # within each step. Never materialize omitted options as explicit null.
-        start = parse_generic_start(_bytes(dict(format=context.start_format,
+        start = parse_assignment_start(_bytes(dict(format=context.start_format,
             **member.model_dump(mode='json', exclude={'definition'}, exclude_unset=True),
             definition=value.pin.model_dump(mode='json'))))
-        validate_assignment_keys(compiled, start)
+        require_explicit_roles(compiled, start)
         validate_generic_start(start, compiled, original_limits=value.limits)
         if (any(getattr(start.lower_limits, key) > getattr(value.limits, key) for key in ('max_visits', 'max_events', 'max_recoveries'))
                 or generic_limits(compiled, start.lower_limits) != generic_limits(compiled, value.limits, start.lower_limits)):
             raise ValueError('sequential_lower_limits_exceed_settings')
-        principals = {role: requirement.default_agent for role, requirement in compiled.definition.roles}
-        principals.update({item.role: item.principal for item in value.defaults})
-        principals.update({item.role: item.principal for item in start.role_overrides})
+        principals = {item.role: item.principal for item in start.role_overrides}
+        candidates = {item.role: item.eligible_agent_ids for item in value.roles}
+        for role, principal in principals.items():
+            if principal not in candidates[role]:
+                raise ValueError('sequential_assignment_role_ineligible:' + role)
         if any(principals[role] is None or any(principals[role] == principals[other]
                 for other in requirement.independent_of) for role, requirement in compiled.definition.roles):
             raise ValueError('sequential_assignment_independence')

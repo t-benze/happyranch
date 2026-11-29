@@ -605,8 +605,8 @@ def _generic_selection(conn: sqlite3.Connection, *, org_slug: str, command: Any,
            and all(getattr(command.lower_limits, key) <= getattr(snapshot.limits, key)
                    for key in ('max_visits', 'max_events', 'max_recoveries')),
            'sequential_admission_pin_conflict')
-    from runtime.workflows.sequential_assignments import validate_assignment_keys
-    validate_assignment_keys(compiled, command)
+    from runtime.workflows.sequential_assignments import require_explicit_roles
+    require_explicit_roles(compiled, command)
     validate_generic_start(command, compiled, original_limits=snapshot.limits)
     return compiled, setting, snapshot
 
@@ -642,7 +642,7 @@ def prepare_generic_start(org: Any, *, start: bytes, source: Any) -> Any:
     # reads. The current capture and pin are authenticated again at admission.
     workflow_content(org.root, command.model_dump(mode='json'))
     workflow_content(org.root, compiled.definition.model_dump(mode='json'))
-    resolved = resolve_assignments(compiled, command, defaults=snapshot.bindings, capture=capture,
+    resolved = resolve_assignments(compiled, command, capture=capture,
                                    org_slug=org.slug, team=source.team)
     raw = assignment_bytes(resolved)
     budget.reserve(48 * len(raw) + 512)

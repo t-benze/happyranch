@@ -330,6 +330,8 @@ def build_capabilities_prompt(
             "@2 admission supported for your own ordinary manager task and its owned wait set.",
             "Read your own CLI GET /api/v1/orgs/ORG/workflows/sequential/start-context/v2?session_id=SID for the supported generic catalog (Coding@3 and Draft→Review@1).",
             "The same read-only start-compose command accepts explicit format workflow-sequential-start-compose@2 and 1–8 workflows.",
+            "Supply role_overrides with exactly one explicit eligible permanent principal for every definition role; discovery says explicit-required and lists eligible_agent_ids, with no preselection.",
+            "Saved bindings and bundled defaults never fill a missing role; empty/partial/absent role arrays refuse sequential_assignment_role_required (409), with zero batch allocation.",
             "Preserve discovered settings/pins, stable member keys, explicit lower allocations and omitted/value/null step overrides.",
             "Copy its plural GenericStartCommand decision unchanged into your own genuine FINAL completion; composition starts nothing.",
             "Concurrent capacity is bounded by existing cancellation reservations (currently three unfinished runs); larger batches refuse finitely, all-or-none.",

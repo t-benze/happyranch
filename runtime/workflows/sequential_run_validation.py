@@ -657,7 +657,7 @@ def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: 
     raw = _hashed(run['assignment_snapshot_bytes'], run['assignment_snapshot_digest'])
     resolved = _decode(raw, budget)
     _require(_bytes(resolved) == raw, 'assignment_snapshot_canonical')
-    validate_assignment_snapshot(resolved, compiled, start, defaults=snapshot.bindings, org_slug=org_slug)
+    validate_assignment_snapshot(resolved, compiled, start, org_slug=org_slug)
     if run['event_count'] > 1 or any(row['run_id'] == run['id'] and row['session_id'] is not None
             for row in data['workflow_seq_visits']) or any(row['run_id'] == run['id'] for row in data['workflow_seq_evidence']):
         _generic_control_history(conn, org_slug=org_slug, run=run, compiled=compiled,

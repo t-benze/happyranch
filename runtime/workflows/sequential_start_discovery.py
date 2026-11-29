@@ -12,10 +12,10 @@ from pydantic import WithJsonSchema, field_serializer
 from runtime.infrastructure.workflow_task_ownership import selected_owner
 from runtime.infrastructure.task_pause_controls import MAX_GENERATION
 from runtime.workflows.coding_authority_history import _bounded_rows
-from runtime.workflows.sequential_assignments import AssignmentRefusal, resolve_assignments
+from runtime.workflows.sequential_assignments import eligible_role_agents
 from runtime.workflows.sequential_contracts import (
-    BindingClaim, Closed, GenericDefinitionPin, GenericLimits, GenericRoleRequirement,
-    GenericStartCommand, RequiredInput, Token,
+    Closed, GenericDefinitionPin, GenericLimits, GenericRoleRequirement,
+    RequiredInput, SettingsPin, Token,
 )
 from runtime.workflows.sequential_coding_evidence import _current_authority
 from runtime.workflows.sequential_engine import _engine_rows, _identity
@@ -25,8 +25,14 @@ from runtime.workflows.sequential_history import (
 from runtime.workflows.sequential_views import GenericSettingsView, ProjectionRefusal
 
 
+class StartSettingsViewV2(SettingsPin):
+    id: str
+
+
 class StartRoleViewV2(Closed):
     role: str
+    required: Literal[True] = True
+    eligible_agent_ids: tuple[Token, ...] = ()
     requirement: GenericRoleRequirement
     responsibilities: tuple[str, ...]
 
@@ -39,9 +45,8 @@ class StartDefinitionViewV2(Closed):
     required_inputs: tuple[RequiredInput, ...]
     definition_limits: Annotated[GenericLimits, WithJsonSchema(_GENERIC_LIMITS_SCHEMA)]
     registered: bool
-    settings: GenericSettingsView | None
+    settings: StartSettingsViewV2 | None
     admission: Literal['Disabled', 'Allowed']
-    defaults: tuple[BindingClaim, ...]
     limits: Annotated[GenericLimits, WithJsonSchema(_GENERIC_LIMITS_SCHEMA)] | None
     unavailable_cause: Literal['sequential_storage_unavailable', 'sequential_definition_not_registered',
         'sequential_settings_absent', 'sequential_settings_version_conflict',
@@ -56,7 +61,7 @@ class StartContextV2(Closed):
     format: Literal['workflow-sequential-start-context@2'] = 'workflow-sequential-start-context@2'
     start_format: Literal['workflow-sequential-start@2'] = 'workflow-sequential-start@2'
     max_runs: Literal[8] = 8
-    assignments: Literal['defaults-with-overrides'] = 'defaults-with-overrides'
+    assignments: Literal['explicit-required'] = 'explicit-required'
     source_semantics: Literal['initiator-continues'] = 'initiator-continues'
     availability: Literal['admission-supported'] = 'admission-supported'
     unavailable_cause: None = None
@@ -157,8 +162,9 @@ def _definitions(conn: sqlite3.Connection, org: Any, catalog: tuple,
                                        for text in node.responsibilities))
                 for role, requirement in compiled.definition.roles),
             required_inputs=compiled.definition.required_inputs, definition_limits=compiled.definition.limits,
-            registered=registered, settings=saved, admission='Disabled' if saved is None else saved.snapshot.admission,
-            defaults=() if saved is None else saved.snapshot.bindings,
+            registered=registered, settings=None if saved is None else StartSettingsViewV2(
+                id=saved.id, generation=saved.generation, snapshot_digest=saved.snapshot_digest),
+            admission='Disabled' if saved is None else saved.snapshot.admission,
             limits=None if saved is None else saved.snapshot.limits, unavailable_cause=cause))
     return StartContextV2(definitions=tuple(values))
 
@@ -185,17 +191,13 @@ async def read_start_context_v2(org: Any, *, task_id: str, principal: str, sessi
         initial = _definitions(conn, org, catalog, budget)
     checked = []
     for compiled, value in zip(catalog, initial.definitions, strict=True):
-        if value.unavailable_cause is None:
-            command = GenericStartCommand(format='workflow-sequential-start@2', operation_key='discovery',
-                definition=value.pin, settings=dict(generation=value.settings.generation,
-                    snapshot_digest=value.settings.snapshot_digest), request='Read-only discovery', inputs=[],
-                role_overrides=[], step_overrides=[], lower_limits=value.limits)
-            try:
-                budget.reserve(48 * len(capture.ready.snapshot_bytes) + 512)
-                resolve_assignments(compiled, command, defaults=value.defaults, capture=capture,
-                                    org_slug=org.slug, team=source['team'])
-            except AssignmentRefusal:
-                value = value.model_copy(update={'unavailable_cause': 'sequential_assignments_unavailable'})
+        budget.reserve(48 * len(capture.ready.snapshot_bytes) + 512)
+        candidates = eligible_role_agents(compiled, capture=capture, org_slug=org.slug, team=source['team'], budget=budget)
+        roles = tuple(role.model_copy(update={'eligible_agent_ids': candidates[role.role]}) for role in value.roles)
+        budget.reserve(96 * len(_bytes([role.model_dump(mode='json') for role in roles])) + 4096)
+        value = value.model_copy(update={'roles': roles})
+        if value.unavailable_cause is None and any(not ids for ids in candidates.values()):
+            value = value.model_copy(update={'unavailable_cause': 'sequential_assignments_unavailable'})
         checked.append(value)
     async with asyncio.timeout(max(0, budget.deadline - time.monotonic())), \
             authority._async_writer_lock, org.teams_lock, org.db_lock:

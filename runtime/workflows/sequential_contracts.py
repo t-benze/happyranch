@@ -378,7 +378,7 @@ class GenericLimits(Closed):
 
 
 class GenericRoleRequirement(RoleRequirement):
-    default_agent: Token | None = None
+    pass
 
 
 class GenericOutputContract(Closed):
@@ -476,7 +476,7 @@ class GenericStartCommand(Closed):
     settings: SettingsPin
     request: Text
     inputs: Annotated[tuple[InputValue, ...], BeforeValidator(_array), Field(max_length=32)]
-    role_overrides: Annotated[tuple[BindingClaim, ...], BeforeValidator(_array), Field(max_length=16)]
+    role_overrides: Annotated[tuple[BindingClaim, ...], BeforeValidator(_array), Field(max_length=16)] = ()
     step_overrides: Annotated[tuple[GenericStepOverride, ...], BeforeValidator(_array), Field(max_length=32)]
     lower_limits: GenericLimits
 

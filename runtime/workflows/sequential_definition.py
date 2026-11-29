@@ -457,7 +457,7 @@ def parse_generic_start(raw: bytes) -> GenericStartCommand:
 
 def validate_generic_start(command: GenericStartCommand, compiled: GenericCompiledDefinition, *,
                            original_limits: GenericLimits) -> GenericLimits:
-    """Check keys, pins and input syntax only. S3 owns actual assignment resolution."""
+    """Historical-safe keys/pins/input syntax; fresh role completeness belongs to admission."""
     _require(command.definition == compiled.pin, 'definition_pin_mismatch')
     definition = compiled.definition
     _require({item.role for item in command.role_overrides} <= dict(definition.roles).keys(), 'unknown_role_override')

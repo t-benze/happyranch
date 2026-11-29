@@ -58,43 +58,64 @@ def _executor(agent: AgentDef) -> dict:
                 command_adapter_id=profile.command_adapter_id)
 
 
-def _roles(compiled: GenericCompiledDefinition, command: GenericStartCommand, defaults: tuple,
-           authority: dict, team: str) -> list[dict]:
-    requirements = dict(compiled.definition.roles)
-    explicit = {item.role: item.principal for item in command.role_overrides}
-    saved = {item.role: item.principal for item in defaults}
-    for pairs in (command.role_overrides, defaults):
-        seen = set()
-        for item in pairs:
-            if item.role not in requirements or item.role in seen:
-                raise AssignmentRefusal('role_key', role=item.role)
-            seen.add(item.role)
+def require_explicit_roles(compiled: GenericCompiledDefinition, command: GenericStartCommand) -> None:
+    """Fresh-only semantic check; historical syntax may contain empty arrays."""
+    validate_assignment_keys(compiled, command)
+    supplied = {item.role for item in command.role_overrides}
+    for role, _ in compiled.definition.roles:
+        if role not in supplied:
+            raise AssignmentRefusal('role_required', role=role)
+
+
+def _eligible(requirement: Any, principal: str, agents: dict, teams: dict, team: str) -> str | None:
+    agent = agents.get(principal)
+    if agent is None or agent['status'] != 'active' or not agent['executor']:
+        return 'principal_unavailable'
+    member = teams.get(agent['team'])
+    if agent['team'] != team or member is None:
+        return 'team_scope'
+    valid = (agent['role'] == 'manager' and member['manager'] == dict(kind='agent', principal=principal)
+        if requirement.eligibility == 'registered-team-manager' else
+        agent['role'] == 'worker' and principal in member['workers'])
+    return None if valid else 'role_ineligible'
+
+
+def eligible_role_agents(compiled: GenericCompiledDefinition, *, capture: AuthorityAdmissionCapture,
+                         org_slug: str, team: str, budget: Any) -> dict[str, tuple[str, ...]]:
+    """Enumerate candidates with the same predicates as fresh/pinned roles."""
+    authority = generic_assignment_authority(capture, org_slug=org_slug)
+    agents = {agent['name']: agent for agent in authority['agents']}
+    budget.work(sum(1 + len(item['workers']) for item in authority['teams'])
+                + len(compiled.definition.roles) * len(agents) * max(1, len(agents).bit_length()))
+    teams = {item['name']: dict(item, workers=frozenset(item['workers'])) for item in authority['teams']}
+    return {role: tuple(sorted(principal for principal in agents
+                if _eligible(requirement, principal, agents, teams, team) is None))
+            for role, requirement in compiled.definition.roles}
+
+
+def _check_role_principals(compiled: GenericCompiledDefinition, roles: list[dict],
+                           authority: dict, team: str) -> None:
     agents = {agent['name']: agent for agent in authority['agents']}
     teams = {item['name']: item for item in authority['teams']}
-    resolved = []
+    selected = {item['role']: item['principal'] for item in roles}
     for role, requirement in compiled.definition.roles:
-        principal = explicit.get(role, saved.get(role, requirement.default_agent))
-        origin = 'run' if role in explicit else 'org' if role in saved else 'bundled'
-        if principal is None:
-            raise AssignmentRefusal('missing_assignment', role=role)
-        agent = agents.get(principal)
-        if agent is None or agent['status'] != 'active' or not agent['executor']:
-            raise AssignmentRefusal('principal_unavailable', role=role)
-        member = teams.get(agent['team'])
-        if agent['team'] != team or member is None:
-            raise AssignmentRefusal('team_scope', role=role)
-        if requirement.eligibility == 'registered-team-manager':
-            valid = agent['role'] == 'manager' and member['manager'] == dict(kind='agent', principal=principal)
-        else:
-            valid = agent['role'] == 'worker' and principal in member['workers']
-        if not valid:
-            raise AssignmentRefusal('role_ineligible', role=role)
-        resolved.append(dict(role=role, principal=principal, origin=origin))
-    selected = {item['role']: item['principal'] for item in resolved}
+        cause = _eligible(requirement, selected[role], agents, teams, team)
+        if cause is not None:
+            raise AssignmentRefusal(cause, role=role)
     for role, requirement in compiled.definition.roles:
         if any(selected[role] == selected[other] for other in requirement.independent_of):
             raise AssignmentRefusal('independence', role=role)
-    return resolved
+
+
+def _roles(compiled: GenericCompiledDefinition, command: GenericStartCommand, defaults: tuple,
+           authority: dict, team: str) -> list[dict]:
+    # Keep the positional tuple slot used by control/access callers; it conveys
+    # no defaults. Only the explicit principal list can select a fresh target.
+    require_explicit_roles(compiled, command)
+    explicit = {item.role: item.principal for item in command.role_overrides}
+    roles = [dict(role=role, principal=explicit[role], origin='run') for role, _ in compiled.definition.roles]
+    _check_role_principals(compiled, roles, authority, team)
+    return roles
 
 
 def resolve_node_assignment(agent: AgentDef, *, node: str, role: str,
@@ -152,12 +173,12 @@ def validate_assignment_keys(compiled: GenericCompiledDefinition, command: Gener
 
 
 def resolve_assignments(compiled: GenericCompiledDefinition, command: GenericStartCommand, *,
-                        defaults: tuple, capture: AuthorityAdmissionCapture, org_slug: str,
+                        capture: AuthorityAdmissionCapture, org_slug: str,
                         team: str) -> dict:
     """Resolve all nodes before allocation, using permanent IDs from authority."""
     validate_assignment_keys(compiled, command)
     authority = generic_assignment_authority(capture, org_slug=org_slug)
-    roles = _roles(compiled, command, defaults, authority, team)
+    roles = _roles(compiled, command, (), authority, team)
     targets = {item['role']: item['principal'] for item in roles}
     agents = {item['name']: item for item in authority['agents']}
     nodes = {node.id: node for node in compiled.definition.nodes}
@@ -194,8 +215,8 @@ def recheck_launch_assignment(assignment: dict, target: AgentDef) -> AssignmentR
 
 
 def validate_assignment_snapshot(value: dict, compiled: GenericCompiledDefinition,
-                                 command: GenericStartCommand, *, defaults: tuple, org_slug: str) -> None:
-    """Historical validation uses pinned defaults, never today's executor catalog."""
+                                 command: GenericStartCommand, *, org_slug: str) -> None:
+    """Authenticate admitted assignments from pinned authority, never role defaults."""
     from runtime.workflows.sequential_history import _require
     _require(value.keys() == {'format', 'org_slug', 'team', 'authority', 'roles', 'nodes'}
              and value['format'] == 'workflow-sequential-resolved-assignments@2'
@@ -203,8 +224,17 @@ def validate_assignment_snapshot(value: dict, compiled: GenericCompiledDefinitio
              'assignment_snapshot_invalid')
     from runtime.workflows.authority import validate_generic_assignment_authority
     validate_generic_assignment_authority(value['authority'], org_slug=org_slug)
-    roles = _roles(compiled, command, defaults, value['authority'], value['team'])
-    _require(value['roles'] == roles, 'assignment_roles_conflict')
+    validate_assignment_keys(compiled, command)
+    roles = value['roles']
+    explicit = {item.role: item.principal for item in command.role_overrides}
+    _require(type(roles) is list and len(roles) == len(compiled.definition.roles)
+        and all(type(item) is dict and item.keys() == {'role', 'principal', 'origin'}
+            and item['role'] == role and type(item['principal']) is str
+            and item['origin'] in ('org', 'bundled', 'run')
+            and (item['origin'] == 'run' and item['principal'] == explicit[role]
+                 if role in explicit else item['origin'] in ('org', 'bundled'))
+            for (role, _), item in zip(compiled.definition.roles, roles, strict=True)), 'assignment_roles_conflict')
+    _check_role_principals(compiled, roles, value['authority'], value['team'])
     agents = {item['name']: item for item in value['authority']['agents']}
     targets = {item['role']: item['principal'] for item in roles}
     edits = {item.node: item.model_dump(include={'model', 'reasoning_effort'}, exclude_unset=True)

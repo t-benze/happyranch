@@ -18,6 +18,13 @@ Exact routes, custody and supported fixture commands:
 
 Design proposal, 2026-11-16. TASK-16668; root TASK-16667; THR-336. Author: dev_agent. **Design only; no implementation or operating authority.** The PR containing this document is a docs-only draft. Independent design review and founder sign-off precede the redesign build. R1 may be commissioned separately as described below. PR1252 stays held.
 
+THR-336 msg472 supersedes original choice #7 and its saved/bundled role-default
+precedence below: fresh Start@2 requires every role explicitly from the initiator.
+There is no `default_agent` definition field or role preselection. Historical
+Start@2 syntax and pinned assignments remain readable without default resolution.
+PR A implements admission/discovery/composition; Setup Save keeps bindings until
+PR B removes them. Original approval history below remains attributed.
+
 ## 1. Decision and evidence boundary
 
 Use the sequential engine for generic nodes, role responsibilities, assignment, bounded outcome routing and genuine task/result lifecycle. Run failures and holds wake the **initiator**, the agent owning the task that started the run. Run return also wakes that task; it never completes the wider goal. A task can own several concurrent runs; each run has at most one outstanding step. Coding is the pilot definition, with repository work and merge performed by its agents using existing tools.
