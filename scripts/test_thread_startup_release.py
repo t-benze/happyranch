@@ -1,6 +1,7 @@
 """THR-357 Fix 1: real startup sweep, synthetic persistent lifecycle evidence."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import dataclasses
 import inspect
 import json
@@ -27,6 +28,332 @@ from runtime.models import ThreadMessageKind, ThreadRecord
 from runtime.orchestrator.team_move import DeferredTeamMove
 
 PROVEN = LockProof(True, False, "earlier_lock_holders_excluded", None)
+
+
+class HostCleanupObservationTests(unittest.TestCase):
+    """#1944 C01/C04/C02-format; native I/O only is synthetic."""
+
+    @contextmanager
+    def native(self, *, terminal_at: float = 0.0, active: str = "active",
+               error: str = "", stderr: str = "") -> Any:
+        from runtime.platform.linux_systemd import LinuxSystemdBackend, _LaunchState
+        from runtime.platform.process_census import LinuxProcReader
+        from runtime.platform.session_backend import RunningHandle
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cg = root/"slice"/"happyranch-session-test.scope"
+            cg.mkdir(parents=True)
+            (cg/"cgroup.procs").write_text("")
+            (cg/"cgroup.events").write_text("populated 0\nfrozen 0\n")
+            (root/"proc").mkdir()
+            clock, calls = [0.0], []
+            unit = cg.name
+            native = SimpleNamespace(root=root, cg=cg, clock=clock, calls=calls,
+                generation="a"*32, group="/slice/"+unit, terminal_at=terminal_at,
+                active=active, error=error, stderr=stderr, processes={}, stop_delays=[])
+
+            def command(argv: list[str], **kwargs: Any) -> Any:
+                calls.append((clock[0], tuple(argv), kwargs["timeout"]))
+                if "show" in argv and native.error == "timeout":
+                    clock[0] += kwargs["timeout"]
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output="inactive")
+                if "stop" in argv and native.stop_delays:
+                    delay = native.stop_delays.pop(0)
+                    clock[0] += min(delay, kwargs["timeout"])
+                    if delay >= kwargs["timeout"]:
+                        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+                else:
+                    clock[0] += min(0.005, kwargs["timeout"])
+                state = native.active if clock[0] < native.terminal_at else "inactive"
+                absent = native.error == "absent"
+                out = ("LoadState=" + ("not-found" if absent else "loaded")
+                    + "\nActiveState=" + state + "\nSubState="
+                    + ("dead" if state == "inactive" else "stop-sigterm" if state == "deactivating" else "running")
+                    + "\nInvocationID=" + ("" if absent else native.generation)
+                    + "\nControlGroup=" + ("" if absent else native.group) + "\n")
+                return SimpleNamespace(returncode=1 if native.error == "error" else 0,
+                    stdout=out if "show" in argv else state+"\n" if "is-active" in argv else "", stderr=native.stderr)
+
+            reader = LinuxProcReader(root/"proc")
+            native.backend = LinuxSystemdBackend(cgroup_root=root, monotonic=lambda: clock[0],
+                sleep=lambda delay: clock.__setitem__(0, clock[0]+delay), proc_reader=reader)
+            native.backend._launched[unit] = _LaunchState(unit, native.group, 123, 0.0)
+            native.backend._launched[unit].invocation_id = "a"*32
+            native.running = RunningHandle(native.backend.name, unit, "synthetic", 123, "1")
+            with patch("runtime.platform.linux_systemd.subprocess.run", side_effect=command), patch.object(
+                reader, "read_process", side_effect=lambda pid: native.processes.get(pid)
+            ), patch.object(native.backend, "_boot_id", return_value="12345678-1234-1234-1234-123456789abc", create=True):
+                yield native
+
+    def target(self, native: Any) -> Any:
+        from runtime.platform.process_census import ProcessObservation
+        native.processes[123] = ProcessObservation(123, 1, 123, "1", state="S")
+        try:
+            with patch.object(native.backend, "_proc_cgroup", return_value=native.group):
+                return native.backend.cleanup_target(native.running)
+        finally:
+            native.processes.pop(123, None)
+
+    def finish(self, native: Any) -> Any:
+        return native.backend.finish(native.running, "cancelled", 1.0)
+
+    def budgets(self, native: Any) -> None:
+        for at, argv, timeout in native.calls:
+            self.assertIn(native.running.token, argv)
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, (1.0 if at < 1.0 else 2.0)-at+1e-9)
+        self.assertLessEqual(native.clock[0], 2.0+1e-9)
+
+    def test_empty_active_waits_for_terminal_unit(self) -> None:
+        from runtime.platform.session_backend import CleanupStatus
+        with self.native(terminal_at=0.20) as native:
+            receipt = self.finish(native)
+            self.assertEqual(receipt.cleanup_status, CleanupStatus.CLEAN)
+            self.assertTrue(receipt.quiescent)
+            self.assertGreaterEqual(native.clock[0], 0.20)
+            self.assertLessEqual(native.clock[0], 0.25)
+            self.assertFalse(any("kill" in argv for _, argv, _ in native.calls))
+            self.budgets(native)
+
+    def test_deactivating_empty_continues_through_kill_budget(self) -> None:
+        from runtime.platform.session_backend import CleanupStatus
+        for stop_consumes_term in (False, True):
+            with self.subTest(stop_consumes_term=stop_consumes_term), self.native(
+                terminal_at=1.20, active="deactivating"
+            ) as native:
+                if stop_consumes_term: native.stop_delays = [2.0]
+                receipt = self.finish(native)
+                self.assertEqual(receipt.cleanup_status, CleanupStatus.KILL)
+                self.assertTrue(receipt.quiescent)
+                self.assertGreaterEqual(native.clock[0], 1.20)
+                self.assertLessEqual(native.clock[0], 1.25)
+                kills = [(at, argv) for at, argv, _ in native.calls if "kill" in argv]
+                self.assertEqual(len(kills), 1)
+                self.assertGreaterEqual(kills[0][0], 1.0)
+                self.assertIn("--kill-who=all", kills[0][1])
+                self.budgets(native)
+
+    def test_reason_matrix_published_summary_and_logs(self) -> None:
+        from runtime.daemon.host_session_store import HostSessionStore
+        from runtime.platform.process_census import ProcessObservation
+        cases = (("terminal", "empty", "none", "ok"),
+                 ("active", "empty", "unit_active", "ok"),
+                 ("deactivating", "empty", "unit_active", "ok"),
+                 ("error", "empty", "unit_active", "error"),
+                 ("timeout", "unreadable", "members_unreadable,unit_active", "timeout"),
+                 ("missing", "unreadable", "members_unreadable", "ok"),
+                 ("malformed", "unreadable", "members_unreadable", "ok"),
+                 ("unresolved", "unreadable", "members_unreadable", "ok"),
+                 ("child", "present", "members_present", "ok"))
+        for case, membership, reasons, result in cases:
+            with self.subTest(case=case), self.native(
+                terminal_at=10.0 if case in ("active", "deactivating") else 0.0,
+                active=case if case == "deactivating" else "active",
+                error=case if case in ("error", "timeout") else "",
+                stderr="PRIVATE diagnostic inactive/failed") as native:
+                if case == "missing":
+                    (native.cg/"cgroup.procs").unlink()
+                if case in ("malformed", "unresolved"):
+                    (native.cg/"cgroup.procs").write_text("broken" if case == "malformed" else "456")
+                if case == "child":
+                    child = native.cg/"nested"
+                    child.mkdir()
+                    (child/"cgroup.procs").write_text("456")
+                    native.processes[456] = ProcessObservation(456, 123, 123, "22", state="S")
+                if case == "terminal":
+                    receipt = self.finish(native)
+                else:
+                    with self.assertLogs("runtime.platform.linux_systemd", level="WARNING") as logs:
+                        receipt = self.finish(native)
+                    self.assertIn("reasons="+reasons, logs.output[0])
+                    self.assertNotIn("PRIVATE", "".join(logs.output))
+                store = HostSessionStore()
+                store.publish(receipt)
+                summary = store.snapshot()["recent"][0]
+                self.assertEqual(summary["terminal_reason"], "cancelled")
+                self.assertEqual(summary["quiescent"], case == "terminal")
+                self.assertEqual(summary["cleanup_status"], "clean" if case == "terminal" else "incomplete")
+                events = summary["enforcement_events"]
+                self.assertEqual(len(events), 3)
+                self.assertEqual(events[0], "cleanup_reason:"+reasons)
+                self.assertTrue(events[1].endswith("/"+result), events)
+                self.assertIn("cleanup_members:"+membership+"/", events[2])
+                self.assertNotIn("PRIVATE", json.dumps(summary))
+                self.assertEqual(receipt.cleanup_observation.membership, membership)
+                self.budgets(native)
+
+    def test_exact_target_identity_and_census_negatives(self) -> None:
+        from runtime.platform.process_census import ProcessObservation
+        for case in ("terminal", "generation", "boot", "group", "inode", "parent",
+                     "live_original", "reused_member", "no_identity", "zombie", "unreadable",
+                     "symlink", "bound_absent", "unbound_present", "unbound_absent", "budget",
+                     "many_groups", "many_pids", "many_bytes", "process_unreadable", "root", "reused_outside", "populated"):
+            with self.subTest(case=case), self.native(terminal_at=10.0) as native:
+                target = self.target(native)
+                native.terminal_at = 0.0
+                if case == "generation": native.generation = "b"*32
+                if case == "group": native.group = "/other/"+native.running.token
+                if case == "boot": target = target.model_copy(update={"boot_id": "00000000-0000-0000-0000-000000000000"})
+                if case == "inode": target = target.model_copy(update={"cgroup_inode": target.cgroup_inode+1})
+                if case == "parent": target = target.model_copy(update={"parent_inode": target.parent_inode+1})
+                if case == "root": target = target.model_copy(update={"root_inode": target.root_inode+1})
+                if case in ("live_original", "zombie"):
+                    native.processes[123] = ProcessObservation(123, 1, 123, "1", state="Z" if case == "zombie" else "S")
+                if case in ("reused_member", "no_identity"):
+                    (native.cg/"cgroup.procs").write_text("123")
+                    native.processes[123] = ProcessObservation(123, 1, 123,
+                        "2" if case == "reused_member" else None, state="S")
+                if case == "reused_outside":
+                    native.processes[123] = ProcessObservation(123, 1, 123, "2", state="S")
+                if case == "unreadable": (native.cg/"cgroup.procs").unlink()
+                if case == "populated": (native.cg/"cgroup.events").write_text("populated 1\n")
+                if case == "many_groups":
+                    for index in range(256):
+                        child = native.cg/str(index)
+                        child.mkdir()
+                        (child/"cgroup.procs").write_text("")
+                if case == "many_pids":
+                    (native.cg/"cgroup.procs").write_text("456\n"*4097)
+                    native.processes[456] = ProcessObservation(456, 1, 123, "22", state="Z")
+                if case == "many_bytes": (native.cg/"cgroup.procs").write_bytes(b" "*1048577)
+                if case == "process_unreadable": (native.root/"proc"/"123").mkdir()
+                if case == "symlink":
+                    (native.cg/"cgroup.procs").unlink()
+                    (native.root/"empty").write_text("")
+                    (native.cg/"cgroup.procs").symlink_to(native.root/"empty")
+                if case.startswith("unbound"):
+                    target = target.model_copy(update={"invocation_id": None, "cgroup_device": None,
+                        "cgroup_inode": None, "original_processes": (), "prelaunch_absent": True})
+                if case.endswith("absent"):
+                    shutil.rmtree(native.cg)
+                    native.error = "absent"
+                observation = native.backend.inspect_cleanup(target, timeout=0.0 if case == "budget" else 2.0)
+                self.assertEqual(observation.quiescent, case in ("terminal", "zombie", "bound_absent", "unbound_absent", "reused_outside"))
+                self.assertFalse(any("kill" in argv or "stop" in argv for _, argv, _ in native.calls))
+                if case == "generation":
+                    with self.assertLogs("runtime.platform.linux_systemd", level="WARNING"):
+                        self.assertFalse(self.finish(native).quiescent)
+                    self.assertFalse(any("kill" in argv or "stop" in argv for _, argv, _ in native.calls))
+        # The production launch boundary must retain its verified generation;
+        # target inspection cannot authenticate an identity invented after exit.
+        from runtime.platform.session_backend import BackendLaunchError, LaunchSpec, PendingHandle
+        from runtime.platform.enforcement_policy import enforcement_policy_for
+        from unittest.mock import Mock
+        for valid in (True, False):
+            with self.subTest(launch_binding=valid), self.native(terminal_at=10.0) as native:
+                native.backend._launched.clear()
+                native.generation = "a"*32 if valid else ""
+                policy = enforcement_policy_for("thread")
+                for filename, value in (("memory.high", policy.memory_high_bytes),
+                                        ("memory.max", policy.memory_max_bytes), ("pids.max", policy.tasks_max)):
+                    (native.cg/filename).write_text(str(value))
+                proc = SimpleNamespace(pid=123, poll=lambda: None, kill=Mock())
+                with patch.object(native.backend, "_systemd_run_scope", return_value=proc), patch.object(
+                    native.backend, "_proc_cgroup", return_value=native.group
+                ), patch.object(native.backend._census, "start_identity", return_value="1"), patch.object(
+                    native.backend, "_start_exit_capture"
+                ):
+                    pending = PendingHandle(native.backend.name, native.running.token, "synthetic", invocation_kind="thread")
+                    if valid:
+                        running = native.backend.launch(pending, LaunchSpec(("synthetic-provider",)))
+                        self.assertEqual(running.token, native.running.token)
+                        self.assertEqual(native.backend._launched[running.token].invocation_id, "a"*32)
+                        proc.kill.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(BackendLaunchError, "generation"):
+                            native.backend.launch(pending, LaunchSpec(("synthetic-provider",)))
+                        self.assertEqual(native.backend._launched, {})
+                        proc.kill.assert_called_once()
+
+    def test_store_format_roundtrip_and_failures(self) -> None:
+        import os
+        from runtime.infrastructure.host_cleanup_store import (
+            CleanupCause, CleanupOwner, HostCleanupError, HostCleanupRecord, HostCleanupStore,
+        )
+        with self.native(terminal_at=10.0) as native:
+            target = self.target(native)
+            unbound = target.model_copy(update={"invocation_id": None, "cgroup_device": None,
+                "cgroup_inode": None, "original_processes": (), "prelaunch_absent": True})
+            owner = CleanupOwner(runtime=str(native.root), org="synthetic", database=str(native.root/"org.db"),
+                agent_id="worker", session_id="sess-synthetic", preparation_id="prep", attempt_id="attempt",
+                thread_id="THR-synthetic", invocation_id=1)
+            record = HostCleanupRecord(record_id="c"*32, generation=1, phase="armed", owner=owner, target=unbound)
+            store = HostCleanupStore(native.root, native.root)
+            store.publish(record)
+            self.assertEqual(HostCleanupStore(native.root, native.root).read(record.record_id), record)
+            bound = record.model_copy(update={"generation": 2, "phase": "bound", "target": target.model_copy(update={"prelaunch_absent": True})})
+            store.publish(bound, expected=record)
+            original = native.backend.inspect_cleanup(bound.target)
+            unresolved = bound.model_copy(update={"generation": 3, "phase": "unresolved",
+                "causes": (CleanupCause(code="cleanup_incomplete", generation=1),), "original_observation": original})
+            store.publish(unresolved, expected=bound)
+            native.terminal_at = 0.0
+            latest = native.backend.inspect_cleanup(bound.target)
+            retry = unresolved.model_copy(update={"generation": 4, "latest_observation": latest})
+            store.publish(retry, expected=unresolved)
+            reopened = HostCleanupStore(native.root, native.root).read(record.record_id)
+            self.assertEqual(reopened.original_observation.events()[0], "cleanup_reason:unit_active")
+            self.assertTrue(reopened.latest_observation.quiescent)
+            self.assertEqual(reopened.causes, unresolved.causes)
+            with self.assertRaises(HostCleanupError): store.publish(retry, expected=unresolved)
+            with self.assertRaises(HostCleanupError): HostCleanupStore(native.root, native.cg).read(record.record_id)
+            for changed in (retry.model_copy(update={"generation": 7}),
+                            retry.model_copy(update={"generation": 5, "original_observation": latest}),
+                            retry.model_copy(update={"generation": 5, "owner": owner.model_copy(update={"session_id": "foreign"})}),
+                            retry.model_copy(update={"generation": 5, "target": bound.target.model_copy(update={"invocation_id": "b"*32})})):
+                with self.assertRaises(HostCleanupError): store.publish(changed, expected=retry)
+                self.assertEqual(store.read(record.record_id), retry)
+            data = retry.to_bytes()
+            for raw in (data.replace(b'"version":1', b'"version":1,"version":1'),
+                        data.replace(b'"version":1', b'"version":true'),
+                        data.replace(b'"invocation_id":1,', b'"invocation_id":true,'),
+                        data.replace(b'"invocation_id":1,', b'"invocation_id":"1",'),
+                        data.replace(b'"session_id":"sess-synthetic"', b'"session_id":"sess-synthetic","extra":1'),
+                        data+b' '*32768, b'{',
+                        data.replace(b'"session_id":"sess-synthetic"', b'"session_id":"sess-synthetic","session_id":"other"')):
+                with self.subTest(raw=raw[:20]), self.assertRaises(HostCleanupError): HostCleanupRecord.parse(raw)
+            # The byte budget applies to actual ASCII-escaped JSON too.
+            escaped = data.replace(b'"org":"synthetic"', b'"org":"'+b'\\u0061'*6000+b'"')
+            with self.assertRaises(HostCleanupError): HostCleanupRecord.parse(escaped)
+            path = native.root/"host-cleanup"/(record.record_id+".json")
+            for mode in (0o644, 0o666):
+                path.chmod(mode)
+                with self.assertRaises(HostCleanupError): store.read(record.record_id)
+            path.chmod(0o600)
+            alias = path.with_name("alias")
+            os.link(path, alias)
+            with self.assertRaises(HostCleanupError): store.read(record.record_id)
+            alias.unlink()
+            saved = path.read_bytes()
+            path.unlink()
+            path.symlink_to(native.root/"absent")
+            with self.assertRaises(HostCleanupError): store.read(record.record_id)
+            path.unlink()
+            path.write_bytes(saved)
+            path.chmod(0o600)
+            # File-fsync failure preserves the pending inode and old committed
+            # bytes. A fresh reader refuses the ambiguous publication.
+            update = retry.model_copy(update={"generation": 5})
+            with patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=OSError("synthetic fsync")):
+                with self.assertRaises(HostCleanupError): store.publish(update, expected=retry)
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertTrue(path.with_name("."+path.name+".pending").exists())
+            with self.assertRaises(HostCleanupError): HostCleanupStore(native.root, native.root).read(record.record_id)
+            second = record.model_copy(update={"record_id": "d"*32})
+            store.publish(second)
+            second_update = second.model_copy(update={"generation": 2, "phase": "unresolved",
+                "causes": (CleanupCause(code="publication_failure", generation=1),)})
+            real_fsync = os.fsync
+
+            def fail_parent(fd: int) -> None:
+                import stat
+                if stat.S_ISDIR(os.fstat(fd).st_mode): raise OSError("synthetic parent fsync")
+                real_fsync(fd)
+
+            with patch("runtime.infrastructure.host_cleanup_store.os.fsync", side_effect=fail_parent):
+                with self.assertRaises(HostCleanupError): store.publish(second_update, expected=second)
+            self.assertEqual(HostCleanupStore(native.root, native.root).read(second.record_id), second_update)
 
 
 def seed(org: Any, name: str = "THR-recovery", *, settled: bool = True, quiescent: bool = True,

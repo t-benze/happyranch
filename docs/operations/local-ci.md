@@ -404,6 +404,23 @@ retention of exhausted threads. No provider, live daemon or retired unit tree
 is used. Actual isolated-home spawn-to-serving timing is a separate task-scoped
 observation, not an integration-suite run or new CI trigger.
 
+The #1944 slice-1 selection is:
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupObservationTests -v
+```
+
+It drives real Linux finish/target inspection and HostSessionStore publication
+with private cgroup files, injected native command/process observations and time:
+timed active/deactivating transitions, query diagnostics/errors/timeouts,
+recursive/unreadable/malformed/exhausted census, changed target identities and
+original-process checks. It also executes the real 32 KiB closed cleanup-store
+format and atomic writer/readback, including stale/conflicting updates, duplicate
+JSON keys, unsafe files and interrupted file/parent fsync. It starts no daemon,
+provider or real systemd command. Durable arming, coordinator/admission/lifecycle
+recovery and browser acceptance remain later-slice coverage. No retired suite,
+general integration (SKIPPED THR-243) or ad hoc Product E2E is authorized.
+
 ## Focused daemon lifetime lock
 
 ```sh

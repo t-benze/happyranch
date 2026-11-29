@@ -351,6 +351,58 @@ The initial cleanup grace is a measured low-single-digit canary input
 recorded from the first canary. Final thresholds/grace remain receipt-driven
 and unapproved.
 
+### Exact Linux cleanup observations (#1944, slice 1)
+
+Linux finish polls the combined predicate: complete empty recursive cgroup
+membership corroborated by the kernel's hierarchy-wide `cgroup.events populated=0`,
+a positively terminal/absent exact unit, and original processes
+positively absent, dead or replaced by a different start identity. Empty
+membership while the unit remains active/deactivating keeps polling through the
+existing TERM and KILL budgets. Stop, query, census and sleep consume those
+budgets; command timeouts never exceed the remaining allowance. Launch retains
+the verified systemd InvocationID. A changed generation is neither clearance
+nor authority to stop/kill its replacement. Query diagnostics are separate from
+state stdout; errors, malformed/unreadable membership and exhausted observation
+bounds remain unknown. Recursive observations stop at 256 groups, 4096 PID
+entries, 1 MiB of membership bytes or their remaining time allowance.
+
+The first three receipt events are `cleanup_reason:<fixed causes or none>`,
+`cleanup_unit:<ActiveState>/<SubState>/<result>`, and
+`cleanup_members:<empty|present|unreadable>/cgroup_<present|absent|unknown>`.
+Causes are ordered `members_present,members_unreadable,unit_active`; the last
+means terminality was not proved, including query errors. Existing provenance
+events follow these entries. The existing three-event operator cap is unchanged.
+INCOMPLETE logs retain exact unit, request correlation, textual state, result,
+membership/count, escalation and causes, without argv/environment or stderr.
+
+`CleanupInspectionBackend` is an optional capability separate from the common
+backend protocol. Linux `cleanup_target(running)` captures a live authenticated
+binding; `inspect_cleanup(target, timeout)` observes without signaling. Targets
+bind boot, unit/InvocationID, canonical cgroup root and parent identities, exact
+expected path/inode and original PID/start identities. Observations bracket a
+complete census with unit reads and retain identity results. Positive unit/path
+absence differs from a failed query/stat. These observations alone do not open
+admission or settle a producer.
+
+`HostCleanupStore` owns the closed version-1 outstanding-record format at
+`<daemon_home>/host-cleanup/`: immutable runtime/org/database/permanent-agent/
+session/preparation/attempt owner, optional real thread/strict INTEGER invocation,
+exact target, generation/phase, fixed cause generations, original observation,
+bounded latest/retry snapshot. Actual UTF-8 input/output is limited to 32 KiB;
+duplicate keys, unknown fields, aliases, unsafe ownership/modes, changed owners
+or bindings and stale generations refuse read/write. Publication uses exclusive
+no-follow pending files, file fsync, expected content/generation comparison,
+descriptor-relative no-clobber create or atomic replace, parent fsync and
+readback. Failed pending publications remain uncertainty. Successful updates
+retain the original WHY and cause generations. This is same-user durability,
+not an isolation boundary.
+
+Slice 1 ships only observation and storage. Prelaunch arming/binding, discovery,
+record retirement, cause accounting, scheduled rechecks, exact-final-row
+append-only evidence and Health retry projection belong to later slices of the
+same PR. The store is not yet constructed by the daemon; no automatic recovery
+or legacy custody reconstruction is claimed at this boundary.
+
 ## Measurement
 
 Portable sampling runs at a bounded interval; cadence and inter-sample gaps

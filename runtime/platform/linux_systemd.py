@@ -96,6 +96,10 @@ from runtime.platform.session_backend import (
     CapabilityLevel,
     CapabilityReport,
     CleanupStatus,
+    CleanupIdentity,
+    CleanupObservation,
+    CleanupProcessCheck,
+    CleanupTarget,
     MeasurementProvenance,
     PendingHandle,
     Receipt,
@@ -202,8 +206,22 @@ class _LaunchState:
     cgroup: str
     root_pid: int
     started_at: float
+    invocation_id: str = ""
     observation: _KernelObservation | None = None
     capture_done: threading.Event = field(default_factory=threading.Event)
+
+
+@dataclass(frozen=True)
+class _UnitState:
+    active: str = "unknown"
+    sub: str = "unknown"
+    result: str = "unknown"
+    invocation: str = ""
+    cgroup: str = ""
+
+    @property
+    def terminal(self) -> bool:
+        return self.result in ("ok", "not_found") and self.active in ("inactive", "failed")
 
 
 class LinuxSystemdBackend:
@@ -590,32 +608,279 @@ class LinuxSystemdBackend:
         return os.path.isdir(os.path.join(self._cgroup_root, cg.lstrip("/")))
 
     def _cgroup_members(self, cg: str) -> dict[int, str] | None:
-        """Current cgroup members: pid -> start identity (identity-safe).
+        """Complete hierarchical membership, or UNKNOWN (never filtered empty)."""
+        members, _, complete, _ = self._cleanup_members(cg, self._monotonic() + 1.0)
+        return members if complete else None
 
-        Returns ``None`` when the cgroup still exists but its membership
-        cannot be READ (``cgroup.procs`` unreadable) — an unverifiable
-        membership is never treated as empty (fail-closed). A fully removed
-        cgroup (the scope was stopped) is genuinely empty.
+    def _open_cgroup(self, cg: str) -> int:
+        """Walk from the configured root without following directory symlinks."""
+        parts = cg.split("/")[1:]
+        if not cg.startswith("/") or any(p in ("", ".", "..") for p in parts):
+            raise OSError("invalid cgroup path")
+        fd = os.open(self._cgroup_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            for part in parts:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                dir_fd=fd)
+                os.close(fd)
+                fd = child
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
 
-        Unreaped zombies are excluded: a zombie is already dead and answers
-        no signal — it must never be reported as surviving residue."""
-        if not self._cgroup_dir_exists(cg):
-            return {}
-        raw = self._read_file(cg, "cgroup.procs")
-        if raw is None:
-            return None
+    def _cleanup_members(self, cg: str, deadline: float) -> tuple[dict[int, str], str, bool, tuple[int, int] | None]:
         members: dict[int, str] = {}
-        for tok in raw.split():
+        groups, pids, size = 0, 0, 0
+        identity = None
+
+        def visit(fd: int) -> None:
+            nonlocal groups, pids, size
+            groups += 1
+            if groups > 256 or self._monotonic() >= deadline:
+                raise OSError("cgroup observation exhausted")
+            procs = os.open("cgroup.procs", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
             try:
-                pid = int(tok)
-            except ValueError:
-                continue
-            observation = self._census.reader().read_process(pid)
-            if observation is None or is_zombie(observation.state):
-                continue
-            if observation.start_identity is not None:
-                members[pid] = observation.start_identity
-        return members
+                chunks = []
+                while True:
+                    chunk = os.read(procs, min(65536, 1048577 - size))
+                    size += len(chunk)
+                    if size > 1048576 or self._monotonic() >= deadline:
+                        raise OSError("cgroup membership exhausted")
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
+            finally:
+                os.close(procs)
+            for token in raw.decode("ascii").split():
+                pids += 1
+                if pids > 4096 or not token.isdecimal() or int(token) <= 0 or self._monotonic() >= deadline:
+                    raise OSError("invalid or exhausted cgroup membership")
+                pid = int(token)
+                proc = self._reader.read_process(pid)
+                if proc is None or proc.pid != pid or not proc.start_identity or proc.state is None:
+                    raise OSError("unresolved cgroup member")
+                if not is_zombie(proc.state):
+                    if pid in members and members[pid] != proc.start_identity:
+                        raise OSError("changed process identity")
+                    members[pid] = proc.start_identity
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    if self._monotonic() >= deadline:
+                        raise OSError("cgroup observation exhausted")
+                    if entry.is_symlink():
+                        raise OSError("aliased cgroup entry")
+                    if entry.is_dir(follow_symlinks=False):
+                        child = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                        dir_fd=fd)
+                        try:
+                            visit(child)
+                        finally:
+                            os.close(child)
+
+        try:
+            fd = self._open_cgroup(cg)
+        except FileNotFoundError:
+            return members, "absent", True, None
+        except OSError:
+            return members, "unknown", False, None
+        try:
+            info = os.fstat(fd)
+            identity = (info.st_dev, info.st_ino)
+            visit(fd)
+            # One kernel hierarchy-wide empty witness closes the gap between
+            # sequential descendant reads (a member can move/fork mid-walk).
+            events_fd = os.open("cgroup.events", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            try:
+                events = os.read(events_fd, 513)
+            finally:
+                os.close(events_fd)
+            populated = [line.split() for line in events.decode("ascii").splitlines()
+                         if line.startswith("populated ")]
+            if (len(events) > 512 or len(populated) != 1 or len(populated[0]) != 2
+                    or populated[0][1] not in ("0", "1")
+                    or (not members and populated[0][1] != "0")
+                    or self._monotonic() >= deadline):
+                raise OSError("unproven hierarchical emptiness")
+            # A removed/replaced directory cannot authenticate the current path.
+            current = self._open_cgroup(cg)
+            try:
+                info = os.fstat(current)
+                if (info.st_dev, info.st_ino) != identity:
+                    raise OSError("changed cgroup identity")
+            finally:
+                os.close(current)
+            return members, "present", True, identity
+        except (OSError, UnicodeError, ValueError):
+            return members, "present", False, identity
+        finally:
+            os.close(fd)
+
+    def _cleanup_unit(self, unit: str, deadline: float) -> _UnitState:
+        remaining = deadline - self._monotonic()
+        if remaining <= 0:
+            return _UnitState(result="timeout")
+        try:
+            result = subprocess.run([self._systemctl_bin, "--user", "show",
+                "--property=LoadState,ActiveState,SubState,InvocationID,ControlGroup", unit],
+                capture_output=True, text=True, timeout=remaining)
+        except subprocess.TimeoutExpired:
+            return _UnitState(result="timeout")
+        except OSError:
+            return _UnitState(result="error")
+        # Diagnostics never enter the state parser, receipt or recovery record.
+        if result.returncode != 0:
+            return _UnitState(result="error")
+        values = {}
+        for line in result.stdout.splitlines():
+            key, sep, value = line.partition("=")
+            if not sep or key in values:
+                return _UnitState()
+            values[key] = value
+        if set(values) != {"LoadState", "ActiveState", "SubState", "InvocationID", "ControlGroup"}:
+            return _UnitState()
+        active = values["ActiveState"]
+        if active not in {"active", "reloading", "inactive", "failed", "activating", "deactivating", "maintenance", "refreshing"}:
+            return _UnitState()
+        sub = values["SubState"]
+        if sub not in {"running", "dead", "failed", "start", "stop", "stop-sigterm", "stop-sigkill", "stop-post", "final-sigterm", "final-sigkill", "abandoned", "exited", "waiting"}:
+            sub = "unknown"
+        load = values["LoadState"]
+        if load not in {"loaded", "not-found"}:
+            return _UnitState()
+        invocation = values["InvocationID"]
+        if invocation and (len(invocation) != 32 or any(c not in "0123456789abcdef" for c in invocation)):
+            return _UnitState()
+        if len(values["ControlGroup"]) > 4096:
+            return _UnitState()
+        if load == "not-found" and (invocation or values["ControlGroup"]):
+            return _UnitState()
+        return _UnitState(active, sub, "not_found" if load == "not-found" else "ok",
+                          values["InvocationID"], values["ControlGroup"])
+
+    def _boot_id(self) -> str:
+        try:
+            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as stream:
+                return stream.read(64).strip()
+        except OSError:
+            return ""
+
+    def cleanup_target(self, running: RunningHandle) -> CleanupTarget:
+        """Capture a verified live binding; slice 2 owns prelaunch arming."""
+        with self._launched_lock:
+            state = self._launched.get(running.token)
+        if state is None or running.backend != self.name:
+            raise BackendError("cleanup target has no original launch binding")
+        deadline = self._monotonic() + 2.0
+        before = self._cleanup_unit(state.unit, deadline)
+        root_process = self._reader.read_process(running.root_pid)
+        if (root_process is None or root_process.start_identity != running.start_identity
+                or root_process.pid != state.root_pid or root_process.state is None or is_zombie(root_process.state)
+                or self._proc_cgroup(running.root_pid) != state.cgroup):
+            raise BackendError("cleanup target lost its original live process binding")
+        root_info = os.stat(self._cgroup_root, follow_symlinks=False)
+        parent = state.cgroup.rpartition("/")[0]
+        fd = self._open_cgroup(parent)
+        try:
+            parent_info = os.fstat(fd)
+        finally:
+            os.close(fd)
+        fd = self._open_cgroup(state.cgroup)
+        try:
+            info = os.fstat(fd)
+        finally:
+            os.close(fd)
+        after = self._cleanup_unit(state.unit, deadline)
+        if (before != after or before.result != "ok" or before.cgroup != state.cgroup
+                or not state.invocation_id or before.invocation != state.invocation_id):
+            raise BackendError("cleanup target binding is unresolved")
+        return CleanupTarget(unit=state.unit, boot_id=self._boot_id(),
+            cgroup_root=os.path.realpath(self._cgroup_root), root_device=root_info.st_dev,
+            root_inode=root_info.st_ino, parent_cgroup=parent,
+            parent_device=parent_info.st_dev, parent_inode=parent_info.st_ino,
+            expected_cgroup=state.cgroup, prelaunch_absent=False, invocation_id=before.invocation,
+            cgroup_device=info.st_dev, cgroup_inode=info.st_ino,
+            original_processes=(CleanupIdentity(pid=running.root_pid, start_identity=running.start_identity),))
+
+    def inspect_cleanup(self, target: CleanupTarget, timeout: float = 2.0) -> CleanupObservation:
+        """Observe one exact target without signaling or authorizing admission."""
+        return self._observe_cleanup(target.unit, target.expected_cgroup,
+                                     self._monotonic() + min(max(timeout, 0.0), 2.0), target)
+
+    def _observe_cleanup(self, unit: str, cg: str, deadline: float,
+                         target: CleanupTarget | None = None,
+                         originals: tuple[CleanupIdentity, ...] = (),
+                         expected_invocation: str | None = None) -> CleanupObservation:
+        started = self._monotonic()
+        deadline = min(deadline, started + 2.0)
+        before = self._cleanup_unit(unit, deadline)
+        members, path_result, complete, identity = self._cleanup_members(cg, deadline)
+        after = self._cleanup_unit(unit, deadline)
+        matches = (before.result in ("ok", "not_found") and before == after
+                   and (before.cgroup == cg or (not before.cgroup and before.terminal)))
+        if expected_invocation is not None:
+            matches = matches and (bool(expected_invocation) and before.invocation == expected_invocation
+                                   or before.result == "not_found" and path_result == "absent")
+        boot = self._boot_id()
+        if target is not None:
+            matches = matches and target.cgroup_root == os.path.realpath(self._cgroup_root)
+            absent = before.result == "not_found" and path_result == "absent"
+            try:
+                root = os.stat(self._cgroup_root, follow_symlinks=False)
+                matches = matches and (root.st_dev, root.st_ino) == (target.root_device, target.root_inode)
+            except OSError:
+                matches = False
+            try:
+                fd = self._open_cgroup(target.parent_cgroup)
+                try:
+                    parent = os.fstat(fd)
+                finally:
+                    os.close(fd)
+                matches = matches and (parent.st_dev, parent.st_ino) == (target.parent_device, target.parent_inode)
+            except FileNotFoundError:
+                matches = matches and absent
+            except OSError:
+                matches = False
+            if boot != target.boot_id:
+                matches = matches and bool(boot) and absent
+            elif target.invocation_id is None:
+                matches = matches and absent
+            else:
+                matches = matches and (absent or before.invocation == target.invocation_id)
+                if path_result == "present":
+                    matches = matches and identity == (target.cgroup_device, target.cgroup_inode)
+            originals = target.original_processes
+        checks = tuple(self._check_cleanup_process(original, deadline) for original in originals)
+        return CleanupObservation(unit=unit, started_at=started, finished_at=self._monotonic(),
+            active_state=after.active, sub_state=after.sub, unit_result=after.result,
+            unit_terminal=after.terminal, membership=("unreadable" if not complete else "present" if members else "empty"),
+            cgroup_result=path_result, identity_matches=bool(matches),
+            members=tuple(CleanupIdentity(pid=pid, start_identity=ident) for pid, ident in sorted(members.items())),
+            boot_id=boot, invocation_id=after.invocation, control_group=after.cgroup,
+            cgroup_device=identity[0] if identity else None, cgroup_inode=identity[1] if identity else None,
+            original_checks=checks)
+
+    def _check_cleanup_process(self, original: CleanupIdentity, deadline: float) -> CleanupProcessCheck:
+        result, observed_start, observed_state = "unreadable", None, None
+        if self._monotonic() < deadline:
+            try:
+                proc = self._reader.read_process(original.pid)
+            except (OSError, ValueError):
+                return CleanupProcessCheck(original=original, result="unreadable")
+            if proc is None:
+                try:
+                    os.stat(os.path.join(self._reader._proc_root, str(original.pid)), follow_symlinks=False)
+                except FileNotFoundError:
+                    result = "absent"
+                except OSError:
+                    pass
+            elif proc.pid == original.pid and proc.start_identity and proc.state is not None:
+                observed_start, observed_state = proc.start_identity, str(proc.state)
+                result = ("different_process" if observed_start != original.start_identity
+                          else "dead" if is_zombie(proc.state) else "live")
+        return CleanupProcessCheck(original=original, result=result,
+                                   observed_start=observed_start, observed_state=observed_state)
 
     # ── lifecycle ─────────────────────────────────────────────────
 
@@ -731,7 +996,13 @@ class LinuxSystemdBackend:
             )
         root_pid = proc.pid
         identity = self._census.start_identity(root_pid) or ""
-        state = _LaunchState(unit=unit, cgroup=cg, root_pid=root_pid, started_at=self._monotonic())
+        binding = self._cleanup_unit(unit, self._monotonic() + self._max_launch_wait)
+        if binding.result != "ok" or binding.cgroup != cg or not binding.invocation:
+            self._safe_stop(unit)
+            proc.kill()
+            raise BackendLaunchError("scope generation could not be verified")
+        state = _LaunchState(unit=unit, cgroup=cg, root_pid=root_pid, started_at=self._monotonic(),
+                             invocation_id=binding.invocation)
         with self._launched_lock:
             self._launched[unit] = state
         # The exit-watcher captures authoritative kernel counters at the
@@ -996,18 +1267,18 @@ class LinuxSystemdBackend:
         samples: tuple[ResourceSample, ...] | None = None,
         sample_prefix_gap: float = 0.0,
     ) -> Receipt:
-        """Explicit whole-scope stop on EVERY terminal path, then verify.
+        """Verify whole-scope closure on every terminal path, stopping owned units.
 
         Ordering: await the exit-watcher's immutable kernel observation and
         read authoritative counters (the cgroup disappears on stop — and on
         a clean-success path systemd collects the transient scope ~0.3–0.6
         ms after the contained process exits, before this method runs, so the
         exit-watcher's exit-instant capture while the scope was alive is the
-        primary authoritative source) -> explicit ``systemctl stop`` -> bounded wait
-        for **cgroup emptiness** (the unit can report ``inactive`` while a
+        primary authoritative source) -> generation-checked ``systemctl stop`` -> bounded wait
+        for **terminal unit AND cgroup emptiness** (the unit can report ``inactive`` while a
         TERM-resistant member still lives in its cgroup — the control-group
         kill model: merely observing the main PID exit is insufficient) ->
-        escalate to ``KILL`` when members remain -> verify cgroup emptiness
+        escalate to ``KILL`` on a still-matching unresolved unit -> verify both
         -> identity-verified survivors (guaranteed-cleanup residue,
         admission-blocking) -> bounded receipt.
 
@@ -1029,7 +1300,7 @@ class LinuxSystemdBackend:
             state = _LaunchState(unit=unit, cgroup="", root_pid=running.root_pid, started_at=started)
         cg = state.cgroup
         if not cg:
-            cg = self._control_group_of(unit) or ""
+            cg = self._cleanup_unit(unit, started + max(grace_seconds, 0.0)).cgroup
         # 0. The exit-watcher captured authoritative kernel counters at the
         #    process-exit instant while the scope's cgroup was still valid
         #    (a deterministic pidfd/waitid exit notification wakes it at the
@@ -1045,69 +1316,75 @@ class LinuxSystemdBackend:
         #    above is the primary source); on a cancel/timeout/drain path
         #    the process is still running and this read succeeds.
         counters = self._read_counters(cg) if cg else {}
-        # Whether the scope's cgroup is already gone at finish time: genuine
-        # emptiness (the transient scope was collected after the tree
-        # exited) that must be recorded as explicit evidence, never silently
-        # treated as a verified read.
-        cgroup_vanished = bool(cg) and not self._cgroup_dir_exists(cg)
-        # 2. Explicit stop — clean success included.
-        self._systemctl("stop", unit, timeout=max(grace_seconds + 1.0, 2.0))
-        # 3. Quiescence = cgroup empty (unit state is not authoritative:
-        #    the scope can reach ``inactive`` while members still live in
-        #    its cgroup after a TERM they ignored).
-        members = self._cgroup_members(cg) if cg else {}
-        members_unknown = members is None
-        members_present = bool(members) or members_unknown
-        deadline = started + grace_seconds
+        # All stop/query/census/sleep work shares the existing TERM/KILL
+        # budgets. Empty membership never ends polling while a unit is active.
+        deadline = started + max(grace_seconds, 0.0)
+        kill_deadline = deadline + min(max(grace_seconds, 0.0), 2.0)
+
+        def command(*args: str, until: float) -> None:
+            remaining = until - self._monotonic()
+            if remaining > 0:
+                self._systemctl(*args, timeout=remaining)
+
+        def observe(until: float) -> CleanupObservation:
+            originals = ((CleanupIdentity(pid=running.root_pid, start_identity=running.start_identity),)
+                         if running.start_identity else ())
+            result = self._observe_cleanup(unit, cg, until, originals=originals,
+                                            expected_invocation=state.invocation_id)
+            return result if running.start_identity else result.model_copy(update={"identity_matches": False})
+
+        def poll(until: float) -> CleanupObservation:
+            while True:
+                result = observe(until)
+                if result.quiescent or self._monotonic() >= until:
+                    return result
+                delay = min(result.started_at + 0.05, until) - self._monotonic()
+                if delay > 0:
+                    self._sleep(delay)
+                if self._monotonic() >= until:
+                    return result
+
+        before_stop = self._cleanup_unit(unit, deadline)
+        if (state.invocation_id and before_stop.result == "ok"
+                and before_stop.invocation == state.invocation_id and before_stop.cgroup == cg):
+            command("stop", unit, until=deadline)
+        cleanup_observation = poll(deadline)
         escalated = False
-        while members_present and self._monotonic() < deadline:
-            self._sleep(0.05)
-            members = self._cgroup_members(cg) if cg else {}
-            members_unknown = members is None
-            members_present = bool(members) or members_unknown
-        if members_present:
-            # 4. Escalate to KILL, bounded.
-            escalated = True
-            self._systemctl("kill", "--kill-who=all", "--signal=KILL", unit, timeout=5)
-            self._systemctl("stop", unit, timeout=5)
-            kill_deadline = self._monotonic() + min(grace_seconds, 2.0)
-            while self._monotonic() < kill_deadline:
-                members = self._cgroup_members(cg) if cg else {}
-                if not members and members is not None:
-                    break
-                self._sleep(0.05)
-            else:
-                members = self._cgroup_members(cg) if cg else {}
-            members_unknown = members is None
-            members_present = bool(members) or members_unknown
-        # 5. Identity-safe survivors (guaranteed-cleanup residue).
+        if not cleanup_observation.quiescent and self._monotonic() < kill_deadline:
+            # A blocking TERM stop may consume its entire allowance. Recheck
+            # identity using the KILL allowance before deciding to escalate.
+            cleanup_observation = observe(kill_deadline)
+            # Never signal a generation/path change observed during the census.
+            # A query error retains uncertainty, but is not authority to kill.
+            if not cleanup_observation.quiescent and cleanup_observation.identity_matches:
+                escalated = True
+                command("kill", "--kill-who=all", "--signal=KILL", unit, until=kill_deadline)
+                command("stop", unit, until=kill_deadline)
+            if not cleanup_observation.quiescent:
+                cleanup_observation = poll(kill_deadline)
+        survivor_identities = {member.pid: member.start_identity for member in cleanup_observation.members}
+        for check in cleanup_observation.original_checks:
+            if check.result == "live":
+                survivor_identities[check.original.pid] = check.original.start_identity
         survivors = tuple(
-            SurvivorRecord(
-                pid=pid,
-                start_identity=ident,
-                backend=_BACKEND_NAME,
-                discovered_at=started,
-                last_seen_at=started,
-            )
-            for pid, ident in sorted((members or {}).items())
+            SurvivorRecord(pid=pid, start_identity=identity,
+                backend=_BACKEND_NAME, discovered_at=started, last_seen_at=self._monotonic())
+            for pid, identity in sorted(survivor_identities.items())
         )
-        active = self._unit_active(unit)
-        quiescent = not members_present and not active
-        cleanup = (
-            CleanupStatus.INCOMPLETE
-            if not quiescent
-            else (CleanupStatus.KILL if escalated else CleanupStatus.CLEAN)
-        )
-        # Cleanup evidence is never silently inferred: an unreadable
-        # cgroup is UNKNOWN (fail-closed); a vanished cgroup is genuine
-        # emptiness only when corroborated by a positively-terminal unit
-        # state above, and is recorded explicitly so the receipt never
-        # presents an unverified ``CLEAN`` or a fabricated measurement.
-        enforcement_events = ()
-        if members_unknown:
-            enforcement_events = ("cgroup_procs_unreadable",)
-        elif cgroup_vanished:
-            enforcement_events = ("cgroup_vanished",)
+        quiescent = cleanup_observation.quiescent
+        cleanup = (CleanupStatus.INCOMPLETE if not quiescent
+                   else CleanupStatus.KILL if escalated else CleanupStatus.CLEAN)
+        enforcement_events = cleanup_observation.events()
+        if cleanup_observation.membership == "unreadable":
+            enforcement_events += ("cgroup_procs_unreadable",)
+        elif cleanup_observation.cgroup_result == "absent":
+            enforcement_events += ("cgroup_vanished",)
+        if not quiescent:
+            logger.warning("session cleanup incomplete unit=%s request=%s members=%s count=%d "
+                "unit_state=%s/%s result=%s escalated=%s reasons=%s",
+                unit, running.request_id, cleanup_observation.membership, len(survivors),
+                cleanup_observation.active_state, cleanup_observation.sub_state,
+                cleanup_observation.unit_result, escalated, ",".join(cleanup_observation.reasons))
         # Measurement honesty, per counter: the exit-watcher tracks
         # final-read validity independently for ``memory.peak``,
         # ``cpu.stat`` and ``pids.peak``. A counter whose exit-instant read
@@ -1239,6 +1516,7 @@ class LinuxSystemdBackend:
             survivors=survivors,
             invocation_kind=running.invocation_kind,
             executor_profile=running.executor_profile,
+            cleanup_observation=cleanup_observation,
         )
 
     def abandon(self, pending: PendingHandle) -> None:
@@ -1292,11 +1570,7 @@ class LinuxSystemdBackend:
         timeout, empty output) leaves the unit state UNKNOWN, which is
         treated as still-active — an unknown unit state must never permit a
         CLEAN/quiescent claim."""
-        code, out = self._systemctl("is-active", unit, timeout=5)
-        state = out.strip()
-        if state in ("inactive", "failed", "dead", "not-found"):
-            return False
-        return True
+        return not self._cleanup_unit(unit, self._monotonic() + 5.0).terminal
 
     def _safe_stop(self, unit: str) -> None:
         code, out = self._systemctl("stop", unit, timeout=5)
