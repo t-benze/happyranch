@@ -45,7 +45,7 @@ network, address = ip_network(subnet), ip_address(dial_ip)
 private = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7')
 assert str(network) == subnet and str(address) == dial_ip and address in network and network.prefixlen >= 16
 assert any(network.version == ip_network(n).version and network.subnet_of(ip_network(n)) for n in private)
-ports = ((8443, 'tcp'), (3478, 'udp'))
+ports = ((28443, 'tcp'), (23478, 'udp'))
 # UFW validates the actual CLI path during frontend startup. Python -c's argv
 # is not a file; retain all distro security checks against its fixed CLI.
 sys.argv = ['/usr/sbin/ufw']

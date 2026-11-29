@@ -143,7 +143,7 @@ func (h *homeTransport) verifyRouting() error {
 	// No HTTP request is sent. Per-home bypasses cannot hide a cached proxy here.
 	// Accepted caches cannot adopt later environment edits; InvalidateCache only
 	// resets the OS retry time, and dynamic OS selection was excluded above.
-	for _, authority := range []string{"\x00", homeControlName + ":8443", homeControlName + ":443", h.dialIP + ":8443", h.dialIP + ":443"} {
+	for _, authority := range []string{"\x00", homeControlName + ":28443", homeControlName + ":443", h.dialIP + ":28443", h.dialIP + ":443"} {
 		for _, scheme := range []string{"http", "https"} {
 			req := &http.Request{URL: &url.URL{Scheme: scheme, Host: authority}}
 			for _, selectProxy := range []func(*http.Request) (*url.URL, error){http.ProxyFromEnvironment, tshttpproxy.ProxyFromEnvironment} {

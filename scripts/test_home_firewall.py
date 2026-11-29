@@ -376,7 +376,7 @@ def test_owned_lock_unavailable(composition: Any, monkeypatch: pytest.MonkeyPatc
         owner.cleanup()
     assert [rule.__dict__ for rule in native.rules] == before
     assert v.transactions.read_optional().firewall.states == ('remove_intent', 'added')
-    assert owner.status(timeout=1) == {'8443/tcp': 'remove_intent', '3478/udp': 'added'}
+    assert owner.status(timeout=1) == {'28443/tcp': 'remove_intent', '23478/udp': 'added'}
 
 
 def test_packaged_lock_mount() -> None:
@@ -397,7 +397,7 @@ def test_lifecycle_rules(composition: Any, monkeypatch: pytest.MonkeyPatch, coll
     native.rules.append(unrelated)
     existing = None
     if collision not in ('none', 'inactive'):
-        existing = native.rule(8443, 'tcp', comment=COMMENT if collision == 'owned' else '',
+        existing = native.rule(28443, 'tcp', comment=COMMENT if collision == 'owned' else '',
             action='deny' if collision == 'deny' else 'allow', log=collision == 'log')
         native.rules.append(existing)
     snapshot = [dict(rule.__dict__) for rule in native.rules]
@@ -406,9 +406,9 @@ def test_lifecycle_rules(composition: Any, monkeypatch: pytest.MonkeyPatch, coll
                 'blocked_by_existing' if collision in ('deny', 'log') else 'added')
     assert v.transactions.read_optional().firewall.states == (expected, 'added')
     assert [args[args.index('port') + 1] for args in native.commands] == (
-        ['8443', '3478'] if collision in ('none', 'inactive') else ['3478'])
+        ['28443', '23478'] if collision in ('none', 'inactive') else ['23478'])
     ports = v.lifecycle.dispatch('Enable', os.getuid(), 'firewall', None)['ports']
-    assert ports == {'8443/tcp': expected, '3478/udp': 'added'}
+    assert ports == {'28443/tcp': expected, '23478/udp': 'added'}
     journal = v.transactions.read_optional().to_bytes()
     audit = v.path(str(AUDIT_PATH)).read_bytes()
     commands = list(native.commands)
@@ -424,7 +424,7 @@ def test_lifecycle_rules(composition: Any, monkeypatch: pytest.MonkeyPatch, coll
         # Live advice no longer claims active rules. Durable acquisition still
         # owns the exact persisted-rule cleanup below.
         assert v.lifecycle.dispatch('Enable', os.getuid(), 'firewall', None)['ports'] == {
-            '8443/tcp': 'unverified', '3478/udp': 'unverified'}
+            '28443/tcp': 'unverified', '23478/udp': 'unverified'}
     v.observers.close()
     captured = v.lifecycle.capture('Disable', os.getuid())
     assert v.lifecycle.dispatch('Disable', os.getuid(), 'stop', captured)['outcome'] == 'in_progress'
@@ -446,7 +446,7 @@ def test_unowned_rules_survive_turn_off(composition: Any, monkeypatch: pytest.Mo
     states = tuple('preexisting_not_owned' if index in manual_ports else 'added' for index in range(2))
     assert v.transactions.read_optional().firewall.states == states
     assert v.lifecycle.dispatch('Enable', os.getuid(), 'firewall', None) == {
-        'firewall': 'clear', 'ports': dict(zip(('8443/tcp', '3478/udp'), states))}
+        'firewall': 'clear', 'ports': dict(zip(('28443/tcp', '23478/udp'), states))}
     v.observers.close()
     expected = v.lifecycle.capture('Disable', os.getuid())
     v.lifecycle.dispatch('Disable', os.getuid(), 'stop', expected)
@@ -462,7 +462,7 @@ def test_surviving_delete(composition: Any, monkeypatch: pytest.MonkeyPatch, col
     native = NativeUFW(v, monkeypatch)
     start(v)
     if collision != 'none':
-        native.rules.append(native.rule(8443, 'tcp', comment='foreign',
+        native.rules.append(native.rule(28443, 'tcp', comment='foreign',
             action='deny' if collision == 'deny' else 'allow', log=collision == 'log'))
     before = [dict(rule.__dict__) for rule in native.rules]
     native.keep_deleted_rule = True
@@ -471,7 +471,7 @@ def test_surviving_delete(composition: Any, monkeypatch: pytest.MonkeyPatch, col
         owner.cleanup()
     assert [rule.__dict__ for rule in native.rules] == before
     assert v.transactions.read_optional().firewall.states == ('remove_intent', 'added')
-    assert owner.status(timeout=1) == {'8443/tcp': 'remove_intent', '3478/udp': 'added'}
+    assert owner.status(timeout=1) == {'28443/tcp': 'remove_intent', '23478/udp': 'added'}
     events = [json.loads(line) for line in v.path(str(AUDIT_PATH)).read_text().splitlines()]
     removal = [row for row in events if row['intent_id'] == events[-1]['intent_id']]
     assert removal[0]['event'] == 'turn_off'
@@ -529,7 +529,7 @@ def test_interrupted_helper_enable(composition: Any, monkeypatch: pytest.MonkeyP
     if boundary == 'first-add':
         native.crash_after_add = True
     elif boundary == 'second-add':
-        native.crash_port = 3478
+        native.crash_port = 23478
     else:
         from runtime.remote_access.home_activation_coordinator import HomeActivationCoordinator
         publish = HomeActivationCoordinator.publish_ready
@@ -578,7 +578,7 @@ def test_ready_refresh_keeps_firewall_journal(composition: Any, monkeypatch: pyt
     fresh = HelperLifecycleBackend(v.io)
     for step in ('status', 'firewall'):
         assert fresh.dispatch('Enable', os.getuid(), step, None)['ports'] == {
-            '8443/tcp': 'added', '3478/udp': 'added'}
+            '28443/tcp': 'added', '23478/udp': 'added'}
     assert len(native.rules) == 2
 
 
@@ -591,7 +591,7 @@ def test_live_status_after_restart(composition: Any, monkeypatch: pytest.MonkeyP
     if change in ('deleted', 'manual', 'deny'):
         native.rules.pop(0)
     if change in ('manual', 'deny'):
-        native.rules.insert(0, native.rule(8443, 'tcp', comment='', action='deny' if change == 'deny' else 'allow'))
+        native.rules.insert(0, native.rule(28443, 'tcp', comment='', action='deny' if change == 'deny' else 'allow'))
     if change == 'inactive':
         native.active = False
     if change == 'unavailable':
@@ -602,8 +602,8 @@ def test_live_status_after_restart(composition: Any, monkeypatch: pytest.MonkeyP
               [dict(rule.__dict__) for rule in native.rules], list(native.commands))
     result = HelperLifecycleBackend(v.io).dispatch('Enable', os.getuid(), 'firewall', None,
                                                   deadline=time.monotonic() + 2)
-    assert result['ports'] == {'8443/tcp': expected,
-        '3478/udp': 'unverified' if change in ('inactive', 'unavailable') else 'added'}
+    assert result['ports'] == {'28443/tcp': expected,
+        '23478/udp': 'unverified' if change in ('inactive', 'unavailable') else 'added'}
     if change in ('deleted', 'inactive', 'unavailable', 'deny'):
         assert result['firewall'] == 'unverified'
     assert (v.transactions.read_optional().to_bytes(), v.path(str(AUDIT_PATH)).read_bytes(),
@@ -849,8 +849,8 @@ def test_legacy_journal() -> None:
 
 
 @pytest.mark.parametrize('ports', [
-    {'8443/tcp': 'preexisting_not_owned', '3478/udp': 'blocked_by_existing'},
-    {'8443/tcp': 'skipped_ufw_lock_unavailable', '3478/udp': 'skipped_ufw_lock_unavailable'},
+    {'28443/tcp': 'preexisting_not_owned', '23478/udp': 'blocked_by_existing'},
+    {'28443/tcp': 'skipped_ufw_lock_unavailable', '23478/udp': 'skipped_ufw_lock_unavailable'},
 ], ids=['collision', 'lock-unavailable'])
 def test_status_ports(ports: dict[str, str]) -> None:
     from importlib.util import module_from_spec, spec_from_file_location
@@ -858,14 +858,31 @@ def test_status_ports(ports: dict[str, str]) -> None:
     module = module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    value = status_v2.StatusV2(setup=status_v2.SetupObservation(status_v2.SetupPhase.READY, 0),
-        firewall=status_v2.FirewallObservation(status_v2.FirewallState.UNVERIFIED, 0, ports))
-    raw = status_v2.encode(value)
-    assert status_v2.decode(raw) == value
-    # Native host Status parser is the public display boundary.
     parser = module.Protocol(Path(__file__).parents[1] / 'protocol/native-connection-bridge.v1.json')
     snapshot = dict(setup='ready', runtime='available', observation='known', devices=[],
         pending=None, selected=None, inviteState='unknown', expiresAt=None)
+    value = status_v2.StatusV2(setup=status_v2.SetupObservation(status_v2.SetupPhase.READY, 0),
+        firewall=status_v2.FirewallObservation(status_v2.FirewallState.UNVERIFIED, 0))
+    raw = status_v2.encode(value)
+    # The published per-port field remains a closed current-port set on both boundaries.
+    for invalid in (
+        {'8443/tcp': 'added', '3478/udp': 'added'},
+        {'28443/tcp': 'added'},
+        {'28443/tcp': 'added', '3478/udp': 'added'},
+        {**ports, '8443/tcp': 'added'},
+        {'28443/tcp': 'unknown', '23478/udp': 'added'},
+    ):
+        detail = json.loads(raw)
+        detail['firewall']['ports'] = invalid
+        malformed = json.dumps(detail)
+        with pytest.raises(status_v2.StatusError):
+            status_v2.decode(malformed.encode())
+        with pytest.raises(ValueError):
+            parser.host_details(snapshot, malformed)
+    value = replace(value, firewall=status_v2.FirewallObservation(status_v2.FirewallState.UNVERIFIED, 0, ports))
+    raw = status_v2.encode(value)
+    assert status_v2.decode(raw) == value
+    # Native host Status parser is the public display boundary.
     assert parser.host_details(snapshot, raw.decode())['firewallPorts'] == ports
 
 
@@ -886,7 +903,7 @@ def test_status_journal_without_ufw(step: str, composition: Any, monkeypatch: py
                                   deadline=time.monotonic() + .1)
     assert result == {('firewall' if step == 'firewall' else 'setup'):
                       ('clear' if step == 'firewall' else 'ready'),
-                      'ports': {'8443/tcp': 'added', '3478/udp': 'added'}}
+                      'ports': {'28443/tcp': 'added', '23478/udp': 'added'}}
     if step == 'status':
         from runtime.remote_access.helper_generation import HomeLifecycleClient
         monkeypatch.setattr(HomeLifecycleClient, '_call', lambda *args: result)
