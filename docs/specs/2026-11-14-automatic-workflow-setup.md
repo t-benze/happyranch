@@ -827,105 +827,44 @@ change; no live install, restart, role/Allow or workflow work is authorized.
 
 ### Historical: A4 retained native history prerequisite checkpoint
 
-The THR-380 carry-forward contract above supersedes this checkpoint's startup
-idle/replay requirements; shared readers and preservation validation remain.
+The original checkpoint qualified a coherent query-only source before install
+intent or backup. Its strict idle/replay requirements were superseded by the
+THR-380 carry-forward contract above. P06 retires the remaining upgrade-only
+census and its A4-N owners cases after P02 disconnected automatic upgrades.
+Those retired installation checks are no longer provided by the schema shell.
 
-`BootstrapSource.open` now calls `require_bootstrap_idle_history` on its original
-coherent query-only snapshot after complete source/inventory acquisition and
-before any install intent/backup. The existing strict `ProducerAdmissionStore`,
-`NativeWriterStore` and complete `ThreadAdmissionStore` replay own native format,
-append, original identity and sticky uncertainty. Every selected history must
-be settled, nondeferred and known, with all retained attempts settled/quiescent;
-every remaining Pause entry requires its original owner's reconciliation.
-Complete native invocation/history joins also refuse missing/orphan thread
-evidence. No terminal-label, PID, stale disk-sweep or predecessor-attestation
-exception supplies installation closure. Nothing is backfilled or cleared.
-
-Scalar lengths/counts bound selected payload acquisition before Python fetch;
-the history read retains 8192 rows/64MiB and native 16KiB audit records, with
-complete sibling replay charged again. These are acquisition refusals, never a
-default-runtime size gate. SQL debits the source's existing cumulative 640M
-inventory ledger; the read has its own at-most-five-second deadline clipped by
-the original pre-COMMIT window. A failed gate latches the original source, which
-still owns and closes its raw connection once. A repeat on the same source
-cannot renew a successful or failed read. No writable Database is constructed.
-
-The existing schema shell adds `--bootstrap-owners[=CASE]`: empty, positive
-producer/writer/thread settlement, active/unknown/nonquiescent/replaced histories,
-terminal-task prepared/unknown Pause entries, missing/orphan threads, aggregate
-acquisition, deadline, shared SQL exhaustion and query-only refusal. Synthetic
-fixtures and clocks stay test-side; successful native readers are never stubbed.
-This is only the retained-history prerequisite. Current domain/source closure,
-positive original host/process/preparation custody, registry/cooperating-host
-qualification, supervised helper/parent permission, registration/audit/status,
-coordinator mount and whole-startup acceptance remain incomplete. Keep A4 draft;
-no automatic existing-org install caller or ordinary load cost is added here.
+The existing strict `ProducerAdmissionStore`, `NativeWriterStore` and complete
+`ThreadAdmissionStore` readers retain native format, append, original identity
+and sticky uncertainty in their current domains. Pause reconciliation and
+positive original process/preparation custody remain with their original owners;
+this retirement supplies no settlement, backfill, replay or release authority.
+The former installation-only acquisition/deadline/SQL allowances do not become
+ordinary runtime gates. Complete schema/Pause validation and typed preservation
+inventory remain under their existing owners.
 
 ### Historical: A4 current-domain prerequisite checkpoint
 
-The THR-380 carry-forward contract above supersedes this checkpoint's startup
-idle/replay requirements; shared readers and preservation validation remain.
-
-`BootstrapSource.open` now composes the existing SELECT-only
-`_validate_coding_source_idle` after strict native history on the SAME coherent
-query-only source, before any intent or backup. Storage compatibility and a
-terminal native journal cannot qualify queued task/result/recovery work,
-publication/profile leases or remote operation ownership. The original owner
-retains every predicate and refusal, including pending-job attribution and
-terminal callback joins. No PID/port absence or fresh participation marker
-supplies release and no stored history is rewritten.
-
-Before the existing reader acquires its whole collections, scalar SQL charges
-both observation and validation against the same 8192-row/64MiB acquisition
-ledger with the original per-row bound. The current-domain read shares the
-native-history five-second deadline and original cumulative install SQL ledger;
-there is no reset, retry or ordinary default-load budget override. A refusal
-latches the original source and its original handles close once as before.
-
-The existing `--bootstrap-owners` table adds task_active/task_terminal,
-publication_lease/profile_lease and domain_acquisition. Real native rows observe
-unchanged source values, original causal refusal, no intent/backup and no replay.
-The installation fixture's preservation sentinel is now a terminal task, making
-it eligible for this prerequisite while retaining exact inventory comparison.
-The automatic backup table likewise selects a terminal sentinel through its
-test-side fixture argument; the shared offline fixture remains pending by default.
-These checks prove no live original host/process/preparation, registry or
-cooperating-host clearance. Supervisor/parent permission, final qualified
-registration/status, automatic mounting and whole-startup acceptance remain
-incomplete.
+The original checkpoint composed SELECT-only current-domain ownership checks on
+the same source before intent or backup. THR-380 superseded its startup idle/replay
+requirements; P06 removes the remaining upgrade-only composition and A4-N cases.
+Current task/result/recovery, publication/profile lease, authority and remote
+operation predicates and readers retain their existing owners and refusals.
+Terminal labels, PID/port absence and fresh participation markers supply no
+release; no stored history is rewritten. The historical installation budgets
+and source latch are no longer a separate current-domain startup prerequisite.
 
 ### Historical: A4 repository-preparation prerequisite checkpoint
 
-The THR-380 carry-forward contract above supersedes this checkpoint's startup
-idle/replay requirements; shared readers and preservation validation remain.
-
-The same `require_bootstrap_idle_history` snapshot now composes the existing
+The original checkpoint required repository-preparation closure on the same
+query-only installation source. THR-380 superseded that startup idle/replay
+requirement; P06 retires the remaining census and repository A4-N cases.
 `TasksMixin.repository_preparation_history_uncommitted` and
-`repository_preparation_closed` owners. Each original obligation must retain its
-complete immutable owner/repository/sequence and belong to the selected org, with
-positive original command receipts or no-admission proof, worker return, outer closure and a
-final validated `closed` record. A valid unfinished prefix, dead process, terminal
-task or successful command cannot supply missing preparation/outer evidence.
-Malformed native history retains the original reader's cause; no event is
-rewritten, backfilled, settled or replayed.
-
-The whole repository collection is included in the original scalar row/byte/
-per-payload acquisition guard before native payload reads. Complete scoped replay
-is charged again to the SAME 8192-row/64MiB acquisition ledger and cumulative
-inventory SQL ledger, inside the original five-second native-history deadline.
-The facade exposes only the same raw query-only connection, never a writable
-Database. Refusal still precedes intent/backup and latches the original source.
-
-The existing `--bootstrap-owners` table adds repository_opened, repository_started,
-repository_finished, repository_returned, repository_outer, repository_closed,
-repository_unsealed, repository_rewrite, repository_foreign and
-repository_acquisition. Original native constructors/append validation build the
-private synthetic history fixtures;
-actual strict replay, exact unchanged source, no effects/no replay and positive
-original close remain observed. No successful validator is stubbed. This durable
-preparation prerequisite grants no live original host/process or registry/
-cooperating-host qualification. Supervisor/parent permission, final registration/
-status, startup mounting and whole-listener acceptance remain incomplete.
+`repository_preparation_closed` remain current native owners. Their immutable
+owner/repository/sequence, original command receipts or no-admission proof,
+worker return, outer closure and validated closure rules are unchanged. A valid
+unfinished prefix, dead process, terminal task or successful command cannot
+supply missing preparation/outer evidence. Retirement grants no live host,
+registry or cooperating-host clearance and no settlement or retry authority.
 
 ### A4 final entry startup isolation checkpoint
 

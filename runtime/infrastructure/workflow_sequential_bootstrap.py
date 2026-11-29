@@ -1184,7 +1184,6 @@ class BootstrapSource:
                         for table in SEQUENTIAL_TABLES
                         if table not in (*SEQUENTIAL_RETAINED_TABLES, 'workflow_seq_schema_versions'))):
                     raise BootstrapEvidenceError('workflow_setup_history_nonempty_upgrade_refused')
-            require_bootstrap_idle_history(self)
             _close_descriptor(parent)
         except BaseException:
             self.failed = True
@@ -1326,114 +1325,6 @@ class BootstrapSource:
             self.failed = True
             raise BootstrapEvidenceError('workflow_setup_source_close_unknown') from errors[0]
         self.closed = True
-
-
-def require_bootstrap_idle_history(source: BootstrapSource, *, writer: sqlite3.Connection | None = None) -> None:
-    """Startup-only carry-forward admission under the original cooperative EX.
-
-    THR-380 Option A: native producer/Pause/thread/repository histories and
-    version-1 source owners remain with their original readers. Installation
-    preserves their typed rows exactly and cannot adopt them as sequential runs.
-    Complete schema/Pause validation and whole-DB preservation inventory remain
-    unchanged. Ordinary loader Pause recovery is independent of installation.
-    Original EX excludes participating live owners; native writer and workflow
-    publication/profile/recovery owners still refuse. Repeat before COMMIT on
-    the same cumulative ledger. Pre-A1 daemons remain a cooperative limitation.
-    """
-    from types import SimpleNamespace
-    from runtime.infrastructure.producer_admission import NativeWriterStore, historical_disk_sweep
-    from runtime.infrastructure.workflow_schema import _validate_submission_source_ownership
-    from runtime.infrastructure.team_move_store import validate_team_move_schema
-    from runtime.orchestrator.run_step import TERMINAL_STATES
-
-    if writer is None and source._history_started:
-        raise BootstrapEvidenceError('workflow_setup_history_latched')
-    source._unchanged() if writer is None else source._check()
-    conn = source.source if writer is None else writer
-    if (conn is None or source.layout is None
-            or source.layout.sequential and source.layout.schema_version != 1
-            or not conn.in_transaction
-            or writer is None and conn.execute('PRAGMA query_only').fetchone()[0] != 1
-            or writer is not None and not any(record['connection'] is writer and not record['attempted']
-                                             for record in source.connections)):
-        raise BootstrapEvidenceError('workflow_setup_history_owner_invalid')
-    source._history_started = True
-    deadline = min(time.monotonic()+5, source.allowance.deadline)
-
-    def check() -> None:
-        source._check()
-        if time.monotonic() >= deadline:
-            raise BootstrapEvidenceError('workflow_setup_history_deadline')
-
-    def progress() -> int:
-        source._inventory_steps += 1000
-        return int(source._inventory_steps > 640000000 or time.monotonic() >= deadline)
-
-    try:
-        source._inventory_steps += 1000
-        if source._inventory_steps > 640000000:
-            raise BootstrapEvidenceError('workflow_setup_inventory_exhausted')
-        conn.set_progress_handler(progress, 1000)
-        check()
-        # Only native writers still need complete historical replay here.
-        # Scalar-bound that category before its strict reader acquires payloads;
-        # unrelated carried-forward history consumes no replay allowance.
-        audit_size = '+'.join('coalesce(length(CAST('+name+' AS BLOB)),0)'
-                              for name in ('task_id', 'agent', 'payload'))
-        bounds = conn.execute('SELECT count(*),coalesce(sum('+audit_size+'),0),'
-            'coalesce(max(length(CAST(payload AS BLOB))),0),'
-            "coalesce(sum(typeof(payload)!='text'),0) FROM audit_log WHERE action='team_move_native_writer'").fetchone()
-        if bounds[0] > 8192 or bounds[1] > 64*1048576 or bounds[2] > 16384 or bounds[3]:
-            raise BootstrapEvidenceError('workflow_setup_history_acquisition_exhausted')
-        check()
-        facade = SimpleNamespace(_conn=conn)
-        writers = NativeWriterStore(facade, source.fence.root.name).history_uncommitted()
-        if any(state.state != 'settled' and not historical_disk_sweep(key, state, set())
-               for key, state in writers.items()):
-            raise BootstrapEvidenceError('workflow_setup_history_not_idle')
-        # No native history replay is needed for byte-exact carry-forward.
-        # In particular, invocations without lifecycle instrumentation are
-        # pre-instrumentation legacy, not missing evidence to initialize/repair.
-        # Do not change the shared offline _validate_coding_source_idle reader.
-        _validate_submission_source_ownership(conn, source.layout.document)
-        # Native recovery receipts on ended tasks are preservation-only history
-        # (THR-380 R7). Missing/non-terminal tasks retain the startup veto. This
-        # grants no settlement or recovery authority to the sequential engine.
-        terminal = tuple(sorted(status.value for status in TERMINAL_STATES))
-        if conn.execute(
-            "SELECT 1 FROM task_completion_recoveries AS r "
-            "WHERE r.state NOT IN ('callback_consumed','expired','restart_settled','superseded') "
-            "AND NOT EXISTS (SELECT 1 FROM tasks AS t WHERE t.id=r.task_id AND t.status IN ("
-            + ','.join('?' for _ in terminal) + ')) LIMIT 1', terminal,
-        ).fetchone():
-            raise BootstrapEvidenceError('workflow_setup_history_not_idle')
-        check()
-        for table, predicate in (
-            ('workflow_authority_pointers', "state!='ready'"),
-            ('workflow_dispatch_operations', "state NOT IN ('cancelled','completed')"),
-            ('workflow_dispatch_outbox', "state NOT IN ('cancelled','completed')"),
-            ('workflow_request_task_bridges', "state NOT IN ('cancelled','completed')"),
-            ('workflow_draft_dispatch_intents', "state NOT IN ('cancelled','failed','completed')"),
-            ('remote_job_attempts', "state!='terminal'"),
-            ('remote_runner_workspaces', "active_attempt_id IS NOT NULL OR state IN ('leased','recreate_pending','uncertain')"),
-        ):
-            if table == 'workflow_draft_dispatch_intents' and source.layout.document == 'F':
-                continue
-            # Existing current-domain predicates, bounded output without
-            # materializing historical rows or replaying sibling collections.
-            if conn.execute('SELECT 1 FROM '+table+' WHERE '+predicate+' LIMIT 1').fetchone():
-                raise BootstrapEvidenceError('workflow_setup_history_not_idle')
-            check()
-        if (validate_team_move_schema(conn, org_slug=source.fence.root.name)
-                and conn.execute('SELECT 1 FROM team_move_operations WHERE active_slot IS NOT NULL LIMIT 1').fetchone()):
-            raise BootstrapEvidenceError('workflow_setup_history_not_idle')
-        check()
-        source._unchanged() if writer is None else source._check()
-    except BaseException:
-        source.failed = True
-        raise
-    finally:
-        conn.set_progress_handler(None, 0)
 
 
 _PIPE_LIMIT = 16384

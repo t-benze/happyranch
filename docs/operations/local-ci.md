@@ -345,10 +345,11 @@ Shared startup/thread release checks remain in `scripts/test_thread_startup_rele
 The no-upgrade startup proof remains
 `bash scripts/test-daemon-startup-timing.sh --no-upgrade`.
 
-The separate `--bootstrap-owners=CASE` schema-shell checks retain carried-forward
-native histories/legacy, unchanged source bytes, writer/lease refusals and
-unchanged time/SQL limits. These focused scripts stay outside retired Python
-units, skipped general integration and scheduled Product E2E.
+P06 retires the upgrade-only A4-N owners selection together with its idle-history
+census. Current native ownership and settlement checks remain with their domain
+owners; the retired upgrade behavior is not claimed as coverage elsewhere.
+Retained focused scripts stay outside retired Python units, skipped general
+integration and scheduled Product E2E.
 
 ## Focused repository refresh (THR-381)
 
