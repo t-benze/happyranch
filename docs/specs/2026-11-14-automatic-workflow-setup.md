@@ -140,11 +140,11 @@ steps. Reservations precede execution and each progress interval (at most 1000
 steps); unused final reservations stay charged across checks. The absolute
 deadline is clipped to the original operation deadline; the offline operation
 retains its 900-second ceiling. This ledger is separate from L32M, A/B/C2M,
-logical limits, inventory and installer ownership allowances. Creating a ledger
-without `SequentialInstallAllowance` never selects that allowance's larger
-ownership/inventory acquisition. Complete-reader and load policies are unchanged.
+logical limits and complete-reader acquisition. P11 removes the separate
+`SequentialInstallAllowance` and installer inventory; the integrity ledger does
+not extend complete-reader or load policies.
 
-The offline CLI and owning primitive require these checks in order:
+The historical offline CLI/primitive (retired by P10/P11) required these checks:
 
 1. The coherent read-only source, before accepting the operator's backup.
 2. The independently hashed backup reopened read-only/query-only, before
@@ -260,7 +260,8 @@ means the complete final schema2/ownership2 layout, marker 2 and exact reviewed
 Coding@2, Coding@3 and Draft→Review@1 catalog rows were observed in one read-only
 snapshot. Both F+coding live storage and fresh J+coding are accepted. Settings
 are optional: empty/Disabled defaults do not prevent readiness. Missing catalog
-rows or supported schema1 storage remain unverified; bad current markers/pins,
+rows remain unverified. P11 removes schema1 support: residual schema1 storage,
+bad current markers/pins,
 unsafe paths, unavailable fences, busy storage, identity drift and exhausted
 budgets fail closed. No history scan or status-driven install/registration runs.
 

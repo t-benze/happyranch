@@ -495,9 +495,10 @@ members with committed original terminal and outer proofs
 are revisited under the authority writer and finished by the existing finish
 owner. This drains an outer-before-fence race without accepting output or
 allocating a visit. Missing proofs retain the outstanding original owner.
-This drain uses the complete layout reader before reading @2 columns; retained
-schema1 and absent sequential storage keep ordinary settlement unchanged and
-are never installed or migrated. Invalid supported @2 storage still refuses.
+This drain uses the complete layout reader before reading @2 columns. Absent
+sequential storage keeps ordinary settlement unchanged and is never installed or
+migrated. P11 retires schema1 layout support; residual schema1 and invalid
+supported @2 storage refuse through the complete reader.
 Unconsumed inbox and stored delivery rows remain immutable. Dependency observations derive
 `initiator_terminal` for a terminal source, or `unavailable` with
 `initiator_agent_unavailable` when the recorded agent is no longer an active,
