@@ -19,6 +19,16 @@ preference: “Runtime reachable.” / “运行时可连接。” and “Observ
 Ctrl-C disconnects.” / “正在检查访问权限；按 Ctrl-C 断开连接。”.
 Local `remove-saved` confirms only saved-access removal, never Host revocation.
 
+GUI HTTP/SSE and CLI health use HRP1 over the helper's existing inherited pipes.
+One reader demultiplexes ready/state/runtime frames for saved and session-only
+sessions; a serialized writer sends bounded logical-stream frames. No filesystem
+Unix dial relay or loopback RuntimeProxy remains. Streams open only the immutable
+admitted peer:443, with independent cancellation, credit backpressure and EOF
+teardown. Mixed protocol versions refuse without a listener fallback. WebKitGTK
+keeps its custom URI scheme and anonymous response-body socketpair; it creates
+no client runtime listener. WebSocket remains denied. The connector retains device
+policy and the raw daemon token never leaves home.
+
 See the [Linux release handbook](../../docs/operations/linux-release-handbook.md)
 for supported standalone checks, custody requirements and foreground CLI usage.
 Real-network C19 acceptance is slice 7 **NOT RUN**.
@@ -30,3 +40,7 @@ Repair; package installation does not migrate consent/configuration. See the
 Payload qualification imports cryptography/cffi/pycparser/SecretStorage/Jeepney,
 checks synthetic AES-GCM under MDWE, and requires their full wheel originals.
 No new top-level dependency or ELF admission exception is introduced.
+
+Native HTTP request bodies are capped at 64 MiB; non-SSE response bodies at
+128 MiB. Headers and HTTP framing remain bounded; SSE is delivered incrementally
+under the existing lifetime deadline and per-stream credit window.

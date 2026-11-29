@@ -1420,7 +1420,8 @@ on 443/28443 is accepted; both map to literal admitted IP:28443. Refused targets
 never reach a forwarding dialer. Exact CA fingerprint/name/IP admission, no
 ambient/system/public roots, private issuer custody and failure teardown remain.
 Caller cancellation closes its stream; upstream dial/verifier failure seals
-the owner. The filesystem Unix runtime relay remains for the separate pipe slice.
+the owner. Runtime traffic uses the inherited HRP1 pipe protocol described below;
+there is no filesystem Unix runtime relay.
 The Host sidecar's CONNECT forwarder described below is unchanged.
 
 ### Linux home control/DERP transport (THR-327 slice 1b)
@@ -1473,6 +1474,28 @@ lifecycle/MDWE, generated Headscale maps, packet-wide public/DNS egress exclusio
 and native Darwin remain NOT RUN. See the [sidecar README](../../../app/linux/tsnet-sidecar/README.md) and
 [Round-7 specification](../../specs/2026-11-16-one-click-remote-access.md#6-invite-selected-bootstrap-and-secret-handling).
 
+### Client runtime inherited pipes (THR-327 seq739/746 slice B)
+
+Mac and Linux GUI/CLI clients expose no terminal-connectable runtime listener:
+no loopback TCP proxy or filesystem Unix relay. The existing parent pipes carry
+HRP1 launch/ready/state and runtime open/data/credit/close frames with distinct
+closed types and stream IDs. The header is 16 bytes: `HRP1`, type byte, three zero
+reserved bytes, uint32 big-endian stream ID and payload length. Session frames use
+ID zero; runtime IDs are positive odd increasing IDs, never reused. Mixed versions
+refuse with no listener fallback. See [the helper protocol](../../../app/mac/README.md)
+for byte types and limits. At most 32 runtime streams open only the immutable
+admitted home peer:443. Per-direction 64 KiB credit, 16 KiB DATA frames, bounded
+writes/dials, peer revalidation and independent CLOSE preserve byte order and
+backpressure; parent EOF tears down all streams. The native adapters each have
+one output reader and serialized input writer, including saved-state traffic.
+HTTP retains bounded framing and one response; SSE is incremental, including
+quiet streams. Abort, revocation and slow-reader failure close the owned remote
+stream. Neither transport loss nor cancellation replays mutations. Main keeps
+its AppScheme/WebKitGTK route. The connector remains sole authority for current
+device proof/policy and injects the raw daemon token only at home; no token,
+join key or state enters argv, environment, paths, logs or JavaScript.
+WebSocket remains denied with zero allowed remote WS templates.
+
 ### Linux client memory-only session transport (THR-379 slices 3a-T/8a)
 
 The Linux payload builds `bin/happyranch-home-bridge` from the existing
@@ -1484,13 +1507,12 @@ The native session adapter supplies an in-memory saved-record/resume seam in
 slice 8a. Slice 8b adds native Secret Service custody and GTK saved reconnect;
 transport readiness alone establishes neither custody nor loaded-runtime acceptance.
 
-Legacy launch uses the existing uint32 big-endian length (1..16384) plus closed JSON
-on private stdin: exactly `version` (2), `caDER`, `dialIP`, `homeID`,
+HRP1 launch carries bounded closed JSON (1..16384) on private inherited stdin: exactly `version` (2), `caDER`, `dialIP`, `homeID`,
 `controlPlaneID`, `fingerprint`, `controlURL`, `hostname`, `joinKey`,
-`socketPath`, `target`. The mode name versions the session interface; the
+`target`. The HRP1 header versions the private transport; the
 trust tuple retains v2. `stateDirectory` and `recovery` are forbidden, as are
 unknown, duplicate, case-aliased, missing/null, malformed and trailing fields.
-The legacy join key must be nonempty. Slice 8a adds closed v3 launch frames
+The session-only join key must be nonempty. Slice 8a adds closed v3 launch frames
 (up to 128 KiB), with required `saveIntent` and `stableNodeID`, and exactly one
 of `joinKey` or `networkState`. Save-intent sessions import/export complete
 versioned memory state (up to 64 KiB/32 entries) over the private parent pipe.
@@ -1498,9 +1520,10 @@ Resume validates the saved control-plane/node binding before startup and the
 authenticated live StableNodeID before readiness; mismatch refuses as -22.
 See [spec section 10](../../specs/2026-11-17-web-native-bridge.md#10-ordered-b-delivery-removal-and-effort)
 for the exact tuple and bounds. Existing
-`validateHomeLaunch` and the pinned home-only control/DERP proxy, private
-issuer/roots/resolver, peer-only dial/pin/revalidation, bounded socket relay and
-private `0 <Self-StableID>` readiness line remain the transport boundary.
+`validateHomeLaunch`, the owned in-memory home-only control/DERP dialer, private
+issuer/roots/resolver and peer-only dial/pin/revalidation remain the trust boundary.
+HRP1 ready frames carry a signed result and authenticated Self StableID; state
+frames carry complete bounded snapshots through the same serialized writer.
 Readiness proves membership only, never pairing approval or loaded runtime UI.
 On EOF or a catchable shutdown signal, engine cancellation interrupts private
 output and stops runtime admission. The control transport stays available while

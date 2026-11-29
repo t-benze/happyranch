@@ -8,14 +8,13 @@ public final class HomeBridgeProcess: @unchecked Sendable {
     private let executable: URL
     private let lock = NSLock()
     private var process: (any ProcessHandle)?
-    private var input: FileHandle?
-    private var directory: URL?
+    private var pipe: HomePipeTransport?
     private var trust: SavedHomeTrust?
     private var profile: String?
     private var hostname: String?
     private var nodeID: String?
-    var stableNodeID: String? { lock.withLock { process?.isRunning == true ? nodeID : nil } }
-    private var descriptors: [Int32: Int32] = [:]
+    var stableNodeID: String? { lock.withLock { process?.isRunning == true && pipe?.active == true ? nodeID : nil } }
+    private var descriptors: [Int32: UInt32] = [:]
     private var cancelled = false
     private let owner = UUID()
     private static let ownerLock = NSLock()
@@ -42,7 +41,7 @@ public final class HomeBridgeProcess: @unchecked Sendable {
             }
         }
         guard !lock.withLock({ cancelled }) else { throw ManagedNetworkError.canceled }
-        if lock.withLock({ process?.isRunning == true && self.trust == trust && profile == stateDirectory && self.hostname == hostname }) {
+        if lock.withLock({ process?.isRunning == true && pipe?.active == true && self.trust == trust && profile == stateDirectory && self.hostname == hostname }) {
             guard joinKey.isEmpty else { throw ManagedNetworkError.busy }
             return
         }
@@ -52,14 +51,8 @@ public final class HomeBridgeProcess: @unchecked Sendable {
             Self.owners[stateDirectory] = owner
         }
         lock.withLock { profile = stateDirectory }
-        var template = Array("/tmp/hrbridge.XXXXXXXX".utf8CString)
-        guard let path = mkdtemp(&template) else {
-            try? stop(); throw ManagedNetworkError.stateFailure
-        }
-        let directory = URL(fileURLWithPath: String(cString: path), isDirectory: true)
-        let socket = directory.appendingPathComponent("dial").path
         let incoming = Pipe(), outgoing = Pipe()
-        lock.withLock { self.directory = directory; self.trust = trust; self.hostname = hostname }
+        lock.withLock { self.trust = trust; self.hostname = hostname }
         do {
             let handle = try controller.launchPiped(executableURL: executable,
                 arguments: ["--home-bridge-v2"], environment: [:],
@@ -67,19 +60,18 @@ public final class HomeBridgeProcess: @unchecked Sendable {
             try lock.withLock {
                 process = handle
                 guard !cancelled else { handle.terminate(); throw ManagedNetworkError.canceled }
-                input = incoming.fileHandleForWriting
-                self.directory = directory; self.trust = trust; profile = stateDirectory
+                self.trust = trust; profile = stateDirectory
             }
             try incoming.fileHandleForReading.close()
             try outgoing.fileHandleForWriting.close()
-            guard fcntl(incoming.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
-                throw ManagedNetworkError.unavailable
-            }
+            let transport = try HomePipeTransport(input: incoming.fileHandleForWriting, output: outgoing.fileHandleForReading)
+            lock.withLock { pipe = transport }
+            transport.start()
             var fields: [String: Any] = ["version": 2, "dialIP": trust.dialIP,
                 "homeID": trust.homeID, "controlPlaneID": trust.controlPlaneID, "caDER": trust.caDER.base64EncodedString(),
                 "fingerprint": trust.caSHA256, "controlURL": trust.controlURL, "hostname": hostname,
                 "stateDirectory": stateDirectory, "joinKey": String(decoding: joinKey, as: UTF8.self),
-                "socketPath": socket, "target": trust.homeEndpoint]
+                "target": trust.homeEndpoint]
             if let addressRecovery {
                 fields["recovery"] = addressRecovery.withBearer { bearer in
                     ["previousDialIP": addressRecovery.trust.dialIP,
@@ -91,32 +83,11 @@ public final class HomeBridgeProcess: @unchecked Sendable {
             fields.removeAll()
             defer { payload.resetBytes(in: 0..<payload.count) }
             guard payload.count <= 16384 else { throw ManagedNetworkError.invalidConfiguration }
-            var size = UInt32(payload.count).bigEndian
-            try withUnsafeBytes(of: &size) { try incoming.fileHandleForWriting.write(contentsOf: Data($0)) }
-            try incoming.fileHandleForWriting.write(contentsOf: payload)
+            try transport.send(1, data: payload)
             payload.resetBytes(in: 0..<payload.count)
             payload.removeAll()
-            defer { try? outgoing.fileHandleForReading.close() }
-            var response = Data()
-            let deadline = Date().addingTimeInterval(120)
-            while response.count < 260 && !response.contains(10) {
-                let remaining = deadline.timeIntervalSinceNow
-                guard remaining > 0 else { throw ManagedNetworkError.deadline }
-                var fd = pollfd(fd: outgoing.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
-                guard poll(&fd, 1, Int32(min(remaining * 1000, 120000))) > 0,
-                      let byte = try outgoing.fileHandleForReading.read(upToCount: 1), !byte.isEmpty else {
-                    throw ManagedNetworkError.unavailable
-                }
-                response.append(byte)
-            }
-            let line = String(decoding: response, as: UTF8.self)
-            guard response.last == 10 else { throw ManagedNetworkError.unavailable }
-            let parts = line.dropLast().split(separator: " ", omittingEmptySubsequences: false)
-            guard parts.count == 2, parts[0] == "0", !parts[1].isEmpty,
-                  parts[1].utf8.count <= 256, parts[1].utf8.allSatisfy({ $0 > 32 && $0 < 127 }) else {
-                throw ManagedNetworkError.result(Int32(line.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -14)
-            }
-            lock.withLock { nodeID = String(parts[1]) }
+            let node = try transport.ready()
+            lock.withLock { nodeID = node }
         } catch {
             do { try stop() } catch { throw ManagedNetworkError.stateFailure }
             // No library exception/input bytes cross the launcher boundary.
@@ -124,76 +95,50 @@ public final class HomeBridgeProcess: @unchecked Sendable {
         }
     }
 
-    /// Fixed target was sent once via the private pipe. This socket cannot ask
-    /// the helper to dial another host, port, home, or trust mode.
+    /// Logical streams can open only the helper's immutable admitted target.
     func dial(timeoutMs: Int32) -> Int32 {
-        guard let path = lock.withLock({ process?.isRunning == true ? directory?.appendingPathComponent("dial").path : nil }) else { return -15 }
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return -14 }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8CString)
-        guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { Darwin.close(fd); return -10 }
-        withUnsafeMutableBytes(of: &address.sun_path) { target in target.copyBytes(from: bytes.map { UInt8(bitPattern: $0) }) }
-        var timeout = timeval(tv_sec: Int(min(max(timeoutMs, 1000), 10000) / 1000), tv_usec: 0)
-        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        var noSignal: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
-        let connected = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        guard let transport = lock.withLock({ process?.isRunning == true ? pipe : nil }),
+              let stream = transport.open(timeoutMs: timeoutMs) else { return -14 }
+        let handle = Self.handleLock.withLock { () -> Int32 in
+            Self.nextHandle += 1; return Self.nextHandle
         }
-        var status: Int32 = 0
-        var offset = 0
-        let received = withUnsafeMutableBytes(of: &status) { buffer -> Bool in
-            while offset < 4 {
-                let n = Darwin.read(fd, buffer.baseAddress!.advanced(by: offset), 4 - offset)
-                if n <= 0 { return false }; offset += n
-            }
-            return true
-        }
-        guard connected == 0, received, Int32(bigEndian: status) == 0 else {
-            Darwin.close(fd); return received ? Int32(bigEndian: status) : -14
-        }
-        timeout = timeval(tv_sec: 0, tv_usec: 0)
-        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         let accepted = lock.withLock { () -> Bool in
-            guard process?.isRunning == true else { return false }
-            let id = Self.handleLock.withLock { () -> Int32 in
-                Self.nextHandle += 1; return Self.nextHandle
-            }
-            descriptors[id] = fd; return true
+            guard process?.isRunning == true, pipe === transport, !cancelled else { return false }
+            descriptors[handle] = stream; return true
         }
-        if !accepted { Darwin.close(fd); return -12 }
-        return lock.withLock { descriptors.first(where: { $0.value == fd })?.key ?? -12 }
+        if !accepted { transport.close(stream); return -12 }
+        return handle
     }
 
     func close(_ handle: Int32) {
-        if let fd = lock.withLock({ descriptors.removeValue(forKey: handle) }) { _ = shutdown(fd, SHUT_RDWR); Darwin.close(fd) }
+        let owned = lock.withLock { (pipe, descriptors.removeValue(forKey: handle)) }
+        if let transport = owned.0, let stream = owned.1 { transport.close(stream) }
     }
 
     func read(_ handle: Int32, _ buffer: UnsafeMutablePointer<CChar>, _ count: Int32) -> Int32 {
-        guard let fd = lock.withLock({ descriptors[handle].map { dup($0) } }), fd >= 0 else { return -12 }
-        defer { Darwin.close(fd) }
-        let n = Darwin.read(fd, buffer, Int(count))
-        return n < 0 ? -14 : Int32(n)
+        let owned = lock.withLock { (pipe, descriptors[handle]) }
+        guard let transport = owned.0, let stream = owned.1 else { return -12 }
+        return transport.read(stream, buffer, count)
     }
 
     func write(_ handle: Int32, _ buffer: UnsafePointer<CChar>, _ count: Int32) -> Int32 {
-        guard let fd = lock.withLock({ descriptors[handle].map { dup($0) } }), fd >= 0 else { return -12 }
-        defer { Darwin.close(fd) }
-        let n = Darwin.write(fd, buffer, Int(count))
-        return n < 0 ? -14 : Int32(n)
+        let owned = lock.withLock { (pipe, descriptors[handle]) }
+        guard let transport = owned.0, let stream = owned.1 else { return -12 }
+        return transport.write(stream, buffer, count)
     }
 
     func cancel() {
-        lock.withLock { cancelled = true; try? input?.close(); input = nil; if process?.isRunning == true { process?.terminate() } }
+        let owned = lock.withLock { () -> (HomePipeTransport?, (any ProcessHandle)?) in
+            cancelled = true; return (pipe, process)
+        }
+        owned.0?.stop()
+        if owned.1?.isRunning == true { owned.1?.terminate() }
     }
 
     public func stop() throws {
         let handle = lock.withLock { () -> (any ProcessHandle)? in
-            for fd in descriptors.values { _ = shutdown(fd, SHUT_RDWR); Darwin.close(fd) }
             descriptors.removeAll()
-            try? input?.close(); input = nil
+            pipe?.stop(); pipe = nil
             return process
         }
         if let handle, handle.isRunning {
@@ -205,14 +150,8 @@ public final class HomeBridgeProcess: @unchecked Sendable {
             while handle.isRunning && Date() < killDeadline { usleep(10000) }
             guard !handle.isRunning else { throw ManagedNetworkError.stateFailure }
         }
-        let old = lock.withLock { directory }
-        if let old {
-            let socket = old.appendingPathComponent("dial").path
-            if unlink(socket) != 0 && errno != ENOENT { throw ManagedNetworkError.stateFailure }
-            guard rmdir(old.path) == 0 else { throw ManagedNetworkError.stateFailure }
-        }
         let oldProfile = lock.withLock { () -> String? in
-            defer { process = nil; directory = nil; trust = nil; profile = nil; hostname = nil; nodeID = nil }
+            defer { process = nil; trust = nil; profile = nil; hostname = nil; nodeID = nil }
             return profile
         }
         if let oldProfile { Self.ownerLock.withLock { if Self.owners[oldProfile] == owner { Self.owners.removeValue(forKey: oldProfile) } } }

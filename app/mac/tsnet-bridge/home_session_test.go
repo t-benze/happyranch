@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,10 +37,9 @@ import (
 func sessionFrame(t *testing.T, data []byte) []byte {
 	t.Helper()
 	var frame bytes.Buffer
-	if binary.Write(&frame, binary.BigEndian, uint32(len(data))) != nil {
-		t.Fatal("frame size failed")
+	if writeHomeFrame(&frame, homeFrameLaunch, 0, data) != nil {
+		t.Fatal("frame failed")
 	}
-	frame.Write(data)
 	return frame.Bytes()
 }
 func sessionPayload(t *testing.T, ca []byte) []byte {
@@ -210,9 +208,8 @@ func TestHomeSessionProcessChild(t *testing.T) {
 				t.Fatal("state padding failed")
 			}
 		}
-		cfg.SocketPath = os.Getenv("HOME_SESSION_TEST_SOCKET")
 		if mode == "error" {
-			cfg.SocketPath = "relative-refused"
+			cfg.Target = "refused.invalid:8443"
 		}
 		code := s.serve(ctx, os.Stdin, os.Stdout, transport, cfg)
 		if mode == "backpressure" {
@@ -228,9 +225,11 @@ func TestHomeSessionProcessChild(t *testing.T) {
 			fmt.Fprintln(os.Stderr, "shutdown-stage scratch-removed process-exiting")
 			os.Exit(0)
 		}
-		fmt.Fprintln(os.Stdout, code)
-		if mode == "error" && code != managedStateError {
-			t.Fatal("listener error not observed")
+		if code != 0 {
+			_ = writeHomeResult(os.Stdout, code)
+		}
+		if mode == "error" && code != homeTrustRefused {
+			t.Fatal("invalid target not refused")
 		}
 		if _, err := os.Lstat(s.dir); !os.IsNotExist(err) {
 			t.Fatal("serve left scratch")
@@ -274,30 +273,33 @@ func TestHomeSessionProcessChild(t *testing.T) {
 		decoded, _ := hex.DecodeString(strings.TrimPrefix(key, "privkey:"))
 		secrets = append(secrets, decoded)
 	}
-	// Product bearer is owned by the future adapter, and transits this socket
-	// only as application bytes. Send a canary through the actual local relay;
-	// this synthetic control plane has no target peer, so it must fail closed.
-	local, err := homeListener(os.Getenv("HOME_SESSION_TEST_SOCKET"))
+	// The production inherited-pipe owner refuses a missing peer before any
+	// application canary is delivered, with no filesystem endpoint.
+	input, parent := io.Pipe()
+	output, child := io.Pipe()
+	pipe, err := newHomePipe(s.engine.ctx, input, child, "100.64.0.1:443")
 	if err != nil {
-		t.Fatal("local socket unavailable")
+		t.Fatal("pipe owner unavailable")
 	}
-	done := make(chan struct{})
-	go func() { serveHomeRuntime(ctx, local, "100.64.0.1"); close(done) }()
-	stream, err := net.Dial("unix", local.Addr().String())
-	if err != nil {
-		t.Fatal("local stream unavailable")
+	admitted := make(chan error, 1)
+	go func() { admitted <- pipe.admit(s.engine.selfNodeID) }()
+	if f, err := readHomeFrame(output); err != nil || f.kind != homeFrameReady {
+		t.Fatal("missing readiness")
 	}
-	stream.SetDeadline(time.Now().Add(3 * time.Second))
-	if _, err := stream.Write([]byte("BEARER-CANARY")); err != nil {
-		t.Fatal("bearer canary delivery failed")
+	if <-admitted != nil {
+		t.Fatal("ready failed")
 	}
-	var refusal int32
-	if binary.Read(stream, binary.BigEndian, &refusal) != nil || refusal == 0 {
+	if writeHomeFrame(parent, homeFrameOpen, 1, homeWord(1000)) != nil {
+		t.Fatal("open failed")
+	}
+	f, err := readHomeFrame(output)
+	if err != nil || f.kind != homeFrameOpen || int32(binary.BigEndian.Uint32(f.data)) == 0 {
 		t.Fatal("missing peer was not refused")
 	}
-	stream.Close()
-	local.Close()
-	<-done
+	parent.Close()
+	pipe.close()
+	output.Close()
+	child.Close()
 	check := func() {
 		files := 0
 		err := filepath.WalkDir(s.dir, func(path string, entry os.DirEntry, walkErr error) error {
@@ -414,7 +416,7 @@ func TestHomeSessionScratchCustodyAndLifetime(t *testing.T) {
 			var out bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &out
 			var output io.ReadCloser
-			if mode == "save" || mode == "resume" || mode == "changed-identity" {
+			if mode == "save" || mode == "resume" || mode == "changed-identity" || mode == "eof" || mode == "signal" {
 				cmd.Stdout = nil
 				output, err = cmd.StdoutPipe()
 				if err != nil {
@@ -425,6 +427,7 @@ func TestHomeSessionScratchCustodyAndLifetime(t *testing.T) {
 				t.Fatal("child failed to start")
 			}
 			defer in.Close()
+			assertHomeListenerCensus(t, cmd.Process.Pid, "launch")
 			defer func() {
 				if cmd.ProcessState == nil {
 					_ = cmd.Process.Kill()
@@ -432,7 +435,7 @@ func TestHomeSessionScratchCustodyAndLifetime(t *testing.T) {
 				}
 			}()
 			payload := sessionPayload(t, ca.der)
-			if output != nil {
+			if output != nil && mode != "eof" && mode != "signal" {
 				var fields map[string]any
 				json.Unmarshal(payload, &fields)
 				fields["version"], fields["saveIntent"], fields["stableNodeID"] = 3, true, ""
@@ -460,30 +463,30 @@ func TestHomeSessionScratchCustodyAndLifetime(t *testing.T) {
 			}
 			if output != nil {
 				reader := bufio.NewReader(output)
-				ready, err := reader.ReadString('\n')
+				ready, err := readHomeFrame(reader)
 				if mode == "changed-identity" {
-					if err != nil || ready != "-22\n" {
-						if regexp.MustCompile(`^-?[0-9]+\n$`).MatchString(ready) {
-							t.Log("closed helper category", strings.TrimSpace(ready))
-						}
+					if err != nil || ready.kind != homeFrameReady || !bytes.Equal(ready.data, homeWord(homeSessionIdentityMismatch)) {
 						t.Fatal("live replacement identity was not distinctly refused")
 					}
+				} else if mode == "eof" || mode == "signal" {
+					if err != nil || ready.kind != homeFrameReady || len(ready.data) < 5 {
+						t.Fatal("membership readiness missing")
+					}
+					assertHomeListenerCensus(t, cmd.Process.Pid, "joined")
+					if mode == "signal" {
+						cmd.Process.Signal(syscall.SIGTERM)
+					}
 				} else {
-					if err != nil || !strings.HasPrefix(ready, "0 ") {
-						if regexp.MustCompile(`^-?[0-9]+\n$`).MatchString(ready) {
-							t.Log("closed helper category", strings.TrimSpace(ready))
-						}
+					if err != nil || ready.kind != homeFrameReady || len(ready.data) < 5 || !bytes.Equal(ready.data[:4], homeWord(0)) {
 						t.Fatal("saved session readiness unavailable")
 					}
-					node := strings.TrimSuffix(strings.TrimPrefix(ready, "0 "), "\n")
-					var size uint32
-					if binary.Read(reader, binary.BigEndian, &size) != nil || size == 0 || size > homeSessionStateLimit {
+					node := string(ready.data[4:])
+					snapshot, err := readHomeFrame(reader)
+					if err != nil || snapshot.kind != homeFrameState {
 						t.Fatal("bounded state frame missing")
 					}
-					state := make([]byte, size)
-					if _, err := io.ReadFull(reader, state); err != nil {
-						t.Fatal("state frame truncated")
-					}
+					state := snapshot.data
+					assertHomeListenerCensus(t, cmd.Process.Pid, "joined")
 					values, err := restoreHomeState(state, "synthetic-control", node)
 					if err != nil {
 						t.Fatal("export is not complete restorable state")
@@ -496,13 +499,11 @@ func TestHomeSessionScratchCustodyAndLifetime(t *testing.T) {
 							if attempt > 8 {
 								t.Fatal("later store change was not exported")
 							}
-							if binary.Read(reader, binary.BigEndian, &size) != nil || size == 0 || size > homeSessionStateLimit {
-								t.Fatal("later bounded frame missing")
+							snapshot, err = readHomeFrame(reader)
+							if err != nil || snapshot.kind != homeFrameState {
+								t.Fatal("later bounded state frame missing")
 							}
-							state = make([]byte, size)
-							if _, err := io.ReadFull(reader, state); err != nil {
-								t.Fatal("later state truncated")
-							}
+							state = snapshot.data
 							values, err = restoreHomeState(state, "synthetic-control", node)
 							if err != nil {
 								t.Fatal("later state incomplete")
@@ -533,6 +534,16 @@ func TestHomeSessionScratchCustodyAndLifetime(t *testing.T) {
 						return nil
 					})
 				}
+				if mode != "changed-identity" && mode != "signal" {
+					if writeHomeFrame(in, homeFrameOpen, 1, homeWord(1000)) != nil {
+						t.Fatal("runtime open failed")
+					}
+					assertHomeListenerCensus(t, cmd.Process.Pid, "stream-open")
+					if writeHomeFrame(in, homeFrameClose, 1, homeWord(0)) != nil {
+						t.Fatal("runtime abort failed")
+					}
+					assertHomeListenerCensus(t, cmd.Process.Pid, "abort")
+				}
 				in.Close()
 				// Drain subsequent complete snapshots, retaining none in logs.
 				go io.Copy(io.Discard, reader)
@@ -546,25 +557,6 @@ func TestHomeSessionScratchCustodyAndLifetime(t *testing.T) {
 					t.Fatal("enrollment did not start")
 				}
 				if mode == "eof-enrolling" {
-					in.Close()
-				} else {
-					cmd.Process.Signal(syscall.SIGTERM)
-				}
-			}
-			if mode == "eof" || mode == "signal" {
-				deadline := time.Now().Add(10 * time.Second)
-				for {
-					if _, err := os.Lstat(filepath.Join(sockets, "runtime.sock")); err == nil {
-						break
-					}
-					if time.Now().After(deadline) {
-						cmd.Process.Kill()
-						cmd.Wait()
-						t.Fatal("session did not reach runtime listener; child output withheld")
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-				if mode == "eof" {
 					in.Close()
 				} else {
 					cmd.Process.Signal(syscall.SIGTERM)

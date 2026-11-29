@@ -13,12 +13,9 @@ import json
 import os
 from pathlib import Path
 import re
-import select
 import socket
 import stat
-import struct
 import subprocess
-import tempfile
 import threading
 import time
 from typing import Callable
@@ -34,6 +31,7 @@ def _load(name: str, path: Path) -> object:
 _directory = Path(__file__).parent
 _runtime = _load("client_runtime", _directory / "client_runtime.py")
 ClientError, Wire = _runtime.ClientError, _runtime.Wire
+_pipe = _load("client_pipe", _directory / "client_pipe.py")
 # System Python -I cannot import bundled runtime dependencies. The builder copies
 # this pure shared codec verbatim; the second path is its source-checkout location.
 _codec_path = _directory / "invite_v2.py"
@@ -144,16 +142,13 @@ class ClientSession:
         self._closed = False
         self._cleanup_uncertain = False
         self._process: subprocess.Popen | None = None
-        self._directory: Path | None = None
-        self._identity: tuple[int, int] | None = None
         self._streams: set[socket.socket] = set()
-        self._proxy = None
+        self._pipe = None
         self._bearer = self._pair_secret = self._handle = ""
         self._expiry = 0.0
         self._node = None
         self._binding = None
         self._network = b""
-        self._state_reader = None
 
     def __repr__(self) -> str:
         return "ClientSession(<redacted>)"
@@ -222,12 +217,6 @@ class ClientSession:
                 if self._closed or self._process is not None:
                     raise ClientError("unavailable")
                 root = _private_runtime()
-                self._directory = Path(tempfile.mkdtemp(prefix="hrclient-", dir=root))
-                info = self._directory.lstat()
-                self._identity = info.st_dev, info.st_ino
-                path = str(self._directory / "dial")
-                if len(path.encode()) > 100:
-                    raise ClientError("runtimeUnavailable")
                 profile_id = record.profile_id if record else os.urandom(16).hex()
                 self._binding = dict(home_id=trust.home_id, control_plane_id=trust.control_plane_id,
                                      connector_id=trust.connector_id, control_url=trust.control_url,
@@ -239,7 +228,7 @@ class ClientSession:
                           "controlPlaneID": trust.control_plane_id,
                           "fingerprint": hashlib.sha256(trust.ca_der).hexdigest(),
                           "controlURL": trust.control_url, "hostname": self._binding["hostname"],
-                          "socketPath": path, "target": trust.home_endpoint}
+                          "target": trust.home_endpoint}
                 if save_intent:
                     fields.update(saveIntent=True, stableNodeID=record.stable_node_id if record else "")
                 if record:
@@ -257,123 +246,78 @@ class ClientSession:
                                            close_fds=True, bufsize=0)
                 self._process = process
             deadline = time.monotonic() + 120
-            os.set_blocking(process.stdin.fileno(), False)
-            frame = struct.pack("!I", len(payload)) + payload
+            mux = _pipe.PipeMux(process, self._accept_state, self._pipe_failed, record.stable_node_id if record else None)
+            with self._lock:
+                if self._closed:
+                    raise ClientError("cancelled")
+                self._pipe = mux
+            mux.start()
+            mux.send(_pipe.LAUNCH, 0, payload, deadline)
             del payload
-            while frame:
-                with self._lock:
-                    if self._closed:
-                        raise ClientError("cancelled")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ClientError("deadline")
-                if select.select([], [process.stdin], [], min(remaining, 0.1))[1]:
-                    frame = frame[os.write(process.stdin.fileno(), frame):]
-            ready = bytearray()
-            while len(ready) < 260 and not ready.endswith(b"\n"):
-                with self._lock:
-                    if self._closed:
-                        raise ClientError("cancelled")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ClientError("deadline")
-                if select.select([process.stdout], [], [], min(remaining, 0.1))[0]:
-                    byte = os.read(process.stdout.fileno(), 1)
-                    if not byte:
-                        raise ClientError("joinUnavailable")
-                    ready.extend(byte)
-            if ready == b"-22\n":
-                raise ClientError("identityMismatch")
-            if not re.fullmatch(rb"0 [!-~]{1,256}\n", ready):
-                raise ClientError("joinUnavailable")
+            try:
+                node = mux.ready(deadline, save_intent)
+            except OSError as error:
+                raise ClientError("identityMismatch" if str(error) == "identityMismatch" else "joinUnavailable") from None
             with self._lock:
                 if self._closed or process.poll() is not None:
                     raise ClientError("cancelled")
-                self._node = ready[2:-1].decode("ascii")
+                self._node = node
                 if record and self._node != record.stable_node_id:
                     raise ClientError("identityMismatch")
                 if record:
                     self._bearer = record.bearer
                 else:
                     self._pair_secret, self._expiry = trust.pair_secret, trust.expires_at
-            if save_intent:
-                self._read_state(process, deadline)
-                reader = threading.Thread(target=self._watch_state, args=(process,), daemon=True)
-                with self._lock:
-                    self._state_reader = reader
-                    reader.start()
-            else:
-                process.stdout.close()
         except (OSError, ValueError, ClientError):
             self.stop()
             raise
 
-    def _read_state(self, process: subprocess.Popen, deadline: float | None) -> None:
-        def exact(size: int) -> bytes:
-            data = bytearray()
-            while len(data) < size:
-                with self._lock:
-                    if self._closed:
-                        raise ClientError("cancelled")
-                if deadline is not None and time.monotonic() >= deadline:
-                    raise ClientError("deadline")
-                if select.select([process.stdout], [], [], 0.1)[0]:
-                    part = os.read(process.stdout.fileno(), size - len(data))
-                    if not part:
-                        raise ClientError("stateUnavailable")
-                    data.extend(part)
-            return bytes(data)
-        size = struct.unpack("!I", exact(4))[0]
-        if not 0 < size <= _STATE_LIMIT:
-            raise ClientError("stateUnavailable")
-        data = exact(size)
+    def _accept_state(self, data: bytes, node: str) -> None:
         with self._lock:
-            if self._closed:
-                raise ClientError("cancelled")
-            self._network = _network_state(data, self._binding["control_plane_id"], self._node)
+            if self._closed or self._binding is None:
+                raise ValueError()
+            try:
+                self._network = _network_state(data, self._binding["control_plane_id"], node)
+            except ClientError:
+                raise ValueError() from None
 
-    def _watch_state(self, process: subprocess.Popen) -> None:
-        try:
-            while True:
-                self._read_state(process, None)
-        except (OSError, ValueError, ClientError):
-            with self._lock:
-                closed = self._closed
-            if not closed:
-                try:
-                    self.stop()
-                except ClientError:
-                    pass
+    def _pipe_failed(self) -> None:
+        with self._lock:
+            self._bearer = self._pair_secret = self._handle = ""
+            self._node = None
+            self._network = b""
+            process = self._process
+        # Revoke the lifetime capability first. A delayed failure callback must
+        # not signal an already exiting child after its signal handlers retire.
+        if process is not None and process.stdin and not process.stdin.closed:
+            process.stdin.close()
 
-    def dial(self, deadline: float, acquire: Callable[[socket.socket], bool] | None = None) -> socket.socket:
-        """Dial the pinned peer; an accepting acquire callback owns release,
-        including on handshake failure. Without it, retain listener ownership.
-        """
-        stream = socket.socket(socket.AF_UNIX)
+    def dial(self, deadline: float, acquire: Callable[[object], bool] | None = None) -> object:
+        """Open one logical stream to the immutable admitted home peer:443."""
+        stream = None
         owned = False
         try:
             with self._lock:
-                if (self._closed or not self._node or self._process.poll() is not None
-                        or len(self._streams) >= 32):
+                if self._closed or not self._node or self._process.poll() is not None:
                     raise ClientError("unavailable")
-                self._streams.add(stream)  # stop owns even a partial connect/frame
-                path = self._directory / "dial"
-                info = path.lstat()
-                if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
-                    raise ClientError("unavailable")
-                pid = self._process.pid
-            if acquire is not None:
-                owned = acquire(stream)
-                if not owned:
-                    raise ClientError("cancelled")
-            stream.settimeout(max(0.001, min(10, deadline - time.monotonic())))
-            stream.connect(str(path))
-            peer = struct.unpack("3i", stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if peer[:2] != (pid, os.geteuid()) or Wire(stream, deadline).exact(4) != b"\0\0\0\0":
-                raise ClientError("peerUnavailable")
+                mux = self._pipe
+            # Allocate and emit OPEN in ID order; waiting for its result never
+            # holds this lock, so a pending peer dial cannot stall other opens.
+            with mux.open_lock:
+                stream = mux.allocate()
+                with self._lock:
+                    if self._closed:
+                        raise ClientError("cancelled")
+                    self._streams.add(stream)
+                if acquire is not None:
+                    owned = acquire(stream)
+                    if not owned:
+                        raise ClientError("cancelled")
+                stream.start(deadline)
+            stream.wait_open(deadline)
             return stream
         except (OSError, ValueError, ClientError):
-            if not owned:
+            if stream is not None and not owned:
                 self.release(stream)
             raise ClientError("peerUnavailable") from None
 
@@ -473,14 +417,6 @@ class ClientSession:
             raise ClientError("daemonUnavailable")
         raise ClientError("accessUnavailable")
 
-    def open_runtime(self) -> str:
-        self.health()
-        with self._lock:
-            self._credential()
-            if self._proxy is None:
-                self._proxy = _runtime.RuntimeProxy(self.dial, self.release, self._credential)
-            return self._proxy.url  # opening is not Connected; native load decides
-
     def stop(self) -> None:
         try:
             self._stop()
@@ -494,47 +430,39 @@ class ClientSession:
                 self._bearer = self._pair_secret = self._handle = ""
                 self._node = None
                 self._network, self._binding = b"", None
-                for stream in self._streams:
-                    _runtime.close_socket(stream)
+                streams = tuple(self._streams)
                 self._streams.clear()
-                process, proxy = self._process, self._proxy
-                if process is not None:
-                    if process.stdin and not process.stdin.closed:
-                        process.stdin.close()
-                    if process.poll() is None:
-                        process.terminate()
+                process, mux = self._process, self._pipe
+            for stream in streams:
+                _runtime.close_socket(stream)
+            if mux is not None:
+                mux.fail()
+            if process is not None:
+                if process.stdin and not process.stdin.closed:
+                    process.stdin.close()  # EOF is the lifetime capability.
             if process is not None:
                 try:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    self._cleanup_uncertain = True
-                    process.kill()
+                    process.terminate()
                     try:
                         process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
-                        raise ClientError("cleanupIncomplete") from None
+                        self._cleanup_uncertain = True
+                        process.kill()
+                        try:
+                            process.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            raise ClientError("cleanupIncomplete") from None
                 if process.returncode != 0:
                     self._cleanup_uncertain = True
-                reader = self._state_reader
-                if reader is not None and reader is not threading.current_thread():
-                    reader.join(timeout=1)
+                if mux is not None:
+                    for reader in (mux.reader, mux.writer):
+                        if reader.is_alive() and reader is not threading.current_thread():
+                            reader.join(timeout=1)
                 if process.stdout:
                     process.stdout.close()
-            if proxy is not None:
-                proxy.stop()
             with self._lock:
-                if self._directory is not None:
-                    info = self._directory.lstat()
-                    if (info.st_dev, info.st_ino) != self._identity:
-                        raise ClientError("cleanupIncomplete")
-                    path = self._directory / "dial"
-                    if path.exists():
-                        info = path.lstat()
-                        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
-                            raise ClientError("cleanupIncomplete")
-                        path.unlink()
-                    self._directory.rmdir()  # no recursive or unknown-file removal
-                    self._directory = None
                 if self._cleanup_uncertain:
                     # SIGKILL cannot confirm the Go owner's private scratch cleanup.
                     raise ClientError("cleanupIncomplete")

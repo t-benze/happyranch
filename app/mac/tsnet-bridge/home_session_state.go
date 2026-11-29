@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -67,7 +66,6 @@ func readSavedSessionLaunch(data []byte, fields map[string]json.RawMessage) (hom
 		ControlURL     string `json:"controlURL"`
 		Hostname       string `json:"hostname"`
 		JoinKey        string `json:"joinKey"`
-		SocketPath     string `json:"socketPath"`
 		Target         string `json:"target"`
 		SaveIntent     bool   `json:"saveIntent"`
 		StableNodeID   string `json:"stableNodeID"`
@@ -75,10 +73,10 @@ func readSavedSessionLaunch(data []byte, fields map[string]json.RawMessage) (hom
 	}
 	_, join := fields["joinKey"]
 	_, restore := fields["networkState"]
-	if join == restore || len(fields) != 13 {
+	if join == restore || len(fields) != 12 {
 		return homeSessionLaunch{}, errHomeTrust
 	}
-	for _, name := range []string{"version", "caDER", "dialIP", "homeID", "controlPlaneID", "fingerprint", "controlURL", "hostname", "socketPath", "target", "saveIntent", "stableNodeID"} {
+	for _, name := range []string{"version", "caDER", "dialIP", "homeID", "controlPlaneID", "fingerprint", "controlURL", "hostname", "target", "saveIntent", "stableNodeID"} {
 		if fields[name] == nil {
 			return homeSessionLaunch{}, errHomeTrust
 		}
@@ -88,7 +86,7 @@ func readSavedSessionLaunch(data []byte, fields map[string]json.RawMessage) (hom
 	if dec.Decode(&wire) != nil || wire.Version != 3 {
 		return homeSessionLaunch{}, errHomeTrust
 	}
-	cfg := homeSessionLaunch{homeLaunch: homeLaunch{Version: 2, CA: wire.CA, DialIP: wire.DialIP, HomeID: wire.HomeID, ControlPlaneID: wire.ControlPlaneID, Fingerprint: wire.Fingerprint, ControlURL: wire.ControlURL, Hostname: wire.Hostname, StateDirectory: "/", JoinKey: wire.JoinKey, SocketPath: wire.SocketPath, Target: wire.Target}, SaveIntent: wire.SaveIntent, StableNodeID: wire.StableNodeID, NetworkState: wire.NetworkState}
+	cfg := homeSessionLaunch{homeLaunch: homeLaunch{Version: 2, CA: wire.CA, DialIP: wire.DialIP, HomeID: wire.HomeID, ControlPlaneID: wire.ControlPlaneID, Fingerprint: wire.Fingerprint, ControlURL: wire.ControlURL, Hostname: wire.Hostname, StateDirectory: "/", JoinKey: wire.JoinKey, Target: wire.Target}, SaveIntent: wire.SaveIntent, StableNodeID: wire.StableNodeID, NetworkState: wire.NetworkState}
 	if _, err := validateHomeLaunch(cfg.homeLaunch); err != nil {
 		return homeSessionLaunch{}, errHomeTrust
 	}
@@ -215,7 +213,9 @@ func (s *homeSessionStore) WriteState(id ipn.StateKey, value []byte) error {
 	}
 	return nil
 }
-func (s *homeSession) exportState(out io.Writer) error {
+func (s *homeSession) exportState(out interface {
+	send(byte, uint32, []byte) error
+}) error {
 	s.state.mu.Lock()
 	data, err := json.Marshal(homeStateEnvelope{Version: 1, ControlPlaneID: s.control, StableNodeID: s.engine.selfNodeID, Store: s.state.values})
 	s.state.mu.Unlock()
@@ -226,11 +226,5 @@ func (s *homeSession) exportState(out io.Writer) error {
 	if _, err := restoreHomeState(data, s.control, s.engine.selfNodeID); err != nil {
 		return errHomeTrust
 	}
-	if binary.Write(out, binary.BigEndian, uint32(len(data))) != nil {
-		return errHomeTrust
-	}
-	if n, err := out.Write(data); err != nil || n != len(data) {
-		return errHomeTrust
-	}
-	return nil
+	return out.send(homeFrameState, 0, data)
 }
