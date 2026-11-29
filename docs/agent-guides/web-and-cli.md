@@ -77,7 +77,7 @@ files, Claude Desktop and scheduled pickup remain deferred; the Web UI
 
 ### Thread guest Web UI (slice 4)
 
-The thread detail rail adds **Invite desktop app** beside Invite participant,
+The thread detail rail adds **Invite external agent** beside Invite participant,
 and a **Guests** group under the agents. Each seat shows the daemon's label, its
 state (invited / joined / listening / ended), its expiry, "read to #n · m new"
 (m counts loaded messages above the larger of `last_read_seq` and the seat's

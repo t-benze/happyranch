@@ -1,5 +1,5 @@
 /**
- * Invite desktop app (THR-362 spec §4.2 / §13.2). Two phases in one dialog:
+ * Invite external agent (THR-362 spec §4.2 / §13.2). Two phases in one dialog:
  *
  *   1. form   — app, seat lifetime, read scope, and the §7.5 warning about
  *               what the guest will read. Confirm creates the seat.
