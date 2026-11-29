@@ -125,7 +125,7 @@ func initHomeProfile(cfg homeLaunch) int {
 		p := managed.profile
 		marker, err := p.read("consumed")
 		if err != nil || string(marker) != p.marker() || (p.record.Phase != "joined" && p.record.Phase != "submitting") {
-			tsnet_close()
+			closeEngine()
 			return managedStateError
 		}
 	}

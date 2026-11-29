@@ -1056,7 +1056,7 @@ source or protocol was changed. Slice 3c must hash the exact pair-secret text
 sent here and conform to section 6's pinned v2 wire literals.
 
 **Same-CA address recovery (Go v2, leg 5f).** The canonical control URL is
-`https://control.happyranch.invalid:8443`; an optional root slash normalizes away
+`https://control.happyranch.invalid:28443`; an optional root slash normalizes away
 (F2). The CA/fingerprint, home/control-plane IDs and saved node distinguish homes,
 never the shared DNS alias. A refreshed v2 invite supplies a new RFC1918 `dialIP`
 for the same home/CA; recovery uses an empty join key and discards the new invite's
@@ -1080,7 +1080,8 @@ Saved v1 IP profiles (including the original unversioned format) return the clos
 approval in a new profile. Never rewrite a v1 marker/profile into v2 or repin from
 the DNS alias. Ordinary v2 restart and same-CA leaf renewal at the same address
 need no invite. Address/home changes require a new dedicated process, flushing
-old connections/resolver caches and generating a new local port/issuer.
+old connections/resolver caches and creating a new issuer and owned in-memory
+dialer.
 
 Swift now sends the exact v2 frame below and saves version 2 plus `dialIP`
 in the protected Keychain trust record. Same-CA recovery changes only `dialIP`
@@ -1097,7 +1098,7 @@ under [section 6](../../docs/specs/2026-11-16-one-click-remote-access.md).
 The exact top-level keys are `v`, `mode`, `control_url`, `control_plane_id`,
 `control_tls`, `home_endpoint`, `home_id`, `connector_id`, `invite_id`, `join_key`,
 `pair_secret`, `issued_at`, `expires_at`; `v` must be 2. Home control URL is exactly
-`https://control.happyranch.invalid:8443`, with only an optional trailing slash
+`https://control.happyranch.invalid:28443`, with only an optional trailing slash
 normalized away. Other names, IP URLs, userinfo/query/fragment/paths refuse.
 `control_tls` local trust is exactly `{kind: local_ca, ca_der, sha256, dial_ip}`;
 RFC1918 canonical dotted IPv4 `dial_ip` is a separate upstream address.
@@ -1173,54 +1174,71 @@ merge checks.
 
 ## THR-327 slices 5e/5f: strict home-only transport and startup
 
-`tsnet-bridge/home_transport.go` implements section 6 B as a separately owned
-transport. `newHomeTransport` validates exactly one current CA DER/fingerprint
-and an RFC1918 IPv4, binds its own `127.0.0.1:0` listener, and creates an
-in-memory ephemeral CA and fixed `control.happyranch.invalid` DNS leaf. `Addr`
-exposes the owned proxy address; `LocalCA` returns only public issuer DER for
-the dedicated helper's isolated fallback pool. The caller must call `Close`; it cancels setup,
-closes the listener and both sides of all owned streams, then waits for handlers.
-Keys are never serialized, installed or logged.
+`tsnet-bridge/home_transport.go` implements the Client-only control/DERP
+transport without an OS CONNECT listener. `newHomeTransport` validates exactly
+one current CA DER/fingerprint and an RFC1918 IPv4, and creates an in-memory
+ephemeral CA and fixed `control.happyranch.invalid` DNS leaf. `LocalCA` returns
+only public issuer DER for the dedicated helper's isolated fallback pool.
+The caller must call `Close`; it cancels setup, closes both sides of all owned
+streams, waits for handlers and releases key references. Keys are never
+serialized, installed or logged.
 
-Only CONNECT for that exact name on 443 or 8443 is admitted; both use the same
-validated literal `dial_ip:8443`. Absolute HTTP (including Noise HTTP/80), other
-methods/authorities, bodies and malformed/oversize headers refuse before dialing.
-Headers are capped at 8 KiB, concurrent streams at 128 and setup at 10 seconds.
-An explicit upstream pool contains only the admitted home CA. Standard TLS
-checks the fixed DNS name, validity and server-auth purpose before CONNECT 200
-or any application byte. Then local TLS presents only the ephemeral leaf;
-the duplex relay preserves arbitrary upgrade/Noise/DERP bytes and TLS half-close.
+The owned `proxy.Dialer`/`proxy.ContextDialer` accepts only TCP/TCP4 to the exact
+home name or admitted IP on 443/28443; both map to literal `dial_ip:28443`.
+Other destinations, networks and port 80 refuse without invoking the supplied
+forwarding dialer or cancelling the permitted HTTPS fallback. Concurrent streams
+are capped at 128 and setup at 10 seconds. An explicit outer TLS pool contains
+only the admitted home CA. Standard verification checks the fixed DNS name,
+validity and server-auth purpose before returning any connection or application
+byte. Only then does an inner `net.Pipe` TLS server present the process-local
+leaf. The relay preserves arbitrary upgrade/Noise/DERP bytes and TLS half-close.
 There is no public-root, redirect or direct retry path in this transport.
 
 `home_helper.go` now wires this transport only in the dedicated executable.
-Startup validates the bounded exact v2 frame and CA/pin/dial IP, binds loopback,
-then creates the ephemeral issuer. It sets owned `GODEBUG=x509usefallbackroots=1`
+Startup validates the bounded exact v2 frame and CA/pin/dial IP, then creates
+the ephemeral issuer. It sets owned `GODEBUG=x509usefallbackroots=1`
 **before** the single `x509.SetFallbackRoots` call with only that local issuer.
 It clears inherited upper/lowercase proxy, trust and debug overrides, then sets
-`HTTP_PROXY` and `HTTPS_PROXY` to its owned listener. Registered upstream debug
-caches are reset too. A nonempty inherited `SSLKEYLOGFILE` refuses before roots
+a private `ALL_PROXY=happyranch-home://owned` selection after registering the
+owned x/net dialer, before proxy environment caches initialize. HTTP(S) proxy
+variables and upper/lower bypass variants stay absent. Before tsnet starts,
+startup requires netns to return that exact owned wrapper and rejects effective
+standard HTTP or Tailscale HTTP/system proxy selection, stale caches and bypass
+wrappers. Local HTTP/HTTPS selector probes include a NUL-only host, which cannot
+match per-host `NO_PROXY` entries in the pinned matchers: environment values
+cannot contain NUL and successful IDNA normalization cannot produce it. Only
+global `*` can mask it, disabling all environment proxy destinations. These
+selector calls send no network request. Accepted selector configs
+stay cached for the process lifetime, including across link-change invalidation.
+Darwin has no system-proxy hook in this pin. Linux uses its immutable distro
+cache; the Client helper refuses Synology before roots/engine startup because
+its dynamic `/etc/proxy.conf` hook has no exported disabling API. Other helper
+platforms also refuse. Thus engine DERP cannot select an ambient proxy before
+netns or bypass the owned outer verifier later. Registered upstream debug caches
+are reset too. A nonempty inherited
+`SSLKEYLOGFILE` refuses before roots
 or clients: pinned tlsdial caches it at package init, so clearing it later would
 not revoke key logging. No keylog file is opened. The immutable process resolver
 and `dnscache.Get().Forward` answer only the fixed home name with admitted IPv4,
 return empty AAAA and refuse other names through in-memory pipes. No host DNS
-configuration or resolver socket changes. Only then is tsnet constructed with
+configuration or resolver socket changes. Only then is tsnet started with
 the canonical URL. The C archive installs none of these globals.
 
-Listener/upstream dial/verifier failure, parent EOF, shutdown or cancellation
-closes tsnet admission, exported streams, the proxy and its owned streams. The
-runtime socket also seals and closes its tracked local streams; relay peer ends
-close with them. Keys are released after TLS handlers exit. Local issuer expiry
+Upstream dial/verifier failure, parent EOF, shutdown or cancellation closes
+tsnet admission, exported streams and the transport and its owned streams. The
+inherited runtime pipe also seals and closes its logical streams and their peer ends. Keys are released after TLS handlers exit. Local issuer expiry
 (24 hours) cancels this owner, requiring a fresh dedicated process; no expired
 issuer or direct/public fallback remains admitted. One home per process; a
-second initialization refuses and each start uses a new random port and issuer.
+second initialization refuses and each start uses a new issuer. Caller
+cancellation closes only its speculative stream and retains the admitted owner.
 The transport needs no root, signing, entitlement or trust-store installation.
 Real pinned controlclient `/key`/Noise and DERP region clients run through these
-proxy/root/resolver APIs against synthetic loopback upstreams on Linux. Full tsnet
+dialer/root/resolver APIs against synthetic loopback upstreams on Linux. Full tsnet
 netmap/startup and native unsigned Darwin, save/reopen/rebuild and sequential-home
 acceptance remain **NOT RUN**, not inferred from these checks.
 
 Socket tests use synthetic CAs and owned loopback upstream fakes, checking the
-constructor's fixed RFC1918:8443 target independently before test-side endpoint
+constructor's fixed RFC1918:28443 target independently before test-side endpoint
 isolation. Matching-name and wildcard public-equivalent chains independently
 verify in a separate synthetic public pool and are refused by the home verifier.
 No real public-CA private keys or production test hooks are used.
@@ -1238,10 +1256,12 @@ The shipping Mac and Linux build scripts do this automatically. See the
 [pin, provenance and qualification procedure](tsnet-bridge/third_party/README.md).
 
 The module declares Go 1.23.1; the existing documented verification pin is
-Go 1.23.12. `CGO_ENABLED=0 go test ./...` cannot compile this module because
-existing `bridge.go` C exports supply symbols used by `health.go` and the
-helper. The PR records that failed command separately; no cgo stubs were added.
-The two self-contained transport files also run directly with cgo disabled.
+Go 1.23.12. The pure-Go helper and C archive share engine state and shutdown;
+the exported C wrappers retain their ABI. Darwin arm64
+`CGO_ENABLED=0 go build ./...` checks the helper production sources. For
+cross-platform vet, pass the production GoFiles selected by `go list` to
+`go vet`; the full test package includes C-ABI tests requiring native cgo.
+The self-contained transport source and test also run directly with cgo disabled.
 Swift build/XCTest and actual unsigned Mac transport acceptance are NOT RUN on
 this Linux host. No hosted Mac/managed-m4 build is dispatched.
 
@@ -1254,10 +1274,10 @@ fixed `--home-bridge-v2` mode installs fallback roots; the archive never runs
 intake is added. Optional signing inventories include the helper; signing is
 not needed for this milestone.
 
-The v2 launch frame is uint32 big-endian byte length (1..16384), then exact JSON.
+The HRP1 launch frame carries exact v2 trust JSON (1..16384 bytes).
 Required keys: `version` (2), `caDER` (standard JSON base64 bytes), `fingerprint`,
 `dialIP`, `homeID`, `controlPlaneID`, `controlURL`, `hostname`, `stateDirectory`,
-`joinKey` (empty for saved membership), `socketPath`, `target`. Optional `recovery`
+`joinKey` (empty for saved membership), `target`. Optional `recovery`
 contains exactly `previousDialIP`, `stableNodeID`, `bearer`. Unknown/duplicate,
 case-aliased, missing/null or extra trust fields, trailing JSON, IP control URLs
 and v1 frames refuse. The control URL accepts only the fixed DNS URL above,
@@ -1266,19 +1286,38 @@ EOF/cancellation ends the helper. Changed trust stops/reaps it before replacemen
 uncertain stop retains ownership. `HomeBridgeProcess` sends that exact frame
 with fixed argv `--home-bridge-v2` and an empty child environment; no inherited
 proxy, SSL/trust, keylog or GODEBUG setting enters Go package initialization.
-Go creates its own derived settings before clients/roots. Success is the bounded
-private ASCII line `0 <Self-StableID>\n` (at most 260 bytes); failure remains a
-closed numeric line. The native ID is nonsecret, checked before saving or
-opening a grant, and never read from the invitation or Linux HTTP response.
+Go creates its own derived settings before clients/roots. HRP1 uses a 16-byte
+header: magic/version `HRP1`, one closed type byte, three zero reserved bytes,
+big-endian uint32 stream ID and payload length. Types are launch=1, ready=2,
+state=3, open=4, data=5, credit=6, close=7. Launch/ready/state use ID zero;
+runtime IDs are positive, odd, increasing and never reused. Unknown versions,
+types, flags, malformed lengths and mixed adapter/helper versions refuse without
+fallback. Ready contains a signed big-endian int32 result plus the authenticated
+Self StableID on success (1..256 ASCII non-space bytes); readiness is not approval.
 
-After membership readiness, a 0600 Unix socket in a newly allocated 0700 private
-temporary directory carries streams to the single configured runtime on 443.
-It calls existing peer-only `managedDialPeer`, retains its node pin and rechecks
-before every write; there is no arbitrary host/port dial command.
+Both parent pipes remain inherited and private for the entire session. One
+reader demultiplexes all output and a serialized writer preserves frames. At most
+32 streams open only the immutable launch target on 443; OPEN carries a 1..10000 ms
+dial deadline, never another address. Its response carries a signed result.
+Each direction starts with 64 KiB credit; DATA is at most 16 KiB and CREDIT is a
+positive uint32 replenished only after consumption. CLOSE carries a signed result
+and closes that stream independently; a nonzero result is a transport failure,
+not successful response EOF. A full downstream window has a 30-second
+grace; quiet SSE with credit remains healthy. Remote writes/output writes have
+10-second bounds. The existing managed peer pin is revalidated before forwarding
+bytes in either direction and every two seconds while quiet. EOF, signal or owner
+failure closes admission and every remote stream. No filesystem runtime socket,
+TCP listener, target dial endpoint, or listener fallback is created.
+
+Native HTTP request bodies are capped at 64 MiB; non-SSE response bodies at
+128 MiB. Headers and HTTP framing remain bounded; SSE is delivered incrementally
+under the existing lifetime deadline and per-stream credit window.
+
 `ClientBridge.joinManagedNetwork` / `resumeManagedNetwork` select the process
 only when passed both `homeTrust` and `helper`; inconsistent selection refuses.
-Pairing, HTTP, SSE and upgrade I/O use this same helper. Monotonic handle IDs
-prevent stale stream IDs from reusing new FDs. Stop closes streams and confirms
+Pairing, HTTP and incremental SSE use this helper through the existing AppScheme
+transport. WebSocket upgrades remain denied. Monotonic logical handles prevent
+stale IDs from referring to new streams. Stop closes streams and confirms
 process exit before releasing the profile. Readiness never means Connected.
 
 The slice-5 UI now uses v2 invites/saved records through this seam.
@@ -2606,9 +2645,9 @@ and `-18` have distinct fixed errors, separate from pairing 403 and unreachable.
 Pairing uses the managed-only dial, partial writes and bounded (64 KiB)
 fragmented HTTP responses under one maximum 30-second deadline. Timeout or task
 cancellation closes the handle; the pairing code is never retried. The first
-managed remote dial is pairing. HTTP, SSE, upgrade traffic and health probes
-then share the same managed dial/read/write/close boundary; only local WebView
-loopback sockets use Network.framework. The app publishes CLIENT online only
+managed remote dial is pairing. HTTP, SSE and health probes
+then share the same managed dial/read/write/close boundary. Client WebViews use
+AppScheme and inherited helper pipes, without a local runtime listener. The app publishes CLIENT online only
 after a successful runtime health request through the paired bridge.
 
 From `app/mac`, the existing Mac venues are `swift build` and `swift test`.

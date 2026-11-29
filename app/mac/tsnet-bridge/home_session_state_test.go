@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"testing"
 
@@ -107,13 +106,12 @@ func TestHomeSessionStateChanges(t *testing.T) {
 			t.Fatal("state change notification lost")
 		}
 		var frame bytes.Buffer
-		if s.exportState(&frame) != nil {
+		if s.exportState(testStateOutput{&frame}) != nil {
 			t.Fatal("export failed")
 		}
-		var size uint32
-		binary.Read(&frame, binary.BigEndian, &size)
-		restored, err := restoreHomeState(frame.Bytes(), "synthetic-control", "saved-node")
-		if err != nil || size != uint32(frame.Len()) || string(restored["auxiliary"]) != value || len(restored) != 5 {
+		snapshot, frameErr := readHomeFrame(&frame)
+		restored, err := restoreHomeState(snapshot.data, "synthetic-control", "saved-node")
+		if err != nil || frameErr != nil || snapshot.kind != homeFrameState || frame.Len() != 0 || string(restored["auxiliary"]) != value || len(restored) != 5 {
 			t.Fatal("snapshot lost full or changed store state")
 		}
 	}
@@ -123,4 +121,10 @@ func TestHomeSessionStateChanges(t *testing.T) {
 	if _, err := store.ReadState("too-large"); err != ipn.ErrStateNotExist {
 		t.Fatal("failed write changed store")
 	}
+}
+
+type testStateOutput struct{ out *bytes.Buffer }
+
+func (w testStateOutput) send(kind byte, id uint32, data []byte) error {
+	return writeHomeFrame(w.out, kind, id, data)
 }

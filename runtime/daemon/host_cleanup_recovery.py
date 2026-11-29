@@ -1,0 +1,611 @@
+"""Daemon-wide exact-target cleanup recovery; org evidence is a separate owner.
+
+Native and filesystem I/O are serialized outside accountant/attempt/DB locks.
+An absent evidence publisher deliberately retains the global obligation.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+import logging
+from pathlib import Path
+import threading
+import time
+from typing import Any, Callable
+import uuid
+
+from runtime.infrastructure.host_cleanup_store import (
+    CleanupCause, CleanupOwner, HostCleanupError, HostCleanupPending, HostCleanupRecord, HostCleanupStore,
+)
+from runtime.platform.linux_systemd import LinuxSystemdBackend
+from runtime.platform.session_backend import BackendPrepareError, CleanupObservation, CleanupStatus, CleanupTarget, PendingHandle
+
+BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
+logger = logging.getLogger(__name__)
+
+
+class HostCleanupRecovery:
+    def __init__(self, store: HostCleanupStore, supervisor: Any, *,
+                 publish_evidence: Callable[[HostCleanupRecord, CleanupObservation], bool] | None = None,
+                 monotonic: Callable[[], float] = time.monotonic) -> None:
+        self.store, self.supervisor = store, supervisor
+        self.backend = supervisor._backend
+        self.accountant = supervisor._residue
+        # Slice 3 installs the exact-final-row + original-producer closure owner.
+        self.publish_evidence = publish_evidence
+        self._evidence_retired: Callable[[HostCleanupRecord], None] | None = None
+        self.monotonic = monotonic
+        self._lock = threading.RLock()
+        self._io = threading.Lock()
+        self._live: dict[str, HostCleanupRecord] = {}
+        self._producers: dict[str, Any] = {}
+        self._records: dict[str, HostCleanupRecord] = {}
+        # Disk snapshots never supply current-boot native proof. Retain only
+        # exact generations observed and published by this coordinator.
+        self._observed: dict[str, HostCleanupRecord] = {}
+        self._schedule: deque[str] = deque()
+        self._due: dict[str, float] = {}
+        self._cursor = None
+        self._rotation = 0
+        self._retry_indices: dict[str, int] = {}
+        self._pending: dict[str, HostCleanupRecord] = {}
+        self._unpublished: dict[str, tuple[HostCleanupRecord, HostCleanupRecord | None]] = {}
+        self._prelaunch_returns: dict[str, HostCleanupRecord] = {}
+        self._prefer_pending = True
+        self._closed = False
+        self._task = None
+        self._stop = None
+        self._discovery_generation = self.accountant.note_measurement_failure(
+            "cleanup_discovery", cause_id="cleanup_discovery")
+        supervisor._cleanup_recovery = self
+
+    def bind_orgs(self, state: Any, lock_proof: Any) -> None:
+        """Install the org publisher before current-boot admission.
+
+        Only this pre-admission population can use prior-daemon exclusion.
+        Dynamic attachments and missing/corrupt/oversized histories gain none.
+        """
+        from runtime.daemon.lifetime_lock import LockProof
+        from runtime.infrastructure.thread_admission import CLOSURE_ACTION, ThreadProducerClosure, PreviousDaemonProof
+        exclusion = (PreviousDaemonProof(proven=True, transition_boot=lock_proof.transition_boot,
+            reason=lock_proof.reason, previous_pid=lock_proof.previous_pid)
+            if type(lock_proof) is LockProof and lock_proof.proven is True else None)
+        previous = {}
+        for org in state.orgs_snapshot().values():
+            admission = org.db._team_move_coordinator.threads
+            admission.cleanup_runtime = self.store.runtime
+            admission.cleanup_database = str(Path(org.db.db_path).resolve(strict=True))
+            if type(lock_proof) is not LockProof or lock_proof.proven is not True:
+                continue
+            try:
+                captured, size = {}, 0
+                with org.db._lock:
+                    rows = org.db._conn.execute("SELECT id,agent,task_id,CASE WHEN typeof(payload)='text' AND "
+                        "length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
+                        "WHERE action=? ORDER BY id LIMIT 4097", (CLOSURE_ACTION,))
+                    for row in rows:
+                        raw = row["payload"]
+                        if type(raw) is not str or len(raw.encode()) > 16384 or len(captured) >= 4096:
+                            raise ValueError("closure population bound")
+                        size += len(raw.encode())
+                        if size > 2 * 1024 * 1024:
+                            raise ValueError("closure population bytes")
+                        fact = ThreadProducerClosure.model_validate_json(raw, strict=True)
+                        if (fact.org_slug, fact.thread_id, fact.agent_id) != (org.slug, row["task_id"], row["agent"]):
+                            raise ValueError("closure population owner")
+                        captured[row["id"]] = fact
+                previous[(org.slug, str(Path(org.db.db_path).resolve(strict=True)))] = captured
+            except Exception:
+                logger.warning("Cleanup previous-producer population unavailable")
+
+        def publish(record: HostCleanupRecord, observation: CleanupObservation) -> bool:
+            owner = record.owner
+            if (owner.runtime != self.store.runtime or owner.thread_id is None
+                    or record.latest_observation != observation or not observation.quiescent
+                    or record.phase not in ("publish_pending", "retiring")
+                    or self.store.read(record.record_id) != record):
+                return False
+            org = state.orgs_snapshot().get(owner.org)
+            if org is None or str(Path(org.db.db_path).resolve(strict=True)) != owner.database:
+                return False
+            admission = org.db._team_move_coordinator.threads
+            admission.cleanup_runtime = self.store.runtime
+            admission.cleanup_database = owner.database
+            checked = {}
+            for key, candidate in self._observed.items():
+                if candidate.owner.model_copy(update={"attempt_id": owner.attempt_id}) != owner:
+                    continue
+                if len(checked) >= 64:
+                    return False
+                if self._records.get(key) == candidate and self.store.read(key) == candidate:
+                    checked[key] = candidate
+            return admission.publish_cleanup_evidence(record, observation,
+                previous=previous.get((owner.org, owner.database), {}), exclusion=exclusion,
+                checked_records=checked)
+
+        self.publish_evidence = publish
+
+        def retired(record: HostCleanupRecord) -> None:
+            # Keep current-original acknowledgement custody until every related
+            # outstanding record is gone, including an earlier failed unlink.
+            owner = record.owner
+            related = (*self._records.values(), *self._live.values(), *self._pending.values(),
+                       *(value[0] for value in self._unpublished.values()))
+            if any(other.record_id != record.record_id and (
+                    other.owner.org, other.owner.database, other.owner.invocation_id,
+                    other.owner.session_id, other.owner.preparation_id) == (
+                    owner.org, owner.database, owner.invocation_id, owner.session_id, owner.preparation_id)
+                    for other in related):
+                return
+            org = state.orgs_snapshot().get(record.owner.org)
+            if org is not None:
+                org.db._team_move_coordinator.threads.cleanup_record_retired(record.owner.invocation_id)
+
+        self._evidence_retired = retired
+
+    def _descriptor(self, pending: Any) -> CleanupTarget:
+        """Reserve only a positively absent unit/path under its resolved slice.
+
+        Use the selected backend's bounded no-follow observation primitives;
+        no user-manager path is guessed from a UID or unit name.
+        """
+        if not isinstance(self.backend, LinuxSystemdBackend):
+            raise HostCleanupError("cleanup backend unavailable")
+        try:
+            return self.backend.prepare_cleanup_target(pending)
+        except BackendPrepareError as exc:
+            # Backend messages are fixed WHY codes, never command diagnostics.
+            logger.warning("Cleanup prelaunch preparation refused: %s", exc)
+            raise HostCleanupError(str(exc)) from exc
+
+    def _owner(self, request: Any, native: Any) -> CleanupOwner:
+        if native is None:
+            raise HostCleanupError("cleanup native owner unavailable")
+        if request.invocation_kind == "repository_preparation":
+            from runtime.orchestrator.workspace_adapters import _RepoPreparationEvidence
+            if not isinstance(native, _RepoPreparationEvidence) or request.logical_id not in native.pending:
+                raise HostCleanupError("cleanup repository owner unavailable")
+            native.revalidate()
+            binding, db = native.binding, native.db
+            org, agent, sid = binding["org"], binding["agent"], binding["session_id"]
+            prep, attempt = binding["invocation_id"], binding["attempt_id"]
+            thread = binding["scope"] if binding["kind"] == "thread" else None
+            invocation = binding["native_id"] if thread is not None else None
+        elif hasattr(native, "orch"):
+            db, prep, attempt = native.store.db, native.identity, native.refusal_attempt_id
+            org = native.store.org_slug
+            thread, invocation = None, None
+            agent, sid = native.agent, native.session_id
+        else:
+            state, db = native.state, native.admission.db
+            org = state.org_slug
+            if not state.attempts:
+                raise HostCleanupError("cleanup attempt unavailable")
+            prep, attempt = state.preparation_id, state.attempts[-1].attempt_id
+            agent, sid = state.agent_id, state.session_id
+            thread = state.thread_id if hasattr(native, "inv") else None
+            invocation = native.inv.id if thread is not None else None
+        if agent != request.agent_id or org != request.org:
+            raise HostCleanupError("cleanup owner changed")
+        return CleanupOwner(runtime=self.store.runtime, org=request.org,
+            database=str(Path(db.db_path).resolve(strict=True)), agent_id=agent,
+            session_id=sid, preparation_id=prep, attempt_id=attempt,
+            thread_id=thread, invocation_id=invocation)
+
+    def arm(self, request: Any, pending: Any, native: Any, *,
+            register: Callable[[HostCleanupRecord], None] | None = None) -> HostCleanupRecord:
+        with self._io:
+            if self._closed:
+                raise HostCleanupError("cleanup service stopping")
+            # Attribution refusal precedes every native observation/write and
+            # cannot create an ownerless native-measurement cause.
+            owner = self._owner(request, native)
+            record_id = uuid.uuid4().hex
+            record = HostCleanupRecord(record_id=record_id, generation=1, phase="preparing",
+                owner=owner, reserved_unit=pending.token)
+            with self._lock:
+                if self._closed:
+                    raise HostCleanupError("cleanup service stopping")
+                # Register before any fallible write and before launch.
+                self._live[record_id] = record
+            try:
+                if register is not None:
+                    register(record)
+                generation = self.accountant.note_measurement_failure(
+                    "cleanup_arm_pending", cause_id=record_id)
+                self._unpublished[record_id] = (record, None)
+                self.store.publish(record)
+                self._unpublished.pop(record_id)
+                target = self._descriptor(pending)
+                armed = record.model_copy(update={"generation": record.generation + 1,
+                                                  "phase": "armed", "target": target})
+                # Publication may fail before or after replace. Keep the exact
+                # attempted generation and predecessor before either window.
+                self._unpublished[record_id] = (armed, record)
+                self._live[record_id] = armed
+                self.store.publish(armed, expected=record)
+                self._unpublished.pop(record_id)
+                record = armed
+                self._live[record_id] = record
+                if hasattr(native, "note_cleanup_record"):
+                    native.note_cleanup_record(record)
+                    self._producers[record_id] = native
+                self.accountant.handle_successful_reprobe(cause_id=record_id, generation=generation)
+                return record
+            except BaseException:
+                self.accountant.note_measurement_failure("cleanup_arm_unavailable", cause_id=record_id)
+                # Retain the attempted write even when readback would already
+                # see it committed. Only the real terminal tail supplies closure.
+                raise
+
+    @staticmethod
+    def _remember(record: HostCleanupRecord, observation: CleanupObservation | None = None) -> HostCleanupRecord:
+        identities = dict.fromkeys(record.remembered_processes)
+        complete = record.remembered_complete
+        if record.target is not None:
+            identities.update(dict.fromkeys(record.target.original_processes))
+            for sample in (record.original_observation, record.latest_observation, observation):
+                if sample is None or sample.unit != record.target.unit:
+                    continue
+                # These checks carry identities authenticated before this sample,
+                # independently of its final unit query. Never lose that provenance
+                # (or an exhausted coverage marker) when the query is unknown.
+                identities.update(dict.fromkeys(p.original for p in sample.survivor_checks))
+                complete = complete and sample.process_checks_complete
+                if sample.identity_matches and sample.boot_id == record.target.boot_id:
+                    identities.update(dict.fromkeys(sample.members))
+                    identities.update(dict.fromkeys(p.original for p in sample.original_checks))
+        # The existing 1024 process-check budget is unchanged. Exhaustion is a
+        # durable UNKNOWN, never permission to forget identities and reopen.
+        return record.model_copy(update={"remembered_processes": tuple(identities)[:1024],
+            "remembered_complete": complete and len(identities) <= 1024})
+
+    def _inspect(self, record: HostCleanupRecord) -> CleanupObservation:
+        if record.target is None:
+            started = self.backend._monotonic()
+            target = self._descriptor(PendingHandle(self.backend.name, record.unit, record.record_id))
+            return self.backend.inspect_cleanup(target,
+                timeout=max(0.0, 2.0 - (self.backend._monotonic() - started)))
+        remembered = self._remember(record)
+        survivors = tuple(p for p in remembered.remembered_processes if p not in record.target.original_processes)
+        observation = (self.backend.inspect_cleanup(record.target, remembered_processes=survivors)
+            if survivors else self.backend.inspect_cleanup(record.target))
+        if (not remembered.remembered_complete
+                or tuple(p.original for p in observation.original_checks) != record.target.original_processes
+                or tuple(p.original for p in observation.survivor_checks) != survivors):
+            observation = observation.model_copy(update={"identity_matches": False})
+        return observation
+
+    def _bounded_snapshot(self, candidate: HostCleanupRecord, previous: HostCleanupRecord) -> HostCleanupRecord:
+        try:
+            candidate.to_bytes()
+        except HostCleanupError:
+            # A rejected larger snapshot must not leave only the older, smaller
+            # identity set on disk. Preserve that exact descriptor/original WHY
+            # and durably mark coverage UNKNOWN instead. Optional latest data
+            # is disposable; missing identities can never be inferred dead.
+            candidate = previous.model_copy(update={"generation": candidate.generation,
+                "remembered_complete": False, "latest_observation": None, "last_checked_at": None})
+            self.accountant.note_measurement_failure("cleanup_identity_unavailable", cause_id=previous.record_id,
+                generation=candidate.generation)
+        return candidate
+
+    def bind(self, record: HostCleanupRecord, running: Any) -> HostCleanupRecord:
+        with self._io:
+            try:
+                target = self.backend.cleanup_target(running).model_copy(update={"prelaunch_absent": True})
+                bound = record.model_copy(update={"generation": record.generation + 1,
+                                                   "phase": "bound", "target": target})
+                self.store.publish(bound, expected=record)
+                native = self._producers.get(record.record_id)
+                if native is not None:
+                    native.note_cleanup_record(bound)
+                with self._lock:
+                    self._live[record.record_id] = bound
+                return bound
+            except BaseException:
+                self.accountant.note_measurement_failure("cleanup_binding_unavailable", cause_id=record.record_id)
+                raise
+
+    def finished(self, record: HostCleanupRecord, receipt: Any, *, failed: bool = False) -> None:
+        """Latch uncertainty before persistence; original WHY is immutable."""
+        with self._io:
+            with self._lock:
+                current = self._live.get(record.record_id)
+            if current is None:
+                return
+            if not current.remembered_complete:
+                return  # A later receipt cannot replace lost identity coverage.
+            observation = receipt.cleanup_observation if receipt is not None else None
+            clean = (not failed and receipt is not None and receipt.quiescent
+                     and receipt.cleanup_status != CleanupStatus.INCOMPLETE)
+            changes: dict[str, Any] = {"generation": current.generation + 1}
+            if clean:
+                changes["phase"] = "retiring"
+            else:
+                code = "cleanup_incomplete" if observation is not None and not observation.quiescent else "cleanup_exception"
+                cause = CleanupCause(code=code, generation=current.generation + 1)
+                changes.update(phase="unresolved", causes=current.causes + (cause,),
+                               original_observation=observation, latest_observation=observation)
+                self.accountant.note_measurement_failure(code, cause_id=record.record_id,
+                                                         generation=current.generation + 1)
+            next_record = self._remember(current.model_copy(update=changes), observation)
+            next_record = self._bounded_snapshot(next_record, current)
+            try:
+                self.store.publish(next_record, expected=current)
+            except BaseException:
+                # Preserve the first WHY even if publication created no pending
+                # inode. The original receipt deque is not durable ownership.
+                self._unpublished[current.record_id] = (next_record, current)
+                raise
+            with self._lock:
+                self._live[record.record_id] = next_record
+
+    def returned(self, record: HostCleanupRecord, *, no_launch: bool = False) -> None:
+        """The supervisor terminal tail settled; uncertain producer proof stays pending."""
+        with self._io:
+            with self._lock:
+                current = self._live.get(record.record_id)
+            if current is None:
+                return
+            if current.phase in ("preparing", "armed") and no_launch:
+                # Keep acknowledgement separate from the uncertain write. Its
+                # closing generation is derived from the reconciled candidate.
+                if current.record_id in self._unpublished or current.phase == "armed":
+                    self._prelaunch_returns[current.record_id] = current
+                    self._unpublished.setdefault(current.record_id, (current, None))
+                else:
+                    closed = current.model_copy(update={"generation": current.generation + 1, "prelaunch_closed": True})
+                    self._unpublished[current.record_id] = (closed, current)
+                    try:
+                        self.store.publish(closed, expected=current)
+                    except BaseException:
+                        pass
+                    else:
+                        self._unpublished.pop(current.record_id)
+                    current = closed
+            if current.phase == "retiring":
+                self.store.retire(current)
+            else:
+                self.accountant.note_measurement_failure("cleanup_pending", cause_id=current.record_id,
+                                                         generation=current.generation)
+                with self._lock:
+                    # An attempted generation is not yet a committed recovery
+                    # record. Its pending/retry owner must reconcile it first.
+                    if current.record_id not in self._unpublished:
+                        self._records[current.record_id] = current
+                        self._schedule.append(current.record_id)
+                    self._due[current.record_id] = self.monotonic()
+            with self._lock:
+                self._live.pop(record.record_id, None)
+                self._producers.pop(record.record_id, None)
+
+    def _discover(self) -> None:
+        try:
+            if self._cursor is None:
+                self._cursor = self.store.discover()
+            page = next(self._cursor)
+            records, complete = page.records, page.complete
+            self._pending.update((record.record_id, record) for record in page.pending)
+            for record in (*page.records, *page.pending):
+                retained = self._unpublished.get(record.record_id)
+                if (retained is not None and retained[0] == record
+                        and record.record_id not in self._prelaunch_returns):
+                    self._unpublished.pop(record.record_id, None)
+            if page.unavailable:
+                self._discovery_generation = self.accountant.note_measurement_failure(
+                    "cleanup_discovery", cause_id="cleanup_discovery")
+            with self._lock:
+                for record in records:
+                    if self._observed.get(record.record_id) != record:
+                        self._observed.pop(record.record_id, None)
+                    if record.record_id in self._live:
+                        continue
+                    if record.record_id in self._unpublished:
+                        continue
+                    if record.record_id not in self._records:
+                        self._schedule.append(record.record_id)
+                    self._records[record.record_id] = record
+                    self._due.setdefault(record.record_id, self.monotonic())
+                    self.accountant.note_measurement_failure("cleanup_pending", cause_id=record.record_id,
+                                                             generation=record.generation)
+            if complete:
+                # Exhaust normally so descriptor-relative home/directory
+                # identity checks execute before discovery can be cleared.
+                try:
+                    next(self._cursor)
+                except StopIteration:
+                    pass
+                self._cursor = None
+                self.accountant.handle_successful_reprobe(cause_id="cleanup_discovery",
+                                                          generation=self._discovery_generation)
+        except (OSError, HostCleanupError, StopIteration) as exc:
+            if self._cursor is not None:
+                self._cursor.close()
+            self._cursor = None
+            self._discovery_generation = self.accountant.note_measurement_failure(
+                "cleanup_discovery", cause_id="cleanup_discovery")
+
+    def turn(self) -> None:
+        """One advancing inventory page and at most one exact native check."""
+        with self._io:
+            if self._closed:
+                return
+            self._discover()
+            # A failed prelaunch write may have created no inode at all. Retain
+            # its exact descriptor in this original daemon and retry publication
+            # only after another positive absence observation. No launch occurred.
+            for key, (record, expected) in tuple(self._unpublished.items())[:64]:
+                if self._due.get(key, 0) > self.monotonic():
+                    continue
+                index = self._retry_indices.get(key, 0)
+                self._due[key] = self.monotonic() + BACKOFF[index]
+                self._retry_indices[key] = min(index + 1, len(BACKOFF) - 1)
+                try:
+                    observation = self._inspect(record)
+                    if observation.quiescent or expected is not None:
+                        try:
+                            committed = self.store.read(key)
+                        except HostCleanupPending as exc:
+                            if exc.record != record:
+                                raise HostCleanupError("changed pending publication")
+                            self.store.reconcile_pending(record, observation)
+                        except HostCleanupError:
+                            self.store.publish(record, expected=expected)
+                        else:
+                            if committed != record:
+                                self.store.publish(record, expected=expected)
+                        del self._unpublished[key]
+                        self._pending.pop(key, None)
+                        closed = self._prelaunch_returns.pop(key, None)
+                        if closed is not None:
+                            closed = record.model_copy(update={"generation": record.generation + 1,
+                                "phase": "retiring" if record.phase == "armed" else record.phase,
+                                "prelaunch_closed": True})
+                            self._unpublished[key] = (closed, record)
+                except Exception:
+                    pass
+                return
+            pending = [record for key, record in self._pending.items()
+                       if self._due.get(key, 0) <= self.monotonic()]
+            if pending and (self._prefer_pending or not self._records):
+                self._prefer_pending = False
+                record = pending[self._rotation % len(pending)]
+                self._rotation += 1
+                index = self._retry_indices.get(record.record_id, 0)
+                if self._due.get(record.record_id, 0) <= self.monotonic():
+                    self._due[record.record_id] = self.monotonic() + BACKOFF[index]
+                    self._retry_indices[record.record_id] = min(index + 1, len(BACKOFF) - 1)
+                    try:
+                        observation = self._inspect(record)
+                        self.store.reconcile_pending(record, observation)
+                        del self._pending[record.record_id]
+                        closed = self._prelaunch_returns.pop(record.record_id, None)
+                        if closed is not None:
+                            closed = record.model_copy(update={"generation": record.generation + 1,
+                                "phase": "retiring" if record.phase == "armed" else record.phase,
+                                "prelaunch_closed": True})
+                            self._unpublished[record.record_id] = (closed, record)
+                    except Exception:
+                        pass  # Discovery's explicit global cause remains.
+                    return  # One native observation per turn.
+            self._prefer_pending = True
+            with self._lock:
+                key = None
+                for _ in range(min(64, len(self._schedule))):
+                    candidate_key = self._schedule.popleft()
+                    if candidate_key not in self._records:
+                        continue
+                    self._schedule.append(candidate_key)
+                    if self._due[candidate_key] <= self.monotonic():
+                        key = candidate_key
+                        break
+                if key is None:
+                    return
+                record = self._records[key]
+            index = self._retry_indices.get(key, record.retry_index)
+            # Install the retry deadline even if observation/publication raises.
+            self._due[key] = self.monotonic() + BACKOFF[index]
+            self._retry_indices[key] = min(index + 1, len(BACKOFF) - 1)
+            self._observed.pop(key, None)
+            try:
+                if not record.remembered_complete:
+                    self._inspect(record)
+                    return  # Keep retrying, but missing identities remain UNKNOWN.
+                if record.phase == "preparing" or record.prelaunch_closed:
+                    if record.target is None:
+                        target = self._descriptor(PendingHandle(self.backend.name, record.unit, record.record_id))
+                    else:
+                        if not self._inspect(record).quiescent:
+                            return
+                        target = record.target
+                    # A crash before the original positive no-launch tail is
+                    # never settled from a missing live map or daemon death.
+                    if not record.prelaunch_closed:
+                        return
+                    retiring = record.model_copy(update={"generation": record.generation + 1,
+                        "phase": "retiring", "target": target})
+                    self.store.publish(retiring, expected=record)
+                    self._records[key] = retiring
+                    self.store.retire(retiring)
+                    generation = self.accountant.note_measurement_failure("cleanup_pending", cause_id=key,
+                        generation=retiring.generation)
+                    self.accountant.handle_successful_reprobe(cause_id=key, generation=generation)
+                    del self._records[key]
+                    del self._due[key]
+                    return
+                observation = self._inspect(record)
+                phase = "publish_pending" if observation.quiescent else "unresolved"
+                if record.phase == "retiring":
+                    phase = "retiring"
+                causes = record.causes or (CleanupCause(code="launch_uncertain", generation=record.generation),)
+                candidate = self._remember(record.model_copy(update={"generation": record.generation + 1,
+                    "phase": phase, "causes": causes, "latest_observation": observation,
+                    "last_checked_at": self.monotonic(), "retry_index": min(index + 1, len(BACKOFF) - 1)}), observation)
+                # An armed/bound crash is first made unresolved, never skipped.
+                if record.phase in ("armed", "bound"):
+                    candidate = candidate.model_copy(update={"phase": "unresolved"})
+                candidate = self._bounded_snapshot(candidate, record)
+                try:
+                    self.store.publish(candidate, expected=record)
+                except Exception:
+                    self._unpublished[key] = (candidate, record)
+                    raise
+                self._records[key] = candidate
+                if observation.quiescent and candidate.remembered_complete:
+                    self._observed[key] = candidate
+                cause_generation = self.accountant.note_measurement_failure("cleanup_pending", cause_id=key,
+                                                                          generation=candidate.generation)
+                if (observation.quiescent and candidate.remembered_complete
+                        and candidate.phase in ("publish_pending", "retiring") and self.publish_evidence is not None):
+                    if self.publish_evidence(candidate, observation) is True:
+                        retiring = candidate.model_copy(update={"generation": candidate.generation + 1, "phase": "retiring"})
+                        self.store.publish(retiring, expected=candidate)
+                        self._records[key] = retiring
+                        self._observed[key] = retiring
+                        # Disk publication yielded outside org locks. Rebind the
+                        # exact final row before unlink/compare-clear as well.
+                        if self.publish_evidence(retiring, observation) is not True:
+                            return
+                        self.store.retire(retiring)
+                        if self._evidence_retired is not None:
+                            self._evidence_retired(retiring)
+                        self.accountant.handle_successful_reprobe(cause_id=key, generation=cause_generation)
+                        del self._records[key]
+                        del self._due[key]
+                        self._observed.pop(key, None)
+            except Exception:
+                self._observed.pop(key, None)
+                # No signal is reissued: a natural exit can recover, a changed
+                # generation never grants authority to stop its replacement.
+                self.accountant.note_measurement_failure("cleanup_retry_unavailable", cause_id=key)
+
+    def start(self) -> None:
+        if self._task is not None:
+            return
+        self._stop = asyncio.Event()
+        self._task = asyncio.create_task(self.run())
+
+    async def run(self) -> None:
+        while not self._stop.is_set():
+            await asyncio.to_thread(self.turn)
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=0.1)
+            except TimeoutError:
+                pass
+
+    async def close(self) -> None:
+        # Do not cancel to_thread: join its original I/O before closing stores.
+        with self._lock:
+            self._closed = True
+        if self._stop is not None:
+            self._stop.set()
+        if self._task is not None:
+            await asyncio.shield(self._task)
+        await asyncio.to_thread(self._join)
+
+    def _join(self) -> None:
+        with self._io:
+            if self._cursor is not None:
+                self._cursor.close()
+                self._cursor = None

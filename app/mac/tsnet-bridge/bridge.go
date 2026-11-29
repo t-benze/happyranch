@@ -21,28 +21,12 @@ import "C"
 import (
 	"context"
 	"io"
-	"net"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
 
 	"tailscale.com/tsnet"
-)
-
-var (
-	srv       *tsnet.Server
-	srvMu     sync.Mutex
-	dialCtx   context.Context
-	dialCxl   context.CancelFunc
-	lastError string
-	errorMu   sync.Mutex
-
-	// Connection handle table for duplex conns
-	connMu     sync.Mutex
-	connTable  = make(map[int32]net.Conn)
-	nextConnID int32
 )
 
 //export tsnet_init
@@ -332,57 +316,7 @@ func tsnet_local_addr() *C.char {
 }
 
 //export tsnet_close
-func tsnet_close() {
-	srvMu.Lock()
-	pendingCloses++
-	srvMu.Unlock()
-	defer func() {
-		srvMu.Lock()
-		pendingCloses--
-		srvMu.Unlock()
-	}()
-	cancelManaged()
-	closeAllConnections()
-	opMu.Lock()
-	defer opMu.Unlock()
-	srvMu.Lock()
-	m := managed
-	if m != nil {
-		m.cancel()
-		m.ready = false
-		engineGeneration++
-	}
-	srvMu.Unlock()
-	if m != nil {
-		closeAllConnections()
-		if !m.closeServer() {
-			managedResult(managedStateError)
-			return
-		}
-		if err := m.profile.close(); err != nil {
-			m.closeFailed = true
-			managedResult(managedStateError)
-			return
-		}
-		srvMu.Lock()
-		managed = nil
-		dialCtx = nil
-		dialCxl = nil
-		srvMu.Unlock()
-		managedResult(0)
-		return
-	}
-	srvMu.Lock()
-	defer srvMu.Unlock()
-	if dialCxl != nil {
-		dialCxl()
-	}
-	if srv != nil {
-		srv.Close()
-		srv = nil
-	}
-	setLastError("")
-}
+func tsnet_close() { closeEngine() }
 
 //export tsnet_init_managed
 func tsnet_init_managed(authKey, controlURL, hostname, stateDir *C.char) C.int {
@@ -429,8 +363,6 @@ func tsnet_conn_dial_managed(host *C.char, port, timeoutMs C.int) C.int {
 	return C.int(id)
 }
 
-func setLastError(message string) { errorMu.Lock(); lastError = message; errorMu.Unlock() }
-
 // tsnet_health_json returns a compact managed-only v1 health record.
 // Positive timeouts are capped at 10s; nonpositive values use that cap.
 // Caller owns the C allocation and releases it with tsnet_free_string.
@@ -468,7 +400,3 @@ func isConnRefused(err error) bool {
 }
 
 var _ = unsafe.Sizeof(0)
-
-func main() {
-	helperMain()
-}

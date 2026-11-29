@@ -5,27 +5,24 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const homeTrustRefused = -20
 const homeReapprovalRequired = -21
-const homeControlURL = "https://" + homeControlName + ":8443"
+const homeControlURL = "https://" + homeControlName + ":28443"
 
 type homeLaunch struct {
 	Recovery       *homeAddressRecovery `json:"recovery,omitempty"`
@@ -39,22 +36,18 @@ type homeLaunch struct {
 	Hostname       string               `json:"hostname"`
 	StateDirectory string               `json:"stateDirectory"`
 	JoinKey        string               `json:"joinKey"`
-	SocketPath     string               `json:"socketPath"`
 	Target         string               `json:"target"`
 }
 
 var errHomeTrust = errors.New("home_trust_refused")
 
 func readHomeLaunch(in io.Reader) (homeLaunch, error) {
-	var size uint32
 	var cfg homeLaunch
-	if binary.Read(in, binary.BigEndian, &size) != nil || size == 0 || size > 16384 {
+	frame, err := readHomeFrame(in)
+	if err != nil || frame.kind != homeFrameLaunch || len(frame.data) > 16384 {
 		return cfg, errHomeTrust
 	}
-	data := make([]byte, size)
-	if _, err := io.ReadFull(in, data); err != nil {
-		return cfg, errHomeTrust
-	}
+	data := frame.data
 	defer clear(data)
 	if !exactHomeObject(data, false) {
 		return homeLaunch{}, errHomeTrust
@@ -69,7 +62,7 @@ func readHomeLaunch(in io.Reader) (homeLaunch, error) {
 
 // Enforce exact key spelling and uniqueness as well as DisallowUnknownFields.
 func exactHomeObject(data []byte, recovery bool) bool {
-	allowed := []string{"version", "caDER", "dialIP", "homeID", "controlPlaneID", "fingerprint", "controlURL", "hostname", "stateDirectory", "joinKey", "socketPath", "target"}
+	allowed := []string{"version", "caDER", "dialIP", "homeID", "controlPlaneID", "fingerprint", "controlURL", "hostname", "stateDirectory", "joinKey", "target"}
 	if recovery {
 		allowed = []string{"previousDialIP", "stableNodeID", "bearer"}
 	}
@@ -136,7 +129,7 @@ func validateHomeLaunch(cfg homeLaunch) (*x509.CertPool, error) {
 		cfg.ControlURL != homeControlURL && cfg.ControlURL != homeControlURL+"/" ||
 		!validHomeID(cfg.HomeID) || !validHomeID(cfg.ControlPlaneID) ||
 		!validHostname(cfg.Hostname) || !filepath.IsAbs(cfg.StateDirectory) ||
-		hasControl(cfg.SocketPath+cfg.Target) {
+		hasControl(cfg.Target) {
 		return nil, errHomeTrust
 	}
 	host, port, err := net.SplitHostPort(cfg.Target)
@@ -177,31 +170,51 @@ func helperMain() {
 	if len(os.Args) != 2 || os.Args[1] != "--home-bridge-v2" {
 		os.Exit(2)
 	}
-	cfg, err := readHomeLaunch(os.Stdin)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+	defer stop()
+	input, err := homePipeInput(os.Stdin)
 	if err != nil {
-		fmt.Fprintln(os.Stdout, homeTrustRefused)
+		_ = writeHomeResult(os.Stdout, homeTrustRefused)
+		return
+	}
+	defer input.(io.Closer).Close()
+	interrupt := context.AfterFunc(ctx, func() { _ = input.(io.Closer).Close(); cancelManaged() })
+	defer interrupt()
+	cfg, err := readHomeLaunch(input)
+	if err != nil {
+		_ = writeHomeResult(os.Stdout, homeTrustRefused)
 		return
 	}
 	transport, err := prepareHomeProcess(cfg)
 	if err != nil {
-		fmt.Fprintln(os.Stdout, homeTrustRefused)
+		_ = writeHomeResult(os.Stdout, homeTrustRefused)
 		return
 	}
 	defer transport.Close()
 	code := initHomeProfile(cfg)
 	cfg.JoinKey = ""
 	if code != 0 {
-		fmt.Fprintln(os.Stdout, code)
+		_ = writeHomeResult(os.Stdout, code)
 		return
 	}
-	defer tsnet_close()
+	defer closeEngine()
 	if transport.ctx.Err() != nil {
 		return
 	}
-	// Parent pipe ownership is the lifetime capability. EOF also cancels Up.
-	go func() { _, _ = io.Copy(io.Discard, os.Stdin); cancelManaged(); transport.Close() }()
+	output, finishOutput, err := homePipeOutput(managed.ctx, os.Stdout)
+	if err != nil {
+		_ = writeHomeResult(os.Stdout, managedStateError)
+		return
+	}
+	defer finishOutput()
+	pipe, err := newHomePipe(managed.ctx, input, output, cfg.Target)
+	if err != nil {
+		_ = writeHomeResult(output, homeTrustRefused)
+		return
+	}
+	defer pipe.close()
 	if code = managedUp(120000); code != 0 {
-		fmt.Fprintln(os.Stdout, code)
+		_ = writeHomeResult(os.Stdout, code)
 		return
 	}
 	if cfg.Recovery != nil {
@@ -220,133 +233,26 @@ func helperMain() {
 		transport.CloseIdleConnections()
 		cfg.Recovery.Bearer = ""
 		if err != nil {
-			fmt.Fprintln(os.Stdout, managedPeerChanged)
+			_ = writeHomeResult(os.Stdout, managedPeerChanged)
 			return
 		}
 	}
-	listener, err := homeListener(cfg.SocketPath)
-	if err != nil {
-		fmt.Fprintln(os.Stdout, managedStateError)
+	if pipe.admit(managed.selfNodeID) != nil {
 		return
 	}
-	defer listener.Close()
-	if writeHomeReady(os.Stdout, managed.selfNodeID) != nil {
-		return
-	} // membership identity only, never product approval
-	host, _, _ := net.SplitHostPort(cfg.Target)
-	serveHomeRuntime(transport.ctx, listener, host)
-}
-
-// Closing the owned listener or process context seals admission and closes all
-// local ends, which also unblocks and closes every relay's peer end.
-func serveHomeRuntime(ctx context.Context, listener net.Listener, host string) {
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	streams := make(map[net.Conn]struct{})
-	closed := false
-	closeOwned := func() {
-		mu.Lock()
-		defer mu.Unlock()
-		closed = true
-		_ = listener.Close()
-		for c := range streams {
-			_ = c.Close()
-		}
-	}
-	stop := context.AfterFunc(ctx, closeOwned)
-	defer func() { stop(); closeOwned(); cancelManaged(); wg.Wait() }()
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
-		}
-		mu.Lock()
-		if closed || len(streams) >= homeStreamLimit {
-			mu.Unlock()
-			_ = conn.Close()
-			continue
-		}
-		streams[conn] = struct{}{}
-		wg.Add(1)
-		mu.Unlock()
-		go func() {
-			defer wg.Done()
-			defer func() { mu.Lock(); delete(streams, conn); mu.Unlock() }()
-			relayHome(ctx, conn, host)
-		}()
-	}
-}
-
-func homeListener(path string) (net.Listener, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(path) > 100 {
-		return nil, errHomeTrust
-	}
-	var st unix.Stat_t
-	if unix.Lstat(filepath.Dir(path), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != uint32(os.Geteuid()) || st.Mode&07777 != 0700 {
-		return nil, errHomeTrust
-	}
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		return nil, errHomeTrust
-	}
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, errHomeTrust
-	}
-	if os.Chmod(path, 0600) != nil {
-		listener.Close()
-		return nil, errHomeTrust
-	}
-	return listener, nil
-}
-
-// Same peer-only pin boundary as the archive; no arbitrary dial IPC operation.
-func relayHome(parent context.Context, local net.Conn, host string) {
-	defer local.Close()
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	remote, code := managedDialPeer(ctx, host, 443)
-	cancel()
-	if remote != nil {
-		defer remote.Close()
-	}
-	if binary.Write(local, binary.BigEndian, int32(code)) != nil || code != 0 {
-		return
-	}
-	finished := make(chan struct{}, 1)
-	go func() {
-		defer func() { finished <- struct{}{}; remote.Close(); local.Close() }()
-		buf := make([]byte, 65536)
-		for {
-			n, err := local.Read(buf)
-			if n > 0 {
-				peer := remote.(*managedConnection)
-				ctx, cancel := context.WithTimeout(peer.owner.ctx, 10*time.Second)
-				code := peer.validate(ctx)
-				cancel()
-				if code != 0 {
-					return
-				}
-				if _, e := io.Copy(remote, bytes.NewReader(buf[:n])); e != nil {
-					return
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	_, _ = io.Copy(local, remote)
-	remote.Close()
-	local.Close()
-	<-finished
+	<-pipe.ctx.Done()
 }
 
 // Report the actual Self StableID authenticated during managedUp, never an
 // invite field or a connector-supplied identity. This private stdout frame is
 // the Mac's saved-grant binding; it carries no credential.
+func validHomeNode(node string) bool {
+	return node != "" && len(node) <= 256 && strings.IndexFunc(node, func(c rune) bool { return c <= 32 || c >= 127 }) < 0
+}
+
 func writeHomeReady(out io.Writer, node string) error {
-	if node == "" || len(node) > 256 || strings.IndexFunc(node, func(c rune) bool { return c <= 32 || c >= 127 }) >= 0 {
+	if !validHomeNode(node) {
 		return errHomeTrust
 	}
-	_, err := fmt.Fprintf(out, "0 %s\n", node)
-	return err
+	return writeHomeFrame(out, homeFrameReady, 0, append(homeWord(0), []byte(node)...))
 }

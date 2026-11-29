@@ -351,6 +351,152 @@ The initial cleanup grace is a measured low-single-digit canary input
 recorded from the first canary. Final thresholds/grace remain receipt-driven
 and unapproved.
 
+### Exact Linux cleanup observations (#1944, slice 1)
+
+Linux finish polls the combined predicate: complete empty recursive cgroup
+membership corroborated by the kernel's hierarchy-wide `cgroup.events populated=0`,
+a positively terminal/absent exact unit, and original processes
+positively absent, dead or replaced by a different start identity. Empty
+membership while the unit remains active/deactivating keeps polling through the
+existing TERM and KILL budgets. Stop, query, census and sleep consume those
+budgets; command timeouts never exceed the remaining allowance. Launch retains
+the verified systemd InvocationID. A changed generation is neither clearance
+nor authority to stop/kill its replacement. Query diagnostics are separate from
+state stdout; errors, malformed/unreadable membership and exhausted observation
+bounds remain unknown. Recursive observations stop at 256 groups, 4096 PID
+entries, 1 MiB of membership bytes or their remaining time allowance.
+
+The first three receipt events are `cleanup_reason:<fixed causes or none>`,
+`cleanup_unit:<ActiveState>/<SubState>/<result>`, and
+`cleanup_members:<empty|present|unreadable>/cgroup_<present|absent|unknown>`.
+Causes are ordered `members_present,members_unreadable,unit_active`; the last
+means terminality was not proved, including query errors. Existing provenance
+events follow these entries. The existing three-event operator cap is unchanged.
+INCOMPLETE logs retain exact unit, request correlation, textual state, result,
+membership/count, escalation and causes, without argv/environment or stderr.
+
+`CleanupInspectionBackend` is an optional capability separate from the common
+backend protocol. Linux `cleanup_target(running)` captures a live authenticated
+binding; `inspect_cleanup(target, timeout)` observes without signaling. Targets
+bind boot, unit/InvocationID, canonical cgroup root and parent identities, exact
+expected path/inode and original PID/start identities. Observations bracket a
+complete census with unit reads and retain identity results. Positive unit/path
+absence differs from a failed query/stat. These observations alone do not open
+admission or settle a producer.
+
+`HostCleanupStore` owns the closed version-1 outstanding-record format at
+`<daemon_home>/host-cleanup/`: immutable runtime/org/database/permanent-agent/
+session/preparation/attempt owner, optional real thread/strict INTEGER invocation,
+exact target, generation/phase, fixed cause generations, original observation,
+bounded latest/retry snapshot. Actual UTF-8 input/output is limited to 32 KiB;
+duplicate keys, unknown fields, aliases, unsafe ownership/modes, changed owners
+or bindings and stale generations refuse read/write. Publication uses exclusive
+no-follow pending files, file fsync, expected content/generation comparison,
+descriptor-relative no-clobber create or atomic replace, parent fsync and
+readback. Failed pending publications remain uncertainty. Successful updates
+retain the original WHY and cause generations. This is same-user durability,
+not an isolation boundary.
+The sole multi-link exception is an interrupted initial publication: exactly the
+expected committed and pending names share an owned, authentic generation-1
+preparing/armed inode with two links. A fresh native absence observation permits
+completion of the pending unlink; it never substitutes for original closure.
+Missing expected names, additional/foreign aliases or foreign content refuse.
+
+Slice 2 adds daemon-owned `HostCleanupRecovery`. After the native owner's final
+attempt commitment, Linux `prepare_cleanup_target(pending)` starts only its
+configured aggregate `.slice` (idempotently), reads back the user manager's actual
+ControlGroup and authenticates its no-follow parent identity. It never starts,
+stops or kills a session unit. All preparation commands/observations share a
+two-second deadline. The supervisor uses that backend-issued descriptor,
+proves the exact reserved unit/path absent, and durably arms before launch. It
+persists the verified live InvocationID/cgroup binding before entering the body;
+failed arming refuses launch and failed binding finishes containment. Normal
+quiescent receipts retire their record after the supervisor's terminal tail.
+Unknown owners or descriptors fail closed; no historical custody is invented.
+
+The accountant tracks independent cause generations and survivor ownership.
+Successful re-probe compare-clears only its captured cause generation; an
+unscoped probe cannot clear sampling failures or another record. Uncertainty is
+latched before fallible persistence. Original observations/WHY and cause
+generations remain immutable while only the bounded latest snapshot changes.
+
+Construction latches discovery before org startup recovery/worker admission.
+Lifespan starts the service; close joins its original native/file operation before
+database closure. Inventory advances at most 64 entries/2MiB/100ms per page,
+including corrupt entries; only a stable, fully validated pass clears discovery.
+Unreadable/partial/foreign entries retain a global block while valid later entries
+still get turns. Valid interrupted publications require fresh matching native
+absence before expected-generation reconciliation. No presentation cap truncates
+the outstanding inventory. Own concurrent publications invalidate a scan pass.
+
+One native observation is in flight. Records are immediately due on startup,
+regardless of persisted monotonic timestamps. Retries continue indefinitely at
+1,2,5,10,30,60,60… seconds, including observation/publication failures. Live,
+unreadable, active-empty and changed-generation targets stay blocked. This service
+issues no additional signals; it cannot stop a replacement generation.
+
+`publish_evidence(record, fresh_observation) -> bool` is now wired by daemon
+construction after the initial org population loads, before admission. The
+standalone coordinator still defaults to no publisher and retains its global
+block. A fresh backend observation must prove the original exact target empty
+and terminal or positively absent; a daemon lock never supplies native proof.
+
+The original runner retains bounded submitted-call identities and independent
+return acknowledgements, joins stop dispatch, completes its finalizer and releases
+the pair guard and exits its org runner lifetime before acknowledging its tail. Its durable
+`thread_original_producer_closed` fact binds the exact final lifecycle row,
+worker generation, positive effect inventory, validated closed repository streams
+and original attempt/record/descriptor bindings. Failed or unclosed effects,
+failed dispatch and submission uncertainty cannot publish this closure.
+
+Under move gate → DB lock, the org publisher appends and reads back
+`thread_abort_predecessor_quiescent` for the exact (final row, attempt, record).
+Closed schemas, duplicate-key checks and the actual ASCII-escaped audit bytes
+are bounded to 16KiB; bounded fact history exhaustion refuses recovery. Lifecycle
+family validation resumes across turns with unchanged 1024-row/2-MiB page bounds,
+a 100-ms yield and a bounded 64-owner cursor cache. Every sibling is decoded from
+the beginning, and only the selected owner's last validated state is retained.
+Incomplete prefixes cannot supply a final row; appended rows must be validated
+before exact-final-row binding. Active cursors are pinned; a full active cache
+refuses new scans until one completes. Completed-cursor eviction restarts
+validation. Each fact
+contains the full target, typed fresh native observations and separate original
+producer proof. Same-key retries reuse the committed fact even after uncertain
+COMMIT. Prior-daemon recovery additionally needs a genuinely proven lifetime
+lock and the closure population captured before current-boot admission; missing
+legacy closure evidence stays blocked.
+
+Every uncertain settled attempt needs its own companion. Before publishing the
+first new companion, the writer requires coverage of every such attempt by
+current-coordinator native checks or validated companions for the same final row.
+Checks are staged in memory against the exact record generation, descriptor,
+producer closure and final lifecycle row; persisted spool observations do not
+supply a fresh check after reconstruction. A changed record or failed/negative
+check invalidates its staged native coverage. One proved attempt out of two
+therefore publishes no partial companion and retains both the veto and host
+block. Once both are proved, per-attempt companions can commit through the
+ordinary retry turns. Only complete durable companion coverage retires the exact
+returned live/control generation. Lifecycle-v1, settled attempt
+bytes, sticky failures and `_validate_append` are unchanged. The service persists
+retirement, revalidates the final row again, unlinks the exact record and then
+compare-clears only its captured host cause. Publication, changed-row or unlink
+failure retains the block for retry. Unrelated sampling/preparation causes stay
+closed. The normal 5s thread publisher can then republish the unchanged deferred
+successor; no manual step or restart is needed. The bounded
+[host-cleanup Model F](formal/host-cleanup/README.md) checks exact-row proof,
+append-only history, cause generations, discovery, FIFO and indefinite retry,
+with intended negative configurations. It is not Python/systemd proof. Health
+projects the live recovery owner as described below; queued-drain closure follows.
+
+An absent aggregate slice is materialized before arming, including on a fresh
+host. Start/query/path/identity readback failure refuses launch with a fixed WHY
+and retains the admission block; no user-manager path is guessed and no unarmed
+fallback exists. The optional inspection interface defaults to no descriptor.
+Non-systemd backends and the ordinary fake test backend keep their existing
+behavior: the supervisor skips Linux durable arming. A backend claiming the Linux
+name without the Linux implementation refuses arming. This is a Linux-specific
+descriptor contract, not proof of cleanup on another backend.
+
 ## Measurement
 
 Portable sampling runs at a bounded interval; cadence and inter-sample gaps
@@ -440,6 +586,40 @@ new route, no dependency, no config change:
   text) are dropped so the public surface never leaks process identity or
   raw diagnostics; the stable backend classification (healthy / capability
   levels) stays observable.
+
+### Cleanup recovery notice (#1944 C12)
+
+`host_sessions.residue.cleanup_recovery` is an optional, fixed-shape projection
+of the coordinator and accountant, shared by authenticated metrics and public
+health. It carries `state` (`idle`, `checking`, `retrying`,
+`publishing_evidence`, `unavailable`), exact `outstanding_count` and `cause_count`,
+UTC `last_checked_at`/`next_check_at` (old-boot monotonic values are omitted), a fixed `reason`, and optional fixed
+`host_cause`. Counts cover the complete outstanding inventory, including pending
+publications and unresolved live records, deduplicated by record; they are not
+limited by the 64-receipt window. A nonblocking coordinator I/O read yields null
+counts/times while a check is in flight. No descriptor, org/unit/process identity,
+raw exception or arbitrary cause text is included in this projection.
+
+A live, scheduled recovery task is required to claim checking/retrying or evidence
+publication. A closed, stopped, failed or absent task projects `unavailable`,
+without a next-check promise. Zero cleanup records with another accountant block
+projects `idle/unrelated_block`; it does not imply admission. Older daemons may
+omit the entire field, which makes no recovery claim. Health's existing 15s poll
+renders the small English/zh-CN notice, counts and known times; there is no new
+route, manual action or locale-triggered request. Survivor and pending-evidence
+copy explains that new sessions remain paused; unavailable copy promises no retry.
+
+`host_cause=inotify_watch_pressure` is advisory evidence of low file-watch
+capacity, observed read-only in this existing health observation path. On Linux,
+one same-UID inotify instance using at least 95% of
+`/proc/sys/fs/inotify/max_user_watches` is a positive lower bound; never sum
+possibly duplicated/inherited fds. Each observation is capped at 50ms, 256 `/proc`
+entries, 64 fds/process, 65,540 fdinfo lines/instance, 8MiB total and a 65,536-watch
+allowance. Unreadable, distributed, larger-limit or out-of-budget usage stays
+unknown: absence of this advisory code does not establish available capacity.
+The UI explains that stop detection may lag and recovery keeps retrying only
+while the actual coordinator is active. The observation never supplies process
+absence proof, changes admission, raises limits or alters original durable WHY.
 
 **Boundedness is by construction:** the store retains at most 64 receipts
 (oldest dropped); aggregate maps are keyed by the fixed terminal-reason /
@@ -750,3 +930,34 @@ does not itself mark measurement failure without an earlier sampler error.
 Reconcile the exception/receipt and authenticated termination contracts, plus
 any supervisor scope, before a separate lifecycle repair. This annotation
 records the conflict rather than changing that policy or claiming termination.
+
+### Queued thread drain with positive no-launch closure (#1944 slice 4)
+
+A refusal before executor submission raises the existing typed deferral path.
+Cancellation in the host FIFO likewise defers before `backend.prepare`; genuine
+materialization, preparation and abandonment failures retain their failure and
+cleanup uncertainty. Original worker/context returns and stop dispatch are joined.
+The DB-only finish tail stays under the retained runner lifetime and does not
+request closed native admission. Founder-aborted invocation rows stay terminal.
+
+On these two drain paths only, the original owner appends `thread_no_launch_closed`
+in the existing thread/agent audit scope before its ordinary lifecycle deferral.
+Its strict, at-most-16-KiB payload binds the selected final row, full thread owner,
+worker generation/returned submissions, closed effect inventory, validated closed
+repository-preparation digest, and the unchanged explicit retry state. No attempt
+or possible launch may exist. An empty map, missing PID or absent journal proves
+nothing. Open/failed repository preparation and failed prepare/abandon never gain
+this certificate. Lifecycle-v1, settled attempts, sticky cleanup failures and
+append validation remain unchanged.
+
+Normal startup captures the pending population before any org recovery tail,
+with a proven lifetime-lock exclusion. The prepass runs before delivery cutover,
+recovery and generic reaping. It rechecks the captured invocation and exact final
+row/certificate, preparation streams, absence of current original owners, open
+thread/participant, delivery permission and move holds before appending one real
+`deferred=true, producer_settled=true` lifecycle row. Existing bounded readers and
+the 4096-row/2-MiB capture sentinel refuse exhaustion. Repeated passes append
+nothing; ordinary `runnable_tokens`/queue dedupe reserve the same pending followup
+once. This grants no new delivery permission, retry allowance or native census
+exemption. Historical no-attempt/unsettled rows without positive closure remain
+blocked, and terminal followups are never revived.

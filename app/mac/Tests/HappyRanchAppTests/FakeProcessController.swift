@@ -144,13 +144,19 @@ final class FakeProcessController: ProcessControlling, @unchecked Sendable {
         nextPID = pid
     }
 
-    var pipedReadyResponse = Data("0 synthetic-stable-node\n".utf8)
+    var pipedReadyResponse: Data = {
+        let node = Data("synthetic-stable-node".utf8)
+        var frame = Data([72,82,80,49,2,0,0,0,0,0,0,0,0,0,0,UInt8(node.count + 4),0,0,0,0])
+        frame.append(node); return frame
+    }()
+    private var pipedOutput: FileHandle?
     var lastPipedInput: FileHandle?
     func launchPiped(executableURL: URL, arguments: [String], environment: [String: String],
                      input: FileHandle, output: FileHandle) throws -> any ProcessHandle {
         lastPipedInput = FileHandle(fileDescriptor: dup(input.fileDescriptor), closeOnDealloc: true)
         let handle = try launch(executableURL: executableURL, arguments: arguments,
             currentDirectoryURL: nil, environment: environment, terminationHandler: nil)
+        pipedOutput = FileHandle(fileDescriptor: dup(output.fileDescriptor), closeOnDealloc: true)
         try output.write(contentsOf: pipedReadyResponse)
         return handle
     }
@@ -175,6 +181,7 @@ final class FakeProcessController: ProcessControlling, @unchecked Sendable {
         // Wire handle.terminate() to increment call counter and fire handler.
         handle.onTerminate = { [weak self] in
             guard let self else { return }
+            try? self.pipedOutput?.close(); self.pipedOutput = nil
             self.terminateCallCount += 1
             self.storedTerminationHandler?(handle)
         }

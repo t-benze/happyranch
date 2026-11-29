@@ -84,7 +84,7 @@ def relaunch_assets(prefix: Path, contract: object) -> str:
         constants = {}
         required = ("happyranch_window.py", "app_scheme_webkit.py", "app_scheme.py",
                     "app_locale.py", "app_startup_selection.py", "client_model.py",
-                    "client_ui.py", "client_store.py", "client_session.py", "client_runtime.py",
+                    "client_ui.py", "client_store.py", "client_session.py", "client_runtime.py", "client_pipe.py",
                     "connection_contract.py", "connection_cli.py", "client_cli.py", "host_bridge.py",
                     "invite_v2.py")
         for name in required:

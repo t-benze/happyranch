@@ -1499,7 +1499,7 @@ private final class BridgeHealthDelegate: NSObject, URLSessionTaskDelegate, Send
 }
 
 // The GUI's app scheme calls the selected owner directly. This does not start
-// the legacy listener (still used by the foreground CLI), redeem or read keys.
+// a client listener, redeem or read keys. Foreground CLI uses native health.
 extension ClientBridge: AppAPITransport {
     /// GUI health uses the same direct API path, never the legacy listener.
     public func appRuntimeHealth() async -> RuntimeHealth {

@@ -13,7 +13,7 @@ COMMAND = ('/opt/happyranch-desktop/python/bin/python3', '-I', '-m',
            'runtime.remote_access.home_activation')
 FIREWALL_STATES = frozenset({'likely_blocked', 'clear', 'unverified', 'unknown'})
 HOST_STATE_CATEGORIES = frozenset({'residue', 'owner', 'provenance', 'custody',
-                                    'inventory', 'quiescence', 'timeout', 'unknown', 'unverified', 'not_applicable'})
+                                    'inventory', 'quiescence', 'timeout', 'unknown', 'unverified', 'not_applicable', 'turn_off_then_on'})
 SETUP_STATES = frozenset({'off', 'ready', 'pending', 'prepared_no_receipt', 'failed_uncertain',
                           'partial_cleanup', 'runtime_unavailable', 'setup_unverified', 'renewal_failed'})
 PREPARATION_CATEGORIES = frozenset({
@@ -204,17 +204,31 @@ class HomeLifecycleClient:
         if self.method != 'Enable':
             raise GenerationUnavailable()
         value = self._call('firewall', None, remaining)
-        if (set(value) != {'firewall'} or type(value['firewall']) is not str
+        if (set(value) not in ({'firewall'}, {'firewall', 'ports'}) or type(value['firewall']) is not str
                 or value['firewall'] not in FIREWALL_STATES):
             raise GenerationUnavailable()
+        if 'ports' in value:
+            if __package__:
+                from .status_v2 import validate_firewall_ports
+            else:
+                from happyranch_fixed_status_v2 import validate_firewall_ports
+            validate_firewall_ports(value['ports'])
+        self.firewall_ports = value.get('ports')
         return value['firewall']
 
     def setup_status(self, remaining: float) -> dict:
         if self.method != 'Enable':
             raise GenerationUnavailable()
         value = self._call('status', None, remaining)
-        if set(value) != {'setup'} or type(value['setup']) is not str or value['setup'] not in SETUP_STATES:
+        if (set(value) not in ({'setup'}, {'setup', 'ports'}) or type(value['setup']) is not str
+                or value['setup'] not in SETUP_STATES):
             raise GenerationUnavailable()
+        if 'ports' in value:
+            if __package__:
+                from .status_v2 import validate_firewall_ports
+            else:
+                from happyranch_fixed_status_v2 import validate_firewall_ports
+            validate_firewall_ports(value['ports'])
         return value
 
     def invite_status(self, observed: GenerationSnapshot, remaining: float) -> dict:

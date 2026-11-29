@@ -36,6 +36,31 @@ materialization, leaving old packages untouched. See the executor guide's
 - **Host-resource concurrency (THR-207 / TASK-5584 Slice A + TASK-5637 Slice B):** load-bearing ordering invariants remain governing: no agent subprocess launches before a daemon-wide admission lease; every terminal path (success, nonzero, timeout, cancellation, retry, shutdown, and setup failure) finishes containment and reconciles residue before releasing that lease; queued cancellation never launches and active cancellation uses the opaque containment handle rather than a bare PID. Ownership transfers at admission grant, carries the durable first-wins terminal reason, is generation-owned by session id, and is drained through the same registry, so an old generation cannot clear a newer PID/control and shutdown cannot lose an admitted attempt. The real task producer and both executor launch bodies use the capability backend; `SessionTracker` PID data is diagnostic/restart evidence while cancellation/cleanup controls are authoritative. Quiescence is fail closed: unreadable or errored containment evidence is unknown, not clean; Linux receipts retain truthful per-counter provenance and the process-group backend retains honest capped residuals. Under THR307seq117, the default factory wires that backend’s existing 1s sampler; per-attempt authenticated identity history is merged with fresh terminal observations, and each group signal requires a matching original or previously authenticated live same-group witness. Checked unreadable/partial/capped observations retain uncertainty and close the measurement gate; sampling settles before terminal evidence, and finish explicitly waits the direct Popen even when the bind gate skips communication. Concurrent run/cancel finalizers share one accounting/publication attempt: a different thread waits until that attempt settles, including contained publisher Exception handling, before terminal/release; same-thread claimed callback reentry remains a no-op. Callbacks run outside the attempt condition; every owner exit settles/notifies without retrying callbacks or copying the owner’s error to waiters. Internal bounds are 1024 trusted identities, 4096 rows per observation and a cooperative 1s observation allowance, with no silent eviction or hard wall/RSS guarantee. Known escaped survivors remain visible; unobserved between-sample escapes, arbitrary escaped-group cleanup, grandchild reaping, daemon-crash cleanup and historical launch/ownership attribution remain unproven. The healthy Linux backend applies and verifies the fixed resource limits while unsupported/degraded platforms state unavailable enforcement honestly. Bounded receipt provenance is published only through the existing operator surfaces. Governing implementation and the full platform-specific contract remain `runtime/orchestrator/host_supervisor.py`, `runtime/platform/session_backend.py`, and `docs/specs/2026-08-24-host-resource-concurrency.md`.
 - **THR-247 bounded Codex completion recovery:** the one-shot task recovery passes the existing host supervisor's per-invocation `allow_retries=False` control. A recovery 429 is therefore finalized, receipted, cleaned up, and released once with its honest `RATE_LIMITED` result — it performs no supervisor backoff or re-admission. The default remains retry-enabled for ordinary task/thread/schedule/wake/dream invocations, except that a task with an explicit model or reasoning-effort override on a custom executor has no throttle/supervisor retry (THR-356); global retry counts, schedule, admission policy, cancellation reasons, and result diagnostics are unchanged. The honest-passthrough fallback also passes its existing empty executor throttle backoff so there is still only one provider execution. Accepted consumed receipts settle only their captured running jobs; the parent/chain handoff is rechecked under the recovery owner predicate, while a thread followup is deliberately afterward and is not protected from a later replacement owner.
 
+Linux cleanup requires both complete empty hierarchical membership and a
+positively terminal exact unit; active-empty scopes keep polling within the
+existing TERM/KILL budgets. Receipts and backend logs preserve the original
+WHY (members present/unreadable and actual unit state/result) before presentation
+truncation. The optional `CleanupInspectionBackend` observes boot/generation/
+cgroup-bound targets without signaling or granting admission. The bounded
+`HostCleanupStore` now durably arms the native owner/attempt before Linux launch
+and binds the verified InvocationID/cgroup before the launch body. Before arming,
+Linux `prepare_cleanup_target` idempotently starts only the configured aggregate
+slice and reads back its actual ControlGroup/parent identity, so a fresh host
+can arm without launching a session first. Failed parent/absence proof records a
+fixed WHY and refuses launch. It never guesses a user-manager path or manipulates
+an existing session unit. The optional interface default provides no descriptor;
+non-systemd and ordinary fake backends retain their existing behavior and skip
+Linux arming. The daemon's
+recovery service discovers every outstanding record, retries exact observations
+indefinitely with capped backoff, and retains independent cause generations.
+Failed persistence stays globally blocked; fresh proof cannot clear unrelated
+sampling or cleanup causes. The service joins original I/O before database close.
+The installed org publisher requires original-producer closure and an exact
+final lifecycle row, then appends cleanup evidence before retiring its matching
+record and control. Uncertain records stay publish-pending. Health exposes the
+global cleanup block, outstanding obligations and automatic retry status. See the
+[host protocol](../../specs/2026-08-24-host-resource-concurrency.md#exact-linux-cleanup-observations-1944-slice-1).
+
 ## Observed skill use (THR-203 step 1A)
 
 `skill_use_events` is an additive, observation-only ledger, separate from

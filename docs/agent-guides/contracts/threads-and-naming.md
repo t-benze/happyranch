@@ -658,3 +658,22 @@ sources even with a marker. Restart before a marker attempts the tail; after a
 marker it preserves partial cap/mint/queue effects without redelivery. Unreadable
 or over-budget evidence refuses another tail. This is not an exactly-once
 eventual delivery claim. See the [R1a contract](reusable-workflows.md#r1a-thread-originated-ordinary-sources-and-terminal-return).
+
+## Automatic exact-unit recovery after Founder abort
+
+The daemon automatically retries an INCOMPLETE teardown with zero survivors.
+Fresh exact-unit/cgroup terminal-empty or positive-absence proof and the original
+callable/finalizer, dispatch and preparation closure are required. Genuine
+survivors, unreadable/replacement state and unproved legacy ownership keep the
+daemon-wide block. A prior-daemon lock alone never supplies native proof.
+
+`thread_original_producer_closed` binds the exact final lifecycle row and original
+worker/effect/attempt/record inventory. One append-only
+`thread_abort_predecessor_quiescent` companion per uncertain settled attempt then
+settles the aborted-predecessor veto at that exact row. Lifecycle-v1/settled bytes,
+sticky failures, tokens/ranges/retry budgets and delivery permission remain intact.
+After durable readback, exact control/record retirement and scoped cause re-probe,
+the existing 5s publisher can republish the successor without user action or a
+restart. Later lifecycle rows invalidate prior clearance. Manual Founder
+attestation keeps its already-quiescent fallback predicate. See the
+[host recovery protocol](../../specs/2026-08-24-host-resource-concurrency.md) for bounds and crash semantics.

@@ -137,7 +137,7 @@ class Venue:
         config = dict(format="home-invite-config@2", release_uid=os.getuid(), home_id="home",
                       control_plane_id="control", connector_id="connector",
                       ca_der_sha256="c" * 64, dial_ip="192.168.1.40",
-                      control_url="https://control.happyranch.invalid:8443")
+                      control_url="https://control.happyranch.invalid:28443")
         config_bytes = json.dumps(config).encode()
         HomeInviteConfigRecord.parse(config_bytes)
         put(self.root / "etc/happyranch/invite-issuer.json", config_bytes)
@@ -198,7 +198,17 @@ class Venue:
 
 @pytest.fixture
 def venue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Venue:
-    return Venue(tmp_path, monkeypatch)
+    value = Venue(tmp_path, monkeypatch)
+    # Explicit native absence for legacy backend cases: no host netlink/UFW.
+    from types import SimpleNamespace
+    from runtime.remote_access import home_firewall, host_firewall
+    from runtime.remote_access.home_headscale import LANDefaultRoute, LANInterface
+    monkeypatch.setattr(headscale_service, 'collect_lan_inventory', lambda: (
+        (LANInterface(2, True, False, (value.prepared.dial_ip,)),),
+        (LANDefaultRoute(2, value.prepared.dial_ip),)))
+    monkeypatch.setattr(home_firewall, 'host_firewall', SimpleNamespace(observe_ufw=lambda **kw:
+        host_firewall.UFWObservation('unknown', 'absent')))
+    return value
 
 
 @pytest.mark.parametrize("case", ["extra", "missing", "duplicate", "oversized", "bool", "uid",
@@ -531,7 +541,7 @@ def test_stale_and_ports(venue: Venue, monkeypatch: pytest.MonkeyPatch, case: st
         monkeypatch.setattr(headscale_service, "_dial_ip_valid", lambda ip: True)
         monkeypatch.setattr(headscale_service, "preflight_ports", lambda ip: PORT_PREFLIGHT("127.0.0.2"))
         with socket.socket() as occupied:
-            occupied.bind(("127.0.0.2", 8443))
+            occupied.bind(("127.0.0.2", 28443))
             with pytest.raises(ActivationRefused): venue.coordinator().run(prepared)
     else:
         with pytest.raises(ActivationRefused): venue.coordinator().run(prepared)

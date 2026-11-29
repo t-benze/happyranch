@@ -1,5 +1,44 @@
 # Remote access and remote jobs contracts
 
+## Home-network port upgrade (THR-327 seq758)
+
+Home mode fixes coordination/embedded DERP at LAN TCP 28443, STUN at LAN UDP
+23478, metrics at 127.0.0.1:29090 and TLS gRPC at 127.0.0.1:29443. No security
+property depends on these numbers. Keep the existing 443 CONNECT alternative.
+
+1. On the current **old build**, **Turn off** and confirm it is off.
+2. Install the new .deb / Mac build.
+3. **Turn on** with the new build.
+4. Replace the manual LAN-only UFW rules from the same subnet: delete TCP 8443
+   and UDP 3478, then add TCP 28443 and UDP 23478.
+5. Re-invite **each previously approved device**; devices/trust are not migrated.
+
+If installed too early, the new build refuses both Turn on and Turn off before
+any stop, disable or file mutation. Reinstall the previous version, Turn off
+there, reinstall the new version and Turn on. The
+[upgrade runbook](../../operations/remote-access-runbook.md#home-network-port-upgrade-thr-327-seq758)
+contains the exact `apt install --allow-downgrades` recovery and four UFW commands.
+
+Every admission/trust path is new-only. Read-only exact legacy URL recognition
+can only choose the bilingual refusal. Only a retained sidecar/provision whose
+ControlURL is exactly `https://control.happyranch.invalid:8443` after old-build
+Turn off is a prior own provision to regenerate; it is never a trust binding.
+B6 has no legacy-publication acceptance. Receipt, custody, ownership and
+authorization checks remain unchanged. Clients consume the explicit DERP/STUN
+ports from the server map.
+
+**F3 managed UFW rules on an old build:** Turn off with that old build before
+upgrading; it removes only exact owned rules for its old ports. Ownership is
+not the comment alone: cleanup also matches source subnet, destination dial
+IP, port, protocol and the remaining rule fields. The new build matches only
+28443/tcp and 23478/udp, so its Turn off/Turn on does not sweep old 8443/tcp or
+3478/udp rules. If old managed rules remain after an interrupted or out-of-order
+upgrade, use the previous build's Turn off, or manually verify and delete only
+the exact old managed rules as shown in the remote-access runbook. Untagged
+manual rules need their separate LAN-only replacement. No firewall or trust
+migration is performed.
+
+
 Disposable agent payload paths use `"${TMPDIR:-/tmp}/payload.json"` (expand
 before writing with a file tool). Task-owned jobs already receive their task
 scratch environment. Unbound thread invocations keep the default environment;
@@ -1357,11 +1396,39 @@ installation, daemon/service restart, package build or Mac acceptance was
 performed by this source slice. The retained standalone installer-script tests
 cover temp-root/fake-manager behavior; required PR checks remain lint/static.
 
+### Client helper control/DERP transport (THR-327 seq739/746 slice A)
+
+Both Mac and Linux Clients use `app/mac/tsnet-bridge`. Its control/DERP path
+has no OS CONNECT TCP listener. The dedicated process registers an owned x/net
+Dialer/ContextDialer before proxy caches initialize and selects it with a private
+`ALL_PROXY` scheme. It clears upper/lower HTTP(S)/ALL/NO_PROXY variants first,
+installs the fixed in-memory resolver, rejects effective HTTP/system proxy or
+bypass selection, and verifies that netns selects the exact owned wrapper before
+tsnet starts. Local HTTP/HTTPS selector probes with a NUL-only host expose cached
+proxies hidden by per-host `NO_PROXY`: environment values cannot contain NUL and
+successful IDNA normalization cannot produce it. No network request is sent;
+only global `*` masks these probes, disabling every environment
+proxy destination. Accepted configs stay cached across later environment changes
+and link-change invalidation. The pinned Darwin selector has no system hook;
+Linux's hook uses the same immutable distro cache. The Client helper refuses
+Synology before roots/engine startup because its dynamic `/etc/proxy.conf` hook
+cannot be disabled through an exported API; other platforms also refuse. This
+prevents lifetime HTTP/OS proxy adoption on DERP's pre-netns path. Control
+key/Noise and engine DERP dials therefore use verified
+outer home TLS and inner process-local `net.Pipe` TLS. Only the admitted name/IP
+on 443/28443 is accepted; both map to literal admitted IP:28443. Refused targets
+never reach a forwarding dialer. Exact CA fingerprint/name/IP admission, no
+ambient/system/public roots, private issuer custody and failure teardown remain.
+Caller cancellation closes its stream; upstream dial/verifier failure seals
+the owner. Runtime traffic uses the inherited HRP1 pipe protocol described below;
+there is no filesystem Unix runtime relay.
+The Host sidecar's CONNECT forwarder described below is unchanged.
+
 ### Linux home control/DERP transport (THR-327 slice 1b)
 
 The Linux identity profile accepts a protected sidecar `control_tls` record with
 `dial_ip` (RFC1918 IPv4) and `ca_sha256` (64 lowercase hex CA DER fingerprint),
-only with `ControlURL=https://control.happyranch.invalid:8443`. The canonical home
+only with `ControlURL=https://control.happyranch.invalid:28443`. The canonical home
 name requires that record. The dedicated process admits the fixed root-owned,
 single-link, bounded exact-one-CA `/etc/happyranch/control-ca.pem` and protected
 empty `/etc/happyranch/empty-ca-directory` before constructing clients (exact
@@ -1378,8 +1445,8 @@ is unchanged.
 
 An ephemeral loopback CONNECT forwarder verifies upstream TLS with only the
 admitted home CA and fixed DNS identity, before returning 200. Its only targets
-are `control.happyranch.invalid:8443` and `:443`, both mapped to literal
-`dial_ip:8443`; absolute HTTP and other/malformed/oversize requests close. It
+are `control.happyranch.invalid:28443` and `:443`, both mapped to literal
+`dial_ip:28443`; absolute HTTP and other/malformed/oversize requests close. It
 re-presents a process-local in-memory leaf to pinned tsnet, using a separate
 ephemeral-only forced fallback pool. Internally owned proxy/root/resolver setup
 precedes clients. Ambient proxy/bypass/keylog/GODEBUG and all `TS_` overrides
@@ -1407,6 +1474,28 @@ lifecycle/MDWE, generated Headscale maps, packet-wide public/DNS egress exclusio
 and native Darwin remain NOT RUN. See the [sidecar README](../../../app/linux/tsnet-sidecar/README.md) and
 [Round-7 specification](../../specs/2026-11-16-one-click-remote-access.md#6-invite-selected-bootstrap-and-secret-handling).
 
+### Client runtime inherited pipes (THR-327 seq739/746 slice B)
+
+Mac and Linux GUI/CLI clients expose no terminal-connectable runtime listener:
+no loopback TCP proxy or filesystem Unix relay. The existing parent pipes carry
+HRP1 launch/ready/state and runtime open/data/credit/close frames with distinct
+closed types and stream IDs. The header is 16 bytes: `HRP1`, type byte, three zero
+reserved bytes, uint32 big-endian stream ID and payload length. Session frames use
+ID zero; runtime IDs are positive odd increasing IDs, never reused. Mixed versions
+refuse with no listener fallback. See [the helper protocol](../../../app/mac/README.md)
+for byte types and limits. At most 32 runtime streams open only the immutable
+admitted home peer:443. Per-direction 64 KiB credit, 16 KiB DATA frames, bounded
+writes/dials, peer revalidation and independent CLOSE preserve byte order and
+backpressure; parent EOF tears down all streams. The native adapters each have
+one output reader and serialized input writer, including saved-state traffic.
+HTTP retains bounded framing and one response; SSE is incremental, including
+quiet streams. Abort, revocation and slow-reader failure close the owned remote
+stream. Neither transport loss nor cancellation replays mutations. Main keeps
+its AppScheme/WebKitGTK route. The connector remains sole authority for current
+device proof/policy and injects the raw daemon token only at home; no token,
+join key or state enters argv, environment, paths, logs or JavaScript.
+WebSocket remains denied with zero allowed remote WS templates.
+
 ### Linux client memory-only session transport (THR-379 slices 3a-T/8a)
 
 The Linux payload builds `bin/happyranch-home-bridge` from the existing
@@ -1418,13 +1507,12 @@ The native session adapter supplies an in-memory saved-record/resume seam in
 slice 8a. Slice 8b adds native Secret Service custody and GTK saved reconnect;
 transport readiness alone establishes neither custody nor loaded-runtime acceptance.
 
-Legacy launch uses the existing uint32 big-endian length (1..16384) plus closed JSON
-on private stdin: exactly `version` (2), `caDER`, `dialIP`, `homeID`,
+HRP1 launch carries bounded closed JSON (1..16384) on private inherited stdin: exactly `version` (2), `caDER`, `dialIP`, `homeID`,
 `controlPlaneID`, `fingerprint`, `controlURL`, `hostname`, `joinKey`,
-`socketPath`, `target`. The mode name versions the session interface; the
+`target`. The HRP1 header versions the private transport; the
 trust tuple retains v2. `stateDirectory` and `recovery` are forbidden, as are
 unknown, duplicate, case-aliased, missing/null, malformed and trailing fields.
-The legacy join key must be nonempty. Slice 8a adds closed v3 launch frames
+The session-only join key must be nonempty. Slice 8a adds closed v3 launch frames
 (up to 128 KiB), with required `saveIntent` and `stableNodeID`, and exactly one
 of `joinKey` or `networkState`. Save-intent sessions import/export complete
 versioned memory state (up to 64 KiB/32 entries) over the private parent pipe.
@@ -1432,9 +1520,10 @@ Resume validates the saved control-plane/node binding before startup and the
 authenticated live StableNodeID before readiness; mismatch refuses as -22.
 See [spec section 10](../../specs/2026-11-17-web-native-bridge.md#10-ordered-b-delivery-removal-and-effort)
 for the exact tuple and bounds. Existing
-`validateHomeLaunch` and the pinned home-only control/DERP proxy, private
-issuer/roots/resolver, peer-only dial/pin/revalidation, bounded socket relay and
-private `0 <Self-StableID>` readiness line remain the transport boundary.
+`validateHomeLaunch`, the owned in-memory home-only control/DERP dialer, private
+issuer/roots/resolver and peer-only dial/pin/revalidation remain the trust boundary.
+HRP1 ready frames carry a signed result and authenticated Self StableID; state
+frames carry complete bounded snapshots through the same serialized writer.
 Readiness proves membership only, never pairing approval or loaded runtime UI.
 On EOF or a catchable shutdown signal, engine cancellation interrupts private
 output and stops runtime admission. The control transport stays available while
@@ -1569,10 +1658,10 @@ No live root/systemd acceptance is claimed.
 | Creation receipt | `/var/lib/happyranch-remote-access/headscale-account.json`, root:root 0600 in root:root 0700 parent; exact object `{version:1, account:"happyranch-headscale", uid:integer, gid:integer, group_created_with_user:true}` (JSON keys quoted on disk). Uses the existing pinned no-follow publication parent, exclusive 0600 pending inode, file/directory fsync and atomic no-replace rename. No pre-useradd intent/adoption. A crash after useradd and before successful receipt publication leaves an **unowned** account. Pending/malformed/foreign/mismatched receipts refuse and are preserved. |
 | Existing account (ruling A) | Exact expected shape without a valid creation receipt may be reused, but is UNOWNED and never modified or deleted. Preparation visibly returns `account=unowned` and `preservation="preserved: not created by HappyRanch"`; this is a typed visible preservation outcome, not cleanup success or failure. Shape mismatch refuses. |
 | Custody | `/etc/happyranch/headscale`, `/var/lib/happyranch-headscale`, `/run/happyranch-headscale`: service UID:GID 0700; policy service UID:GID 0600. Existing directories are validated, never chmod/chown repaired. Empty custody, the exact canonical inert policy, or the final root-receipted config/DERP/leaf/key set below is reusable; unreceipted config/DB/key/socket/pending/unknown entries refuse and are preserved, so preparation cannot adopt a running/unrelated Headscale installation. No payload/notices are changed. |
-| Policy/user layout | Fixed `/etc/happyranch/headscale/policy.hujson`, canonical JSON (valid HuJSON) with exactly one `acls` entry: `action=accept`, `proto=tcp`, `src=["happyranch-invite"]`, `dst=["happyranch-node:443"]`. All else denied by absence of a rule. No wildcard/autogroup/tag/SSH grant or invite-to-invite rule. Future node enrollment creates only the Linux-node user `happyranch-node`; future Mac minter receives dedicated user NAME `happyranch-invite`. These database users are not OS users, and are not created by this inert prefix. Port 443 is the spec's connector tailnet port, distinct from LAN control 8443. |
+| Policy/user layout | Fixed `/etc/happyranch/headscale/policy.hujson`, canonical JSON (valid HuJSON) with exactly one `acls` entry: `action=accept`, `proto=tcp`, `src=["happyranch-invite"]`, `dst=["happyranch-node:443"]`. All else denied by absence of a rule. No wildcard/autogroup/tag/SSH grant or invite-to-invite rule. Future node enrollment creates only the Linux-node user `happyranch-node`; future Mac minter receives dedicated user NAME `happyranch-invite`. These database users are not OS users, and are not created by this inert prefix. Port 443 is the spec's connector tailnet port, distinct from LAN control 28443. |
 | Unit | Separate exact-byte `render_headscale_unit`, `/etc/systemd/system/happyranch-headscale.service` root:root 0644. Fixed libexec binary and `/etc/happyranch/headscale/config.yaml`, service User/Group, empty capabilities and applicable existing system hardening. Only fixed state/runtime write paths, 0700 systemd directories, UMask 0077, restart limits, control-group kill and bounded start/stop. No Install section. No enable/start/reload during preparation. This Headscale preparation leaves connector/sidecar unit bytes unchanged; the later connector retry change is described in [THR-327 renewal unit upgrade](#thr-327-renewal-unit-upgrade-task-19228). |
-| Bounded startup | Tagged v0.25.1 `serve` does not emit sd_notify. The rendered unit uses Type=exec and isolated bundled Python `headscale_service wait-ready` as ExecStartPost: fixed loopback `127.0.0.1:19090` `/metrics`, one-second socket timeouts, 30-second retry deadline inside TimeoutStartSec=40. Tagged Serve opens metrics after HTTPS. This is startup evidence only, not tailnet/connector readiness; the probe is not invoked here. Output is suppressed in the service unit. |
-| Port preflight | `headscale_service.preflight_ports(dial_ip)` validates the same canonical RFC1918 IPv4 contract as the renderer, then samples exclusive AF_INET binds at dial_ip TCP8443/UDP3478 and 127.0.0.1 TCP19090/TCP50443. No reuse option, all probes closed. `occupied-port` on EADDRINUSE; other failures `port-check-uncertain`; invalid input `dial-ip`, no raw exceptions. The 3b-2f-2 prefix below now wires selection and this preflight into preparation; native binds remain NOT RUN in maker verification. A check is an observation, not a reservation against a later binder. |
+| Bounded startup | Tagged v0.25.1 `serve` does not emit sd_notify. The rendered unit uses Type=exec and isolated bundled Python `headscale_service wait-ready` as ExecStartPost: fixed loopback `127.0.0.1:29090` `/metrics`, one-second socket timeouts, 30-second retry deadline inside TimeoutStartSec=40. Tagged Serve opens metrics after HTTPS. This is startup evidence only, not tailnet/connector readiness; the probe is not invoked here. Output is suppressed in the service unit. |
+| Port preflight | `headscale_service.preflight_ports(dial_ip)` validates the same canonical RFC1918 IPv4 contract as the renderer, then samples exclusive AF_INET binds at dial_ip TCP28443/UDP23478 and 127.0.0.1 TCP29090/TCP29443. No reuse option, all probes closed. `occupied-port` on EADDRINUSE; other failures `port-check-uncertain`; invalid input `dial-ip`, no raw exceptions. The 3b-2f-2 prefix below now wires selection and this preflight into preparation; native binds remain NOT RUN in maker verification. A check is an observation, not a reservation against a later binder. |
 | Preparation output/refusals | Secret-free JSON with `state=inert`, `account=created/owned/unowned`, and `preservation=receipt-recorded` or the visible unowned statement. Closed refusal categories: `deb-layout-required`, `account-shape`, `account-create-uncertain`, `account-receipt-uncertain`, `foreign-unit`, `foreign-custody`, `custody-uncertain`; the config prefix adds `inventory`, `no_address`, `multiple_addresses`, `dial_ip`, `address-changed`, `publication-uncertain`, `occupied-port`, `port-check-uncertain`, `materializer-uncertain` and `cleanup-uncertain` (quiescence refusal). Native command text/output and underlying exception contexts are discarded. Partial objects are preserved for operator inspection; no automatic repair/deletion. |
 
 **Foreign systemd inventory:** Before creating any account, receipt, custody or
@@ -1615,8 +1704,10 @@ check. One package-owned helper unit is also excluded, only at
 regular single-link root:root 0644 file with bytes exactly equal to the trusted
 in-code `installer.PACKAGED_HELPER_UNIT_BYTES`. Both inventory consumers use the
 same predicate after their bounded no-follow read and signature checks; expected
-bytes never come from the scanned filesystem. Native packaging tests bind the
-shipped unit and build-deb's installed copy to that constant. Changed bytes,
+bytes never come from the scanned filesystem. The single pin includes F3's
+exact optional UFW lock-file carve-out; old and new byte sets are not accepted.
+Native packaging tests bind the shipped unit and build-deb's installed copy to
+that constant. Changed bytes,
 metadata or type, same-name `/etc` or `/run` copies and helper drop-ins gain no
 exclusion. Every regular file under `/usr/share/dbus-1/system-services`,
 `/usr/local/share/dbus-1/system-services` and `/etc/dbus-1/system-services`, when
@@ -1973,12 +2064,12 @@ subdirectories and other suffixes refuse. The caller must separately prove
 ownership, no symlinks, file availability and reviewed restrictive ACL content.
 
 The v0.25.1 configuration pins HTTPS/control and embedded DERP to
-`dial_ip:8443`, STUN to `dial_ip:3478`, metrics to `127.0.0.1:19090`, and TLS
-gRPC to `127.0.0.1:50443` with insecure mode false. The URL remains
-`https://control.happyranch.invalid:8443`. No wildcard/IPv6 listener, ACME or
+`dial_ip:28443`, STUN to `dial_ip:23478`, metrics to `127.0.0.1:29090`, and TLS
+gRPC to `127.0.0.1:29443` with insecure mode false. The URL remains
+`https://control.happyranch.invalid:28443`. No wildcard/IPv6 listener, ACME or
 port-80 listener is configured. The private map has exactly region 999 and node
 999a, `HostName=control.happyranch.invalid`, `IPv4=dial_ip`, `IPv6=none`,
-`DERPPort=8443`, `STUNPort=3478`; no `CertName`, `InsecureForTests` or loopback
+`DERPPort=28443`, `STUNPort=23478`; no `CertName`, `InsecureForTests` or loopback
 entry. Its lowercase YAML keys match Headscale's `derp.paths` loader (not the
 capitalized wire-JSON names). Empty IPv6 would allow AAAA lookup and is forbidden.
 Automatic embedded-region insertion is false; only the protected private map is
@@ -2635,7 +2726,7 @@ member_digests, local_node_stable_id, home_endpoint, phase, ownership`.
 invite identity grammar, `activation_generation` is a nonnegative integer
 (never Boolean), `operation_id` uses the existing 32 lowercase-hex operation
 ID, and `ca_der_sha256` is 64 lowercase hex. `control_url` stores exactly
-`https://control.happyranch.invalid:8443`; endpoints use the existing v2
+`https://control.happyranch.invalid:28443`; endpoints use the existing v2
 ASCII authority validator and dial IP uses its canonical RFC1918 IPv4 predicate.
 Both observation keys are present as JSON null before join; they are populated
 together with a valid StableID and endpoint by observation, and required at
@@ -2901,7 +2992,7 @@ Why no founder: internal transaction with unchanged, fail-closed admission.
 The B4 home_config effect owns a new deterministic exported renderer, A5 publisher
 and independent verifier. This implements the settled staged-to-live transition;
 it grants no installer admission. Sidecar live bytes add ONLY
-`ControlURL=https://control.happyranch.invalid:8443`, closed slice-1b `control_tls`
+`ControlURL=https://control.happyranch.invalid:28443`, closed slice-1b `control_tls`
 (`dial_ip, ca_sha256`) and Ruling 11's closed `home_binding`, derived from protected
 B1 receipt/config values. Preserve immutable IDs and every other prepared byte.
 Connector fields may change only if already parsed for the home profile; absent
@@ -3941,7 +4032,7 @@ settlement before terminal success. No step renews the budget.
 
 Interruption after a complete staging step permits only exact owner reuse on the
 next fresh-auth Enable; unknown/pending/partial residue is never adopted or
-deleted. Forward activation retains Ruling 17 and B7 recovery. Ready Enable may perform only the ordinary boot-equivalent start of exact enabled owned units, then joined verification; it never replays activation. Disable, replacement closure, invite and renewal effects and the
+deleted. Forward activation retains Ruling 17 and B7 recovery. Ready Enable may perform the ordinary boot-equivalent start of exact enabled owned units, joined verification and the scoped F3 UFW reconciliation below; it never replays activation. Disable, replacement closure, invite and renewal effects and the
 closed B5/B6/B17 maps remain unchanged. Temp-root tests exercise all five owners,
 including replacement closure, repeated Turn off/Turn on, CAS, refusal and expiry;
 native/NSS/materializer/LAN responses are simulated. Installed acceptance remains I6.
@@ -4263,10 +4354,11 @@ noncurrent renewed policy enables/starts zero units. Earlier inert publication
 retains its existing reloads and read-only manager inspection. Every subsequent
 check, admission and runtime gate is strict. The later `managed_services`
 re-stamp remains, with timer enable before verifier socket/target enable and
-managed target start. Ready Enable may start exact enabled owned units as at boot, then verify joined; it never replays activation. I3a fresh-auth recovery
-still only verifies and
-publishes (or rolls over to prepared); it never renews policy, links the timer or
-replays any other effect. A later forward Enable runs the existing effect path.
+managed target start. Ready Enable may start exact enabled owned units as at boot, verify joined and reconcile the scoped F3 UFW plan below; it never replays activation. I3a fresh-auth recovery
+verifies and publishes (or rolls over to prepared). After joined recovery it may
+reconcile that same scoped F3 UFW plan, the only effect exception; it never
+renews policy, links the timer or replays any other effect. A later forward
+Enable runs the existing effect path.
 The existing managed-fragment check also validates both renewal units before
 any mutating manager call: exact `/usr/lib/systemd/system/<unit>` FragmentPath,
 empty DropInPaths, Names containing only that unit, loaded state without a
@@ -4566,7 +4658,7 @@ Why no founder: implements approved recognized-failure recovery without terminal
 
 **B18 — Explicit token repair and known-version upgrade.**
 No new method: fresh-auth `Enable()` repairs only a positively classified
-`repair_required` live profile; already-ready Enable permits only ordinary start and joined verification, never activation replay.
+`repair_required` live profile; already-ready Enable permits ordinary start, joined verification and the scoped F3 UFW reconciliation below, never activation replay.
 Close admission/quiesce → same recorded release UID/home → same-FD token read
 → transactional exact-file/digest update → loaded-unit/READY revalidation →
 reopen. Preserve installation IDs, pins, epochs and revocations. Package postinst
@@ -4759,6 +4851,10 @@ polling; normally the connector notices within its five-second poll and the
 sidecar follows. This is a source budget requiring installed-systemd acceptance.
 Persistent unrelated failures also keep retrying; this changes no failure into
 readiness. Sidecar rate limiting remains unchanged.
+
+The retry-only upgrade description below predates the fixed-port cutover.
+Hosts still on the old home ports must use the five-step port upgrade above;
+Turn on again under this build applies only to an intact **new-port** profile.
 
 An already-READY d05afaac/98a87688 host retains its exact previous connector
 unit across package upgrade. With **no button**, it retains the old retry
@@ -5012,7 +5108,7 @@ The fixed C-locale `/usr/sbin/ufw status verbose` observation has three named
 advisory categories:
 
 - `likely_blocked`: recognized active UFW, default deny incoming, neither an
-  IPv4 user allow for 8443/tcp nor one for 3478/udp, and stock IPv4 before/after
+  IPv4 user allow for 28443/tcp nor one for 23478/udp, and stock IPv4 before/after
   templates. This is a probability: live INPUT allows from initialization or
   other owners can exist even when both files are stock.
 - `clear`: UFW is inactive, or recognized user allows cover both ports with
@@ -5042,7 +5138,7 @@ successful native/CLI result may carry the same optional closed advisory.
 Absent advice never substitutes for setup/effect evidence. `clear` is carried
 without warning text; English and Simplified Chinese host views and CLI say
 that the **home computer's firewall probably blocks** the home ports for
-`likely_blocked`, and tell the user to allow **8443/tcp and 3478/udp from the
+`likely_blocked`, and tell the user to allow **28443/tcp and 23478/udp from the
 home LAN only**, then check Status. Unverified advice is conditional on failed
 connections. No rule contents, addresses, paths or stderr cross the boundary.
 
@@ -5050,8 +5146,147 @@ The remote client snapshot does not carry host firewall Status. Replacing the
 client's generic home-network-unavailable explanation therefore needs a new
 protocol field and remains follow-up; this change adds none to that snapshot.
 
-Inspection never adds/removes/modifies firewall rules. Automatic rule management
-remains Founder-reserved. Service user, sandbox, capabilities, ReadWritePaths,
-R2 custody, home-only trust and authentication/authorization remain unchanged.
+The F2 inspector never changes firewall rules. Founder THR-327 seq722 authorizes
+only the F3 effects and exact lock-file sandbox carve-out below. Service user,
+capabilities, R2 custody, home-only trust and authentication/authorization
+remain unchanged.
 Installed-package/UFW and cross-device qualification remain separate from the
 standalone temporary-file/native-simulation venue.
+
+### THR-327 F3: owned home LAN UFW rules
+
+Founder THR-327 seq722 authorizes the root helper's Enable, after joined
+activation, to share F2's bounded UFW observation and add/adopt exactly two
+allow specifications on installed, active UFW: from the selected home LAN
+subnet to the Headscale dial IP, 28443/tcp and 23478/udp, each commented
+`happyranch-home-headscale`. No caller supplies addresses, prefixes, paths,
+commands or flags. The kernel prefix is retained for the same interface/address
+chosen by `select_lan_dial_ip`. That selector stays IPv4/RFC1918; F3 adds no
+IPv6 selection. The exact unique network must contain the dial IP, be private
+RFC1918/ULA, and be no wider than /16. Missing/ambiguous, public or wider
+prefixes skip the effect and retain F2 advice. Absent/inactive UFW is a no-op.
+Firewalld and raw nftables receive F2 advice only: no F3 mutation through either.
+
+The packaged root helper retains `ProtectSystem=strict`, `ProtectHome=read-only`,
+`PrivateTmp=yes` and `NoNewPrivileges=yes`. Its only F3 sandbox carve-out is
+`ReadWritePaths=-/run/ufw.lock`: UFW must write its own lock even to inspect rules.
+The leading `-` skips a missing file at unit start; it grants no writable `/run`
+directory. The package ships `/usr/lib/tmpfiles.d/happyranch-ufw-lock.conf`
+containing only `f /run/ufw.lock 0644 root root -`, for systemd-tmpfiles to
+create the empty lock at boot. This matches UFW's lock metadata and creates no
+rule. F3 adds no maintainer script, install-time tmpfiles invocation or helper
+restart. The existing configure-only postinst from the connector upgrade fix
+reloads the system manager; DEBIAN contains `control`, `md5sums` and `postinst`.
+Distro triggers and D-Bus activation retain their existing behavior.
+If install/upgrade leaves the lock unavailable in the helper namespace, reboot
+once and press Turn on again. The worker checks the existing lock without
+creating it before any rule effect. If missing or read-only, both ports record
+`skipped_ufw_lock_unavailable` ("skipped: ufw lock unavailable") in the journal
+and Status. Enable can complete without firewall effects; Turn off has no F3
+rule to remove. Repeating Enable after lock access returns can acquire the rules.
+Previously acquired or uncertain ownership never becomes a skip: unavailable
+cleanup remains uncertain with its intent retained. UFW startup security checks
+remain enabled against the fixed `/usr/sbin/ufw` CLI path before its frontend is
+constructed. No directory-wide grant, out-of-sandbox UFW execution, capability,
+user or dependency change is permitted by this carve-out.
+
+UFW's distro `hex_encode` represents the fixed comment in both rule specs,
+matching the CLI parser and persisted backend representation. `UFWRule.match`
+is unchanged and authoritative: 0 adopts our tagged exact allow; -2
+leaves the existing differently tagged/untagged allow untouched; -1 leaves a
+different action/log collision untouched and reports it as blocking. Any
+collision vetoes add, even alongside an exact owned rule. Only no-match adds.
+The fixed system-Python worker holds UFW's POSIX lock across fresh inspection
+and execution of `/usr/sbin/ufw` with fixed-action argv in the same process,
+closing the inspection/add race. The distro CLI releases this process-wide
+POSIX lock itself. The worker closes its old handle, re-acquires the native
+lock, then constructs a fresh frontend and verifies the exact persisted spec
+under that re-acquired lock; an unlocked CLI return is never verification.
+A fixed supervisor retains the existing activation-directory flock descriptor
+until the native worker group and all descendants are killed and reaped, on
+success, timeout or backend death. Parent-death binding requests that cleanup
+without killing the custody holder. Supervisor and worker share one absolute
+cap, the earlier of the existing eight-second worker budget and the original
+operation deadline. It is never extended after a lock wait. The worker checks
+it after native lock acquisition and immediately before the rule command.
+An uncertain native lifetime keeps custody; a later Turn off cannot claim
+cleanup while that group could still act. UFW already supplies its Python
+modules; no new dependency or privilege model is added. No shell, ufw enable/disable/reset,
+insert, reorder or separate reload is issued.
+UFW imports and CLI output use a binary-capable capture, including its
+import-time stdout binding. Success messages such as `Rule added` cannot
+prefix the worker's single strict JSON reply or turn a completed add into an
+unverified activation. Command failures still refuse success and retain the
+existing rollback/recovery behavior.
+
+The existing protected activation journal has an optional nonsecret `firewall`
+record: exact subnet and two ordered port states. Older journals omit it and
+retain their byte encoding, effect order and recovery behavior. Each native
+add/remove intent is durable before its command; completion follows verified readback.
+Pending and absent/inactive/lock-unavailable skips never attempted a rule.
+No-effect cleanup retains that durable provenance through its audit intent,
+then commits `removed` directly, without publishing a native `remove_intent`.
+An interruption therefore needs neither UFW nor its lock to finish cleanup.
+An existing `remove_intent` still represents uncertain native removal and
+requires verified cleanup; absence of UFW never erases that uncertainty.
+After add/delete, a fresh backend read under the re-acquired UFW lock checks
+the exact encoded spec independently of collision-prioritized summaries. Add succeeds
+only when that exact rule exists; removal succeeds only when it is absent.
+A successful CLI exit with a surviving rule retains `remove_intent` in the
+journal and Status and an uncertain audit outcome, including rollback,
+replacement cleanup and Turn off. Existing
+local activation/Turn off audit shapes bracket each port with fixed nonsecret
+subjects. A lost add completion retains enough evidence to adopt the tagged
+rule on retry or remove it on cleanup. B7 preserves the record; a generation
+rollover cleans the old plan first. Failed-Enable rollback and Turn off
+cleanup delete only an allow with our comment AND the exact source,
+destination, protocol and port. Missing owned rules are idempotent. Uncertain
+cleanup retains its intent and refuses successful cleanup. Founder hand-added
+rules, including identical untagged allows and denies, are never removed.
+Unchanged repeated Enable leaves settled journal/audit bytes untouched. If UFW
+later becomes inactive, ownership stays recorded for Turn off cleanup.
+
+For an already-READY upgrade, read Status, quit the app, reinstall the new deb
+with `sudo apt-get install -y --reinstall ./happyranch_0.1.0-1_amd64.deb`, reopen,
+wait 15 seconds, read Status, then press Turn on again once. If that press is
+refused with `ready-restart-failed-turn-off` after Status read failed/offline,
+wait 30 seconds and confirm Status is ready/available. Then press Turn on again
+once more: expect `enableCompleted` and both tagged LAN rules. The first refused
+press must leave no untracked firewall effect; any retained effect must be
+journaled and removable by Turn off. This is the known pre-existing N3/N5 case;
+F3 does not repair it. A second refusal on a ready/available host is a stop
+condition. Do not add a manual daemon-reload or service restart. F3 upgrade
+acceptance uses this procedure; an identical archive
+reinstall does not model replacement by a different build's unit-file mtimes.
+
+StatusV2 optionally carries `firewall.ports`; native/CLI Status projects it as
+`firewallPorts`, exactly `28443/tcp` and `23478/udp`. States are `added`,
+`preexisting_not_owned` (already allowed by your existing rule),
+`blocked_by_existing` (your existing rule blocks this port),
+`skipped_ufw_absent`, `skipped_ufw_inactive`, `skipped_ufw_lock_unavailable`,
+`skipped_subnet_rejected`, plus
+`pending`, `add_intent`, `remove_intent`, `removed`, `unverified` during recovery.
+The joined transaction journal owns this record; the READY receipt deliberately
+has no firewall member. The existing setup-status child reads recorded effects
+without a UFW subprocess. The bounded F2 firewall child additionally compares
+settled port states with live UFW under its existing lock: a missing rule,
+inactive UFW or unavailable read reports `unverified`; an identical manual allow
+reports `preexisting_not_owned`. It never changes the ownership journal, resolves
+an intent or repairs a rule. Pending/cleanup and skip states retain their meaning.
+A skipped or timed-out optional firewall child leaves the recorded facts in a
+delivered V2 frame. Neither view proves packet reachability or setup readiness.
+The original Status deadline/watchdog and v1 compatibility remain unchanged.
+Missing public ports remain an acceptance failure: capture the raw StatusV2
+reply/error and timing rather than infer loss from the READY receipt. Frames
+without this extension remain valid for older peers.
+
+F2 recognizes UFW's canonical `dial_ip port/protocol` formatter only for the
+protected receipt's exact address. Numeric interface-scoped allows for unrelated
+ports do not supply home-port evidence; an interface-scoped rule affecting a
+home port, another destination address, an unknown profile or custom supplemental
+rules remains unverified. Stock-file, output-bound and closed-value checks stay
+in place. Identical untagged allows need neither a duplicate nor a false warning.
+
+Replace failed remains installer-only and refuses home activation before
+admission; that path cannot acquire F3 rules. Use Turn off for retained F3
+activation effects. This preserves the existing R2 compatibility contract.

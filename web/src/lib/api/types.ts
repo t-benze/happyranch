@@ -8,6 +8,8 @@
  * attribute name (e.g. ``ThreadRecord.id`` is serialized as ``thread_id``).
  */
 
+import type { HostCleanupRecovery } from './metrics';
+
 export interface JobFenceObservation {
   status: 'observed' | 'unavailable';
   detail: string;
@@ -637,6 +639,7 @@ export interface HostSessionPublicBlock {
     admission_blocked: boolean;
     block_reason: string | null;
     survivors_count: number;
+    cleanup_recovery?: HostCleanupRecovery;
   };
   receipts: {
     published_total: number;

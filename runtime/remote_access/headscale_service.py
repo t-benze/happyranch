@@ -104,7 +104,7 @@ def collect_lan_inventory() -> tuple[tuple[LANInterface, ...], tuple[LANDefaultR
                         else:  # ERROR, OVERRUN and unknown messages never mean an empty dump.
                             raise ValueError
                         data = data[(length + 3) & ~3:]
-        interfaces: dict[int, tuple[bool, bool, list[str]]] = {}
+        interfaces: dict[int, tuple[bool, bool, list[str], list[int]]] = {}
         for body in messages[16]:
             if len(body) < 16:
                 raise ValueError
@@ -112,11 +112,11 @@ def collect_lan_inventory() -> tuple[tuple[LANInterface, ...], tuple[LANDefaultR
             _attributes(body[16:])
             if index <= 0 or index in interfaces:
                 raise ValueError
-            interfaces[index] = bool(flags & 1), bool(flags & 8), []
+            interfaces[index] = bool(flags & 1), bool(flags & 8), [], []
         for body in messages[20]:
             if len(body) < 8:
                 raise ValueError
-            family, _, _, _, index = struct.unpack_from("=BBBBI", body)
+            family, prefixlen, _, _, index = struct.unpack_from("=BBBBI", body)
             if family not in (socket.AF_INET, socket.AF_INET6):
                 continue
             attrs = _attributes(body[8:])
@@ -124,6 +124,7 @@ def collect_lan_inventory() -> tuple[tuple[LANInterface, ...], tuple[LANDefaultR
                 raise ValueError
             address = socket.inet_ntop(family, attrs[2] if 2 in attrs else attrs[1])
             interfaces[index][2].append(address)
+            interfaces[index][3].append(prefixlen)
         routes: list[LANDefaultRoute] = []
         for body in messages[24]:
             if len(body) < 12:
@@ -159,8 +160,8 @@ def collect_lan_inventory() -> tuple[tuple[LANInterface, ...], tuple[LANDefaultR
                 if index not in interfaces:
                     raise ValueError
                 routes.append(LANDefaultRoute(index, source, table, family))
-        return (tuple(LANInterface(index, up, loopback, tuple(addresses))
-                      for index, (up, loopback, addresses) in interfaces.items()), tuple(routes))
+        return (tuple(LANInterface(index, up, loopback, tuple(addresses), tuple(prefixes))
+                      for index, (up, loopback, addresses, prefixes) in interfaces.items()), tuple(routes))
     except (OSError, ValueError, KeyError, struct.error, OverflowError):
         pass
     raise HeadscaleServiceError("inventory")
@@ -186,8 +187,8 @@ def preflight_ports(dial_ip: str) -> None:
     """
     if not _dial_ip_valid(dial_ip):
         raise HeadscaleServiceError("dial-ip")
-    bindings = ((dial_ip, 8443, socket.SOCK_STREAM), (dial_ip, 3478, socket.SOCK_DGRAM),
-                ("127.0.0.1", 19090, socket.SOCK_STREAM), ("127.0.0.1", 50443, socket.SOCK_STREAM))
+    bindings = ((dial_ip, 28443, socket.SOCK_STREAM), (dial_ip, 23478, socket.SOCK_DGRAM),
+                ("127.0.0.1", 29090, socket.SOCK_STREAM), ("127.0.0.1", 29443, socket.SOCK_STREAM))
     category = None
     try:
         for address, port, kind in bindings:
@@ -234,10 +235,10 @@ def require_owned_ports(dial_ip: str, *, uid: int, pid: int) -> None:
             if match:
                 inodes.add(match[1])
         lan = socket.inet_aton(dial_ip)
-        endpoints = {('tcp', int.from_bytes(lan, sys.byteorder), 8443),
-                     ('udp', int.from_bytes(lan, sys.byteorder), 3478),
-                     ('tcp', int.from_bytes(socket.inet_aton('127.0.0.1'), sys.byteorder), 19090),
-                     ('tcp', int.from_bytes(socket.inet_aton('127.0.0.1'), sys.byteorder), 50443)}
+        endpoints = {('tcp', int.from_bytes(lan, sys.byteorder), 28443),
+                     ('udp', int.from_bytes(lan, sys.byteorder), 23478),
+                     ('tcp', int.from_bytes(socket.inet_aton('127.0.0.1'), sys.byteorder), 29090),
+                     ('tcp', int.from_bytes(socket.inet_aton('127.0.0.1'), sys.byteorder), 29443)}
         found = set()
         for table in ('tcp', 'udp', 'tcp6', 'udp6'):
             with Path('/proc/net/' + table).open(encoding='ascii') as source:
@@ -283,7 +284,7 @@ def wait_ready() -> None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        connection = http.client.HTTPConnection("127.0.0.1", 19090, timeout=min(1.0, remaining))
+        connection = http.client.HTTPConnection("127.0.0.1", 29090, timeout=min(1.0, remaining))
         try:
             connection.request("GET", "/metrics")
             if connection.getresponse().status == 200:
