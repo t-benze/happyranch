@@ -1,5 +1,97 @@
 # Runtime lifecycle, launch and preparation contracts
 
+### Outstanding host cleanup (#1944, slice 2)
+
+`DaemonState.from_runtime` constructs one daemon-wide cleanup recovery owner and
+latches inventory uncertainty before org startup sweeps or workers. Shipping
+lifespan starts its due-now loop before worker admission; `close_all` joins its
+original native/file operation before closing org databases. Cancellation or a
+cancelled future is never the join proof. Recovery consumes no provider/host lease.
+
+The supervisor commits native attempt ownership. Before Linux resolves its
+parent, a durable `preparing` record binds the genuine owner and reserved unit.
+An attribution refusal precedes all recovery-native I/O and creates no ownerless
+measurement cause; the ordinary supervisor no-launch abandon still runs.
+Linux first materializes only
+its configured aggregate slice and positively reads back its parent identity and
+actual ControlGroup; this prelaunch step never manipulates a session scope.
+Unproven parent identity refuses launch with a recorded WHY. It proves the reserved exact
+unit/path absent and durably arms, then launches and persists the verified live
+binding before entering the body. Failed arming cannot launch. Finish/account/
+receipt publication and original terminal bookkeeping still precede lease release.
+Repository Git children carry the original `_RepoPreparationEvidence` separately
+from their local validation callable. Arming revalidates its persisted native
+binding and pending child request; it never invents a provider attempt.
+Each independent cleanup/sampling cause retains its own generation. Fresh native
+proof clears only covered generations through the scoped re-probe path.
+
+Parent-resolution failure keeps the durable preparation scheduled. Only the
+original supervisor terminal tail can persist `prelaunch_closed`, after positively
+excluding launch and confirming its original abandon. Recovery retries parent
+resolution within the existing bound and retires that no-launch obligation only
+after fresh exact-unit/path absence. A missing/failed original closure stays
+blocked across reconstruction; daemon death or an empty live map is insufficient.
+Before each fallible arming publication, recovery retains the exact candidate and
+its predecessor. Readback reconciles a pending inode or an already replaced
+generation; neither outcome discards the genuine original no-launch acknowledgement.
+An acknowledged unbound armed generation can persist that closure while moving
+to retiring. Fresh native absence is still required before retirement; failed
+abandon or a missing acknowledgement stays blocked.
+
+Outstanding records are all due immediately on construction/startup, and retry
+forever with 1,2,5,10,30,60,60… second backoff. Discovery advances beyond 64 entries,
+retaining global uncertainty until a complete stable inventory; corrupt entries
+do not hide later valid records. Live/unreadable/changed-generation targets retain
+the daemon-wide block. Exact observation grants no authority to signal a replacement.
+
+The record monotonically remembers every authenticated original/survivor
+`(pid,start_identity)` within the existing process-check budget, including members
+first seen on a later retry. Each retry checks those identities even outside the
+now-empty scope. Earlier authenticated identities travel in finish's survivor
+checks even if its final unit query fails or sees a replacement; recovery retains
+those identities and incomplete coverage monotonically. Membership from that
+unmatched final sample supplies no new identities. A live or unreadable remembered
+process blocks both companion publication and cause retirement; only fresh absence,
+matching-identity zombie state, or a positively different start identity excludes
+that process. Original launch checks remain bound to the immutable descriptor; separate survivor checks
+travel in the fresh observation. The 1024-check and 32-KiB record limits remain;
+exhausted identity coverage is durable UNKNOWN and cannot authorize admission.
+The bounded launch-identity capture and original finish-state transfer serialize
+under the backend's launch-state lock; finish checks those identities before its
+own receipt can report CLEAN and trigger the ordinary retirement tail.
+Waiting for that state transfer consumes the existing TERM/KILL deadline.
+If the larger snapshot exceeds the byte budget, the previous immutable descriptor
+and published original WHY remain, optional latest data is discarded, and coverage
+is durably marked UNKNOWN within that same cap. Reconstruction cannot turn the
+smaller previous identity set into complete proof; later observations alone cannot
+restore identities that could not be retained.
+
+Focused shipping-lifespan evidence holds original recovery I/O and observes the
+org database remaining readable until that I/O returns. Child-crash evidence
+owns a private real daemon lock and producer, then obtains a new lock after the
+child exits before reconstructing state; a supplied proof Boolean is not used.
+These checks cover host arming/binding/pending-write windows. The companion
+selection also covers org transaction windows and remembered survivors after
+reconstruction.
+
+`HostCleanupRecovery.publish_evidence(record, observation)` is installed with
+strict original-return/preparation closure and exact-final-lifecycle-row companion
+commit/readback. Its absence keeps uncertain launched records pending.
+The cleanup reader validates the entire thread lifecycle family in bounded
+pages, retaining only a cursor and the selected owner's last validated state.
+Incomplete pages cannot bind a final row; later turns continue the append-only
+prefix and validate new rows before using a closure or companion. The existing
+1024-row/2-MiB bounds apply per page, with a 100-ms yield and at most 64 cached
+owners. Active scans are pinned; a full active cache refuses new scans until one
+completes. Only completed checkpoints can be evicted and restarted.
+
+An interrupted initial link/unlink publication is reconcilable only when the two
+expected owned names share one authentic generation-1 inode with exactly two
+links. Foreign aliases remain unavailable. Finishing that unlink requires a new
+native absence check and supplies no missing original-producer closure.
+The [host protocol](../../specs/2026-08-24-host-resource-concurrency.md#exact-linux-cleanup-observations-1944-slice-1)
+owns descriptor, storage, cause, retry and publication details.
+
 Start@2 B2+B3 uses genuine atomic first/later completion admission, original source
 settlement, initiator-owned hold recovery and source-never-auto-completes semantics;
 [the current contract](reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
@@ -1751,3 +1843,16 @@ cleanup: these audit receipts never authorize journal settlement. Existing
 unknowns (including the cancelled pilot's 256 entries), strict journal limits,
 producer checks, preparation_recovery and original-owner proof rules above are
 unchanged. Later preparation/launch uncertainty retains those same rules.
+
+### Queued thread drain (#1944 slice 4)
+
+Original no-launch drain now preserves the same pending TASK_FOLLOWUP as a real
+deferral, including through shutdown's closed native admission. The original
+owner joins submitted workers/dispatch, writes a bounded exact-row
+`thread_no_launch_closed` companion, then settles its lifecycle using the retained
+runner's DB-only finish. Startup captures before recovery, requires proven prior
+daemon exclusion and revalidates positive closure, permission and holds before
+one deferral append. Open repository preparations, failed prepare/abandon,
+missing/stale certificates, current owners and terminal followups retain their
+blocks. No token/range/source/retry or founder-aborted terminality is reset.
+See the [host closure contract](../../specs/2026-08-24-host-resource-concurrency.md) for the complete ordering and limits.

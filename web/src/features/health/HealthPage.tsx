@@ -30,9 +30,37 @@ import { cn } from '@/lib/utils';
 import { useTranslation } from '@/hooks/i18n';
 import './health.css';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
+import { formatDateShapeFor } from '@/lib/i18n/format';
 
 /** Mirrors `useMetrics()` refetchInterval (15_000 ms) in src/hooks/metrics.ts. */
 const METRICS_POLL_SECONDS = 15;
+
+function CleanupNotice({ host, unavailable }: { host: MetricsSnapshot['host_sessions']; unavailable: boolean }): JSX.Element | null {
+  const { t, locale } = useTranslation();
+  const recovery = host?.residue.cleanup_recovery;
+  // An older daemon supplies no recovery claim. Clear states need no notice.
+  if (!host || !recovery || !host.residue.admission_blocked) return null;
+  const stopped = unavailable || recovery.state === 'unavailable';
+  const key = stopped ? 'health.cleanup.unavailable'
+    : recovery.reason === 'unrelated_block' ? 'health.cleanup.unrelated'
+    : recovery.state === 'publishing_evidence' ? 'health.cleanup.publication'
+    : recovery.reason === 'survivors_present' ? 'health.cleanup.survivors'
+    : 'health.cleanup.checking';
+  const time = (value: string): string => formatDateShapeFor(locale, new Date(value), 'dateTime');
+  return (
+    <aside aria-label={t('health.cleanup.title')} className="border-border-default bg-surface-raised text-text-primary mb-8 min-w-0 rounded-lg border p-4 text-sm break-words">
+      <p>{t(key)}</p>
+      {!stopped && recovery.host_cause === 'inotify_watch_pressure' && <p className="mt-2">{t('health.cleanup.inotify')}</p>}
+      <p className="text-text-secondary mt-2">{t('health.cleanup.counts', {
+        outstanding: recovery.outstanding_count === null ? '—' : fmtInt(recovery.outstanding_count, locale),
+        causes: recovery.cause_count === null ? '—' : fmtInt(recovery.cause_count, locale),
+        survivors: fmtInt(host.residue.survivors_count, locale),
+      })}</p>
+      {recovery.last_checked_at && <p className="mt-1">{t('health.cleanup.last', { time: time(recovery.last_checked_at) })}</p>}
+      {!stopped && recovery.next_check_at && <p className="mt-1">{t('health.cleanup.next', { time: time(recovery.next_check_at) })}</p>}
+    </aside>
+  );
+}
 
 type Translate = (key: MessageKey, params?: MessageParams) => string;
 
@@ -659,6 +687,7 @@ export function HealthPage(): JSX.Element {
         )}
 
         {/* Summary cards */}
+        <CleanupNotice host={snapshot?.host_sessions} unavailable={liveQ.isError} />
         <div className="mb-8">
           <SummaryCards snapshot={snapshot} loading={liveQ.isLoading} />
         </div>

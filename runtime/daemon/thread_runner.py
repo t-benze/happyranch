@@ -1117,6 +1117,7 @@ class _InvocationWorker:
     def __init__(self, owner: Any, function: Callable[[], Any]) -> None:
         self.owner = owner
         self.key = owner.abort_control.key
+        self.generation = uuid.uuid4().hex
         self.function = function
         self.context = copy_context()
         self.entered = threading.Event()
@@ -1180,7 +1181,8 @@ class _InvocationWorker:
 
 
 async def _await_invocation_worker(
-    org_state: Any, owner: Any, function: Callable[[], _WorkerResult],
+    org_state: Any, owner: Any, function: Callable[[], _WorkerResult], *, native: bool = True,
+    repository_preparation: bool = False,
 ) -> _WorkerResult:
     """Join the ORIGINAL callable, including repeated wrapper interruption.
 
@@ -1191,8 +1193,14 @@ async def _await_invocation_worker(
     # can enqueue and then throw without returning any Future. Neither that
     # exception nor a done/cancelled bridge establishes original return.
     native_owner = _InvocationWorker(owner, function)
-    if not org_state._acquire_native_task(native_owner):
-        raise RuntimeError("thread_native_admission_closed")
+    native_owner.repository_preparation = repository_preparation
+    if len(owner._invocation_workers) >= 128 or owner._original_returned:
+        raise RuntimeError("thread_original_worker_inventory_unavailable")
+    if native and not org_state._acquire_native_task(native_owner):
+        from runtime.orchestrator.thread_move import ThreadDrainDeferred
+        owner._drain_mode = "refused_before_submit"
+        raise ThreadDrainDeferred("thread_native_admission_closed")
+    owner._invocation_workers.append(native_owner)
     worker = None
     observed = False
     try:
@@ -1229,7 +1237,7 @@ async def _await_invocation_worker(
                 owner.abort_control.record_failure(exc)
         return native_owner.result()
     finally:
-        if native_owner.returned.is_set():
+        if native and native_owner.returned.is_set():
             org_state._release_native_task(native_owner)
 
 
@@ -1237,89 +1245,114 @@ async def run_invocation(
     *, org_state, invocation_token: str, settings: Settings,
     host_supervisor: HostSessionSupervisor | None = None,
 ) -> None:
-    with org_state._runner_lifetime() as admitted:
-        if not admitted:
-            return
-        from runtime.orchestrator.thread_move import ThreadMoveAdmission, bind_thread_preparation
-        from runtime.orchestrator.team_move import DeferredTeamMove, TeamMoveCoordinator
-        from runtime.infrastructure.team_move_store import TeamMoveStore
-        move = getattr(org_state.db, "_team_move_coordinator", None)
-        if move is None:
-            move = TeamMoveCoordinator.for_org(TeamMoveStore(org_state.db, org_state.slug))
-        admission: ThreadMoveAdmission = move.threads
-        owner = admission.reserve(invocation_token)
-        if owner is None:
-            return
-        deferred = failed = False
-        guard = _invocation_lock(org_state, owner.inv.thread_id, owner.inv.agent_name)
-        cancellation = None
-        # Even a cancelled waiter retains its early native owner and joins the
-        # predecessor before taking its no-effect finish path.
-        while True:
+    owner = None
+    try:
+        with org_state._runner_lifetime() as admitted:
+            if not admitted:
+                return
+            from runtime.orchestrator.thread_move import ThreadMoveAdmission, bind_thread_preparation
+            from runtime.orchestrator.team_move import DeferredTeamMove, TeamMoveCoordinator
+            from runtime.infrastructure.team_move_store import TeamMoveStore
+            move = getattr(org_state.db, "_team_move_coordinator", None)
+            if move is None:
+                move = TeamMoveCoordinator.for_org(TeamMoveStore(org_state.db, org_state.slug))
+            admission: ThreadMoveAdmission = move.threads
+            owner = admission.reserve(invocation_token)
+            if owner is None:
+                return
+            deferred = failed = False
+            guard = _invocation_lock(org_state, owner.inv.thread_id, owner.inv.agent_name)
+            cancellation = None
+            # Even a cancelled waiter retains its early native owner and joins the
+            # predecessor before taking its no-effect finish path.
+            while True:
+                try:
+                    await guard.acquire()
+                    break
+                except asyncio.CancelledError as exc:
+                    cancellation = cancellation or exc
+                    owner.abort_control.signal()
+                    owner.abort_control.dispatch()
             try:
-                await guard.acquire()
-                break
+                if cancellation is not None:
+                    raise cancellation
+                from runtime.org_secrets.store import store_for
+                if not store_for(org_state.root).ready():
+                    raise DeferredTeamMove('org_secrets_locked')
+                with bind_thread_preparation(owner):
+                    owner.before_fifo()
+                    await _run_invocation_owned(org_state=org_state, invocation_token=invocation_token,
+                        settings=settings, host_supervisor=host_supervisor, move_owner=owner)
+            except DeferredTeamMove:
+                deferred = (not owner.abort_control.token.cancelled or bool(owner._drain_mode
+                    and not owner.state.attempts
+                    and org_state.db.get_pending_invocation(invocation_token) is not None))
+                raise
             except asyncio.CancelledError as exc:
-                cancellation = cancellation or exc
                 owner.abort_control.signal()
                 owner.abort_control.dispatch()
-        try:
-            if cancellation is not None:
-                raise cancellation
-            from runtime.org_secrets.store import store_for
-            if not store_for(org_state.root).ready():
-                raise DeferredTeamMove('org_secrets_locked')
-            with bind_thread_preparation(owner):
-                owner.before_fifo()
-                await _run_invocation_owned(org_state=org_state, invocation_token=invocation_token,
-                    settings=settings, host_supervisor=host_supervisor, move_owner=owner)
-        except DeferredTeamMove:
-            deferred = not owner.abort_control.token.cancelled
-            raise
-        except asyncio.CancelledError:
-            owner.abort_control.signal()
-            owner.abort_control.dispatch()
-            # A genuinely settled turn is not made uncertain by later bookkeeping
-            # cancellation; a no-effect waiter likewise needs no fake tree proof.
-            failed = bool(owner.state.attempts) and not _attempts_settled_quiescent(owner)
-            raise
-        except BaseException:
-            failed = True
-            raise
-        finally:
-            import sys
-            escaping = sys.exception()
-            if (escaping is not None
-                    and getattr(owner, "_invocation_worker_primary", None) is None):
-                owner._invocation_worker_primary = (escaping, escaping.__traceback__)
-            settlement_errors = []
-            try:
-                try:
-                    await owner.abort_control.join_dispatch()
-                except BaseException as exc:
-                    settlement_errors.append(exc)
-                    if getattr(owner, "_invocation_worker_primary", None) is None:
-                        owner._invocation_worker_primary = (exc, exc.__traceback__)
-                try:
-                    await _await_invocation_worker(org_state, owner,
-                        lambda: owner.finish(deferred=deferred, failed=failed))
-                except BaseException as exc:
-                    settlement_errors.append(exc)
-                    if getattr(owner, "_invocation_worker_primary", None) is None:
-                        owner._invocation_worker_primary = (exc, exc.__traceback__)
-                if escaping is not None or settlement_errors:
-                    primary, traceback = owner._invocation_worker_primary
-                    owner._invocation_settlement_errors = (
-                        (() if escaping is None else (escaping,)) + tuple(settlement_errors))
-                    for exc in owner._invocation_settlement_errors:
-                        if exc is not primary:
-                            BaseException.add_note(primary,
-                                f"thread lifecycle {owner.abort_control.key!r} secondary: "
-                                f"{type(exc).__name__}; actual error retained by original owner")
-                    if primary is not escaping:
-                        raise BaseException.with_traceback(primary, traceback)
+                # A genuinely settled turn is not made uncertain by later bookkeeping
+                # cancellation; a no-effect waiter likewise needs no fake tree proof.
+                failed = bool(owner.state.attempts) and not _attempts_settled_quiescent(owner)
+                deferred = bool(owner._drain_mode and not failed and not owner.state.attempts
+                    and org_state.db.get_pending_invocation(invocation_token) is not None)
+                raise
+            except BaseException:
+                failed = True
+                raise
             finally:
-                guard.release()
+                import sys
+                escaping = sys.exception()
+                if (escaping is not None
+                        and getattr(owner, "_invocation_worker_primary", None) is None):
+                    owner._invocation_worker_primary = (escaping, escaping.__traceback__)
+                settlement_errors = []
+                try:
+                    try:
+                        await owner.abort_control.join_dispatch()
+                    except BaseException as exc:
+                        settlement_errors.append(exc)
+                        if getattr(owner, "_invocation_worker_primary", None) is None:
+                            owner._invocation_worker_primary = (exc, exc.__traceback__)
+                    try:
+                        if deferred and not failed:
+                            owner.close_no_launch_drain()
+                        # DB-only settlement belongs to the retained runner, whose
+                        # lifetime still pins the DB. It requests no native admission.
+                        await _await_invocation_worker(org_state, owner,
+                            lambda: owner.finish(deferred=deferred, failed=failed), native=False)
+                    except BaseException as exc:
+                        settlement_errors.append(exc)
+                        if getattr(owner, "_invocation_worker_primary", None) is None:
+                            owner._invocation_worker_primary = (exc, exc.__traceback__)
+                    if escaping is not None or settlement_errors:
+                        from runtime.orchestrator.thread_move import ThreadDrainDeferred
+                        primary, traceback = owner._invocation_worker_primary
+                        if deferred and owner._drain_mode and isinstance(primary, ThreadDrainDeferred):
+                            # Typed drain is not a failure that may consume the
+                            # worker's cancellation, including one received while
+                            # its DB-only finalizer joined. Retain genuine errors.
+                            interruptions = (escaping, *settlement_errors,
+                                *(w.cancellation for w in owner._invocation_workers))
+                            interrupted = next((exc for exc in interruptions
+                                if isinstance(exc, asyncio.CancelledError)), None)
+                            if interrupted is not None:
+                                primary, traceback = interrupted, interrupted.__traceback__
+                                owner._invocation_worker_primary = (primary, traceback)
+                        owner._invocation_settlement_errors = (
+                            (() if escaping is None else (escaping,)) + tuple(settlement_errors))
+                        for exc in owner._invocation_settlement_errors:
+                            if exc is not primary:
+                                BaseException.add_note(primary,
+                                    f"thread lifecycle {owner.abort_control.key!r} secondary: "
+                                    f"{type(exc).__name__}; actual error retained by original owner")
+                        if primary is not escaping:
+                            raise BaseException.with_traceback(primary, traceback)
+                finally:
+                    guard.release()
+    finally:
+        if owner is not None:
+            owner.acknowledge_runner_return()
 
 
 async def _run_invocation_owned(
@@ -1556,7 +1589,7 @@ async def _run_invocation_owned(
         lambda: refresh_workspace_repos(workspace,
             preparation=move_owner, host_supervisor=host_supervisor,
             materialization=(settings, expected_specs), _deadline=refresh_deadline,
-            _cancel_requested=refresh_stop))
+            _cancel_requested=refresh_stop), repository_preparation=True)
 
     repo_refresh_note = format_repo_refresh_note(repo_refresh_results)
 
@@ -1956,6 +1989,10 @@ async def _run_invocation_owned(
                     _prelaunch_wrapper if host_supervisor.probe().backend != "passthrough" else None
                 ),
             )
+            if outcome.cancelled_while_queued:
+                from runtime.orchestrator.thread_move import ThreadDrainDeferred
+                move_owner._drain_mode = "joined_before_backend_prepare"
+                raise ThreadDrainDeferred("thread_host_fifo_drained")
             launch = outcome.payload
             if launch is None:
                 return _InvokeResult(

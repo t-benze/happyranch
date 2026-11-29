@@ -308,3 +308,16 @@ None blocking. Two flagged for future:
 9. Unit tests (§11 unit set).
 10. Integration tests (§11 integration set).
 11. CLAUDE.md update: a short "Thread task-followup" subsection under the threads notes documenting the non-obvious invariants (call order, chain-walk, dispatch policy, loop bound).
+
+### Queued thread drain (#1944 slice 4)
+
+Original no-launch drain now preserves the same pending TASK_FOLLOWUP as a real
+deferral, including through shutdown's closed native admission. The original
+owner joins submitted workers/dispatch, writes a bounded exact-row
+`thread_no_launch_closed` companion, then settles its lifecycle using the retained
+runner's DB-only finish. Startup captures before recovery, requires proven prior
+daemon exclusion and revalidates positive closure, permission and holds before
+one deferral append. Open repository preparations, failed prepare/abandon,
+missing/stale certificates, current owners and terminal followups retain their
+blocks. No token/range/source/retry or founder-aborted terminality is reset.
+See the [host closure contract](2026-08-24-host-resource-concurrency.md) for the complete ordering and limits.

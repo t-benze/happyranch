@@ -275,9 +275,11 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 401)
         # A second mounted real org deliberately repeats task/agent/key IDs.
         from runtime.daemon.org_state import OrgState
+        from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
         import shutil
         beta_root = self.org.root.parent / "beta"
         shutil.copytree(self.org.root / "org", beta_root / "org")
+        initialize_fresh_org_database(beta_root / "happyranch.db", expected_org_slug="beta").close()
         beta = OrgState.load(slug="beta", root=beta_root, settings=self.org.settings)
         state = self.client._transport.app.state.daemon
         state.orgs["beta"] = beta

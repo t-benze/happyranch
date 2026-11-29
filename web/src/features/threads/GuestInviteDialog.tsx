@@ -24,7 +24,7 @@ import { Button } from '@/design-system/primitives/Button';
 import { SegmentedControl } from '@/design-system/primitives/SegmentedControl';
 import { useInviteGuest, useReplaceGuestCode, type ThreadGuestInviteResponse } from '@/hooks/threads';
 import { useTranslation } from '@/hooks/i18n';
-import { guestErrorKey, guestErrorText, type GuestErrorKey } from './guestSeats';
+import { guestErrorKey, guestErrorText, type GuestErrorKey } from './guestSeatState';
 
 type AppId = 'codex_desktop' | 'claude_desktop';
 type Expires = '1h' | '24h' | '7d';

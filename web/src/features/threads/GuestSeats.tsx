@@ -15,7 +15,7 @@ import { StatusBadge } from '@/design-system/patterns/StatusBadge';
 import type { Tone } from '@/design-system/patterns/semanticTone';
 import { useTranslation } from '@/hooks/i18n';
 import type { ThreadGuest } from '@/hooks/threads';
-import { guestDisplayState, guestNewCount, guestNudgeText, guestStateLabel } from './guestSeats';
+import { guestDisplayState, guestNewCount, guestNudgeText, guestStateLabel } from './guestSeatState';
 
 const STATE_TONE: Record<string, Tone> = {
   invited: 'attention',

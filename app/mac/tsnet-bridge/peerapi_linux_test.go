@@ -37,13 +37,19 @@ type peerCensusRow struct{ kind, address string }
 // test; unrelated sockets in the network namespace cannot mask a regression.
 func peerCensus(t *testing.T) []peerCensusRow {
 	t.Helper()
-	entries, err := os.ReadDir("/proc/self/fd")
+	return peerCensusPID(t, os.Getpid())
+}
+
+func peerCensusPID(t *testing.T, pid int) []peerCensusRow {
+	t.Helper()
+	root := fmt.Sprintf("/proc/%d", pid)
+	entries, err := os.ReadDir(root + "/fd")
 	if err != nil {
 		t.Fatal(err)
 	}
 	owned := map[string]bool{}
 	for _, entry := range entries {
-		target, err := os.Readlink("/proc/self/fd/" + entry.Name())
+		target, err := os.Readlink(root + "/fd/" + entry.Name())
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -56,15 +62,23 @@ func peerCensus(t *testing.T) []peerCensusRow {
 	}
 	var rows []peerCensusRow
 	for _, kind := range []string{"tcp", "tcp6", "udp", "udp6", "unix"} {
-		data, err := os.ReadFile("/proc/self/net/" + kind)
+		data, err := os.ReadFile(root + "/net/" + kind)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, line := range strings.Split(string(data), "\n")[1:] {
 			fields := strings.Fields(line)
 			if kind == "unix" {
-				if len(fields) >= 8 && owned[fields[6]] && strings.HasPrefix(fields[7], "/") {
-					rows = append(rows, peerCensusRow{kind, fields[7]})
+				if len(fields) >= 7 && owned[fields[6]] {
+					// Include abstract addresses and unnamed accept sockets;
+					// connected anonymous socketpairs have no accept flag/path.
+					address := ""
+					if len(fields) >= 8 {
+						address = fields[7]
+					}
+					if address != "" || fields[3] == "00010000" {
+						rows = append(rows, peerCensusRow{kind, address})
+					}
 				}
 			} else if len(fields) >= 10 && owned[fields[9]] && (!strings.HasPrefix(kind, "tcp") || fields[3] == "0A") {
 				rows = append(rows, peerCensusRow{kind, fields[1]})
@@ -283,4 +297,77 @@ func TestClientPeerAPIListeners(t *testing.T) {
 	if n := peerCensusListeners(peerCensus(t)); n != 0 {
 		t.Errorf("PeerAPI after request: got %d TCP/filesystem Unix listeners, want zero", n)
 	}
+	targetURL, err := url.Parse(peerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exerciseHomePipe(t, nodes[0], nodes[1], ctx, targetURL.Hostname())
+}
+
+func TestListenerCensusOracle(t *testing.T) {
+	if os.Getenv("HR_LISTENER_ORACLE") != "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestListenerCensusOracle$")
+		command.Env = append(os.Environ(), "HR_LISTENER_ORACLE=1")
+		input, err := command.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		output, err := command.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if command.Start() != nil {
+			t.Fatal("oracle child failed")
+		}
+		defer func() {
+			input.Close()
+			if command.ProcessState == nil {
+				command.Process.Kill()
+				command.Wait()
+			}
+		}()
+		var ready [6]byte
+		if _, err := io.ReadFull(output, ready[:]); err != nil || string(ready[:]) != "READY\n" {
+			t.Fatal("oracle readiness missing")
+		}
+		tcpFound, unixFound, abstractFound := false, false, false
+		for _, row := range peerCensusPID(t, command.Process.Pid) {
+			tcpFound = tcpFound || row.kind == "tcp"
+			unixFound = unixFound || row.kind == "unix" && strings.HasPrefix(row.address, "/")
+			abstractFound = abstractFound || row.kind == "unix" && strings.HasPrefix(row.address, "@")
+		}
+		if !tcpFound || !unixFound || !abstractFound {
+			t.Fatal("foreign-PID census missed deliberate TCP, filesystem Unix or abstract Unix listener")
+		}
+		input.Close()
+		if command.Wait() != nil {
+			t.Fatal("oracle teardown failed")
+		}
+		t.Log("oracle detected synthetic TCP and Unix listeners owned by child PID")
+		return
+	}
+	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	dir, err := os.MkdirTemp("/tmp", "hr-census-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	local, err := net.Listen("unix", filepath.Join(dir, "oracle"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	abstract, err := net.Listen("unix", fmt.Sprintf("@hr-census-%d", os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer abstract.Close()
+	fmt.Fprintln(os.Stdout, "READY")
+	_, _ = io.Copy(io.Discard, os.Stdin)
 }

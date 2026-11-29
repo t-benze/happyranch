@@ -59,7 +59,9 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if TYPE_CHECKING:
     from runtime.orchestrator.host_supervisor import AdmissionRequest, PolicySnapshot
@@ -289,6 +291,144 @@ class SurvivorRecord:
 # ── Receipt ──────────────────────────────────────────────────────────
 
 
+class CleanupIdentity(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    pid: int = Field(gt=0)
+    start_identity: str = Field(min_length=1, max_length=128)
+
+
+class CleanupProcessCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    original: CleanupIdentity
+    result: Literal["absent", "dead", "different_process", "live", "unreadable"]
+    observed_start: str | None = Field(default=None, min_length=1, max_length=128)
+    observed_state: str | None = Field(default=None, max_length=8)
+
+    @model_validator(mode="after")
+    def consistent(self) -> CleanupProcessCheck:
+        if self.result == "absent" and (self.observed_start is not None or self.observed_state is not None):
+            raise ValueError("contradictory absent process")
+        if self.result == "different_process" and (
+                not self.observed_start or self.observed_start == self.original.start_identity):
+            raise ValueError("missing different process identity")
+        if self.result in ("live", "dead") and (
+                self.observed_start != self.original.start_identity or self.observed_state is None
+                or (self.result == "dead") != (self.observed_state in ("Z", "5"))):
+            raise ValueError("contradictory original process state")
+        return self
+
+
+class CleanupTarget(BaseModel):
+    """Backend-issued exact target, never authority reconstructed from a PID.
+
+    An unbound target has positive prelaunch absence and no generation/inode;
+    a bound target retains the verified generation and cgroup identity. This
+    format alone grants no recovery or permission to signal a replacement.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    backend: Literal["linux-systemd-cgroup-v2"] = "linux-systemd-cgroup-v2"
+    backend_version: Literal["0.1"] = "0.1"
+    unit: str = Field(pattern=r"^happyranch-session-[A-Za-z0-9_.-]+\.scope$", max_length=255)
+    boot_id: str = Field(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+    cgroup_root: str = Field(min_length=1, max_length=4096)
+    root_device: int = Field(ge=0)
+    root_inode: int = Field(gt=0)
+    parent_cgroup: str = Field(min_length=1, max_length=4096)
+    parent_device: int = Field(ge=0)
+    parent_inode: int = Field(gt=0)
+    expected_cgroup: str = Field(min_length=1, max_length=4096)
+    prelaunch_absent: bool
+    invocation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    cgroup_device: int | None = Field(default=None, ge=0)
+    cgroup_inode: int | None = Field(default=None, gt=0)
+    original_processes: tuple[CleanupIdentity, ...] = Field(default=(), max_length=1024)
+
+    @model_validator(mode="after")
+    def binding(self) -> CleanupTarget:
+        from pathlib import PurePosixPath
+
+        for path in (self.cgroup_root, self.parent_cgroup, self.expected_cgroup):
+            if not path.startswith("/") or str(PurePosixPath(path)) != path or ".." in path.split("/"):
+                raise ValueError("noncanonical cleanup path")
+        if self.expected_cgroup != self.parent_cgroup.rstrip("/") + "/" + self.unit:
+            raise ValueError("cleanup target is outside its verified parent")
+        bound = self.invocation_id is not None
+        if bound != (self.cgroup_device is not None) or bound != (self.cgroup_inode is not None):
+            raise ValueError("partial cleanup binding")
+        if not bound and (not self.prelaunch_absent or self.original_processes):
+            raise ValueError("unbound cleanup target lacks prelaunch absence")
+        if bound and not self.original_processes:
+            raise ValueError("bound cleanup target lacks original identities")
+        if len({p.pid for p in self.original_processes}) != len(self.original_processes):
+            raise ValueError("duplicate cleanup process")
+        return self
+
+
+class CleanupObservation(BaseModel):
+    """Bounded observational result shared by finish and exact-target checks."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+    unit: str = Field(min_length=1, max_length=255)
+    started_at: float = Field(ge=0)
+    finished_at: float = Field(ge=0)
+    active_state: Literal["unknown", "active", "reloading", "inactive", "failed",
+                          "activating", "deactivating", "maintenance", "refreshing"]
+    sub_state: Literal["unknown", "running", "dead", "failed", "start", "stop", "stop-sigterm",
+                       "stop-sigkill", "stop-post", "final-sigterm", "final-sigkill", "abandoned", "exited", "waiting"]
+    unit_result: Literal["ok", "not_found", "timeout", "error", "unknown"]
+    unit_terminal: bool
+    membership: Literal["empty", "present", "unreadable"]
+    cgroup_result: Literal["present", "absent", "unknown"]
+    identity_matches: bool
+    members: tuple[CleanupIdentity, ...] = Field(default=(), max_length=4096)
+    boot_id: str = Field(default="", max_length=64)
+    invocation_id: str = Field(default="", max_length=128)
+    control_group: str = Field(default="", max_length=4096)
+    cgroup_device: int | None = Field(default=None, ge=0)
+    cgroup_inode: int | None = Field(default=None, gt=0)
+    original_checks: tuple[CleanupProcessCheck, ...] = Field(default=(), max_length=1024)
+    survivor_checks: tuple[CleanupProcessCheck, ...] = Field(default=(), max_length=1024)
+    process_checks_complete: bool = True
+
+    @model_validator(mode="after")
+    def consistent(self) -> CleanupObservation:
+        if self.finished_at < self.started_at:
+            raise ValueError("reversed cleanup observation interval")
+        if self.unit_terminal != (self.unit_result in ("ok", "not_found")
+                                  and self.active_state in ("inactive", "failed")):
+            raise ValueError("contradictory cleanup unit state")
+        if ((self.membership == "empty" and self.members)
+                or (self.membership == "present" and not self.members)
+                or (self.cgroup_result == "unknown" and self.membership != "unreadable")):
+            raise ValueError("contradictory cleanup membership")
+        return self
+
+    @property
+    def quiescent(self) -> bool:
+        return (self.identity_matches and self.unit_terminal and self.process_checks_complete
+                and self.membership == "empty" and self.cgroup_result != "unknown"
+                and all(p.result in ("absent", "dead", "different_process")
+                        for p in (*self.original_checks, *self.survivor_checks)))
+
+    @property
+    def reasons(self) -> tuple[str, ...]:
+        reasons = []
+        if self.membership == "present" or any(p.result == "live" for p in (*self.original_checks, *self.survivor_checks)):
+            reasons.append("members_present")
+        if (self.membership == "unreadable" or not self.process_checks_complete
+                or any(p.result == "unreadable" for p in (*self.original_checks, *self.survivor_checks))):
+            reasons.append("members_unreadable")
+        if not self.unit_terminal or not self.identity_matches:
+            reasons.append("unit_active")
+        return tuple(reasons)
+
+    def events(self) -> tuple[str, str, str]:
+        return ("cleanup_reason:" + (",".join(self.reasons) or "none"),
+                f"cleanup_unit:{self.active_state}/{self.sub_state}/{self.unit_result}",
+                f"cleanup_members:{self.membership}/cgroup_{self.cgroup_result}")
+
+
 @dataclass(frozen=True)
 class Receipt:
     """Bounded, cross-platform resource/capability receipt for one attempt.
@@ -324,6 +464,7 @@ class Receipt:
     survivors: tuple[SurvivorRecord, ...] = ()
     invocation_kind: str = ""
     executor_profile: str = ""
+    cleanup_observation: CleanupObservation | None = None
 
 
 @dataclass(frozen=True)
@@ -338,6 +479,24 @@ class RecoveryResult:
     recovered: bool
     evidence: str
     residue_remaining: tuple[SurvivorRecord, ...] = ()
+
+
+@runtime_checkable
+class CleanupInspectionBackend(Protocol):
+    """Optional capability; exact observations do not themselves open admission."""
+
+    def prepare_cleanup_target(self, pending: PendingHandle, timeout: float = 2.0) -> CleanupTarget | None:
+        """Prepare only the parent and prove reserved unit/path absence.
+
+        Optional default provides no descriptor or proof. Backends without
+        this capability retain their existing launch behavior.
+        """
+        return None
+
+    def cleanup_target(self, running: RunningHandle) -> CleanupTarget: ...
+
+    def inspect_cleanup(self, target: CleanupTarget, timeout: float = 2.0, *,
+                        remembered_processes: tuple[CleanupIdentity, ...] = ()) -> CleanupObservation: ...
 
 
 # ── Backend errors ───────────────────────────────────────────────────

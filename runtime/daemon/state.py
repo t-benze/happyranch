@@ -78,6 +78,7 @@ class DaemonState:
     # cancelled. Constructed in ``from_runtime``; ``None`` for idle/test
     # states (the producers then keep the legacy uncontained path).
     host_supervisor: "HostSessionSupervisor | None" = None
+    host_cleanup_recovery: Any = None
     # Bounded in-memory receipt + health store (THR-207 observability slice):
     # the supervisor's receipt publisher lands here, and the existing
     # /metrics + /health surfaces compose the bounded ``host_sessions`` block
@@ -425,6 +426,11 @@ class DaemonState:
             )
             from runtime.runtime import daemon_home
 
+            from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+            from runtime.infrastructure.host_cleanup_store import HostCleanupStore
+            state.host_cleanup_recovery = HostCleanupRecovery(
+                HostCleanupStore(daemon_home(), runtime.root), state.host_supervisor)
+
             state.profile_coordinator = ProfileCoordinator(
                 daemon_home=daemon_home(),
                 orgs=state.orgs,
@@ -543,6 +549,8 @@ class DaemonState:
                     reason = _startup_failure_reason(exc)
                     state.broken_orgs[org.slug] = reason
                     state._hold_startup_orgs({org.slug: reason})
+            if state.host_cleanup_recovery is not None:
+                state.host_cleanup_recovery.bind_orgs(state, startup_lock_proof)
             return state
         except BaseException as primary:
             state._fail_construction(construction, primary)
@@ -802,6 +810,8 @@ class DaemonState:
 
     async def close_all(self) -> None:
         self._stop_runner_admission()
+        if self.host_cleanup_recovery is not None:
+            await self.host_cleanup_recovery.close()
         await self._drain_attachments()
         captured = self._capture_attachments()
         await self._drain_thread_releases()

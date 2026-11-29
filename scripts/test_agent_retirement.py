@@ -107,9 +107,10 @@ async def fixture(scratch: Path, *, workers: tuple[str, ...] = ("worker",), pend
             (workspace / "memory").mkdir(parents=True)
             (workspace / "memory" / "lesson.md").write_text("Synthetic retained memory.\n")
             (workspace / "notes.md").write_text("Synthetic retained notes.\n")
-        # Existing-org startup validates storage; it no longer creates it.
-        db = initialize_fresh_org_database(root / "happyranch.db", expected_org_slug="alpha")
-        db.close()
+        # Startup validates existing storage; this private fixture owns creation.
+        if not (root / "happyranch.db").exists():
+            database = initialize_fresh_org_database(root / "happyranch.db", expected_org_slug="alpha")
+            database.close()
         state = DaemonState.from_runtime(runtime, Settings())
         try:
             org = state.orgs["alpha"]

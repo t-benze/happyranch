@@ -404,6 +404,92 @@ retention of exhausted threads. No provider, live daemon or retired unit tree
 is used. Actual isolated-home spawn-to-serving timing is a separate task-scoped
 observation, not an integration-suite run or new CI trigger.
 
+The #1944 slice-1 selection is:
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupObservationTests -v
+```
+
+It drives real Linux finish/target inspection and HostSessionStore publication
+with private cgroup files, injected native command/process observations and time:
+timed active/deactivating transitions, query diagnostics/errors/timeouts,
+recursive/unreadable/malformed/exhausted census, changed target identities and
+original-process checks. It also executes the real 32 KiB closed cleanup-store
+format and atomic writer/readback, including stale/conflicting updates, duplicate
+JSON keys, unsafe files and interrupted file/parent fsync. It starts no daemon,
+provider or real systemd command. Lifecycle recovery and browser acceptance
+remain later-slice coverage. No retired suite,
+general integration (SKIPPED THR-243) or ad hoc Product E2E is authorized.
+
+The slice-2 host/service selection is:
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupServiceTests -v
+```
+
+Run it with the slice-1 observation selection as regression coverage. Private
+fixture homes/runtime/org databases and patched backend selection precede state
+construction; native command/process/clock/filesystem I/O is synthetic. It drives
+real native thread reservation/commit, host supervisor arming/binding/finish,
+atomic spool writes/discovery/pending reconciliation, independent cause-generation
+accounting, capped indefinite retries, changed generations, >64 entries and
+shutdown join. Arm-fsync failure observes the closed gate before the write fails
+and no launch. Fresh-host parent materialization arms before launch; start/query/
+path/changed-parent negatives refuse with a fixed WHY, using fake systemd commands.
+They retain a durable `preparing` owner. The transient-query keeper reconstructs
+that record and observes automatic settlement only after original confirmed
+no-launch abandon/return and fresh absence; failed abandon remains blocked.
+Armed-generation file-fsync and post-replace directory-fsync keepers exercise both
+uncertain durable outcomes. Ordinary retries settle only with genuine no-launch
+acknowledgement and new native absence; unreadable queries and failed abandon
+keep the global block, including after reconstruction.
+An event-controlled real cancel/finalizer race holds receipt publication (including
+publisher failure) and observes no early producer/control/lease retirement.
+Shipping app lifespan holds native recovery I/O while the real org DB remains
+readable, then observes its return before DB close; unrelated periodic loops are
+isolated. Real child processes own private daemon locks and committed producers,
+crash after arm/bind, before a clean update or during binding fsync, and recover
+only after a newly acquired daemon-lock proof. Original lifecycle rows remain
+unchanged. Org companion commit/crash windows belong to slice 3.
+Fresh terminal-empty observations retain publish-pending until
+the exact-final-row publisher also proves original producer/preparation closure.
+This selection proves neither live systemd teardown nor the later SQLite
+companion/browser transition.
+
+## Focused automatic host-cleanup companion recovery
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests -v
+```
+
+C05/C08/C07 use the existing standalone synthetic-org fixture and private SQLite,
+real original runner/abort route, production preparation/materialization,
+supervisor, spool, publisher and predecessor admission. Only native/provider I/O
+and fault windows are injected; no lifecycle clearance or original return is
+manufactured. The same-instance regression proves INCOMPLETE/zero-survivors →
+fresh absence → durable companion → original control retirement → host waiter
+admission and normal 5s successor publication. Survivor, unreadable, replacement,
+held original return, final-row changes and failed/uncertain SQLite/unlink windows
+retain their respective gates. C08's
+`test_escaped_remembered_survivor_blocks_until_identity_safe_death` additionally
+observes an authenticated descendant inside the old scope, then the same live
+identity outside the empty terminal scope. Companion count stays zero and host
+admission stays closed across reconstruction and unreadable process state; fresh
+absence, matching zombie or PID reuse then permits one companion without signals.
+The byte-exhaustion keeper retains durable UNKNOWN across reconstruction when the
+expanded identity snapshot cannot fit; it never reuses a smaller old set as proof.
+C08's
+`test_two_uncertain_attempts_require_both_fresh_proofs` adds an uncertain armed
+prelaunch-interruption input through the real commit/arm/settle paths before the
+contained attempt; original runner return and closure publication remain real.
+One fresh absent target plus one empty-but-active target publishes no companion,
+retains both records/controls, and defers the real successor runner. Fresh proof
+for both commits two exact-final-row companions, retires the records/controls and
+reopens host and successor admission without changing old lifecycle bytes or the
+successor token/range/retry state. Run alongside the observation/service selections.
+The former Python suite and ad hoc Product E2E remain excluded; this adds no CI
+trigger or required check. Static lint does not establish behavioral acceptance.
+
 ## Focused daemon lifetime lock
 
 ```sh
@@ -4314,6 +4400,70 @@ checks change systemd hardening, required CI selection or workflow triggers.
 
 ## Fixed remote-access helper
 
+F3 extends the same standalone temporary-root/native-fake venue:
+`PYTHONPATH=$PWD uv run --frozen --python /usr/bin/python3 pytest scripts/test_home_firewall.py -q --tb=short`.
+It uses the installed UFW CLI parser (including persisted hex comments) and
+matcher with fake OS/CLI effects; no host rule,
+system bus or service is changed. Cases cover tagged add/adoption, untagged,
+deny/log collisions, exact cleanup, add-before-commit interruption, failed-Enable
+rollback, absent/inactive UFW, rejected subnets, kernel prefix retention, old
+journals, Status projection, unchanged repeated Enable, retained cleanup after
+UFW becomes inactive, admission-refusal preservation, the real CLI startup
+identity, exact-file sandbox shape, missing/read-only lock skips before either
+rule, and uncertain cleanup with retained ownership. Keep the F2 checks below. Neither suite is added to CI; required checks stay lint/static only.
+
+The existing `test_worker_cli_identity` also fresh-loads the real distro
+message formatter and checks the worker's JSON output, lifecycle READY and both
+recorded rules. This covers UFW's import-time stdout binding and binary writes;
+the CLI effect remains synthetic and no host rule is touched.
+`test_unowned_rules_survive_turn_off` retains simultaneous identical untagged
+TCP and foreign-comment UDP rules through public Turn off.
+`test_surviving_delete` covers successful CLI exits with a surviving exact rule,
+including foreign/action/log collisions: no removed/succeeded journal or audit,
+and Status retains cleanup intent.
+The `native_add` row of `test_failed_enable_rolls_back` likewise refuses READY
+when add exits zero without a persisted rule; the existing `journal_commit`
+row retains the later lost-commit rollback check.
+
+TASK-19599 adds `test_interrupted_no_effect_cleanup` for pending and all three
+no-effect skip states: crash immediately after the first cleanup journal write,
+fresh-owner cleanup twice, then Enable with UFW still absent. Pre-fix this
+boundary published `remove_intent`; fixed no-effect cleanup commits `removed`
+directly. `test_worker_posix_readback_lock` uses real distro lockf acquisition
+and release on a private file and an independent subprocess probe during fresh
+rule matching. `test_worker_lifetime` drives real helper/backend/supervisor/
+worker/descendant processes with a private blocking lock and harmless effect
+file: after helper/native timeout or a successful reply and custody release,
+unlocking cannot produce a late effect. `test_worker_deadline_after_lock`
+advances the native fixture clock across lock acquisition and requires refusal
+before any rule command. All spawned processes are reaped. These tests grant
+no live UFW effects.
+
+TASK-19580 extends this venue with a legacy READY refresh (the receipt has no
+firewall member), identical untagged TCP/UDP/both plus the retained foreign-rule
+case, crashes after either add and before READY followed by Enable/Turn off,
+and fresh-backend live Status after rule deletion/replacement, inactivity or
+unavailable UFW. The fixture compares all preserved rule fields and unchanged
+journal/audit bytes; real host rules-file and packet acceptance remain the
+founder's manual check (THR-327 seq749), not a VM or local-fixture pass. The F2
+table covers exact destination-IP formatting including unrelated management
+rules, a different address and an unresolved home-port interface. Missing
+public ports in JOB-9838 remain unresolved until raw transport evidence exists;
+the local READY refresh rejects the proposed txn-to-READY field-loss cause.
+Authoring fail/pass and byte-exact mutation restoration use this same venue.
+
+The existing F2 subprocess table and F3 native fixture assert the fixed
+`PATH=/usr/sbin:/usr/bin:/sbin:/bin` used by UFW and its sysctl child.
+`/usr/bin/python3 -B packaging/linux/test_build_deb.py -v` also checks the
+data-only `/usr/lib/tmpfiles.d/happyranch-ufw-lock.conf`, its root:root 0644
+archive metadata and md5sums entry. The existing installed-contract check
+retains main's exact `control`, `md5sums` and configure-only `postinst`
+contract in DEBIAN. `test_status_journal_without_ufw` additionally verifies
+backend per-port facts in both firewall and setup-status replies without a live
+UFW worker or journal/audit mutation. The mounted Status table additionally
+requires those facts when slow policy observation leaves no advice budget;
+the installed lane must still prove the full unchanged Status watchdog.
+
 F2 firewall fixtures and the real helper admission/status mount extend the
 existing standalone script selection:
 `PYTHONPATH=$PWD uv run --frozen --no-sync pytest scripts/test_home_activation_backend.py scripts/test_helper_mount.py -k thr327_firewall -q --tb=short`.
@@ -4413,6 +4563,15 @@ uses the existing standalone script venue with a disposable private dbus-daemon,
 a fake polkit Authority, and temporary Unix sockets. System Python needs the
 already-required python3-gi/Gio; tests load its fixed distribution library path.
 No host bus, installed polkit definition, service, or live Headscale is touched.
+`test_status_v2_optional_reader_preserves_legacy_fallback` covers slow invite
+and policy children that consume their remaining observation budget. F3 keeps
+main's invite/policy budgets: shortening them can deliver a detailed V2
+`runtime_unavailable` frame where main's unchanged watchdog expires and the
+native caller retains v1 `failed`. The test uses bounded disposable children
+and the real private-bus watchdog; it does not assert that the runtime is ready
+or repair the known post-upgrade refusal.
+The existing `test_no_secret_in_logs_or_replies` also preserves the refusal
+category when the internal setup snapshot carries optional firewall ports.
 Native authentication dialogs are NOT RUN. Slice 2b-2 below covers the real
 operation binding using the retained temporary-socket venue.
 The source policy/bus definitions are not installed or wired into the package.
@@ -5075,3 +5234,49 @@ numbers, not a latency promise. Full keeper/local CI/OpenAPI checks run through
 an owned persistent job at the committed head. B owns initial logging wiring,
 C41 cold-start and native/service qualification; direct helper tests do not
 qualify startup.
+
+### #1944 slice 4 queued-drain checks
+
+`uv run --frozen python -B -m unittest scripts.test_thread_startup_release.ThreadQueuedDrainTests -v`
+uses the existing standalone private-org venue: real ThreadQueue/worker, runner,
+materialization/effect intervals, host FIFO and lifespan order, SQLite append
+writers, startup capture/sweep and normal reservation. Native/provider I/O and
+injected failures are synthetic; the private daemon lock is actually held.
+It covers submission refusal, FIFO drain, certificate-before-deferral interruption,
+closed preparation, pre-arm failures and missing/stale/open/unproven/live/held/
+revoked/terminal negatives. It adds no daemon action or CI lane. Model F's
+`current.cfg` and `drain-no-deferral.cfg` use the pinned TLC recipe in its README.
+Full focused module, `scripts/local_ci.sh all`, OpenAPI `--check` and publication
+use persistent jobs and actual receipts as required by the explicit task brief.
+Retired units and ad hoc Product E2E remain excluded; integration stays SKIPPED.
+
+### #1944 slice 5 Health projection and browser checks
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupProjectionTests -v
+```
+
+This supported standalone selection drives real coordinator/spool discovery and
+ASGI metrics/public-health composers with synthetic native observations. It covers
+retry/survivor/publication failure/stopped states, privacy, missing old fields,
+clear/unrelated blocks, in-flight reads and complete counts beyond 64 records.
+Read-only inotify fixtures cover a positive single-instance lower bound, duplicate
+fds, different UID, deadline, unreadability and the watch scan cap. No live daemon,
+systemd control, limit change or new test seam is involved.
+
+Existing built-SPA/CDP evidence, from `web/`:
+
+```sh
+npm run build:local -- --outDir <absolute-task-scratch>/dist-local
+node scripts/w4a-browser-evidence.mjs --slice host-cleanup --dist <absolute-task-scratch>/dist-local --out <absolute-task-output>/browser --head <exact-head>
+```
+
+All checking/retrying, survivor, publication failure, stopped/unavailable, missing,
+clear, cleanup-resolved/unrelated and inotify-cause states run in en/zh-CN at
+390x844 and 1440x900. The runner retains screenshots/digests, counts/time/copy and
+overflow checks, original Health window action and selected-control/focus
+preservation, zero locale traffic between polls and a separate 15s poll ledger.
+This adds no Vitest, E2E or CI gate. Missing browser capability is NOT RUN and leaves
+UI acceptance open. Final convergence remains the full standalone module,
+`scripts/local_ci.sh all`, OpenAPI `--check`, normal hooks and exact-head hosted
+lint; durable jobs and real receipts follow the assigned session contract.

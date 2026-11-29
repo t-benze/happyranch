@@ -76,7 +76,7 @@ import {
   guestTime,
   isGuestSpeaker,
   type GuestErrorKey,
-} from './guestSeats';
+} from './guestSeatState';
 import { useRemoteHost } from '@/lib/remotePolicy';
 import { RemoveParticipantDialog } from './RemoveParticipantDialog';
 import { NewThreadDialog } from '@/shared/threads/NewThreadDialog';

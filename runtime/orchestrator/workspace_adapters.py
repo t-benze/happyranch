@@ -2655,6 +2655,7 @@ def _repo_refresh_child(
     evidence.cancellation = CancellationToken()
     request = AdmissionRequest(org=evidence.binding["org"], agent_id=evidence.binding["agent"],
         invocation_kind="repository_preparation", logical_id=request_id,
+        cleanup_owner=evidence,
         executor_profile="repository_preparation", cancellation=evidence.cancellation,
         enqueued_at=evidence.enqueued_at)
     evidence.revalidate()

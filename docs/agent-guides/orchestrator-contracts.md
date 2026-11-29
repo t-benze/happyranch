@@ -6715,3 +6715,35 @@ dependency recheck. Internal control effects and inbox consumption bind the
 genuine INTEGER callback result and share its native transaction. Public @2
 start/control/wait capabilities remain unadvertised. See
 [reusable workflows](contracts/reusable-workflows.md#s6a-internal-decision-continuations).
+
+## Automatic exact-unit recovery after Founder abort
+
+The daemon automatically retries an INCOMPLETE teardown with zero survivors.
+Fresh exact-unit/cgroup terminal-empty or positive-absence proof and the original
+callable/finalizer, dispatch and preparation closure are required. Genuine
+survivors, unreadable/replacement state and unproved legacy ownership keep the
+daemon-wide block. A prior-daemon lock alone never supplies native proof.
+
+`thread_original_producer_closed` binds the exact final lifecycle row and original
+worker/effect/attempt/record inventory. One append-only
+`thread_abort_predecessor_quiescent` companion per uncertain settled attempt then
+settles the aborted-predecessor veto at that exact row. Lifecycle-v1/settled bytes,
+sticky failures, tokens/ranges/retry budgets and delivery permission remain intact.
+After durable readback, exact control/record retirement and scoped cause re-probe,
+the existing 5s publisher can republish the successor without user action or a
+restart. Later lifecycle rows invalidate prior clearance. Manual Founder
+attestation keeps its already-quiescent fallback predicate. See the
+[host recovery protocol](../specs/2026-08-24-host-resource-concurrency.md) for bounds and crash semantics.
+
+### Queued thread drain (#1944 slice 4)
+
+Original no-launch drain now preserves the same pending TASK_FOLLOWUP as a real
+deferral, including through shutdown's closed native admission. The original
+owner joins submitted workers/dispatch, writes a bounded exact-row
+`thread_no_launch_closed` companion, then settles its lifecycle using the retained
+runner's DB-only finish. Startup captures before recovery, requires proven prior
+daemon exclusion and revalidates positive closure, permission and holds before
+one deferral append. Open repository preparations, failed prepare/abandon,
+missing/stale certificates, current owners and terminal followups retain their
+blocks. No token/range/source/retry or founder-aborted terminality is reset.
+See the [host closure contract](../specs/2026-08-24-host-resource-concurrency.md) for the complete ordering and limits.
