@@ -28,6 +28,7 @@ from runtime.daemon.app import create_app
 from runtime.daemon.state import DaemonState
 from runtime.daemon.org_state import OrgState
 from runtime.daemon import paths as daemon_paths
+from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
 from runtime.models import (BlockKind, DreamRecord, DreamStatus, ScheduleKind, ScheduleRecord, TaskRecord,
                             TaskStatus, WorkHourMode, WorkHourRecord, WorkHourStatus)
 from runtime.orchestrator.teams import TeamsRegistry
@@ -106,6 +107,9 @@ async def fixture(scratch: Path, *, workers: tuple[str, ...] = ("worker",), pend
             (workspace / "memory").mkdir(parents=True)
             (workspace / "memory" / "lesson.md").write_text("Synthetic retained memory.\n")
             (workspace / "notes.md").write_text("Synthetic retained notes.\n")
+        # Existing-org startup validates storage; it no longer creates it.
+        db = initialize_fresh_org_database(root / "happyranch.db", expected_org_slug="alpha")
+        db.close()
         state = DaemonState.from_runtime(runtime, Settings())
         try:
             org = state.orgs["alpha"]
