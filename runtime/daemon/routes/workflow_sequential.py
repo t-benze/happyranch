@@ -159,11 +159,10 @@ async def _settings_operation(request: Request, response: Response, org: OrgDep,
         raise HTTPException(409, detail={'code': 'sequential_history_unverified'}) from None
 
 
-@router.put('/workflows/sequential/settings', response_model=SettingsReceipt,
-    responses={**_RESPONSES, 422: {'description': 'Closed canonical repo-free command; no query/principal/admission selector'}},
-    openapi_extra=_settings_body())
+@router.put('/workflows/sequential/settings', status_code=409,
+    responses={**_RESPONSES, 409: {'description': 'Retired Save@1: sequential_settings_format_retired; no write'}})
 async def put_settings(request: Request, response: Response, org: OrgDep) -> object:
-    return await _settings_operation(request, response, org)
+    raise HTTPException(409, detail={'code': 'sequential_settings_format_retired'}, headers={'Cache-Control': 'no-store'})
 
 
 @router.get('/workflows/sequential/settings/operations', response_model=SettingsReceipt,
@@ -173,7 +172,7 @@ async def original_settings_operation(request: Request, response: Response, org:
     return await _settings_operation(request, response, org, operation_key)
 
 
-# Additive setup ABI. The @1 routes above retain their original projections and schemas.
+# Current setup ABI. Historical @1 reads retain their original projections.
 @router.get('/workflows/sequential/views/v2/definitions', response_model=SetupDefinitionList, responses=_RESPONSES)
 async def setup_definitions(request: Request, response: Response, org: OrgDep) -> object:
     return await _read(request, response, org, 'setup-definitions')

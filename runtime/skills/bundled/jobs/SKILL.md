@@ -387,8 +387,9 @@ on one original deadline.
 
 The [Coding contract](../../../../docs/agent-guides/contracts/coding-workflow.md)
 owns actual binding/version rules and agent responsibilities. R2 unit (a) supports
-explicit Founder Workflows → Setup Save of Coding v3 role defaults and separate
-Allow/Disable of new-run admission. Save preserves admission and starts no work;
+explicit Founder Workflows → Setup Allow/Disable without a Save prerequisite.
+Optional role-free API Save sets caps and preserves admission; launch requires
+every role from the initiator and Setup stores no role bindings;
 Disable preserves admitted-run pins. Registration alone grants no role assignment,
 Allow, job or credential entitlement. Public Start@2 multi-run admission and
 continuation are supported by R2 unit (b) through genuine task completion;

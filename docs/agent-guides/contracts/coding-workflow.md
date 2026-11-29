@@ -10,8 +10,7 @@ list with exact pins and lower_limits. Empty/absent/partial lists refuse HTTP409
 `sequential_assignment_role_required` with zero batch allocation. Saved bindings
 and bundle defaults never fill fresh roles. Historical sections below retain
 attributed earlier rules; finished runs keep their original assignments/bytes.
-Setup UI/Save still use bindings until PR B removes them. The initiator supplies
-each fresh run's role selections separately.
+Setup stores only caps/admission. The initiator supplies each fresh run's role selections separately.
 
 @2 admission supported for eligible own-source manager sessions. Discovery and
 composition only read; genuine completion admits all members and their receipt
@@ -22,15 +21,14 @@ QA and genuine live Final duties remain agent-owned. @1 bytes remain frozen.
 
 ## R2 unit (a): saved defaults and new-run admission
 
-Workflows → Setup supports Coding v3/@2 and its four roles (`developer`,
-`reviewer`, `qa`, `final_manager`). Save creates no work: the first Save for an
-identity initializes Disabled, and later Saves preserve admission across versions.
-Separate Founder Allow/Disable uses the saved exact pin and shared identity-wide
-CAS. Admission preserves dirty role drafts; Disable affects only new starts and
-never changes admitted-run pins. Pending/uncertain operations retain their original
-kind/key/body, with read-only original lookup and explicit conflict adoption.
-Pending/uncertain badges name the original Allow/Disable action; admission conflicts
-ask to re-read/adopt current settings and retry that action. Save keeps its own copy.
+Workflows → Setup provides only Coding v3 Allow/Disable, with no role pickers or
+Save prerequisite. First admission uses definition ceilings; later admission
+preserves org caps. Optional role-free API Save sets caps and preserves admission.
+Disable affects only new starts. Pending/uncertain operations retain original
+action/key/body; original lookup, explicit conflict adoption and committed-generation
+floors preserve custody across navigation and locale changes. Run detail retains
+actual pinned assignments. Historical @1 reads remain; Save@1 PUT refuses409
+`sequential_settings_format_retired`.
 
 The [setup/admission contract](reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission)
 owns routes, closed formats, refusal codes, recovery and fixture commands. Existing

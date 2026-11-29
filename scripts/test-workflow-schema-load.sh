@@ -81,7 +81,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--start2='):
     start2_case = sys.argv[1].split('=', 1)[1]
     assert start2_case in ('all', *START2_CASES)
     sys.argv[1:] = ['--assignments']
-SETUP_ADMISSION_CASES = ('first_save', 'validation', 'replay', 'race', 'pins', 'rollback', 'history', 'pinned_assignment_history', 'legacy_golden')
+SETUP_ADMISSION_CASES = ('first_admission', 'first_save', 'validation', 'replay', 'race', 'pins', 'rollback', 'history', 'pinned_assignment_history', 'legacy_golden')
 setup_admission_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--setup-admission='):
     setup_admission_case = sys.argv[1].split('=', 1)[1]
@@ -7040,7 +7040,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         roles = ('qa', 'developer', 'final_manager', 'reviewer')
         return dict(format='workflow-sequential-settings-put@1' if legacy else 'workflow-sequential-settings-put@2',
             operation_key=key, expected_generation=generation, definition=compiled.pin.model_dump(mode='json'),
-            bindings=[dict(role=role, principal=dict(qa='s3_alt', developer='s3_author', final_manager='s3_manager', reviewer='s3_review')[role]) for role in roles],
+            **({'bindings': s3_role_inputs(roles)} if legacy else {}),
             limits=compiled.definition.limits.model_dump(mode='json', exclude_unset=True) if legacy else
                 dict(max_visits=12, max_events=128, max_recoveries=2, node_revisions=dict(develop=1)))
 
@@ -7052,6 +7052,19 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         path = '/workflows/sequential/settings'
         path += '/admission' if body['format'] == 'workflow-sequential-admission@1' else '/v2' if body['format'].endswith('@2') else ''
         return await setup_request(f, 'PUT', path, body=body, **kwargs)
+
+    def setup_seed_legacy_settings(f, command):
+        # Retained @1 fixture data; the public Save@1 writer is retired.
+        from scripts import setup_sequential_coding as offline
+        from runtime.workflows.sequential_release import read_coding_release
+        definition = f.conn.execute('SELECT id FROM workflow_seq_definitions WHERE identity=? AND version=2',
+            (command['definition']['identity'],)).fetchone()[0]
+        raw = s4bytes(dict(format='workflow-sequential-settings-storage@1', definition=command['definition'],
+            bindings=command['bindings'], limits=command['limits'], admission='Disabled'))
+        offline._write(f.conn, 'scratch', 'admission', SimpleNamespace(operation_key=command['operation_key'],
+            definition=read_coding_release().pin, expected_generation=command['expected_generation']),
+            dict(write=dict(definition_id=definition, generation=command['expected_generation']+1, raw=raw)))
+        f.conn.commit()
 
     def setup_no_work(f):
         return {table: tuple(tuple(row) for row in f.conn.execute('SELECT * FROM '+table+' ORDER BY rowid'))
@@ -7138,8 +7151,6 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 if mode=='defaults':
                     body=dict(format='workflow-sequential-settings-put@2', operation_key='public-defaults-'+str(generation),
                         expected_generation=generation,definition=f.compiled.pin.model_dump(mode='json'),
-                        bindings=[dict(role=role,principal=principal) for role,principal in
-                            (('developer','s3_author'),('reviewer','s3_review'),('manager','s3_manager'))],
                         limits=dict(max_visits=3,max_events=8,max_recoveries=2,node_revisions=dict(develop=0,review=0,final=0)))
                 else:
                     body=dict(format='workflow-sequential-admission@1',operation_key='public-'+mode+'-'+str(generation),
@@ -7974,7 +7985,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 try:
                     if case == 'legacy_bytes':
                         legacy = setup_command(f, 'start2-legacy', legacy=True)
-                        await setup_put(f, legacy)
+                        setup_seed_legacy_settings(f, legacy)
                         saved = (await setup_put(f,setup_admission(legacy,'start2-legacy-allow',1))).json()['original']
                         response = await read(path=url.removesuffix('/v2'))
                         member = dict(definition='release/happyranch/coding@2', settings={k:saved[k] for k in ('generation','snapshot_digest')},
@@ -8266,7 +8277,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         with patch.object(release.resources,'files',side_effect=OSError('private missing package')):
                             await read(status=409,code='sequential_release_unavailable')
                         legacy=setup_command(f,'start2-old-defaults',generation=2,legacy=True)
-                        await setup_put(f,legacy)
+                        setup_seed_legacy_settings(f,legacy)
                         wrong=(await read()).json()['definitions'][0]
                         assert wrong['unavailable_cause']=='sequential_settings_version_conflict' and wrong['settings'] is None
                     elif case in ('batch','member8'):
@@ -8372,7 +8383,6 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 release.resources,'files',return_value=Resource()):
                             await setup_put(f,dict(format='workflow-sequential-settings-put@2',operation_key='second-save',
                                 expected_generation=0,definition=pin.model_dump(mode='json'),
-                                bindings=[dict(role=r,principal=a) for r,a in (('developer','s3_author'),('reviewer','s3_review'),('manager','s3_manager'))],
                                 limits=dict(max_visits=3,max_events=8,max_recoveries=0)))
                             await setup_put(f,dict(format='workflow-sequential-admission@1',operation_key='second-allow',
                                 expected_generation=1,definition=pin.model_dump(mode='json'),admission='Allowed'))
@@ -8426,7 +8436,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         import zlib
         from runtime.workflows.sequential_start_metadata import recognized_start
         from runtime.infrastructure.workflow_coding_schema import _coding_scalar
-        from runtime.workflows.sequential_views import _project_v2
+        from runtime.workflows.sequential_views import _project, _project_v2
+        from runtime.workflows.sequential_settings import _original
+        browser_history = []
         exports = (
             (False, 'e41d8ad461c4575d95120ba7eb3e3854b3bdcac776c84cb5e6d4119b89454f6a', (
                 'c-riJYnR-%k?42-ijKaFW^a#|?}zt}&y_Tz#96PM*v=;F+}u7O32NHv>F)GHvXYbkeyi{x0TLk5kI};(`B<7E0T3t@stWade*4?6zM1^+-Lr4LfA->sufF}}KR$c$-R-j<ZYMuHd;az9gzT&NZnjvxnmqk%()ly5CSQH?!|iWxznlEwyRZK1*?0dl`On+`nLPW`58r<E4UF<%x8M9Q?e*G`?dutI{o(d6KTN*)7XJU!*I)OW'
@@ -8978,6 +8990,14 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 history = read_sequential_history(f.conn, expected_org_slug='scratch')
                 runs = [dict(r) for r in f.conn.execute('SELECT * FROM workflow_seq_runs')]
                 assert len(runs) == 2 and len(history.run_ids) == 2
+                for row in f.conn.execute('SELECT * FROM workflow_seq_settings'):
+                    view = _project(f.conn,f.org,'setup-settings',row['definition_identity'],None,seq_history._ReadBudget(),history).model_dump(mode='json')
+                    assert set(view['snapshot']) == {'format','definition','limits','admission'}
+                    assert hashlib.sha256(row['snapshot_bytes']).hexdigest() == row['snapshot_digest']
+                    operation = f.conn.execute("SELECT * FROM workflow_seq_settings_operations WHERE settings_id=? AND principal='founder'",(row['id'],)).fetchone()
+                    original = _original(f.conn,f.org,operation['operation_key'],seq_history._ReadBudget()).model_dump(mode='json')
+                    assert (original['original']['id'],original['original']['generation'],original['original']['snapshot_digest']) == (row['id'],row['generation'],row['snapshot_digest'])
+                    assert 'bindings' not in original['command'] and 'bindings' not in original['original']['snapshot']
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_settings').fetchone()[0] == 4
                 tables = {name: [dict(r) for r in f.conn.execute('SELECT * FROM ' + name)] for name in
                     ('workflow_seq_definitions', 'workflow_seq_settings', 'workflow_seq_runs', 'workflow_seq_source_memberships')}
@@ -9000,6 +9020,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     detail = _project_v2(f.conn, f.org, 'run', run['id'], None, seq_history._ReadBudget(), history)
                     assert {a.role: a.principal for a in detail.assignments} == expected
                     assert {a.principal_source for a in detail.assignments} == {'org'}
+                    browser_history.append(detail.model_dump(mode='json'))
                     for defect, code in (('role','assignment_roles_conflict'),('origin','assignment_roles_conflict'),
                             ('independence','sequential_assignment_independence'),('node','assignment_node_conflict'),
                             ('digest','digest_invalid')):
@@ -9034,6 +9055,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     headers={'authorization': 'Bearer synthetic-setup-founder', 'x-happyranch-surface': 'cli',
                         'content-type': 'application/json'})
                 assert tuple(f.conn.iterdump()) == before, 'history readers/replay normalized stored bytes'
+        if os.environ.get('WORKFLOW_SETUP_HISTORY_FIXTURE'):
+            Path(os.environ['WORKFLOW_SETUP_HISTORY_FIXTURE']).write_bytes(s4bytes(browser_history))
         print('PASS pinned_assignment_history complete/selected/detail/native/replay: four finished runs, two cancelled, immutable pins/bytes', flush=True)
 
     async def setup_case(case):
@@ -9042,6 +9065,22 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         from runtime.workflows.sequential_start import _generic_selection
         from runtime.workflows.sequential_assignments import parse_assignment_start, assignment_bytes
         from runtime.orchestrator.producer_move import native_writer
+        if case == 'first_admission':
+            for action in ('Allowed', 'Disabled'):
+                with s3_fixture(released=True) as f:
+                    command = setup_command(f, 'unused')
+                    before = setup_no_work(f)
+                    result = (await setup_put(f, setup_admission(command, 'first-'+action, 0, action))).json()
+                    if action == 'Allowed' and os.environ.get('WORKFLOW_SETUP_ADMISSION_FIXTURE'):
+                        Path(os.environ['WORKFLOW_SETUP_ADMISSION_FIXTURE']).write_bytes(s4bytes(result))
+                    snapshot = result['original']['snapshot']
+                    assert set(snapshot) == {'format', 'definition', 'limits', 'admission'}
+                    assert result['original']['generation'] == 1 and snapshot['admission'] == action
+                    from runtime.workflows.sequential_definition import generic_limits
+                    from runtime.workflows.sequential_release import read_generic_coding_release
+                    assert snapshot['limits'] == seq_history._generic_limits_value(generic_limits(read_generic_coding_release()))
+                    assert setup_no_work(f) == before
+            return
         if case == 'pinned_assignment_history':
             await pinned_assignment_history()
             return
@@ -9052,26 +9091,18 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             operations_path = '/workflows/sequential/settings/v2/operations?operation_key='
             admission_path = '/workflows/sequential/settings/admission/operations?operation_key='
             if case == 'legacy_golden':
-                # Run this row on the pinned base AND branch; callers retain raw
-                # response bodies/rows for a byte comparison, never new goldens.
-                legacy = setup_command(f, 'unit-a-legacy', legacy=True)
-                paths = ['/workflows/sequential/definitions']
-                rows = list(f.conn.execute('SELECT id FROM workflow_seq_definitions WHERE version=2 AND identity=?', (identity,)))
-                paths.append('/workflows/sequential/definitions/'+rows[0][0])
-                before = [await setup_request(f, 'GET', path) for path in paths]
-                saved = await setup_put(f, legacy)
-                replay = await setup_put(f, legacy)
-                original = await setup_request(f, 'GET', '/workflows/sequential/settings/operations?operation_key=unit-a-legacy')
-                current = await setup_request(f, 'GET', '/workflows/sequential/settings?definition_identity='+identity)
-                assert saved.content == replay.content == original.content
+                # Retained @1 history uses the existing immutable engine fixture.
+                s7legacy(f)
+                before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
+                await setup_put(f, setup_command(f, 'retired-save', legacy=True), expected=409, code='sequential_settings_format_retired')
+                paths = ['/workflows/sequential/definitions', '/workflows/sequential/definitions/s7-definition',
+                    '/workflows/sequential/settings/operations?operation_key=s7-save',
+                    '/workflows/sequential/settings?definition_identity=release/synthetic/history']
+                responses = [await setup_request(f, 'GET', path) for path in paths]
+                assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes
                 output = os.environ.get('WORKFLOW_SETUP_GOLDEN_OUTPUT')
                 assert output, 'legacy_golden needs WORKFLOW_SETUP_GOLDEN_OUTPUT (task-owned path)'
-                payload = dict(responses=[r.content.hex() for r in (*before, saved, replay, original, current)],
-                    rows={table:[{k:(v.hex() if isinstance(v, bytes) else v) for k,v in dict(row).items()} for row in
-                        f.conn.execute('SELECT * FROM '+table+' WHERE '+('definition_identity=?' if table.endswith('settings') else 'operation_key=?'),
-                            (identity if table.endswith('settings') else 'unit-a-legacy',))]
-                        for table in ('workflow_seq_settings','workflow_seq_settings_operations')})
-                Path(output).write_bytes(s4bytes(payload))
+                Path(output).write_bytes(s4bytes(dict(responses=[r.content.hex() for r in responses])))
                 return
             if case == 'history':
                 for prior in ('Disabled','Allowed'):
@@ -9081,35 +9112,30 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         # unchanged writer/namespace and the SAME textual key.
                         from scripts import setup_sequential_coding as offline
                         from runtime.workflows.sequential_release import read_coding_release
-                        await setup_put(h,dict(old,operation_key='history-seed'))
                         definition=h.conn.execute('SELECT id FROM workflow_seq_definitions WHERE identity=? AND version=2',(identity,)).fetchone()[0]
                         raw=s4bytes(dict(format='workflow-sequential-settings-storage@1',definition=old['definition'],
                             bindings=old['bindings'],limits=old['limits'],admission='Disabled'))
-                        offline._write(h.conn,'scratch','admission',SimpleNamespace(operation_key='history-v1',definition=read_coding_release().pin,expected_generation=1),
-                            dict(write=dict(definition_id=definition,generation=2,raw=raw)))
+                        offline._write(h.conn,'scratch','admission',SimpleNamespace(operation_key='history-seed',definition=read_coding_release().pin,expected_generation=0),
+                            dict(write=dict(definition_id=definition,generation=1,raw=raw)))
+                        h.conn.commit()
+                        legacy_admission=setup_admission(old,'history-v1',1,prior)
+                        legacy=(await setup_put(h,legacy_admission)).content
+                        offline._write(h.conn,'scratch','admission',SimpleNamespace(operation_key='history-v1',definition=read_coding_release().pin,expected_generation=2),
+                            dict(write=dict(definition_id=definition,generation=3,raw=s4bytes(dict(json.loads(raw),admission=prior)))))
                         h.conn.commit()
                         offline_before=tuple(tuple(r) for r in h.conn.execute('SELECT * FROM workflow_seq_settings_operations WHERE principal=?',(offline.PRINCIPAL,)))
-                        old['expected_generation']=2
-                        legacy=(await setup_put(h,old)).content
                         before=tuple(tuple(row) for row in h.conn.execute('SELECT * FROM workflow_seq_settings'))
-                        await setup_put(h,setup_admission(first,'wrong-version',3),expected=409,code='sequential_settings_defaults_required')
-                        await setup_put(h,setup_admission(old,'history-v1',3),expected=409,code='sequential_settings_operation_conflict')
-                        legacy_admission=setup_admission(old,'legacy-control',3,prior)
-                        await setup_put(h,legacy_admission)
-                        await setup_put(h,dict(old,operation_key='legacy-control',expected_generation=4),expected=409,code='sequential_settings_operation_conflict')
+                        await setup_put(h,old,expected=409,code='sequential_settings_format_retired')
+                        await setup_put(h,setup_admission(first,'wrong-version',3),expected=409,code='sequential_settings_definition_required')
                         await setup_put(h,dict(legacy_admission,admission='Disabled' if prior=='Allowed' else 'Allowed'),expected=409,code='sequential_settings_operation_conflict')
-                        generation=4
-                        new=dict(first,operation_key='history-v2',expected_generation=generation)
-                        current=(await setup_put(h,new)).json()
-                        assert current['original']['generation']==generation+1
-                        assert current['original']['snapshot']['admission']==prior
+                        current=(await setup_put(h,dict(first,operation_key='history-v2',expected_generation=3))).json()
+                        assert current['original']['generation']==4 and current['original']['snapshot']['admission']==prior
                         assert all(tuple(row) in tuple(tuple(r) for r in h.conn.execute('SELECT * FROM workflow_seq_settings')) for row in before)
-                        assert (await setup_put(h,old)).content==legacy
-                        assert (await setup_request(h,'GET','/workflows/sequential/settings/operations?operation_key=history-v1')).content==legacy
-                        await setup_put(h,setup_admission(first,'history-stale',generation),expected=409,code='sequential_settings_generation_stale')
+                        assert (await setup_request(h,'GET','/workflows/sequential/settings/admission/operations?operation_key=history-v1')).content==legacy
+                        await setup_put(h,setup_admission(first,'history-stale',3),expected=409,code='sequential_settings_generation_stale')
                         original=offline._inspect(h.conn,org='scratch',action='admission-show',command=None,key='history-v1',
                             compiled=read_coding_release(),budget=_ReadBudget())
-                        assert original['write'] is None and original['receipt']['generation']==2
+                        assert original['write'] is None and original['receipt']['generation']==3
                         assert tuple(tuple(r) for r in h.conn.execute('SELECT * FROM workflow_seq_settings_operations WHERE principal=?',(offline.PRINCIPAL,)))==offline_before
                         read_sequential_history(h.conn,expected_org_slug='scratch')
                 return
@@ -9127,16 +9153,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 assert initial_runs['storage'] == 'storage readable' and initial_runs['runs'] == []
                 await setup_request(f, 'GET', current_path, expected=404, code='sequential_settings_not_found')
                 assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes
-            if case in ('first_save', 'validation'):
-                assert not f.conn.execute('SELECT 1 FROM workflow_seq_settings WHERE definition_identity=?',(identity,)).fetchone()
-                for value in ('Allowed', 'Disabled'):
-                    before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
-                    await setup_put(f, setup_admission(first, 'missing-'+value, 0, value), expected=409, code='sequential_settings_defaults_required')
-                    assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes
             result = await setup_put(f, first)
             saved = result.json()
             assert saved['original']['generation'] == 1 and saved['original']['snapshot']['admission'] == 'Disabled'
-            assert saved['original']['snapshot']['bindings'] == first['bindings']
+            assert set(saved['original']['snapshot']) == {'format', 'definition', 'limits', 'admission'}
             assert saved['original']['snapshot']['limits'] == first['limits'], 'A00 generic lower bounds changed'
             assert setup_no_work(f) == work
             definitions_response = await setup_request(f, 'GET', '/workflows/sequential/views/v2/definitions')
@@ -9160,23 +9180,36 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     assert json.loads(row) == saved['original']['snapshot']
                 return
             if case == 'validation':
+                before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
+                await setup_put(f, setup_command(f, 'retired-save', legacy=True), expected=409, code='sequential_settings_format_retired')
+                assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes
+                from runtime.daemon.app import create_app
+                from runtime.daemon.state import DaemonState
+                state = DaemonState(runtime=RuntimeDir(f.root.parent.parent), settings=Settings())
+                try:
+                    schema = create_app(state).openapi()
+                    save_schema = schema['paths']['/api/v1/orgs/{slug}/workflows/sequential/settings/v2']['put']['requestBody']['content']['application/json']['schema']
+                    assert set(save_schema['properties']) == {'format','operation_key','expected_generation','definition','limits'}
+                    assert 'bindings' not in schema['components']['schemas']['GenericStorageSettings']['properties']
+                    retired = schema['paths']['/api/v1/orgs/{slug}/workflows/sequential/settings']['put']
+                    assert 'requestBody' not in retired and '200' not in retired['responses']
+                finally:
+                    state.metrics_store.close()
+                    state.direct_connect_authority_store.close()
                 variants = []
                 for name, edit, status, code in (
-                    ('missing-role', lambda x:x['bindings'].pop(),422,'sequential_settings_defaults_invalid'),
-                    ('duplicate-role', lambda x:x['bindings'].append(x['bindings'][0]),422,'sequential_settings_defaults_invalid'),
-                    ('unknown-role', lambda x:x['bindings'][0].update(role='unknown'),422,'sequential_settings_defaults_invalid'),
-                    ('ineligible', lambda x:x['bindings'][0].update(principal='s3_other_manager'),403,'sequential_authority_denied'),
-                    ('manager-worker', lambda x:x['bindings'][2].update(principal='s3_other'),403,'sequential_authority_denied'),
-                    ('cross-team', lambda x:x['bindings'][0].update(principal='s3_other'),403,'sequential_authority_denied'),
-                    ('independence', lambda x:x['bindings'][0].update(principal='s3_author'),422,'sequential_settings_defaults_invalid'),
+                    ('bindings-empty', lambda x:x.update(bindings=[]),422,'sequential_settings_request_invalid'),
+                    ('bindings-full', lambda x:x.update(bindings=s3_role_inputs(('developer','final_manager','qa','reviewer'))),422,'sequential_settings_request_invalid'),
+                    ('roles', lambda x:x.update(roles=[]),422,'sequential_settings_request_invalid'),
+                    ('role-overrides', lambda x:x.update(role_overrides=[]),422,'sequential_settings_request_invalid'),
                     ('digest', lambda x:x['definition'].update(definition_digest='0'*64),409,'sequential_definition_conflict'),
                     ('version', lambda x:x['definition'].update(version=2),409,'sequential_definition_conflict'),
                     ('abi', lambda x:x['definition'].update(compiler='workflow-sequential-compiler@1'),422,'sequential_settings_request_invalid'),
                     ('unregistered', lambda x:x['definition'].update(identity='release/unknown/workflow'),404,'sequential_definition_not_found'),
                     ('legacy-limit', lambda x:x['limits'].update(content_returns=1),422,'sequential_settings_request_invalid'),
-                    ('unknown-node', lambda x:x['limits']['node_revisions'].update(unknown=1),422,'sequential_settings_defaults_invalid'),
-                    ('above-node', lambda x:x['limits']['node_revisions'].update(develop=3),422,'sequential_settings_defaults_invalid'),
-                    ('above-root', lambda x:x['limits'].update(max_visits=17),422,'sequential_settings_defaults_invalid')):
+                    ('unknown-node', lambda x:x['limits']['node_revisions'].update(unknown=1),422,'sequential_settings_limits_invalid'),
+                    ('above-node', lambda x:x['limits']['node_revisions'].update(develop=3),422,'sequential_settings_limits_invalid'),
+                    ('above-root', lambda x:x['limits'].update(max_visits=17),422,'sequential_settings_limits_invalid')):
                     value=deepcopy(first);value.update(operation_key='invalid-'+name,expected_generation=1);edit(value)
                     variants.append((value,status,code))
                 admission = setup_admission(first, 'valid-audience', 1)
@@ -9229,11 +9262,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 return
             frozen={table:tuple(tuple(row) for row in f.conn.execute('SELECT * FROM '+table+' ORDER BY rowid'))
                 for table in ('workflow_seq_settings','workflow_seq_settings_operations')}
-            fragments={key:s4bytes(first[key]) for key in ('bindings','limits')}
+            fragments={'limits':s4bytes(first['limits'])}
             allowed_command=setup_admission(first,'unit-a-allow',1)
             allowed=(await setup_put(f,allowed_command)).json()
             assert allowed['original']['generation']==2 and allowed['original']['snapshot']['admission']=='Allowed'
-            assert allowed['original']['snapshot']['bindings']==first['bindings'] and allowed['original']['snapshot']['limits']==first['limits']
+            assert allowed['original']['snapshot']['limits']==first['limits']
             readback=(await setup_request(f,'GET',current_path)).json()
             assert readback==allowed['original'], 'A03 independent Allow readback differs'
             assert {key:s4bytes(readback['snapshot'][key]) for key in fragments}==fragments
@@ -9253,7 +9286,6 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         body=deepcopy(first) if action=='Save' else setup_admission(first,'unused',current['generation'],action)
                         body.update(operation_key='race-'+side+'-'+str(index),expected_generation=current['generation'])
                         if action=='Save':
-                            body['bindings'][0]['principal'],body['bindings'][3]['principal']=body['bindings'][3]['principal'],body['bindings'][0]['principal']
                             body['limits']=dict(max_visits=11,max_events=120,max_recoveries=1,node_revisions=dict(develop=0))
                         contenders.append(body)
                     left,right=contenders
@@ -9288,9 +9320,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     winner=next(body for body,response in zip(contenders,outcomes) if response.status_code==200)
                     observed=(await setup_request(f,'GET',current_path)).json()
                     assert observed['generation']==current['generation']+1
-                    assert observed['snapshot']['admission']==(current['snapshot']['admission'] if 'bindings' in winner else winner['admission'])
-                    for key in ('bindings','limits'):
-                        assert observed['snapshot'][key]==(winner[key] if 'bindings' in winner else current['snapshot'][key])
+                    assert observed['snapshot']['admission']==(current['snapshot']['admission'] if 'limits' in winner else winner['admission'])
+                    assert observed['snapshot']['limits']==(winner['limits'] if 'limits' in winner else current['snapshot']['limits'])
                     for table,old in frozen.items():
                         rows=tuple(tuple(row) for row in f.conn.execute('SELECT * FROM '+table+' ORDER BY rowid'))
                         assert len(rows)==len(old)+1 and rows[:-1]==old, ('A06 append delta/old bytes',table)
@@ -9318,7 +9349,6 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         carrier_task=carrier,visit_task=visit,original_limits=GenericLimits.model_validate(first['limits']),authority=f.org.workflow_authority,capture=capture)
                 work=setup_no_work(f)
             changed=deepcopy(first);changed.update(operation_key='unit-a-save-allowed',expected_generation=2)
-            changed['bindings'][0]['principal'],changed['bindings'][3]['principal']=changed['bindings'][3]['principal'],changed['bindings'][0]['principal']
             changed['limits']=dict(max_visits=11,max_events=120,max_recoveries=1,node_revisions=dict(develop=0))
             kept=(await setup_put(f,changed)).json()
             assert kept['original']['snapshot']['admission']=='Allowed' and kept['original']['generation']==3
@@ -10522,7 +10552,6 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 def setting_command(f, key, generation):
                     return dict(format='workflow-sequential-settings-put@2', operation_key=key,
                         expected_generation=generation, definition=f.compiled.pin.model_dump(mode='json'),
-                        bindings=s3_role_inputs(dict(f.compiled.definition.roles)),
                         limits=f.compiled.definition.limits.model_dump(mode='json', exclude_unset=True))
 
                 if case == 'settings_scope':
@@ -11184,8 +11213,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     def dr_save(key='draft-save', generation=0, *, revisions=2):
         compiled = dr_catalog()[DR_IDENTITY]
         return dict(format='workflow-sequential-settings-put@2', operation_key=key, expected_generation=generation,
-            definition=compiled.pin.model_dump(mode='json'), bindings=[dict(role='author',principal='s3_author'),
-                dict(role='reviewer',principal='s3_review')],
+            definition=compiled.pin.model_dump(mode='json'),
             limits=dict(max_visits=16,max_events=4096,max_recoveries=2,node_revisions=dict(draft=revisions,review=2)))
 
     def dr_inventory(f):
@@ -11716,11 +11744,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 disabled=(await setup_put(f,setup_admission(save,'matrix-disable',2,'Disabled'))).json()['original']
                 f.settings[DR_IDENTITY]=disabled;await matrix('sequential_settings_disabled',3)
                 response=await dr_post(f,composed,status=409);assert any(c in response.text for c in ('settings_conflict','settings_generation','settings_disabled','admission_pin_conflict')),response.text
-                # Saved cross-team bindings cannot select fresh roles (PR A keeps Save).
-                cross=dr_save('matrix-cross',3);cross['bindings'][0]['principal']='s3_other'
-                await setup_put(f,cross)
-                f.settings[DR_IDENTITY]=(await setup_put(f,setup_admission(cross,'matrix-cross-allow',4))).json()['original']
-                await matrix(None,5,'Allowed')
+                # Setup never stores role inputs; fresh eligibility remains at Start.
+                await setup_put(f,dict(dr_save('matrix-cross',3),bindings=[dict(role='author',principal='s3_other')]),expected=422,code='sequential_settings_request_invalid')
+                f.settings[DR_IDENTITY]=(await setup_put(f,setup_admission(save,'matrix-reallow',3))).json()['original']
+                await matrix(None,4,'Allowed')
                 await dr_compose(f)
                 await dr_compose(f,overrides=dict(role_overrides=[dict(role='author',principal='s3_other'),
                     dict(role='reviewer',principal='s3_review')]),error='sequential_assignment_role_ineligible')
@@ -11741,7 +11768,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     assert (await setup_request(f,'GET',lookup+command['operation_key'])).content==response.content
                     assert (await setup_put(f,command)).content==response.content
                     assert (await setup_request(f,'GET',path)).json()==receipt
-                    assert receipt['snapshot']['bindings']==body['bindings'] and receipt['snapshot']['definition']==body['definition']
+                    assert set(receipt['snapshot'])=={'format','definition','limits','admission'} and receipt['snapshot']['definition']==body['definition']
                     assert setup_no_work(f)==work
                     assert (await setup_request(f,'GET','/workflows/sequential/views/v2/settings?definition_identity=release%2Fhappyranch%2Fcoding')).json()==coding_before
                 assert [(r['generation'],r['snapshot']['admission']) for r in receipts]==[(1,'Disabled'),(2,'Allowed'),(3,'Disabled')]
@@ -11751,24 +11778,19 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 print(case,'documented Save/lookup/read/Allow/lookup/read/Disable/lookup/read HTTP200; generations1/2/3; zero work',flush=True)
             elif case=='C08':
                 first=dr_save()
-                await setup_put(f,setup_admission(first,'before-save',0),expected=409,code='sequential_settings_defaults_required')
                 await setup_put(f,first)
                 for label,edit,status,code in [
-                    ('missing',lambda x:x['bindings'].pop(),422,'sequential_settings_defaults_invalid'),
-                    ('duplicate',lambda x:x['bindings'].append(x['bindings'][0]),422,'sequential_settings_defaults_invalid'),
-                    ('unknown',lambda x:x['bindings'][0].update(role='unknown'),422,'sequential_settings_defaults_invalid'),
-                    ('same',lambda x:x['bindings'][0].update(principal='s3_review'),422,'sequential_settings_defaults_invalid'),
-                    ('ineligible',lambda x:x['bindings'][0].update(principal='s3_manager'),403,'sequential_authority_denied'),
-                    ('missing-agent',lambda x:x['bindings'][0].update(principal='missing'),403,'sequential_authority_denied'),
+                    ('bindings-empty',lambda x:x.update(bindings=[]),422,'sequential_settings_request_invalid'),
+                    ('bindings-full',lambda x:x.update(bindings=[dict(role='author',principal='s3_author')]),422,'sequential_settings_request_invalid'),
                     ('pin',lambda x:x['definition'].update(definition_digest='0'*64),409,'sequential_definition_conflict'),
                     ('abi',lambda x:x['definition'].update(compiler='workflow-sequential-compiler@1'),422,'sequential_settings_request_invalid'),
-                    ('root',lambda x:x['limits'].update(max_visits=17),422,'sequential_settings_defaults_invalid'),
-                    ('node',lambda x:x['limits']['node_revisions'].update(draft=3),422,'sequential_settings_defaults_invalid')]:
+                    ('root',lambda x:x['limits'].update(max_visits=17),422,'sequential_settings_limits_invalid'),
+                    ('node',lambda x:x['limits']['node_revisions'].update(draft=3),422,'sequential_settings_limits_invalid')]:
                     value=deepcopy(first);value.update(operation_key='bad-'+label,expected_generation=1);edit(value)
                     before=tuple(f.conn.iterdump());await setup_put(f,value,expected=status,code=code);assert tuple(f.conn.iterdump())==before
                 before=tuple(f.conn.iterdump())
                 await setup_put(f,dr_save('stale',0),expected=409,code='sequential_settings_generation_stale')
-                await setup_put(f,dict(first,bindings=list(reversed(first['bindings']))),expected=409,code='sequential_settings_operation_conflict')
+                await setup_put(f,dict(first,limits=dict(first['limits'],max_events=100)),expected=409,code='sequential_settings_operation_conflict')
                 assert tuple(f.conn.iterdump())==before
             elif case=='C06':
                 decision=await dr_compose(f)

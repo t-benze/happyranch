@@ -4582,8 +4582,10 @@ dispatch, and an ended attempt is not relabeled running during retry backoff.
 
 ## Sequential settings Save (U7b)
 
-Existing Founder-bearer PUT `/workflows/sequential/settings` saves repo-free
-role defaults and limits with latest-generation CAS. First save is Disabled;
+Founder-bearer PUT `/workflows/sequential/settings/v2` optionally saves role-free
+limits with latest-generation CAS. Setup offers Allow/Disable directly; initiators
+supply every role at launch. Old Save@1 PUT refuses409 `sequential_settings_format_retired`;
+historical reads remain available. First save is Disabled;
 later saves preserve current admission. Saving never enables admission or
 allocates work. Stable original-operation lookup returns the original receipt,
 separately from current settings. No schema installation/migration or live

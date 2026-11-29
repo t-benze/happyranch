@@ -1,5 +1,13 @@
 # Sequential Coding U8: common Workflows journey and task integration
 
+> THR-336 msg472 current precedence: Setup has only Allow/Disable and no Save
+> prerequisite or role editor. Settings@2 contain definition, limits and admission
+> plus format; API-only Save@2 sets caps. Save@1 PUT refuses409
+> `sequential_settings_format_retired`; historical @1 reads remain. Every fresh
+> launch supplies all roles; run detail shows pinned assignments. The original
+> binding/editor descriptions below are historical. See the
+> [current contract](../agent-guides/contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission).
+
 Current R2 unit (b) addendum: @2 discovery/compose remain read-only; public
 admission, source continuation and initiator-owned recovery are supported through
 an eligible manager task's genuine completion callback. @1 bytes and historical

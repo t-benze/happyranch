@@ -232,10 +232,14 @@ These do not substitute for the new released graph. No tests are deleted or
 weakened; the S8a registration inventory now requires exactly three immutable
 rows, preserving the two exact Coding rows.
 
-On the pinned base and implementation head, separately export
-`--start2=legacy_bytes` using absolute `WORKFLOW_START2_GOLDEN_OUTPUT`, and
-`--setup-admission=legacy_golden` using absolute `WORKFLOW_SETUP_GOLDEN_OUTPUT`;
-`cmp` the raw files. Both remain excluded from their own aggregates.
+On the pinned base and implementation head, export `--start2=legacy_bytes`
+using absolute `WORKFLOW_START2_GOLDEN_OUTPUT` and `cmp` the raw files. After
+Save@1 retirement, use the same test-side offline-writer seed on both source
+versions; this seeds retained history, not a public write.
+`--setup-admission=legacy_golden` uses the existing immutable engine@1 fixture
+and absolute `WORKFLOW_SETUP_GOLDEN_OUTPUT` for historical GET bytes, then asserts
+the retired Save@1 fence; old fresh Save responses are no longer its golden.
+Both cases remain excluded from their own aggregates.
 C25 separately exports the actual v2 list's raw response using absolute
 `WORKFLOW_SETUP_LIST_OUTPUT` with `--setup-admission=first_save`.
 For an older base lacking this observation-only export, apply only the identical
@@ -1443,7 +1447,20 @@ never fill missing fresh roles and definition `default_agent` is rejected.
 `--setup-admission=pinned_assignment_history` reopens baseline-produced immutable
 Coding/Draft gen1/gen2 settings and four finished runs (two cancelled), checking
 complete/selected/detail/native readers, exact committed replay and unchanged
-bytes/digests/origins. Setup Save retains bindings until PR B.
+bytes/digests/origins. Current settings projections omit obsolete bindings while authenticating original bytes.
+`--setup-admission=first_admission` covers first Allow/Disable without Save;
+`validation` covers role-bearing Save422 and retired Save@1 409 with zero writes.
+Existing replay/race/pins/rollback/history keepers now use role-free cap saves.
+The existing browser runner uses `--slice workflow-setup --workflow-fixture PATH`
+with W01–W05 admission custody and W06 retained assignments. Merge the JSON from
+`WORKFLOW_SETUP_HISTORY_FIXTURE` (`pinned_assignment_history`) into the `history`
+member of `WORKFLOW_SETUP_BROWSER_FIXTURE` (`first_save`), and add the
+`WORKFLOW_SETUP_ADMISSION_FIXTURE` (`first_admission`) response as `first_admission`
+before passing PATH.
+W05/W06 capture en/zh-CN at 390×844 and 1440×900; exports are controlled stimuli,
+not browser PASS evidence. No live settings write or new live run is needed.
+The full schema script is reserved once for goal-end merged main (THR-336 msg484);
+per PR use focused selections, OpenAPI --check and both required lints.
 
 ```bash
 WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --assignments=all

@@ -698,7 +698,7 @@ callback@2 and agent-owned Coding v3 role duties; original @1/v2 and legacy
 bindings retain their own callback grammar, subject, original keys/bytes/pins,
 limits and replay rules. V3 does not inherit historical special repository or
 finalize adapters. Fresh old coding start@1/@2 refuses
-`coding_fresh_start_retired`; later defaults/Disable never replace admitted pins.
+`coding_fresh_start_retired`; later cap changes/Disable never replace admitted pins.
 Coding starts still require the selected reviewed definition, latest Allowed NEW
 settings, compatible storage, mounted native engine and eligible current roles.
 Required genuine scratch/pilot acceptance precedes ordinary use; source/static
@@ -718,6 +718,8 @@ Generic bundled discovery, explicit launch roles, callback@2, Coding role duties
 Held recovery and wider-task completion have one operating owner: the
 [workflows skill](../workflows/SKILL.md). Settings admission is Allow/Disable;
 new launches pin its generation/snapshot_digest and assign every role explicitly.
+Setup has no role pickers or Save prerequisite; optional role-free API Save sets
+org ceilings and preserves admission.
 Live setup, Allow, deployment/restart and pilots remain separately authorized.
 
 Keep these live boundaries in every lane:

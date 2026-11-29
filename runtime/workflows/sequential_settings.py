@@ -16,7 +16,7 @@ from runtime.workflows.sequential_contracts import (
     GenericDefinitionPin, GenericLimits,
 )
 from runtime.workflows.sequential_definition import _json, compile_definition, compile_generic_definition, generic_limits
-from runtime.workflows.sequential_engine import _bound_agents, _engine_rows, _identity
+from runtime.workflows.sequential_engine import _engine_rows, _identity
 from runtime.workflows.sequential_history import (
     StorageSettings, GenericStorageSettings, _storage_settings, _generic_limits_value, _GENERIC_LIMITS_SCHEMA,
     _ReadBudget, _bytes, _decode, _parse, _sql_budget, read_sequential_history,
@@ -38,8 +38,10 @@ class SettingsCommand(Closed):
     limits: Limits
 
 
-class GenericSettingsCommand(SettingsCommand):
+class GenericSettingsCommand(Closed):
     format: Literal['workflow-sequential-settings-put@2']
+    operation_key: Token
+    expected_generation: Annotated[StrictInt, Field(ge=0, le=9223372036854775806)]
     definition: GenericDefinitionPin
     limits: Annotated[GenericLimits, WithJsonSchema(_GENERIC_LIMITS_SCHEMA)]
 
@@ -119,7 +121,7 @@ def _original(conn: sqlite3.Connection, org: Any, key: str, budget: _ReadBudget)
         model = GenericSettingsCommand if generic else SettingsCommand
         command = model(format='workflow-sequential-settings-put@2' if generic else 'workflow-sequential-settings-put@1',
             operation_key=key, expected_generation=saved['expected_generation'], definition=snapshot.definition,
-            bindings=snapshot.bindings, limits=snapshot.limits)
+            **({} if generic else {'bindings': snapshot.bindings}), limits=snapshot.limits)
         owner = GenericSettingsReceipt if generic else SettingsReceipt
     receipt = StorageReceipt.model_validate(_decode(operation['receipt_bytes'], budget))
     return owner(org_slug=org.slug, operation_key=key, command=command, receipt=receipt,
@@ -148,47 +150,26 @@ def _selection(conn: sqlite3.Connection, org: Any, command: SetupCommand, captur
         raise ProjectionRefusal('sequential_settings_generation_stale')
     if isinstance(command, AdmissionCommand):
         if current is None:
-            raise ProjectionRefusal('sequential_settings_defaults_required')
-        saved = _storage_settings(current['snapshot_bytes'], budget)
-        if saved.definition != command.definition:
-            raise ProjectionRefusal('sequential_settings_defaults_required')
-        # Admission never resolves, fills or normalizes the saved defaults/limits.
+            if compiler is not compile_generic_definition:
+                raise ProjectionRefusal('sequential_settings_definition_required')
+            saved = GenericStorageSettings(format='workflow-sequential-settings-storage@2',
+                definition=compiled.pin, limits=generic_limits(compiled), admission=command.admission)
+        else:
+            saved = _storage_settings(current['snapshot_bytes'], budget)
+            if saved.definition != command.definition:
+                raise ProjectionRefusal('sequential_settings_definition_required')
+        # Admission preserves the exact stored caps, including node-bound omission.
         return definition, saved.model_copy(update={'admission': command.admission}), generation
-    bindings = {item.role: item.principal for item in command.bindings}
-    if (len(bindings) != len(command.bindings) or bindings.keys() != dict(compiled.definition.roles).keys()
-            or any(bindings[role] == bindings[other] for role, requirement in compiled.definition.roles
-                   for other in requirement.independent_of)
-            or any(getattr(command.limits, name) > getattr(compiled.definition.limits, name)
-                   for name in (('max_visits', 'max_events', 'max_recoveries')
-                                if isinstance(command, GenericSettingsCommand) else Limits.model_fields))):
-        raise ProjectionRefusal('sequential_settings_defaults_invalid', 422)
-    if isinstance(command, GenericSettingsCommand):
-        try:
-            effective = generic_limits(compiled)
-            revisions = dict(effective.node_revisions)
-            if any(node not in revisions or value > revisions[node] for node, value in command.limits.node_revisions):
-                raise ValueError('invalid_revision_bound')
-        except ValueError:
-            raise ProjectionRefusal('sequential_settings_defaults_invalid', 422) from None
-    budget.reserve(48 * len(capture.ready.snapshot_bytes) + 512)
-    try:
-        # This existing helper consumes bindings only; it grants no access.
-        agents = _bound_agents(compiled, command, capture)
-    except ValueError as exc:
-        if str(exc) in ('workflow_seq_role_unavailable', 'workflow_seq_role_ineligible'):
-            raise ProjectionRefusal('sequential_authority_denied', 403) from None
-        raise
-    # All selected roles belong to the registered manager's team. No repository
-    # or effective-access observation belongs in setup.
-    managers = [agents[role] for role, requirement in compiled.definition.roles
-                if requirement.eligibility == 'registered-team-manager']
-    if managers and any(agent['team'] != managers[0]['team'] for agent in agents.values()):
-        raise ProjectionRefusal('sequential_authority_denied', 403)
+    if not isinstance(command, GenericSettingsCommand):
+        raise ProjectionRefusal('sequential_settings_format_retired')
+    revisions = dict(generic_limits(compiled).node_revisions)
+    if (any(getattr(command.limits, name) > getattr(compiled.definition.limits, name)
+            for name in ('max_visits', 'max_events', 'max_recoveries'))
+            or any(node not in revisions or value > revisions[node] for node, value in command.limits.node_revisions)):
+        raise ProjectionRefusal('sequential_settings_limits_invalid', 422)
     admission = 'Disabled' if current is None else _decode(current['snapshot_bytes'], budget)['admission']
-    owner = GenericStorageSettings if isinstance(command, GenericSettingsCommand) else StorageSettings
-    snapshot = owner(format='workflow-sequential-settings-storage@2' if owner is GenericStorageSettings
-                     else 'workflow-sequential-settings-storage@1', definition=compiled.pin,
-        bindings=command.bindings, limits=command.limits, admission=admission)
+    snapshot = GenericStorageSettings(format='workflow-sequential-settings-storage@2', definition=compiled.pin,
+        limits=command.limits, admission=admission)
     return definition, snapshot, generation
 
 
@@ -239,6 +220,8 @@ async def settings_operation(org: Any, *, key: str, command: SetupCommand | None
     One deadline; each scoped oracle retains its OWN D2 allowance. Projection,
     command and write work share one finite allowance. No retries or work IDs.
     """
+    if type(command) is SettingsCommand:
+        raise ProjectionRefusal('sequential_settings_format_retired')
     if command is not None and (command.operation_key != key or command.format != kind):
         raise ProjectionRefusal('sequential_settings_request_invalid', 422)
     deadline = time.monotonic() + 5.0
