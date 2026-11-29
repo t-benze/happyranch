@@ -110,5 +110,8 @@ export function renderThreadErrorDetail(detail: ThreadErrorDetail, t: ThreadTran
 
 export function renderThreadError(view: ThreadErrorView, t: ThreadTranslator): string {
   const body = renderThreadErrorDetail(view.detail, t);
+  // An org-secret refusal renders only the fixed catalog copy: a label's params
+  // (e.g. the submitted file name) may be the very text that matched.
+  if (view.detail.kind === 'mapped' && view.detail.key === ORG_SECRET_CONTENT_REFUSED_KEY) return body;
   return view.label ? t(view.label.key, view.label.params) + body : body;
 }

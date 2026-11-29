@@ -24,7 +24,11 @@ existing feature error maps (`web/src/lib/orgSecretRefusal.ts` supplies the
 shared `common.orgSecretContentRefused` catalog key, EN/ZH). The refusal renders
 in the form's existing error slot; the draft, attachments and selections stay
 as typed, no success toast fires and nothing is retried. The submitted text is
-never echoed into the error, console or logs.
+never echoed into the error, console or logs; for this code the alert drops any
+prefix that names submitted context (an upload's file name, a repository name)
+and shows only the fixed copy. The copy also shows when an unchanged form is
+refused and when an explicit same-key recovery (Distill Check again) is refused;
+the recorded submission and its recovery action are kept.
 
 Input-bearing validation errors are closed at their owner boundary. Conformance
 unknown steps/envelope versions/usage keys retain status and fixed categories;

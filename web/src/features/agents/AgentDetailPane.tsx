@@ -44,6 +44,7 @@ import { AgentKnowledge } from './instill/AgentKnowledge';
 import { RetireAgentDialog } from './RetireAgentDialog';
 import { useTranslation } from '@/hooks/i18n';
 import { formatDateShapeFor } from '@/lib/i18n/format';
+import { ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 import { classifyAgentError, renderAgentError, type AgentErrorView, type Translate } from './strings';
 
 interface AgentDetailPaneProps {
@@ -87,6 +88,10 @@ function renderSaveError(item: SaveErrorItem, t: Translate): string {
     case 'model':
       return t('agents.detail.saveErr.model', { message: renderAgentError(item.view, t) });
     case 'repo':
+      // An org-secret refusal never echoes the submitted repository name.
+      if (item.view.kind === 'message' && item.view.key === ORG_SECRET_CONTENT_REFUSED_KEY) {
+        return renderAgentError(item.view, t);
+      }
       return t('agents.detail.saveErr.repo', { name: item.name, message: renderAgentError(item.view, t) });
   }
 }
