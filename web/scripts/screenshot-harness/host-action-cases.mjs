@@ -82,7 +82,11 @@ async function browserCase(page, input) {
     if(await host.count())throw Error('Unsupported host role rendered');
   } else {
     await host.waitFor();
-    if(input.initial!=='loading')await host.locator('h4').first().waitFor();
+    if(!['loading','no-current'].includes(input.initial))await host.locator('h4').first().waitFor();
+    if(input.initial==='no-current') {
+      await host.locator('[data-testid="connection-host-read"]').waitFor();
+      if(await host.locator('[data-command]').count())throw Error('Failed initial read offered a host action');
+    }
   }
   if(input.mode==='predicate') {
     await absent('host.cancelInvite');

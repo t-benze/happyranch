@@ -17,7 +17,7 @@ if (input.pendingDevice) snapshot.pending = { label: 'Requesting laptop', compar
 const api = (globalThis as any).hostActionCase = {
   calls: [], reads: [], requests: [], snapshot, sequence: 0, serial: 0,
   holdReads: input.initial === 'loading', unsupported: input.initial === 'unsupported',
-  readFailure: false, forbiddenNetwork: 0,
+  readFailure: input.initial === 'no-current', forbiddenNetwork: 0,
   setPorts(kind: string) {
     delete this.snapshot.firewallPorts;
     if (kind === 'valid') this.snapshot.firewallPorts = { '8443/tcp': 'added', '3478/udp': 'added' };

@@ -153,7 +153,7 @@ class MainHostTests(unittest.TestCase):
         for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite'):
             for data in (' { }', '{"schema":2}', 'null', '[]', '{"x":1,"x":2}', '{', '"{}"', ' ' * 1025):
                 with self.subTest(command=command, data=data[:24]):
-                    self.assertEqual(self.call(command, data)[0][1], dict(code='invalidRequest', effect='none', recovery='refresh'))
+                    self.assertEqual(self.call(command, data), [(False, dict(code='invalidRequest', effect='none', recovery='refresh'))])
             self.assertEqual(self.call(command, token='stale')[0][1]['code'], 'invalidRequest')
         self.assertEqual(bus.calls, [])
         for prompt in ('prompt', 'confirming_target', 'host_prompt_document', 'display'):

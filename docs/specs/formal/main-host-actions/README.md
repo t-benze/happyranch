@@ -11,6 +11,8 @@ Terminal/Deadline are the existing EnableTerminalObserver and Main callback;
 Read/CheckAgain are useHostSnapshot and observeMainHost; Retire is the document
 owner's partial-continuation retirement. Wrong-owner/serial traffic stutters in
 this abstraction; native tests own the actual envelope/correlation checks.
+Retire ends that document's pending attempt and permanently fences later reads,
+clicks and terminal delivery; RetiredContextEmpty checks that old context.
 Renewal uses the same attempt/cutoff machinery but its named setup predicate is
 covered by native/Node/component tests rather than this invitation model.
 
