@@ -103,9 +103,9 @@ daemon's one-time prompt with Copy prompt, the shown-once / 10-minute note and
 New code while the seat is still invited. The prompt is kept only in dialog
 state.
 
-When the app's active target is a remote Host (`useRemoteHost`), Invite desktop
-app, New code and Revoke are not rendered. The seat list, Copy nudge and a short
-"only on this computer" note stay.
+When the app's active target is a remote Host (`useRemoteHost`), Invite external
+agent, New code and Revoke are not rendered. The seat list, Copy nudge and a
+short "only on this computer" note stay.
 
 Messages with a `guest:G-n` speaker show the seat label, a `guest` badge and
 the Avatar `guest` tone (attention-soft). Inbox rows show `Guest G-n` for a
