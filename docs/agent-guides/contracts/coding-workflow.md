@@ -73,7 +73,8 @@ P04 removes the unmounted A4 original writer/registration stages and their
 owned install selection. Current definition-only registration, native census,
 ordinary load/integrity and default-budget coverage remain with their existing
 providers. P05 retires private rehearsal and combined-volume policy and their
-owned selections; the separate native backup scope remains with P07.
+owned selections. P07 retired the separate native backup-headroom check together
+with source acquisition and the backup implementation.
 
 The role-report contract below is the current generic Coding data convention;
 the historical domain capabilities apply only to actual old bindings. S9 grants

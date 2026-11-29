@@ -195,8 +195,11 @@ source checkpoint; they supply no native-owner qualification or installed result
 Automatic startup integration and installation were incomplete then; see the
 [source/backup checkpoint](../../specs/2026-11-14-automatic-workflow-setup.md#a4-coherent-source-and-verified-backup-checkpoint).
 
-P05 retires the combined DB/temp/backup/rehearsal volume policy. The separate
-native backup-headroom check and original custody remain with P07.
+P05 retired the combined DB/temp/backup/rehearsal volume policy. P07 retired the
+separate native backup-headroom check together with source acquisition and the
+backup implementation. Existing images, attempt evidence and original
+uncertainty remain in their original custody; retirement grants no cleanup or
+retry authority.
 
 At the rehearsal checkpoint, the then-unmounted `BootstrapRehearsal` retained
 each private raw connection and OrgState construction owner before fallible setup,
