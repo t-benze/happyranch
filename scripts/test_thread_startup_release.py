@@ -735,7 +735,9 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                 elif case == "extra":
                     payload["extra"] = True
                 elif case == "conflicting_duplicate":
-                    payload["producer_proof"] = "previous_daemon_excluded"
+                    # Both facts are individually valid; only their identical
+                    # dedupe key with conflicting evidence must reject them.
+                    payload["observation"]["finished_at"] += 1.0
                 if case == "duplicate_keys":
                     raw = '{"version":1,' + raw[1:]
                 elif case == "oversized_ascii":
