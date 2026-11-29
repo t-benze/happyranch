@@ -189,7 +189,7 @@ async function browserCase(page, input) {
     await host.waitFor();await tick();
     if(await countMutations()!==before)throw Error('Reopen replayed a mutation');
   }
-  const check=host.getByRole('button',{name:input.locale==='zh-CN'?'再次检查':'Check again',exact:true}).first();
+  const check=host.getByRole('button',{name:input.locale==='zh-CN'?'重新检查':'Check again',exact:true}).first();
   if(await check.count() && !['pending','second-pending'].includes(input.mode)) {
     const before=await countMutations();
     const calls=await page.evaluate(()=>globalThis.hostActionCase.calls.length);
@@ -222,7 +222,7 @@ async function browserCase(page, input) {
     if(await heading.count())await heading.evaluate(el=>el.scrollIntoView({block:'start',inline:'nearest'}));
     const partialTitle=input.locale==='zh-CN'?'邀请已取消；密钥清理尚未确认':'Invitation cancelled; key cleanup unverified';
     if((await host.innerText()).includes(partialTitle) && await recover.count()) {
-      for(const node of [heading,recover,host.getByRole('button',{name:input.locale==='zh-CN'?'再次检查':'Check again',exact:true}).first()]) {
+      for(const node of [heading,recover,host.getByRole('button',{name:input.locale==='zh-CN'?'重新检查':'Check again',exact:true}).first()]) {
         const box=await node.boundingBox();
         if(!box||box.y<0||box.y+box.height>input.viewport[1])throw Error('Combined partial heading/Recover/Check again is clipped');
       }
