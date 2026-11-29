@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import json
 import os
 from pathlib import Path
 import struct
@@ -164,6 +165,67 @@ class DarwinSocketTests(unittest.TestCase):
                 self.assertTrue(sockets[0]["listener"])
                 with self.assertRaisesRegex(RuntimeError, "client tree owns"):
                     client_census_sockets.check_clean({"listeners": sockets}, None)
+
+    def test_native_host_requires_connected_helper_in_same_oracle_run(self) -> None:
+        # Exercise the actual host phase/guard loop, with a real coordinating
+        # subprocess. Only Darwin's process/socket observations are supplied;
+        # the parser, libproc decoding and acceptance assertions all run.
+        events = [dict(phase=name, helper_pid=99755, oracle_pid=99756) for name in
+                  ("oracle", "oracle-removed", "launch", "hrp1-version-handshake",
+                   "joined", "successful-stream-open", "stream-abort", "teardown")]
+        host = ("import json, sys\n"
+                "for event in json.loads(sys.argv[1]):\n"
+                " print(json.dumps(event), flush=True)\n"
+                " if sys.stdin.readline() != 'continue\\n': break\n")
+        internet = "p99755\nf7\ntIPv4\nPTCP\nn127.0.0.1:50000->127.0.0.1:56367\nTST=ESTABLISHED\n"
+        oracle_tcp = "p99756\nf4\ntIPv4\nPTCP\nn127.0.0.1:56380\nTST=LISTEN\n"
+        oracle_unix = "p99756\nf6\ntunix\nn/tmp/hr-native-oracle/oracle\n"
+        cases = [("connected-helper", None), ("host-only", "no kernel-proven inherited connected Unix"),
+                 ("wrong-descriptor", "no kernel-proven inherited connected Unix"),
+                 ("query-failure", "PRODUCT DEFECT"), ("missing-filesystem-oracle", "oracle missed filesystem Unix")]
+        cases += [("absent-at-" + phase, "no kernel-proven inherited connected Unix") for phase in
+                  ("launch", "joined", "successful-stream-open", "stream-abort")]
+        for label, failure in cases:
+            with self.subTest(case=label):
+                peer = "p99755\nf0\ntunix\nn->0x1234\n"
+                if label == "host-only":
+                    peer = peer.replace("p99755", "p99756")
+                if label == "wrong-descriptor":
+                    peer = peer.replace("f0", "f9")
+                connected, raw = self.observe(internet, peer,
+                    OSError("query failed") if label == "query-failure" else self.kernel_socket(peer=0x1234))
+                oracle, oracle_raw = self.observe(oracle_tcp,
+                    "" if label == "missing-filesystem-oracle" else oracle_unix)
+                samples = []
+                for event in events:
+                    phase = event["phase"]
+                    rows = oracle if phase == "oracle" else connected
+                    if label == "absent-at-" + phase:
+                        rows = [row for row in rows if row["family"] != "unix"]
+                    samples.append(dict(processes={"99755": {}, "99756": {}}, sockets=rows,
+                        listeners=[row for row in rows if row["listener"]],
+                        established_tcp=[row for row in rows if row["state"] == "ESTABLISHED"],
+                        lsof=oracle_raw if phase == "oracle" else raw))
+                report: dict = {}
+                with (patch("sys.platform", "darwin"),
+                      patch("client_census.snapshot", side_effect=samples),
+                      patch("client_census.process_table", return_value={})):
+                    def run_host() -> None:
+                        client_census.host_run([sys.executable, "-c", host, json.dumps(events)],
+                            dict(os.environ), {"pid": 99757, "upstream": "127.0.0.1:56367"}, "joined", report)
+
+                    if failure:
+                        with self.assertRaisesRegex((AssertionError, RuntimeError), failure):
+                            run_host()
+                    else:
+                        run_host()
+                        phases = report["runs"][0]["phases"]
+                        self.assertTrue(phases[0]["zero_listener_guard_rejected_oracle"])
+                        for row in phases:
+                            if row["event"]["phase"] in ("launch", "joined", "successful-stream-open", "stream-abort"):
+                                self.assertIn("inherited_connected_unix", row)
+                                self.assertEqual([peer["fd"] for peer in row["inherited_connected_unix"]], ["0"])
+                                self.assertFalse(row["observation"]["listeners"])
 
 
 class CensusBuildTests(unittest.TestCase):

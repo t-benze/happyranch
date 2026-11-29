@@ -256,9 +256,15 @@ For native QA, the existing `happyranch-mac-native-probe` string parameter accep
 `SUITE=client-census` at the reviewed source SHA. The equivalent native fixture
 uses Foundation `Process` and the **shipping `HomePipeTransport.swift`**, compiled
 with the shipping error type, to launch the real Darwin helper/session over
-pipes. It uses the same sibling upstream, phase checks and established-TCP
-endpoint assertion. Darwin observations retain PID/PPID/start-time trees and
-selected-PID `lsof -nP` TCP/UDP and Unix fields. Darwin can omit every Unix state
+two real `AF_UNIX/SOCK_STREAM` socketpairs, one for each HRP1 direction. These
+replace anonymous pipes only in the manual fixture; shipping sources are
+unchanged. The helper inherits the endpoints as stdin/stdout, and the host
+closes its copies of the helper endpoints after launch. Other descriptors are
+close-on-exec. The actual HRP1 handshake, join, exact event and abort still use
+the unmodified shipping transport/helper. It uses the same sibling upstream,
+phase checks and established-TCP endpoint assertion. Darwin observations retain
+PID/PPID/start-time trees and selected-PID `lsof -nP` TCP/UDP and Unix fields.
+Darwin can omit every Unix state
 field. Even a whole NAME of `->0x1234` can be a bound relative pathname, so
 NAME alone never proves a connection. The observer uses the existing Python's
 standard-library `ctypes` to query system `libproc` `proc_pidfdinfo` with
@@ -278,6 +284,16 @@ inconsistent peers and every unresolved role count as listeners. Relevant kernel
 fields or the query failure remain in each Unix observation. Native ABI and real
 inherited-socket acceptance require native QA; portable byte fixtures do not
 establish them. TCP and Linux classification are unchanged.
+At launch in all four cases, and at joined, successful stream open and abort
+in the joined case, the census must observe at least one Unix row on the
+helper's fd 0 or 1 classified as a non-listener through that libproc evidence.
+It retains those rows as `inherited_connected_unix` in each phase record and
+simultaneously requires zero listeners across the tree. Empty observations,
+peers held only by the host, or unrelated helper descriptors fail this positive
+assertion. Thus a native run cannot pass without exercising connected-peer
+exclusion. The same run must also detect and reject the bound filesystem Unix
+oracle before the clean phases; connected acceptance never substitutes for
+listener sensitivity.
 Its synthetic oracle covers TCP4/TCP6 and filesystem Unix; Linux abstract
 Unix addresses are unavailable on Darwin. Missing observations or a failed
 oracle cannot produce a zero-listener acceptance. QA can also run directly:
@@ -296,7 +312,11 @@ step and native Swift compile records full stdout/stderr byte counts and SHA256s
 On nonzero exit, the report also keeps each stream's last 4096 bytes, decoded as
 UTF-8 with replacement, so `probe.json` retains the failure reason.
 Portable checks for these report, provisioning and socket-observation contracts
-run without Darwin, network access or tool installation:
+run without Darwin, network access or tool installation. The connected-peer
+keeper drives the real host phase loop with a coordinating subprocess and
+supplied lsof/libproc observations, including absent peers in each required
+live phase, host-only/wrong-fd peers, query failure and a missing filesystem
+oracle. It establishes assertion sensitivity, not native socketpair/ABI proof:
 
 ```sh
 python3 -B -m unittest scripts.mac_native.test_client_census scripts.mac_native.test_toolchain scripts.mac_native.test_provisioning -v

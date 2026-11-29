@@ -14,6 +14,19 @@ struct ClientCensusHost {
         if !condition { throw CensusFailure.contract }
     }
 
+    static func socketPair() throws -> (FileHandle, FileHandle) {
+        var descriptors: [Int32] = [-1, -1]
+        try require(Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0)
+        // Only the explicit stdin/stdout dup reaches the helper; neither
+        // parent's endpoint may survive exec and hide EOF during teardown.
+        guard descriptors.allSatisfy({ fcntl($0, F_SETFD, FD_CLOEXEC) == 0 }) else {
+            for fd in descriptors { _ = Darwin.close(fd) }
+            throw CensusFailure.contract
+        }
+        return (FileHandle(fileDescriptor: descriptors[0], closeOnDealloc: true),
+                FileHandle(fileDescriptor: descriptors[1], closeOnDealloc: true))
+    }
+
     static func phase(_ name: String, _ facts: [String: Any] = [:]) throws {
         let event = facts.merging(["phase": name, "pid": Int(getpid())]) { _, value in value }
         var data = try JSONSerialization.data(withJSONObject: event)
@@ -70,18 +83,25 @@ struct ClientCensusHost {
             "dialIP": "192.168.1.40", "homeID": "synthetic-home", "controlPlaneID": "synthetic-control",
             "controlURL": "https://control.happyranch.invalid:28443", "hostname": "census-native",
             "joinKey": String(repeating: "ab", count: 24), "target": mode == "refused-target" ? "127.0.0.1:8443" : info["target"]!]
-        let input = Pipe(), output = Pipe(), process = Process()
+        // Deliberately use real connected Unix sockets in this fixture. The
+        // unmodified shipping transport/helper still carry the actual HRP1
+        // exchange, while the observer must prove their non-listener role.
+        let (input, helperInput) = try socketPair()
+        defer { try? input.close(); try? helperInput.close() }
+        let (output, helperOutput) = try socketPair()
+        defer { try? output.close(); try? helperOutput.close() }
+        let process = Process()
         process.executableURL = helper
         process.arguments = ["--home-session-v1"]
         process.environment = ["XDG_RUNTIME_DIR": runtime]
-        process.standardInput = input
-        process.standardOutput = output
+        process.standardInput = helperInput
+        process.standardOutput = helperOutput
         process.standardError = FileHandle.nullDevice
         try process.run()
-        try input.fileHandleForReading.close()
-        try output.fileHandleForWriting.close()
-        let transport = try HomePipeTransport(input: input.fileHandleForWriting, output: output.fileHandleForReading)
-        defer { transport.stop(); try? reap(process, input.fileHandleForWriting) }
+        try helperInput.close()
+        try helperOutput.close()
+        let transport = try HomePipeTransport(input: input, output: output)
+        defer { transport.stop(); try? reap(process, input) }
         try phase("launch", ["helper_pid": Int(process.processIdentifier)])
         transport.start()
         try transport.send(1, data: JSONSerialization.data(withJSONObject: fields))
@@ -96,7 +116,7 @@ struct ClientCensusHost {
         if mode != "joined" {
             try require(!admitted)
             transport.stop()
-            try reap(process, input.fileHandleForWriting)
+            try reap(process, input)
             try require(try FileManager.default.contentsOfDirectory(atPath: runtime).isEmpty)
             try phase(mode + "-refusal", ["helper_reaped": true])
             try phase("teardown", ["helper_reaped": true, "scratch_removed": true])
@@ -126,7 +146,7 @@ struct ClientCensusHost {
         try require(FileManager.default.fileExists(atPath: aborted.path))
         try phase("stream-abort", ["peer_observed_close": true])
         transport.stop()
-        try reap(process, input.fileHandleForWriting)
+        try reap(process, input)
         try require(try FileManager.default.contentsOfDirectory(atPath: runtime).isEmpty)
         try phase("teardown", ["helper_reaped": true, "scratch_removed": true])
     }

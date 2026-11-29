@@ -64,6 +64,7 @@ def host_run(argv: list[str], env: dict, fixture: dict, case: str, report: dict)
     section = dict(case=case, argv=argv, root=child.pid, upstream_fixture_pid=fixture["pid"], phases=[])
     report.setdefault("runs", []).append(section)
     deadline = time.monotonic() + 100
+    native_helper = None
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(child.stdout, selectors.EVENT_READ)
@@ -96,6 +97,21 @@ def host_run(argv: list[str], env: dict, fixture: dict, case: str, report: dict)
                                  "established_tcp": observed["established_tcp"]}, fixture["upstream"] if case == "joined" else None)
                 else:
                     check_clean(observed, fixture["upstream"] if case == "joined" else None)
+                    if sys.platform == "darwin":
+                        if event["phase"] == "launch":
+                            native_helper = event["helper_pid"]
+                        if event["phase"] in ("launch", "joined", "successful-stream-open", "stream-abort"):
+                            # The fixture passes real socketpairs as HRP1 stdin/
+                            # stdout. Empty observations and host-only peers
+                            # cannot establish helper-side libproc acceptance.
+                            assert native_helper is not None and str(native_helper) in observed["processes"], "native helper missing from census"
+                            peers = [item for item in observed["sockets"]
+                                     if item["pid"] == native_helper and item.get("fd") in ("0", "1")
+                                     and item["family"] == "unix" and not item["listener"]
+                                     and item.get("unix_kernel", {}).get("resolved")
+                                     and item["unix_kernel"]["source"] == "libproc/PROC_PIDFDSOCKETINFO"]
+                            assert peers, "no kernel-proven inherited connected Unix socket on helper stdin/stdout"
+                            row["inherited_connected_unix"] = peers
                     if event["phase"] == "successful-stream-open":
                         assert observed["established_tcp"], "production outer TLS dial was not observed"
                 child.stdin.write(b"continue\n")
