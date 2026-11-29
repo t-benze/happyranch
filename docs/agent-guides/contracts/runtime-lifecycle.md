@@ -45,6 +45,11 @@ state, or a positively different start identity excludes that process. Original
 launch checks remain bound to the immutable descriptor; separate survivor checks
 travel in the fresh observation. The 1024-check and 32-KiB record limits remain;
 exhausted identity coverage is durable UNKNOWN and cannot authorize admission.
+If the larger snapshot exceeds the byte budget, the previous immutable descriptor
+and published original WHY remain, optional latest data is discarded, and coverage
+is durably marked UNKNOWN within that same cap. Reconstruction cannot turn the
+smaller previous identity set into complete proof; later observations alone cannot
+restore identities that could not be retained.
 
 Focused shipping-lifespan evidence holds original recovery I/O and observes the
 org database remaining readable until that I/O returns. Child-crash evidence

@@ -235,7 +235,7 @@ class HostCleanupRecovery:
             for sample in (record.original_observation, record.latest_observation, observation):
                 if sample is not None and sample.identity_matches and sample.boot_id == record.target.boot_id:
                     identities.update(dict.fromkeys(sample.members))
-                    identities.update(dict.fromkeys(p.original for p in sample.survivor_checks))
+                    identities.update(dict.fromkeys(p.original for p in (*sample.original_checks, *sample.survivor_checks)))
                     complete = complete and sample.process_checks_complete
         # The existing 1024 process-check budget is unchanged. Exhaustion is a
         # durable UNKNOWN, never permission to forget identities and reopen.
@@ -257,6 +257,20 @@ class HostCleanupRecovery:
                 or tuple(p.original for p in observation.survivor_checks) != survivors):
             observation = observation.model_copy(update={"identity_matches": False})
         return observation
+
+    def _bounded_snapshot(self, candidate: HostCleanupRecord, previous: HostCleanupRecord) -> HostCleanupRecord:
+        try:
+            candidate.to_bytes()
+        except HostCleanupError:
+            # A rejected larger snapshot must not leave only the older, smaller
+            # identity set on disk. Preserve that exact descriptor/original WHY
+            # and durably mark coverage UNKNOWN instead. Optional latest data
+            # is disposable; missing identities can never be inferred dead.
+            candidate = previous.model_copy(update={"generation": candidate.generation,
+                "remembered_complete": False, "latest_observation": None, "last_checked_at": None})
+            self.accountant.note_measurement_failure("cleanup_identity_unavailable", cause_id=previous.record_id,
+                generation=candidate.generation)
+        return candidate
 
     def bind(self, record: HostCleanupRecord, running: Any) -> HostCleanupRecord:
         with self._io:
@@ -282,6 +296,8 @@ class HostCleanupRecovery:
                 current = self._live.get(record.record_id)
             if current is None:
                 return
+            if not current.remembered_complete:
+                return  # A later receipt cannot replace lost identity coverage.
             observation = receipt.cleanup_observation if receipt is not None else None
             clean = (not failed and receipt is not None and receipt.quiescent
                      and receipt.cleanup_status != CleanupStatus.INCOMPLETE)
@@ -296,6 +312,7 @@ class HostCleanupRecovery:
                 self.accountant.note_measurement_failure(code, cause_id=record.record_id,
                                                          generation=current.generation + 1)
             next_record = self._remember(current.model_copy(update=changes), observation)
+            next_record = self._bounded_snapshot(next_record, current)
             try:
                 self.store.publish(next_record, expected=current)
             except BaseException:
@@ -449,6 +466,9 @@ class HostCleanupRecovery:
             self._retry_indices[key] = min(index + 1, len(BACKOFF) - 1)
             self._observed.pop(key, None)
             try:
+                if not record.remembered_complete:
+                    self._inspect(record)
+                    return  # Keep retrying, but missing identities remain UNKNOWN.
                 if record.phase == "preparing" or record.prelaunch_closed:
                     if record.target is None:
                         target = self._descriptor(PendingHandle(self.backend.name, record.unit, record.record_id))
@@ -482,17 +502,19 @@ class HostCleanupRecovery:
                 # An armed/bound crash is first made unresolved, never skipped.
                 if record.phase in ("armed", "bound"):
                     candidate = candidate.model_copy(update={"phase": "unresolved"})
+                candidate = self._bounded_snapshot(candidate, record)
                 try:
                     self.store.publish(candidate, expected=record)
                 except Exception:
                     self._unpublished[key] = (candidate, record)
                     raise
                 self._records[key] = candidate
-                if observation.quiescent:
+                if observation.quiescent and candidate.remembered_complete:
                     self._observed[key] = candidate
                 cause_generation = self.accountant.note_measurement_failure("cleanup_pending", cause_id=key,
                                                                           generation=candidate.generation)
-                if observation.quiescent and candidate.phase in ("publish_pending", "retiring") and self.publish_evidence is not None:
+                if (observation.quiescent and candidate.remembered_complete
+                        and candidate.phase in ("publish_pending", "retiring") and self.publish_evidence is not None):
                     if self.publish_evidence(candidate, observation) is True:
                         retiring = candidate.model_copy(update={"generation": candidate.generation + 1, "phase": "retiring"})
                         self.store.publish(retiring, expected=candidate)

@@ -118,7 +118,9 @@ class HostCleanupRecord(BaseModel):
         return self.target.unit if self.target is not None else self.reserved_unit
 
     def to_bytes(self) -> bytes:
-        data = json.dumps(self.model_dump(mode="json"), sort_keys=True,
+        # UNKNOWN snapshots discard optional latest data. Omitting its null
+        # fields leaves room for the coverage marker even at the old byte cap.
+        data = json.dumps(self.model_dump(mode="json", exclude_none=not self.remembered_complete), sort_keys=True,
                           separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
         if len(data) > MAX_RECORD_BYTES:
             raise HostCleanupError("cleanup record exceeds byte budget")
@@ -376,7 +378,9 @@ class HostCleanupStore:
                    "publish_pending": {"unresolved", "publish_pending", "retiring"},
                    "retiring": {"retiring"}}
         if (old.record_id != new.record_id or old.owner != new.owner
-                or new.generation != old.generation + 1 or new.phase not in allowed[old.phase]
+                or new.generation != old.generation + 1
+                or (new.phase not in allowed[old.phase]
+                    and not (new.phase == old.phase and not new.remembered_complete))
                 or (old.original_observation is not None and old.original_observation != new.original_observation)
                 or old.reserved_unit != new.reserved_unit
                 or old.prelaunch_closed and not new.prelaunch_closed

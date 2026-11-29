@@ -657,6 +657,44 @@ class HostCleanupRecoveryTests(unittest.TestCase):
             with self.subTest(exit_kind=exit_kind), tempfile.TemporaryDirectory() as scratch:
                 asyncio.run(run(Path(scratch), exit_kind))
 
+    def test_identity_byte_exhaustion_stays_unknown_after_reconstruction(self) -> None:
+        import asyncio
+        from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+        from runtime.daemon.lifetime_lock import LockProof
+        from runtime.platform.process_census import ProcessObservation
+
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                # Below both PID-count caps; duplication in the remembered set
+                # and observation crosses the existing 32-KiB record budget.
+                for pid in range(456, 556):
+                    c.native.processes[pid] = ProcessObservation(pid, 1, pid, "2"*128, state="S")
+                (c.native.cg/"cgroup.procs").write_text("".join(f"{pid}\n" for pid in range(456, 556)))
+                (c.native.cg/"cgroup.events").write_text("populated 1\n")
+                c.native.terminal_at = 0.0
+                c.native.clock[0] += 61
+                c.recovery.turn()
+                (c.native.cg/"cgroup.procs").write_text("")
+                (c.native.cg/"cgroup.events").write_text("populated 0\n")
+                await c.recovery.close()
+                recovery = HostCleanupRecovery(c.recovery.store, c.supervisor,
+                    monotonic=lambda: c.native.clock[0])
+                recovery.bind_orgs(c.state, LockProof(False, False, "synthetic reconstruction", None))
+                c.state.host_cleanup_recovery = recovery
+                for _ in range(3):
+                    c.native.clock[0] += 61
+                    recovery.turn()
+                self.assertFalse(c.supervisor._residue.evaluate().admit,
+                    "an oversized identity snapshot must leave durable UNKNOWN before reconstruction")
+                record = recovery.store.read(c.record.record_id)
+                self.assertFalse(record.remembered_complete)
+                self.assertLessEqual(len(record.to_bytes()), 32768)
+                self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE "
+                    "action='thread_abort_predecessor_quiescent'").fetchone()[0], 0)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
     def test_incomplete_zero_survivors_automatically_reopens_same_instance(self) -> None:
         import asyncio
         from runtime.daemon.thread_breaker_scheduler import thread_breaker_scheduler_loop

@@ -69,7 +69,10 @@ requires fresh identity-safe checks of all of them, even outside that scope.
 The executable `test_escaped_remembered_survivor_blocks_until_identity_safe_death`
 covers live escape, reconstruction, unreadability, absence/zombie/PID reuse and
 companion publication without adding signalling authority. Identity-budget
-exhaustion stays UNKNOWN. Model F also begins after pre-arm parent resolution:
+exhaustion stays UNKNOWN.
+`test_identity_byte_exhaustion_stays_unknown_after_reconstruction` covers the
+unchanged record byte cap without granting clearance from a smaller old snapshot.
+Model F also begins after pre-arm parent resolution:
 the durable `preparing` obligation and original positive no-launch return are
 covered by `test_prelaunch_parent_failure_retries_after_original_no_launch_return`;
 fresh parent/unit/path proof cannot replace that original closure. These are

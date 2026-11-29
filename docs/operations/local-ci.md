@@ -472,6 +472,8 @@ observes an authenticated descendant inside the old scope, then the same live
 identity outside the empty terminal scope. Companion count stays zero and host
 admission stays closed across reconstruction and unreadable process state; fresh
 absence, matching zombie or PID reuse then permits one companion without signals.
+The byte-exhaustion keeper retains durable UNKNOWN across reconstruction when the
+expanded identity snapshot cannot fit; it never reuses a smaller old set as proof.
 C08's
 `test_two_uncertain_attempts_require_both_fresh_proofs` adds an uncertain armed
 prelaunch-interruption input through the real commit/arm/settle paths before the
