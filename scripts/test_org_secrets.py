@@ -146,6 +146,35 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
                 await pump
             self.assertEqual(count[0], len(value.encode()))
             self.assertFalse(value.encode() in path.read_bytes(), 'cancel flush disclosure')
+        for shape, raw in (
+            ('clean', b'clean-line\n' + b'x' * 100),
+            ('masked', b'clean-line\n' + value.encode() + b' clean tail'),
+            ('dense', b'clean-line\n' + value.encode() * 15000 + b' clean tail'),
+        ):
+            with self.subTest(stream='cancel-during-publication', shape=shape):
+                from runtime.org_secrets.matching import MARKER
+                ready = asyncio.Event()
+                source = asyncio.StreamReader()
+                source.feed_data(raw)
+                source.feed_eof()
+                path = directory / ('JOB-publication-' + shape + '.out')
+                count, head, events = [0], [], []
+                async def publish(event):
+                    events.append(event)
+                    if not ready.is_set():
+                        ready.set()
+                        await asyncio.Event().wait()
+                pump = asyncio.create_task(_pump_stream(source, 'stdout', str(path), publish,
+                                                       head, [False], count))
+                await asyncio.wait_for(ready.wait(), 5)
+                pump.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(pump, 5)
+                # Cancellation owns only the source bytes already read, never
+                # unread pipe data. The expected tail is independent of masker.
+                expected = raw[:count[0]].replace(value.encode(), MARKER.encode())
+                self.assertTrue(path.read_bytes() == expected, 'publication cancellation lost sanitized tail')
+                self.assertTrue(b''.join(head) == expected[:65536], 'publication cancellation head lost tail')
         with self.subTest(stream='slow-sink'):
             import time
             import tracemalloc
@@ -314,6 +343,28 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
             self.assertTrue('POST /items/{id} 422' in stream.getvalue(), 'route-template access log absent')
             self.assertTrue(record.args == (value,), 'native log record changed')
             self.assertTrue(record.exc_text == value, 'cached exception text changed')
+            from runtime.org_secrets.matching import MARKER
+            joined = 'synthetic-prefix' + MARKER + 'synthetic-suffix'
+            output.publish_snapshot(self.root, Snapshot(3, 'available', (joined.encode(), b'field-leftfield-right')))
+            for shape, message, args, fmt, extra in (
+                ('literal-marker', 'synthetic-prefix%s', (MARKER + 'synthetic-suffix',), '%(message)s', {}),
+                ('source-marker', joined, (), '%(message)s', {}),
+                ('args-join', '%s%s', ('field-left', 'field-right'), '%(message)s', {}),
+                ('fields-join', 'field-left', (), '%(message)s%(tail)s', {'tail': 'field-right'}),
+                ('format-literal-marker', 'synthetic-prefix', (), '%(message)s' + MARKER + 'synthetic-suffix', {}),
+            ):
+                with self.subTest(formatting=shape):
+                    joined_record = logging.LogRecord('scratch', logging.INFO, 'synthetic.py', 1, message, args, None)
+                    joined_record.__dict__.update(extra)
+                    later.setFormatter(logging.Formatter(fmt))
+                    rendered = later.format(joined_record)
+                    self.assertFalse(joined in rendered or 'field-leftfield-right' in rendered,
+                                     'literal marker or cross-field formatter disclosure')
+                    self.assertEqual(rendered, MARKER, 'formatter replacement lost provenance')
+            later.setFormatter(logging.Formatter('%(message)s'))
+            literal = 'clean prefix ' + MARKER + ' clean suffix'
+            self.assertEqual(later.format(logging.LogRecord('scratch', logging.INFO, 'synthetic.py', 1,
+                                                          literal, (), None)), literal)
             output.publish_snapshot(self.root, Snapshot(2, 'store_unavailable', ()))
             self.assertEqual(later.format(record), 'org_secret_diagnostic_unavailable')
         # Exercise the real middleware ordering, including BaseHTTPMiddleware's
@@ -408,6 +459,19 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
                 org.orchestrator._update_task_history('TASK-1')
             history = (workspace / 'task_history.md').read_text()
             self.assertFalse(value[:5] in history, 'history truncated before masking')
+            history_boundary = 'synthetic-history-tail\n  - Outcome: '
+            store_for(org.root).mutate('create', 'SYNTH_HISTORY_BOUNDARY', history_boundary, operation())
+            # The same spelling in a native ID must remain exact, whereas the
+            # brief plus the next line's formatter bytes must be masked.
+            store_for(org.root).mutate('create', 'SYNTH_HISTORY_ID', task.id, operation())
+            task.brief, task.note = 'synthetic-history-tail', 'clean outcome'
+            with patch.object(org.db, 'get_task', return_value=task), \
+                 patch.object(org.db, 'list_agent_tasks', return_value=[task]):
+                org.orchestrator._update_task_history('TASK-1')
+            history = (workspace / 'task_history.md').read_text()
+            self.assertFalse(history_boundary in history, 'history final formatting-boundary disclosure')
+            self.assertTrue('- **TASK-1** (' in history, 'history canonical identity changed')
+            self.assertTrue('clean outcome' in history, 'history clean suffix lost')
             payload = {'escalations': [{'task_id': value, 'question': value, 'flavor': 'over-budget',
                 'escalation_reason': {'primary': value, 'secondary': value, 'refusal_code': 'native'}}],
                 'pending_review_jobs': [{'id': 'JOB-1', 'title': value}],
@@ -475,6 +539,45 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
         for raw in writes:
             self.assertTrue(b'[REDACTED_ORG_SECRET]' in raw, 'missing transcript masking')
             self.assertTrue(b'clean suffix' in raw, 'clean transcript suffix lost')
+        # Independent from field masking: rendering alone completes these values.
+        boundary = 'synthetic-render-tail\n\n'
+        store.mutate('create', 'SYNTH_BOUNDARY', boundary, operation())
+        paths = []
+        writes.clear()
+        single_lf = 'synthetic-single-tail\n'
+        store.mutate('create', 'SYNTH_SINGLE_BOUNDARY', single_lf, operation())
+        with patch('os.fdopen', side_effect=lambda *a, **kw: Observe(original(*a, **kw))):
+            paths.append(ThreadStore(store.root / 'threads').write_transcript(thread_id='THR-boundary',
+                subject='clean', started_at=now, archived_at=now, participants=['worker'], turns_used=1,
+                forwarded_from_id=None, summary=boundary[:-2], rendered_transcript='clean suffix'))
+            paths.append(DreamStore(store.root / 'dreams').write_transcript(dream_id='DREAM-boundary',
+                agent_name='worker', local_date='2026-11-29', window_start=None, window_end=now.isoformat(),
+                summary=boundary[:-2], transcript_markdown='clean suffix', new_learnings_count=0,
+                kb_candidate_count=0, founder_thread_id=None))
+            paths.append(_write_schedule_transcript(store.root, 'SCHEDULE-boundary', 'worker', single_lf[:-1], ['TASK-1']))
+            paths.append(_write_wake_transcript(store.root, wh, summary=single_lf[:-1], spawned_task_ids=['TASK-1']))
+        self.assertEqual(len(writes), 4)
+        for index, raw in enumerate(writes + [path.read_bytes() for path in paths]):
+            with self.subTest(boundary_writer=index % 4, temporary=index < 4):
+                self.assertFalse(boundary.encode() in raw or single_lf.encode() in raw,
+                                 'final formatting-boundary transcript disclosure')
+                self.assertTrue(b'[REDACTED_ORG_SECRET]' in raw, 'final boundary replacement absent')
+        store.mutate('create', 'SYNTH_CANONICAL', 'THR-native', operation())
+        message = SimpleNamespace(kind='message', seq=1, speaker='THR-native', created_at=now,
+            body_markdown=boundary[:-2], attachments=[])
+        reference = SimpleNamespace(kind='message', seq=2, speaker='THR-native', created_at=now,
+            body_markdown='clean', attachments=[SimpleNamespace(display_name='clean',
+                artifact_name='THR-native', size_bytes=42)])
+        with patch('os.fdopen', side_effect=lambda *a, **kw: Observe(original(*a, **kw))):
+            target = ThreadStore(store.root / 'threads').write_transcript(thread_id='THR-native',
+                subject='clean subject', started_at=now, archived_at=now, participants=['THR-native'],
+                turns_used=1, forwarded_from_id=None, summary='clean', rendered_transcript='', messages=[message, reference])
+        raw = target.read_bytes()
+        self.assertTrue(writes[-1] == raw, 'initial message transcript differs from final bytes')
+        self.assertFalse(boundary.encode() in raw, 'message formatting-boundary disclosure')
+        for exact in (b'thread_id: THR-native', '— THR-native'.encode(),
+                      b'`artifact:THR-native`', b'(42 bytes)'):
+            self.assertTrue(exact in raw, 'transcript canonical region changed')
 
     async def test_saved_cli_initial_action_diagnostic_and_effect_facts(self) -> None:
         from cli.commands.workflow_final_local import run_guarded_action

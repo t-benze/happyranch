@@ -8,7 +8,7 @@ User-facing label: Todos.  Internal primitive: Schedule / SCHEDULE-NNN.
 """
 from __future__ import annotations
 
-from runtime.org_secrets.output import mask_text
+from runtime.org_secrets.output import current_snapshot, mask_rendered
 
 from runtime.org_secrets.content import admit, admit_async, fields
 
@@ -473,7 +473,8 @@ def _write_schedule_transcript(
         "spawned_task_count": len(spawned_task_ids),
         "spawned_task_ids": spawned_task_ids,
     }
-    body = f"---\n{yaml.safe_dump(frontmatter, sort_keys=False)}---\n\n{mask_text(root, summary)}\n"
+    body = mask_rendered([(f"---\n{yaml.safe_dump(frontmatter, sort_keys=False)}", True),
+                          (f"---\n\n{summary}\n", False)], current_snapshot(root))
     target = target_dir / f"{schedule_id}.md"
     fd, tmp_name = tempfile.mkstemp(dir=target_dir, prefix=f".{schedule_id}.", suffix=".tmp")
     try:

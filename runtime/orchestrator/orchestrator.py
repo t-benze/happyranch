@@ -2019,20 +2019,21 @@ class Orchestrator:
         path = ws / "task_history.md"
 
         recent = self._db.list_agent_tasks(task.assigned_agent, limit=self._HISTORY_CAP)
-        from runtime.org_secrets.output import current_snapshot, mask
+        from runtime.org_secrets.output import current_snapshot, mask, mask_rendered
         snapshot = current_snapshot(self._paths.workspaces_dir.parent)
-        header = f"{self._HISTORY_HEADER}: {task.assigned_agent}\n\n"
-        lines: list[str] = []
+        parts: list[tuple[str, bool]] = [(f"{self._HISTORY_HEADER}: ", False),
+                                        (task.assigned_agent, True), ("\n\n", False)]
         for t in recent:
             date = t.completed_at or t.updated_at or t.created_at
             date_str = date.date().isoformat() if hasattr(date, "date") else str(date)[:10]
             brief = mask(t.brief or "", snapshot).replace("\n", " ").strip()[:120]
             outcome = mask(t.note or "", snapshot).replace("\n", " ").strip()[:160]
-            lines.append(f"- **{t.id}** ({date_str}, {t.status.value}) — {brief}")
-            lines.append(f"  - Outcome: {outcome}" if outcome else "  - Outcome: (none)")
+            parts.extend([("- **", False), (t.id, True), ("** (", False), (date_str, True),
+                          (", ", False), (t.status.value, True), (f") — {brief}\n", False)])
+            parts.append((f"  - Outcome: {outcome}\n" if outcome else "  - Outcome: (none)\n", False))
             if t.final_output_dir:
-                lines.append(f"  - Output: `{mask(t.final_output_dir, snapshot)}`")
-        path.write_text(header + "\n".join(lines) + ("\n" if lines else ""))
+                parts.append((f"  - Output: `{mask(t.final_output_dir, snapshot)}`\n", False))
+        path.write_text(mask_rendered(parts, snapshot))
 
     def _log_step_result(
         self,

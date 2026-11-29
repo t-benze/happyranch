@@ -312,8 +312,8 @@ rewrite of previously saved content.
 | Runtime-owned output | Boundary |
 | --- | --- |
 | Job `.out`/`.err`, heads and events | Mask before each first append or projection; source bytes still drive counts and output-cap termination. EOF/cap/cancel flush sanitized carry. |
-| Thread, dream, wake and schedule Markdown, including temporary files | Mask decoded prose before serialization; attachment display names are masked before inline-code escaping. Identity references stay exact. |
-| `task_history.md` and dashboard projection | Mask prose before newline replacement/truncation or serialization. Dashboard routing IDs, flavor, status, refusal codes and counters stay exact. |
+| Thread, dream, wake and schedule Markdown, including temporary files | Mask decoded prose before serialization and scan the final rendered prose plus formatting boundaries before any write; attachment display names are masked before inline-code escaping. Explicit canonical regions and identity references stay exact. |
+| `task_history.md` and dashboard projection | Mask prose before newline replacement/truncation or serialization; task history also scans final formatting boundaries. Routing IDs, flavor, status, refusal codes and counters stay exact. |
 | Session/executor/cleanup and producer error diagnostics | Mask saved diagnostic text, preserving original outcome/classification and delivered values. Org DB diagnostics use published immutable snapshots without acquiring a store lock under the DB writer. |
 | `usage_raw_json` and session-end usage audit projection | Mask decoded text leaves (and textual keys) of valid usage JSON; mask the complete raw fallback before its existing truncation. Counters and model classification come from original input. |
 | Local Final initial action/command/observation diagnostics and sequential callback findings | Construct closed diagnostic categories before any receipt write. Preserve exit, success, effect uncertainty, selection, reservation, timestamps and consistent new proof/digest bytes. No CLI key read or historical receipt rewrite. |
@@ -323,7 +323,8 @@ The streaming masker keeps at most `L-1` raw boundary bytes, one next-hit heap
 candidate per value, and coordinates for an open overlap union. An arbitrarily
 long overlapping match does not retain its beginning. A pending revision window
 uses the old and latest snapshots, then drops the old set. Completed output is
-not revisited. Writes/publication are awaited before reading ahead. Newline-free
+not revisited. Writes/publication are awaited before reading ahead; cancellation
+drains the same suspended masker iterator before EOF reconciliation. Newline-free
 job events use bounded fragments of at most 256KiB, preserving complete UTF-8
 characters; the saved byte stream retains its clean suffix. Output expansion can
 exceed the source-byte caps, including dream transcripts whose original input
@@ -333,6 +334,8 @@ guarantee is made.
 Store-unavailable diagnostics close to an input-free category. Truly locked,
 unreadable values cannot be matched; retained usable keys continue matching.
 The logging helper remains closed when an attached org lacks a usable snapshot.
+Per-format replacement tokens preserve actual replacement provenance across
+interpolation; a source-spelled `[REDACTED_ORG_SECRET]` remains searchable text.
 Canonical native/guardian sidecars, IDs, CAS fields, proof bytes and audit scope
 columns are not generically masked. Native decisions consume original facts.
 

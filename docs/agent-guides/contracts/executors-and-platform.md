@@ -118,10 +118,12 @@ remain unchanged.
 
 ### Session diagnostics and final admission refusal (org secrets)
 
-Session-only exact masking uses the values in the actual final launch environment,
-including contained launches and replacements after launch. Executor diagnostic
-streams are masked before tailing; parsed error fields and exceptions are masked
-before the runtime saves failure notes/errors. No global secret scan is performed.
+Saved session, executor and cleanup diagnostics mask the current org's published
+values before tailing or saving parsed errors and failure notes. Separately,
+session-only delivered-value masking retains values from the actual final launch
+environment, including contained launches, through exception/cleanup handling
+after replacement or deletion. That retained exception custody is not a
+historical org-value registry or a rewrite of earlier saved output.
 See [org secrets](../org-secrets.md) for reserved tool/control families and limits.
 
 A typed expected prompt/environment refusal at final admission, before backend

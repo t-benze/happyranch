@@ -1,4 +1,4 @@
-"""Saved diagnostic projections; canonical identities/proofs never enter here."""
+"""Saved diagnostic projections with explicit canonical-region preservation."""
 from __future__ import annotations
 
 from contextvars import ContextVar
@@ -8,10 +8,11 @@ import json
 import logging
 from pathlib import Path
 import threading
+import uuid
 from collections.abc import Callable
 from starlette.types import ASGIApp, Scope, Receive, Send
 
-from runtime.org_secrets.matching import MARKER, Snapshot, StreamingMasker, replace_spans, text_leaves, utf8_chunks
+from runtime.org_secrets.matching import MARKER, Snapshot, StreamingMasker, covered_spans, replace_spans, text_leaves, utf8_chunks
 from runtime.org_secrets.names import SecretError
 
 _PUBLISHED: dict[Path, Snapshot] = {}
@@ -48,6 +49,43 @@ def mask(text: str, snapshot: Snapshot) -> str:
     if snapshot.availability == 'store_unavailable':
         return _CLOSED
     return replace_spans(text, snapshot)
+
+
+def mask_rendered(parts: list[tuple[str, bool]], snapshot: Snapshot) -> str:
+    """Scan final rendering, replacing prose while preserving exact native parts.
+
+    The flag identifies canonical fields at construction, never by searching
+    their spelling in prose. Matches crossing a native boundary lose their
+    prose portion; canonical IDs, timestamps and proof regions remain exact.
+    """
+    if snapshot.availability == 'store_unavailable':
+        return ''.join(text if exact or not text else _CLOSED for text, exact in parts)
+    encoded: list[tuple[bytes, bool]] = []
+    for text, exact in parts:
+        raw = text.encode('utf-8')
+        if encoded and encoded[-1][1] == exact:
+            encoded[-1] = (encoded[-1][0] + raw, exact)
+        else:
+            encoded.append((raw, exact))
+    spans = iter(covered_spans(b''.join(raw for raw, _ in encoded), snapshot.values))
+    span = next(spans, None)
+    result = bytearray()
+    offset = 0
+    for raw, exact in encoded:
+        end = offset + len(raw)
+        cursor = offset
+        while span is not None and span[0] < end:
+            left, right = span
+            if right > cursor and not exact:
+                result.extend(raw[cursor - offset:max(cursor, left) - offset])
+                result.extend(MARKER.encode())
+                cursor = min(end, right)
+            if right > end:
+                break
+            span = next(spans, None)
+        result.extend(raw if exact else raw[cursor - offset:])
+        offset = end
+    return result.decode('utf-8')
 
 
 def mask_text(root: Path, text: str) -> str:
@@ -126,20 +164,24 @@ class SecretAccessScope:
             _SCOPE.reset(token)
 
 
-def _log_arg(value: object, snapshot: Snapshot, seen: set[int]) -> object:
+def _log_arg(value: object, snapshot: Snapshot, seen: set[int], *, marker: str = MARKER) -> object:
     """Sanitize before %r/container repr can escape a multiline value."""
     if isinstance(value, str):
-        return mask(value, snapshot)
+        if marker != MARKER and marker in value:
+            raise ValueError('ambiguous_log_replacement')
+        return replace_spans(value, snapshot, marker=marker)
     if isinstance(value, bytes):
-        masker = StreamingMasker(snapshot)
+        if marker != MARKER and marker.encode() in value:
+            raise ValueError('ambiguous_log_replacement')
+        masker = StreamingMasker(snapshot, marker=marker)
         return b''.join((*masker.feed(value), *masker.feed(b'', eof=True)))
     if value is None or type(value) in (bool, int, float):
         return value
     if isinstance(value, (tuple, list, dict)) and id(value) not in seen and len(seen) < 1024:
         seen.add(id(value))
         if isinstance(value, dict):
-            return {_log_arg(key, snapshot, seen): _log_arg(item, snapshot, seen) for key, item in value.items()}
-        children = [_log_arg(item, snapshot, seen) for item in value]
+            return {_log_arg(key, snapshot, seen, marker=marker): _log_arg(item, snapshot, seen, marker=marker) for key, item in value.items()}
+        children = [_log_arg(item, snapshot, seen, marker=marker) for item in value]
         return tuple(children) if isinstance(value, tuple) else children
     return _CLOSED
 
@@ -201,30 +243,34 @@ def install_closed_secret_logging() -> None:
                 status = record.args[-1] if isinstance(record.args, tuple) and record.args else None
                 status = status if type(status) is int and 100 <= status <= 599 else '<unknown>'
                 return mask(f'{method} {route} {status}', snapshot)
-            safe.args = _log_arg(record.args, snapshot, set())
+            # Only actual replacements receive this per-format token. Literal
+            # MARKER text stays source text and participates in the final scan.
+            replacement = 'ORGSECRETMASK' + uuid.uuid4().hex + 'END'
+            safe.args = _log_arg(record.args, snapshot, set(), marker=replacement)
             if isinstance(record.msg, str):
-                safe.msg = mask(record.msg, snapshot)
+                safe.msg = _log_arg(record.msg, snapshot, set(), marker=replacement)
             else:
                 safe.msg = _CLOSED
                 safe.args = ()
             for key, value in record.__dict__.items():
                 if key not in {'msg', 'args', 'exc_info'}:
-                    setattr(safe, key, _log_arg(value, snapshot, set()))
+                    setattr(safe, key, _log_arg(value, snapshot, set(), marker=replacement))
             if _close_exception(record, snapshot):
                 safe.exc_info = None
                 safe.exc_text = 'org_secret_exception'
             # The fully formatted output includes args, cached exc_text,
             # filenames, cause/context, notes and custom formatter fields.
-            # Markers emitted by pre-format projections stay atomic; never
-            # search replacement bytes again after %r/formatter expansion.
+            # Actual replacements stay atomic after %r/formatter expansion.
+            if handler.formatter is not None and replacement in (handler.formatter._fmt or ''):
+                return _CLOSED
             rendered = original(handler, safe)
             result = io.StringIO()
             offset = 0
-            while (end := rendered.find(MARKER, offset)) >= 0:
+            while (end := rendered.find(replacement, offset)) >= 0:
                 if end > offset:
                     result.write(mask(rendered[offset:end], snapshot))
                 result.write(MARKER)
-                offset = end + len(MARKER)
+                offset = end + len(replacement)
             if offset < len(rendered):
                 result.write(mask(rendered[offset:], snapshot))
             return result.getvalue()

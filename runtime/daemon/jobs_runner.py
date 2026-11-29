@@ -593,6 +593,7 @@ async def _pump_stream(
                 del line_buf[:end]
                 await _emit_line(line, label, publish)
 
+        pending_output = iter(())
         try:
             while True:
                 chunk = await stream.read(_READ_CHUNK_BYTES)
@@ -605,13 +606,18 @@ async def _pump_stream(
                 if capped:
                     cap_event.set()
                 snapshot = await asyncio.to_thread(current_snapshot, root)
-                for safe in masker.feed(chunk, snapshot):
+                pending_output = masker.feed(chunk, snapshot)
+                for safe in pending_output:
                     await save(safe, projections=not capped)
                 if capped:
                     return
         finally:
             # EOF, cap and cancellation never spill unmasked carry. Publication
             # remains awaited in this owned pump, with no detached write queue.
+            # A sink await may suspend feed before it commits its raw carry.
+            # Drain that same iterator before starting EOF reconciliation.
+            for safe in pending_output:
+                await save(safe)
             for safe in masker.feed(b'', eof=True):
                 await save(safe)
             if line_buf:
