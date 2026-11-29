@@ -359,8 +359,9 @@ It accepts one parent permission only after durable pre_commit and rechecks the
 original twenty-second reserve. All original handles close before verified;
 uncertain COMMIT/rollback/close never becomes unchanged or replay authority.
 Known refusal needed independent original equality before not_installed. P05
-retires the combined DB/temp/backup/rehearsal headroom policy; the separate
-native backup-headroom check remains with P07.
+retired the combined DB/temp/backup/rehearsal headroom policy. P07 retired the
+separate native backup-headroom check together with source acquisition and the
+backup implementation.
 This is a source stage, not an added command or live migration authorization.
 Original-owner qualification, parent supervision, registration/audit/status and
 automatic startup integration were still required at that checkpoint. See the [writer boundary](../specs/2026-11-14-automatic-workflow-setup.md#a4-original-writer-and-independent-reopen-checkpoint).

@@ -753,8 +753,8 @@ checks and original default budgets remain with their existing providers.
 
 P05 removes `require_bootstrap_space` and its call before native backup.
 The former summed DB/temp/backup/rehearsal headroom policy has no current
-caller or supported selection. The separate native backup-headroom check and
-all remaining backup logic stay with P07.
+caller or supported selection. P07 retired the separate native backup-headroom
+check together with source acquisition and the backup implementation.
 
 ### A4 original discovery and upgrade-window checkpoint
 
