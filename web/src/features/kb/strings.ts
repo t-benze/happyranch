@@ -1,6 +1,8 @@
 import { formatCountFor, type Locale, type MessageKey, type MessageParams } from '@/lib/i18n';
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 const ERROR_KEYS: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
   empty_slug: 'kb.error.emptySlug', empty_title: 'kb.error.emptyTitle',
   empty_type: 'kb.error.emptyType', empty_topic: 'kb.error.emptyTopic',
   duplicate_slug: 'kb.error.duplicateSlug', unknown_related_entry: 'kb.error.unknownRelated',

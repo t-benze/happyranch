@@ -29,6 +29,7 @@ import { formatCountFor, formatDateTimeFor } from '@/lib/i18n/format'
 import type { ScheduleRecord, ScheduleEditFields } from '@/lib/api/types'
 import { REMOTE_OPS, isRemoteReadOnlyError, useRemoteHost, useRemoteReadOnly } from '@/lib/remotePolicy'
 import { RemoteReadOnlyNote } from '@/shared/remotePolicy/RemoteReadOnlyNote'
+import { isOrgSecretContentRefused } from '@/lib/orgSecretRefusal'
 
 interface TodoDetailPageProps {
   scheduleId: string
@@ -189,7 +190,7 @@ export function TodoDetailPage({
       if (isRemoteReadOnlyError(err)) {
         // Native refused before forwarding: keep the dialog and its draft.
         setEditRefused(true)
-      } else if (status === 409) {
+      } else if (status === 409 && !isOrgSecretContentRefused(err)) {
         setConflict(true)
       } else {
         setValidationError(classifyTodoError(err, 'todos.error.editFailed'))
