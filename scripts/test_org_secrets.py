@@ -303,6 +303,134 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(result['decision_json'])['agent'], 'manager')
             self.assertIsNone(org.sessions.get_active(task_id, 'manager'))
 
+    async def test_content_completion_malformed_declared_containers(self) -> None:
+        from scripts.test_agent_retirement import fixture, rows
+        from runtime.models import TaskRecord, TaskStatus
+        async with fixture(self.root / 'content-malformed-decision') as (org, client):
+            value = self.sentinels[0]
+            store_for(org.root).mutate('create', 'SYNTH_NAME', value, operation())
+            leg = dict(agent='worker', prompt='Clean prompt')
+            cases = [
+                ('then-object', dict(action='delegate', **leg, then={'clean_key': dict(agent=value)})),
+                ('children-object', dict(action='fanout', width_cap_ack=2, children={'clean_key': dict(agent=value)})),
+                ('attachments-object', dict(action='delegate', **leg, attachments={'clean_key': dict(storage_key=value)})),
+                ('nested-then-object', dict(action='fanout', children=[dict(**leg, then={'clean_key': dict(agent=value)})])),
+                ('nested-attachments-object', dict(action='delegate', **leg, then=[dict(**leg,
+                    attachments={'clean_key': dict(storage_key=value)})])),
+                ('fanout-attachments-object', dict(action='parallel', children=[dict(**leg,
+                    attachments={'clean_key': dict(storage_key=value)})])),
+                ('array-leg-as-array', dict(action='delegate', **leg, then=[[dict(agent=value)]])),
+                ('reference-as-object', dict(action='delegate', **{**leg, 'agent': {'agent': value}})),
+                ('reference-as-array', dict(action='delegate', **leg, attachments=[dict(storage_key=[value])])),
+                ('valid-then-extra', dict(action='delegate', **leg, then=[dict(**leg, customer_id=value)])),
+                ('ordinary-extra-control', dict(action='done', customer_id=value)),
+            ]
+            with patch('runtime.daemon.routes.tasks.enqueue_task'):
+                for index, (name, decision) in enumerate(cases):
+                    with self.subTest(case=name):
+                        task_id, sid = f'TASK-malformed-{index}', f'synthetic-malformed-{index}'
+                        org.db.insert_task(TaskRecord(id=task_id, assigned_agent='manager', team='retiring',
+                            brief='Clean task', status=TaskStatus.IN_PROGRESS, current_session_id=sid))
+                        org.sessions.set_active(task_id, 'manager', sid, org_slug=org.slug)
+                        before = tuple(rows(org, table) for table in ('tasks', 'task_results', 'audit_log'))
+                        response = await client.post(f'/api/v1/orgs/alpha/tasks/{task_id}/completion',
+                            json=dict(agent='manager', session_id=sid, status='completed', confidence=80,
+                                output_summary='Clean summary', decision=decision))
+                        self.assertEqual(response.status_code, 409)
+                        self.assertEqual(response.json()['detail']['code'], 'org_secret_content_refused')
+                        self.assertEqual(response.headers['cache-control'], 'no-store')
+                        self.assertFalse(value in response.text)
+                        self.assertTrue(tuple(rows(org, table) for table in ('tasks', 'task_results', 'audit_log')) == before)
+                        self.assertEqual(org.sessions.get_active(task_id, 'manager'), sid)
+
+    async def test_content_workflow_malformed_declared_shapes(self) -> None:
+        from scripts.test_agent_retirement import fixture, rows
+        async with fixture(self.root / 'content-malformed-workflow') as (org, client):
+            value = self.sentinels[0]
+            store = store_for(org.root)
+            store.mutate('create', 'SYNTH_NAME', value, operation())
+            cases = []
+            # The publication route admits arbitrary definition JSON before its
+            # native compiler. Observe the HTTP guard, not a projected helper.
+            arrays = [
+                ('workflow-sequential-start@1', 'bindings', dict(principal=value)),
+                ('workflow-sequential-start@2', 'role_overrides', dict(principal=value)),
+                ('workflow-sequential-result@1', 'outputs', dict(digest=value)),
+                ('workflow-sequential-result@2', 'outputs', dict(digest=value)),
+                ('workflow-sequential-result@1', 'findings', dict(source_visit=value)),
+                ('workflow-sequential-result@2', 'findings', dict(source_visit=value)),
+                ('workflow-sequential-result@1', 'capability_receipts', dict(evidence_digest=value)),
+            ]
+            for version in (2, 3, 4):
+                fmt = f'workflow-activation-request@{version}'
+                arrays += [(fmt, 'inputs', dict(kind='task-attachment', task_id=value))]
+                cases += [
+                    (f'{fmt}-bindings-array', dict(format=fmt, bindings=[dict(principal=value)])),
+                    (f'{fmt}-replacement-object', dict(format=fmt,
+                        eligible_replacements={'reviewer': {'clean_key': dict(principal=value)}})),
+                    (f'{fmt}-replacements-array', dict(format=fmt,
+                        eligible_replacements=[dict(reviewer=[dict(principal=value)])])),
+                    (f'{fmt}-recipients-object', dict(format=fmt,
+                        inputs=[dict(kind='task-attachment', recipients={'clean_key': value})])),
+                ]
+            cases += [(f'{fmt}-{field}-object', dict(format=fmt, **{field: {'clean_key': item}}))
+                      for fmt, field, item in arrays]
+            # Object-as-array and proof-as-container controls already refused;
+            # numeric proof strings must also lose their scalar exemption.
+            objects = [
+                ('workflow-sequential-start@1', 'definition', 'definition_digest'),
+                ('workflow-sequential-start@2', 'settings', 'snapshot_digest'),
+                ('workflow-coding-start@1', 'release', 'definition_digest'),
+                ('workflow-coding-start@2', 'mapping', 'digest'),
+                ('workflow-coding-start@2', 'work', 'base'),
+                ('workflow-coding-start@2', 'implementer_override', 'principal'),
+                ('workflow-activation-request@4', 'authority', 'snapshot_digest'),
+                ('workflow-activation-request@4', 'template', 'definition_digest'),
+            ]
+            cases += [(f'{fmt}-{field}-array', dict(format=fmt, **{field: [{member: value}]}))
+                      for fmt, field, member in objects]
+            for fmt, field in (
+                ('workflow-author-handoff-command@1', 'expected_revision'),
+                ('workflow-author-handoff-command@2', 'expected_revision'),
+                ('workflow-document-revision-command@1', 'expected_revision'),
+                ('workflow-author-revision-command@1', 'expected_revision'),
+                ('workflow-sequential-control@2', 'expected_cas'),
+                ('workflow-activation-request@4', 'expected_activation_revision'),
+            ):
+                cases.append((f'{fmt}-{field}-string', dict(format=fmt, **{field: value})))
+            cases += [
+                ('numeric-definition-version', dict(format='workflow-sequential-start@1', definition=dict(version=value))),
+                ('numeric-result-id', dict(format='workflow-sequential-result@2', outputs=[dict(result_id=value)])),
+                ('valid-array-extra', dict(format='workflow-sequential-start@1', bindings=[dict(principal='worker', extra=value)])),
+                ('proof-object', dict(format='workflow-sequential-start@1', operation_key=dict(operation_key=value))),
+            ]
+            tables = ('tasks', 'task_results', 'audit_log', 'workflow_template_versions')
+            before = tuple(rows(org, table) for table in tables)
+            for name, definition in cases:
+                with self.subTest(case=name):
+                    response = await client.post('/api/v1/orgs/alpha/workflows/templates/publish', json=dict(
+                        operation_key='synthetic-shape-operation', template_name='synthetic-shapes',
+                        team_slug='retiring', expected_current_version=0, definition=definition))
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(response.json()['detail']['code'], 'org_secret_content_refused')
+                    self.assertEqual(response.headers['cache-control'], 'no-store')
+                    self.assertFalse(value in response.text)
+                    self.assertTrue(tuple(rows(org, table) for table in tables) == before)
+            # A correctly shaped proof remains exempt and reaches the original
+            # compiler's invalid-definition response with no publication effects.
+            for definition in (
+                dict(format='workflow-sequential-start@1', bindings=[dict(principal=value)]),
+                dict(format='workflow-activation-request@4', bindings={'reviewer': dict(principal=value)},
+                     eligible_replacements={'reviewer': [dict(principal=value)]},
+                     inputs=[dict(kind='task-attachment', task_id=value, recipients=[value])]),
+                dict(format='workflow-sequential-result@2', outputs=[dict(digest=value)]),
+            ):
+                response = await client.post('/api/v1/orgs/alpha/workflows/templates/publish', json=dict(
+                    operation_key='synthetic-shape-operation', template_name='synthetic-shapes',
+                    team_slug='retiring', expected_current_version=0, definition=definition))
+                self.assertEqual(response.status_code, 422)
+                self.assertTrue(tuple(rows(org, table) for table in tables) == before)
+
     async def test_content_adapter_dependency_proof_path_and_extra_members(self) -> None:
         from scripts.test_agent_retirement import fixture, rows
         async with fixture(self.root / 'content-adapter-paths') as (org, client):

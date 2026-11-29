@@ -280,7 +280,9 @@ Guest MCP messages retain their separate JSON-RPC protocol and principal; they
 are outside this authored-post refusal guarantee.
 
 Completion and decision controls exempt only declared routing/proof fields at
-their exact schema paths. Extra members and arbitrary maps are scanned, including
+their exact schema paths and declared container/scalar types. A malformed array,
+object or proof field loses all exemptions below that path and is scanned in full.
+Extra members and arbitrary maps are scanned, including
 keys named `proof` or ending in `_id`, `_digest`, `_sha256` or `_base64`. Original
 reference/proof bytes are never rewritten. An accepted callback is historical:
 normal consumption and recovery do not rescan its text against newer values.

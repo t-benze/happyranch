@@ -117,79 +117,81 @@ def agent_definition(root: Path, definition: object, *, snapshot: Snapshot | Non
 
 
 # These trees name exact schema paths, not globally privileged spellings.
-# A leaf exempts only a scalar; malformed containers and all undeclared extras
-# remain authored content. Projection never changes the original protocol bytes.
+# Lists declare arrays, dicts declare objects (including '*' map members).
+# A type mismatch loses all descendant exemptions. Projection never changes
+# the original protocol bytes or performs the owner's schema validation.
 _REFERENCE = object()
+_INTEGER = object()
 _PROTOCOL = object()
 _INPUT = object()
 _ATTACHMENT = {'storage_key': _REFERENCE}
-_LEG = {'agent': _REFERENCE, 'attachments': {'*': _ATTACHMENT}}
-_CHILD = {**_LEG, 'revisit_of_task_id': _REFERENCE, 'then': {'*': _LEG}}
+_LEG = {'agent': _REFERENCE, 'attachments': [_ATTACHMENT]}
+_CHILD = {**_LEG, 'revisit_of_task_id': _REFERENCE, 'then': [_LEG]}
 _DECISION = {
-    **_CHILD, 'action': _REFERENCE, 'children': {'*': _CHILD},
-    'workflow': _PROTOCOL, 'workflows': {'*': _PROTOCOL},
-    'run_ids': {'*': _REFERENCE}, 'consume_notifications': {'*': _REFERENCE},
+    **_CHILD, 'action': _REFERENCE, 'children': [_CHILD],
+    'workflow': _PROTOCOL, 'workflows': [_PROTOCOL],
+    'run_ids': [_REFERENCE], 'consume_notifications': [_REFERENCE],
 }
-_DEFINITION_PIN = dict.fromkeys(('identity', 'version', 'definition_digest', 'source_digest',
-                                'compiler', 'validator', 'interpreter', 'capabilities'), _REFERENCE)
-_SETTINGS_PIN = dict.fromkeys(('generation', 'snapshot_digest'), _REFERENCE)
+_DEFINITION_PIN = {**dict.fromkeys(('identity', 'definition_digest', 'source_digest',
+    'compiler', 'validator', 'interpreter', 'capabilities'), _REFERENCE), 'version': _INTEGER}
+_SETTINGS_PIN = {'generation': _INTEGER, 'snapshot_digest': _REFERENCE}
 _BINDING = {'role': _REFERENCE, 'principal': _REFERENCE}
-_OUTPUT_REF = dict.fromkeys(('slot', 'contract', 'epoch', 'version', 'producer_visit',
-                            'task_id', 'session_id', 'result_id', 'digest'), _REFERENCE)
+_OUTPUT_REF = {**dict.fromkeys(('slot', 'contract', 'producer_visit', 'task_id', 'session_id',
+    'digest'), _REFERENCE), **dict.fromkeys(('epoch', 'version', 'result_id'), _INTEGER)}
 _SEQUENTIAL_START = {
     'format': _REFERENCE, 'operation_key': _REFERENCE, 'definition': _DEFINITION_PIN,
-    'settings': _SETTINGS_PIN, 'bindings': {'*': _BINDING},
+    'settings': _SETTINGS_PIN, 'bindings': [_BINDING],
 }
 _RESULT = {
     'format': _REFERENCE, 'run_id': _REFERENCE, 'visit_id': _REFERENCE,
     'definition_digest': _REFERENCE, 'input_selection_digest': _REFERENCE,
-    'outputs': {'*': _OUTPUT_REF},
-    'findings': {'*': {'source_visit': _REFERENCE, 'source_result': _REFERENCE}},
-    'capability_receipts': {'*': {'check': _REFERENCE, 'evidence_digest': _REFERENCE}},
+    'outputs': [_OUTPUT_REF],
+    'findings': [{'source_visit': _REFERENCE, 'source_result': _INTEGER}],
+    'capability_receipts': [{'check': _REFERENCE, 'evidence_digest': _REFERENCE}],
 }
 _CODING_START = {
     'format': _REFERENCE, 'operation_key': _REFERENCE,
-    'release': dict.fromkeys(('identity', 'version', 'definition_digest'), _REFERENCE),
-    'mapping': dict.fromkeys(('id', 'generation', 'digest'), _REFERENCE),
+    'release': {'identity': _REFERENCE, 'version': _INTEGER, 'definition_digest': _REFERENCE},
+    'mapping': {'id': _REFERENCE, 'generation': _INTEGER, 'digest': _REFERENCE},
     'settings': _SETTINGS_PIN,
     'implementer_override': dict.fromkeys(('principal', 'team'), _REFERENCE),
     'work': dict.fromkeys(('repository_id', 'object_format', 'base'), _REFERENCE),
 }
-_HANDOFF = dict.fromkeys(('format', 'operation_key', 'activation_id', 'expected_revision',
-                         'submission_digest'), _REFERENCE)
-_AUTHORITY_PIN = dict.fromkeys(('namespace', 'generation', 'snapshot_digest'), _REFERENCE)
+_HANDOFF = {**dict.fromkeys(('format', 'operation_key', 'activation_id',
+    'submission_digest'), _REFERENCE), 'expected_revision': _INTEGER}
+_AUTHORITY_PIN = {'namespace': _REFERENCE, 'generation': _INTEGER, 'snapshot_digest': _REFERENCE}
 _ROLE_BINDING = dict.fromkeys(('kind', 'principal', 'team'), _REFERENCE)
 _ACTIVATION = {
     'format': _REFERENCE, 'operation_key': _REFERENCE, 'instance_id': _REFERENCE,
-    'expected_activation_revision': _REFERENCE,
-    'template': dict.fromkeys(('identity_id', 'version', 'definition_digest'), _REFERENCE),
+    'expected_activation_revision': _INTEGER,
+    'template': {'identity_id': _REFERENCE, 'version': _INTEGER, 'definition_digest': _REFERENCE},
     'authority': _AUTHORITY_PIN, 'bindings': {'*': _ROLE_BINDING},
-    'eligible_replacements': {'*': {'*': _ROLE_BINDING}},
-    'inputs': {'*': _INPUT},
+    'eligible_replacements': {'*': [_ROLE_BINDING]},
+    'inputs': [_INPUT],
 }
-_EVALUATION = dict.fromkeys(('activation_epoch', 'activation_id', 'contract_digest', 'contract_id',
-    'contract_version', 'executor_kind', 'manager_session_id', 'model_id', 'policy_digest',
-    'policy_version', 'provider_id', 'release_id', 'root_task_id'), _REFERENCE)
+_EVALUATION = {**dict.fromkeys(('activation_id', 'contract_digest', 'contract_id', 'contract_version',
+    'executor_kind', 'manager_session_id', 'model_id', 'policy_digest', 'provider_id', 'release_id',
+    'root_task_id'), _REFERENCE), **dict.fromkeys(('activation_epoch', 'policy_version'), _INTEGER)}
 _PROTOCOLS = {
     'workflow-sequential-start@1': _SEQUENTIAL_START,
     'workflow-sequential-start@2': {**{key: rule for key, rule in _SEQUENTIAL_START.items() if key != 'bindings'},
-                                    'role_overrides': {'*': _BINDING}},
-    'workflow-sequential-result@1': {**_RESULT, 'outputs': {'*': {key: rule for key, rule in _OUTPUT_REF.items() if key != 'version'}}},
+                                    'role_overrides': [_BINDING]},
+    'workflow-sequential-result@1': {**_RESULT, 'outputs': [{key: rule for key, rule in _OUTPUT_REF.items() if key != 'version'}]},
     'workflow-sequential-result@2': {**{key: rule for key, rule in _RESULT.items() if key != 'capability_receipts'},
-                                     'outputs': {'*': {key: rule for key, rule in _OUTPUT_REF.items() if key != 'epoch'}}},
+                                     'outputs': [{key: rule for key, rule in _OUTPUT_REF.items() if key != 'epoch'}]},
     'workflow-sequential-callback@2': {'format': _REFERENCE},
-    'workflow-sequential-control@2': dict.fromkeys(('format', 'run_id', 'operation_key',
-        'expected_cas', 'expected_held_event_id', 'action', 'target_agent_id'), _REFERENCE),
+    'workflow-sequential-control@2': {**dict.fromkeys(('format', 'run_id', 'operation_key',
+        'expected_held_event_id', 'action', 'target_agent_id'), _REFERENCE), 'expected_cas': _INTEGER},
     'workflow-coding-start@1': {key: rule for key, rule in _CODING_START.items() if key != 'settings'},
     'workflow-coding-start@2': _CODING_START,
     'workflow-author-handoff-command@1': _HANDOFF,
     'workflow-author-handoff-command@2': _HANDOFF,
     **{f'workflow-activation-request@{version}': _ACTIVATION for version in (2, 3, 4)},
     'workflow-document-revision-command@1': {**dict.fromkeys(('format', 'operation_key', 'instance_id',
-        'activation_id', 'expected_revision', 'predecessor_submission_id', 'predecessor_submission_digest',
-        'predecessor_round_id'), _REFERENCE), 'authority': _AUTHORITY_PIN},
-    'workflow-author-revision-command@1': dict.fromkeys(('format', 'operation_key',
-        'revision_operation_id', 'expected_revision', 'submission_digest'), _REFERENCE),
+        'activation_id', 'predecessor_submission_id', 'predecessor_submission_digest',
+        'predecessor_round_id'), _REFERENCE), 'authority': _AUTHORITY_PIN, 'expected_revision': _INTEGER},
+    'workflow-author-revision-command@1': {**dict.fromkeys(('format', 'operation_key',
+        'revision_operation_id', 'submission_digest'), _REFERENCE), 'expected_revision': _INTEGER},
 }
 
 
@@ -230,9 +232,13 @@ def authored_control(value: object, *, shape: dict | None = None):
     pending = [(value, result, _control_shape(value) if shape is None else shape)]
     while pending:
         source, target, shape = pending.pop()
+        if not ((isinstance(source, dict) and isinstance(shape, dict))
+                or (isinstance(source, list) and isinstance(shape, list))):
+            shape = {}
         pairs = source.items() if isinstance(source, dict) else enumerate(source)
         for key, item in pairs:
-            rule = shape.get(key, shape.get('*', {})) if isinstance(source, dict) else shape.get('*', {})
+            rule = (shape.get(key, shape.get('*', {})) if isinstance(source, dict)
+                    else shape[0] if isinstance(shape, list) else {})
             if rule is _PROTOCOL:
                 rule = _control_shape(item)
             elif rule is _INPUT:
@@ -241,12 +247,12 @@ def authored_control(value: object, *, shape: dict | None = None):
                          'thread-attachment': ('kind', 'thread_id', 'attachment_id', 'sha256')}
                 rule = dict.fromkeys(names.get(kind, ()) if isinstance(kind, str) else (), _REFERENCE)
                 if rule:
-                    rule['recipients'] = {'*': _REFERENCE}
-            if rule is _REFERENCE and not isinstance(item, (dict, list)):
+                    rule['recipients'] = [_REFERENCE]
+            if (rule is _REFERENCE and isinstance(item, str)) or (rule is _INTEGER and type(item) is int):
                 continue
             if isinstance(item, (dict, list)):
                 child = {} if isinstance(item, dict) else []
-                pending.append((item, child, rule if isinstance(rule, dict) else {}))
+                pending.append((item, child, rule if isinstance(rule, (dict, list)) else {}))
             else:
                 child = item
             if isinstance(target, dict):
