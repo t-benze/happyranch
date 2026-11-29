@@ -12,42 +12,30 @@ lookup changes in S9. See the [reader map and deferral](../agent-guides/contract
 Ordinary SQL32M, separate A/B/C2M, original row/byte/traversal allowances, the
 five-second read deadline and ten-second all-org startup envelope remain.
 Naming deferral provides no budget reset or weaker history/FK/authority check.
-Schema1 with any @1 run/history still refuses automatic schema2 upgrade; backup,
-qualification, exact preservation and unchanged-on-failure guards remain.
+The historical S2b automatic schema2 upgrade is retired. Explicit offline
+operations below retain their backup, preservation and unchanged-on-failure guards.
 Backout disables fresh admission while preserving/draining admitted history;
 it cannot authorize an old binary over schema2, automatic restore or downgrade.
 This source checkpoint performs no live installation or database mutation.
 
-## Retained backup evidence and directory diagnostics
+## Historical backup evidence and retired diagnostics
 
 P07 removes automatic source acquisition and backup creation after P02 disconnects
-existing-org upgrades and P03 retires the helper. Existing backup images and
-attempt evidence remain untouched; they grant no restore, retry or cleanup
-authority. The unmounted phase publisher still uses the historical namespace
-`~/.happyranch/backups/workflow-sequential/<runtime-key>/<org>/<attempt-id>/`.
-Every component created below the daemon home (`backups`, `workflow-sequential`,
-the runtime key, org and attempt directory) must be a real directory, owned by
-the daemon user, with mode **0700**. Existing wrong-mode directories are refused,
-not chmodded or repaired; symlinks and wrong owners/types also remain refused.
-
-The retained path helpers log the exact failed path, check and underlying exception.
-Creation failures identify `mkdir` or parent `fsync`, the literal target and parent,
-and available metadata for both. Failed no-follow opens retain observed mode, UID
-and type; unavailable observations are explicit. Private namespace expectations
-are `0700`, daemon UID and directory; ordinary ancestors have no private-mode or
-owner expectation. Diagnostic metadata never grants retry or repair authority.
-The former private helper routed these diagnostics to daemon stderr; P03 retired
-that helper. Retained diagnostics contain filesystem metadata, not settings,
-credentials or database contents. The remaining phase publisher, directory
-checks and evidence readers stay under P09; no automatic caller or new backup
-is introduced.
+existing-org upgrades and P03 retires the helper. P09 removes the remaining phase
+publisher, directory diagnostics and startup coordinator after their last A4
+consumers retire. The former private namespace was
+`<daemon_home>/backups/workflow-sequential/<runtime-key>/<org>/<attempt-id>/`.
+Existing images, records and original uncertainty remain untouched; source
+retirement grants no restore, retry, unlatch, chmod, cleanup or repair authority.
+Current readiness observes storage independently of these historical records.
 
 ## Explicit schema2 reference target (S2a)
 
 The explicit offline command below may select `--schema-version 2` to install a
 fresh schema2 layout or upgrade a validated **zero-run, zero-history** schema1
-layout. Omission retains the offline schema1 default; A4 targets schema2 below.
-The separate positively fresh POST `/orgs` A2 initializer still creates schema1.
+layout. Omission retains the offline schema1 default; the former A4 target is
+historical below. The distinct positively fresh POST `/orgs` A2 initializer
+creates final schema2 storage.
 `--check --schema-version 2` reports install-needed for a valid older layout;
 actual upgrade still requires the original verified backup/offline guards.
 Any @1 run/history refuses with `workflow_seq_nonempty_upgrade_refused`, including
@@ -63,7 +51,11 @@ history. Full FKs and original budgets are unchanged. See the [schema2 contract]
 The schema1 descriptions below retain their original-target meanings.
 
 
-## Automatic schema2 target (S2b)
+<a id="automatic-schema2-target-s2b"></a>
+## Historical automatic schema2 target (S2b)
+
+P02 disconnected this automatic path; P09 removes its final provider residue.
+The following records its former protocol, not a supported startup operation.
 
 A4 installs schema2 directly when sequential storage is absent, and upgrades
 validated schema1 only with zero runs/history. It verifies a new backup before
@@ -96,107 +88,24 @@ continuation are supported by
 Explicit Founder setup and Allow remain separate. Source merge grants no live
 installation, deployment or restart authority.
 
-## Automatic daemon-start installation (A4:2)
+<a id="automatic-daemon-start-installation-a42"></a>
+## Historical automatic daemon-start installation (A4:2)
 
-Founder THR-336 msg250/251 amends design v2 R2 (retained by v6): positive
-previous-owner proof is not required. Automatic startup uses the same
-one-daemon-at-a-time trust as ordinary startup schema migrations, plus original
-A1 EX, full I1a integrity, verified SHA-256 backup before source writes and all
-complete schema validation and startup ownership checks, repeated before COMMIT.
-A concurrent pre-A1/old-code daemon is a **documented cooperative limitation**, because it
-does not acquire the participating lock. No clean-shutdown receipt is used.
+Founder THR-336 msg250/251 originally supplied the A4 startup trust amendment.
+Later msg331/msg467 cleanup B retires that path: P02 disconnects automatic
+existing-org upgrades and P09 removes the remaining coordinator, publisher,
+directory and wire scaffolding. Existing startup/reopen validates current
+storage under its ordinary owners, with no backup, install or evidence adoption.
+The retained no-upgrade timing check covers four private layouts; it is not
+whole-listener or live-org acceptance. Existing evidence and backups remain in
+original custody and never authorize another attempt or restore.
 
-On the next startup each of happyranch, danze and family is treated conditionally:
-schema2 storage takes ordinary complete validation without another backup or
-installer; absent storage and empty schema1 qualify under the S2b rules above.
-A proven no-effect refusal (absent/held discovery, no worker or closed worker
-without permit) loads the current layout under fresh SH after positive original
-custody closure. Absent storage reports `not_installed`; schema1 reports
-`installed_unverified` for the current schema2 target.
-It stays out of `broken_orgs`; workflow-setup status and the daemon log expose the
-reason. A validated no-effect hold or `not_upgraded` falls back on later boots without
-retry or latch modification. Unknown effects/close, in-flight workers, sent permit
-and registration mismatch remain broken. Normal loader validation still applies.
-Only the existing historical UNKNOWN empty-scope `disk_sweep` exemption is applied
-with an empty live-owner set under startup EX. Founder Option A, THR-380
-(2026-11-18), additionally carries forward producer UNKNOWN attempts, Pause
-journals, unresolved/orphan thread history, open repository-preparation
-obligations and native coding source owners. Missing lifecycle is
-pre-instrumentation legacy at startup. Their rows and original readers retain
-custody; nothing is settled, initialized or repaired.
+A1 shared fences/openers/native guardians, original attachment close uncertainty,
+current setup status, direct-v2 new-org creation and complete readers remain.
+No deployment, restart, live installation, settings/Allow change, new run or
+PR1252 release follows. Explicit offline operations below retain their own guards.
 
-EM R7/R8 includes unresolved native `task_completion_recoveries` as carried
-history only if its task is in existing `run_step.TERMINAL_STATES`. Non-terminal
-or missing tasks still refuse with `workflow_setup_history_not_idle`; recovery
-rows remain byte-identical and the shared offline validator stays strict.
-Private copies have no process holding their org fence. Source-daemon running
-rows are prior-boot evidence relative to the copy, owned by ordinary
-`OrgState.load` recovery as on fallback. Retain original A1 EX and existing
-native-writer/workflow owner predicates; no additional live reader is needed.
-
-Preservation-only reads remain mandatory: typed whole-DB inventory, complete
-schema/Pause validation, integrity and unchanged default load qualification.
-Ownership rowids/types/bytes are copied exactly. Installation creates no runs,
-visits or settings; qualified registration adds definition only. Existing native
-callback/session/result admission and the old-fresh fence remain. Private
-rehearsal loads affect private copies; registration/normal load run the unchanged
-Pause boot recovery. Compare Pause rows against an identical old-layout boot and
-all other retained tables against the preboot source, excluding intended
-sequential additions. Observe this at loader return; later daemon selector
-initialization retains its ordinary native-writer audit additions.
-
-Unneeded native history replays and the aggregate history cap are removed.
-Required native-writer replay retains its own 8192-row/64MiB scalar bound;
-publication/profile/dispatch/recovery/remote/team-move owners still refuse using
-bounded-output scans and existing predicates. Original EX/current source
-observations still refuse cooperating live owners and concurrent changes.
-The five-second history read, cumulative SQL and startup windows are unchanged.
-The required registrar native-writer census uses one advancing rowid lower
-bound instead of two equivalent bounds, so SQLite cannot repeatedly rescan the
-original prefix. Its singleton whole-row gate is materialized once instead of
-being flattened into every projected cell. Strict validation, live safety checks
-and the default SQL, time, row and byte limits are unchanged.
-
-Unavailable/lost EX
-selects `writer_exclusion_unproven`; missing predecessor proof does not. No live
-DB observation is needed to state this policy. Existing profile dependency
-uncertainty may also hold other consumers.
-
-The original 1,024-discovery cap is unchanged. Exhaustion holds only the
-unselected org with `startup_upgrade_budget_unavailable`, before any of its DB,
-fence or publication resources are acquired; remaining orgs and serving proceed.
-Shutdown also requires positive closure of pre-worker selection connections,
-untransferred fences and descriptors. The first close failure stays retained;
-shutdown cannot claim success or retry that failed native close.
-A later org refused before owned-worker admission has no worker sockets or child;
-its original discovery closes through the same one-shot path. An earlier pending
-or expired original keeps its EX until positive closure, including after reap.
-The org HOLDs persist; this supplies no replay, restore or new attempt.
-Startup selection/final-registration reads and schema1 hold reconciliation use
-the same complete evidence reader with their respective retained directory
-custody. A new child enters custody before its parent close. A close fault visibly holds the org and retains FIRST error and
-original EX through repeated refused shutdowns. A committed install/registration
-stays intact, without restore, undo or another attempt. Advisory status retains
-its independent traversal.
-
-Automatic backups stay at
-`<daemon_home>/backups/workflow-sequential/<runtime-key>/<org>/<attempt-id>/before.db`.
-Only a known COMMIT permits source checkpoint; verified storage, actual A2
-qualified registrar, positive closure and runtime audit precede registered
-status. Failed/unknown attempts, pre-intent hold latches and incomplete phases
-remain indefinitely for separately authorized operator assessment. Restart never
-replays them or automatically restores a backup. No supported reset/unlatch or
-fresh automatic-attempt command exists; preserve prior records and request
-separately authorized operator assessment. A last pre_commit stays unknown;
-committed/verified without registered stays installed_unverified. Never treat
-missing/malformed evidence or a daily advisory report as setup success.
-
-The one-time pre-serving upgrade window is 120s/org, 180s total, 20s final reserve,
->=60s before another attempt, 0.5s cumulative admission and 100s pre-COMMIT work.
-The separate ordinary all-org load/listener gate remains <=10s, complete reads
-remain 32M SQL and 5s, and the original A/B/C limits remain. Source delivery
-provides no deploy/restart, live manual installation, Coding setup/roles/Allow
-or PR1252 release. The explicit manual-install block below is unchanged.
+## Current install-time physical integrity (I1a)
 
 I1a adds mandatory explicit full physical checks at the coherent source,
 RO/query-only verified backup, writer source after `BEGIN IMMEDIATE`, and actual
@@ -208,8 +117,8 @@ no ownership/inventory allowance. Failures use sanitized
 After writer acquisition, `not_installed` requires owned rollback, writer close
 and independent RO original-inventory equality; uncertain proof is `unknown`
 (exit 4). There is no new post-COMMIT physical veto or automatic restore.
-The existing offline backup remains operator-created and untouched; A4 owns
-automatic bootstrap/phase publication. I2 removes inline physical checks;
+The existing offline backup remains operator-created and untouched; automatic
+A4 bootstrap/phase publication is retired. I2 removes inline physical checks;
 the daily read-only report is I1b. See the
 [I1a contract](../specs/2026-11-14-automatic-workflow-setup.md).
 
@@ -287,20 +196,9 @@ The explicit, separately admitted operator transaction must:
    corrupt markers/history and original v1 marks. V3 acceptance has NOT RUN;
    disposable structural observations are distinct.
 
-The earlier discovery-only checkpoint is historical and superseded by the
-mounted A4:2 contract above. Discovery owns SH selection, positive SH close and
-fresh EX selection under one original startup/admission ledger. Budget expiry
-holds absent storage without an install attempt; installed selection stays
-ordinary. A contended EX may reacquire SH to observe current storage, but absent
-storage HOLDs with `writer_exclusion_unproven`. Under the current contract above,
-a proven no-effect refusal closes original custody and acquires fresh SH for
-ordinary loading; it never transfers a held selection directly. Failed
-acquisition/unknown closure quarantines. Installed selection can transfer its
-original SH into the normal loader. The same
-120s/org, 180s-total, 60s admission, 20s reserve and cumulative0.5s waiting limits
-remain; these clocks are not a hard bound on filesystem I/O. Native supervision,
-registration and startup are mounted; whole-listener acceptance is separate.
-See the historical
+The historical A4 discovery checkpoint and later automatic mount are retired
+through P09. Their former SH/EX routing and upgrade windows supply no current
+startup, retry or installation authority. See the historical
 [discovery checkpoint](../specs/2026-11-14-automatic-workflow-setup.md#a4-original-discovery-and-upgrade-window-checkpoint).
 
 ## Explicit check/install interface (isolated copies executed)
@@ -322,10 +220,10 @@ Keep stdout, stderr, exit status, source/backup inventory and original operation
 custody; reconcile with the original owner before any explicitly admitted retry.
 No automatic retry or success claim follows an ambiguous return.
 
-The following A4 checkpoint descriptions are historical. Their unmounted status,
-absent automatic caller and incomplete integration is superseded by the
-current A4 contract at the top of this runbook; whole-startup/listener timing
-acceptance remains separate.
+### Historical A4 checkpoints
+
+The following describes retired owners. P02 removed the automatic mount; P09
+removes its remaining scaffolding. These checkpoints grant no operating authority.
 
 The A4 draft added an optional pre-COMMIT coordinator callback to the owning
 primitive and a private durable phase publisher. The offline interface above
@@ -375,7 +273,9 @@ original-owner qualification. A failed/uncertain attempt is never automatically
 retried, including after not_installed. Registered evidence must name the same
 present DB path/device/inode. Nothing here restores a backup or authorizes live
 maintenance. The automatic startup caller was incomplete at that checkpoint;
-current mounting follows the A4 contract above, with timing acceptance separate.
+P08 retires selection and P09 removes the remaining startup scaffolding.
+
+### Explicit offline guards
 
 Every invocation starts with `resolve_org_database` and an immutable read-only
 SQLite connection (`mode=ro&immutable=1`, query-only, foreign keys enabled), one
@@ -476,7 +376,8 @@ live/native/V3 acceptance. Before-COMMIT SIGKILL may retain a cold nonempty jour
 the unchanged checkpoint guard refuses until an explicitly assessed checkpointed
 image is available. Never remove recovery files to force a rerun.
 
-A2 did not install existing orgs; the automatic existing-org startup owner is now A4 above. A2's distinct POST `/orgs` owner now exclusively creates
+A2 does not install existing orgs, and automatic A4 upgrades are retired.
+A2's distinct POST `/orgs` owner exclusively creates
 the DB in its new skeleton, installs J + Coding + sequential/ownership-2 and
 validates the literal independent combined reference plus install-time physical
 integrity. Historical initializer defaults stay byte-unchanged, and absent DBs
@@ -550,7 +451,7 @@ complete reads under the original budgets and deadline.
 
 The supported explicit installers/migration writers now acquire stable EX before the first org connection; read-only check branches acquire SH. Sequential setup holds EX across its source reads, writer, close and publication. The source-only preflight/backup reader and maintenance readers acquire SH. Existing human-host exclusions precede any new fence-file effect. Operator confirmation, registry/lifecycle, backup, source/target checks, original deadlines and uncertain-outcome handling remain required.
 
-Lock files live under `<daemon_home>/org-access-fences/` and are never removed/replaced by the protocol. EX is cooperative exclusion, not original native closure or migration permission. Preserve retained unknown native history and its original owner. Automatic A4 carries the listed historical categories unchanged under Option A and uses the startup-migration trust and cooperative limitation explicitly amended above by THR-336 msg250/251, without predecessor receipts or PID-based clearance. Explicit offline/manual operations retain their existing operator exclusion requirements.
+Lock files live under `<daemon_home>/org-access-fences/` and are never removed/replaced by the protocol. EX is cooperative exclusion, not original native closure or migration permission. Preserve retained unknown native history and its original owner. The retired automatic A4 protocol carried historical categories unchanged under Option A; it supplies no current startup or clearance authority. Explicit offline/manual operations retain their existing operator exclusion requirements.
 
 ## History
 

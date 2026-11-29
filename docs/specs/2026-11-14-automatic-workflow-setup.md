@@ -30,7 +30,7 @@ install gates (I1a) from the daily read-only advisory report (I1b).
 
 ## P02 existing-org startup upgrade disconnected
 
-Founder THR-336 msg331/msg467 cleanup B removes the A4 `BootstrapStartup` mount
+Founder THR-336 msg331/msg467 cleanup B removes the A4 existing-org upgrade mount
 and its private daemon helper entry. Startup attaches existing orgs through the
 ordinary SH fence and complete reader, without installing/adopting missing old
 workflow storage, performing S2b upgrades or consulting prior setup attempts.
@@ -120,186 +120,19 @@ No live install, deploy, restart, setup/Allow or pilot run is authorized.
 
 ## Historical A4 startup and R2 amendment — THR-336 msg250/251 (A4:2)
 
-This was the A4 contract before P02 and amended design v2 **R2**, retained by v6.
-Positive previous-owner proof is **not required**. Existing org upgrades use the
-same one-daemon-at-a-time trust as the ordinary startup `ALTER TABLE` migrations
-in `runtime/infrastructure/db/schema.py`, together with the original A1 EX lock,
-I1a full `PRAGMA integrity_check`, a SHA-256 verified backup before any source
-write, complete schema validation and the startup ownership checks below.
-No per-org clean-shutdown receipt is created or consumed. A concurrently running pre-A1/old-code daemon
-is a **documented cooperative limitation**: it does not participate in the lock
-protocol. EX does not fence that process. A4:2 accepts that limitation; it does
-not certify its closure or settle retained native history.
+The former A4 owner automatically qualified and upgraded existing orgs under
+original EX custody, verified backup and bounded private workers. P02 disconnected
+that startup path under Founder THR-336 msg331/msg467 cleanup B; P03–P08 retired
+its worker, writer, rehearsal, prerequisite, source and selection owners. P09
+removes the remaining startup coordinator, phase publisher, directory diagnostics
+and wire helpers, including `BootstrapStartup` and `BootstrapAttempt` in
+`workflow_sequential_bootstrap.py`. Its upgrade windows and evidence latches are
+historical protocol, with no current startup caller or retry authority.
 
-`__main__._build_state` mounts `BootstrapStartup` before ordinary org attachment,
-startup recovery and serving. Runtime switching does not invoke this automatic
-upgrade. SH discovery routes already-schema2 storage to ordinary complete validation
-without installer, inventory, physical scan or backup work. Absent storage and
-schema1 upgrade candidates are rediscovered under EX. The parent rechecks the
-original EX and source binding
-before intent and before its one bound COMMIT permission. The child checks full
-source/backup integrity, exact preservation, original native-writer history and
-current workflow publication/profile/recovery ownership predicates.
-It repeats the durable checks in the actual target transaction before COMMIT.
-No source checkpoint occurs before COMMIT, so a refused late gate cannot move
-an existing WAL into the original DB file. Known COMMIT alone permits checkpoint.
-
-Backups remain at
-`<daemon_home>/backups/workflow-sequential/<sha256(canonical-runtime-root)>/<org>/<attempt-id>/before.db`.
-The historical helper ran writable FIRST/NEXT rehearsal (retired by P05) with
-unchanged default readers, installed, independently reopened, then invoked the
-A2 qualified `SequentialBuiltinStore` through the real unpublished org loader under a duplicate
-of the same original EX. Registration adds only the reviewed definition bytes;
-missing settings remain Disabled and roles unset. Positive original close and an
-empty-task/daemon `workflow_setup_registered` audit in workflow-free
-`runtime-audit.db` precede the final durable `registered` phase. Only then does
-ordinary attachment begin under fresh SH. An exact installed second start does
-no installation, backup or definition-registration DML and adds no setup audit.
-
-A refused setup with proven no source effect (`absent`/`held` discovery and no
-worker, or a positively closed worker with no COMMIT permit sent) permits
-current-layout fallback: absent storage reports `not_installed`, while schema1
-reports `installed_unverified` for schema2. After positive original custody closure, ordinary
-loading uses a fresh A1 SH fence on the current layout. The org does not enter
-`broken_orgs` for that refusal; the existing workflow-setup status surface and
-daemon log expose its reason. Normal loader validation still applies.
-A validated no-effect `hold.json` or `not_upgraded` record selects `held`, preserves
-its reason and bytes, and loads through the same fallback without another install
-attempt. No latch is removed or rewritten. Unknown source effects, permit sent,
-registration mismatch, worker in flight or unknown close remain broken as before.
-
-The writer gate reuses `historical_disk_sweep` (Founder THR320seq477) with an empty
-live-owner set under original startup EX: only UNKNOWN `disk_sweep` records with
-empty agents and teams qualify. Their rows remain UNKNOWN.
-
-### Historical carry-forward — Founder Option A, THR-380 (2026-11-18)
-
-Under the original startup EX, producer UNKNOWN attempts, nonempty Pause
-journals, unresolved thread invocations, lifecycle-without-invocation orphans,
-open repository-preparation obligations and native coding source owners carry
-forward unchanged. Invocations with no lifecycle are pre-instrumentation legacy;
-startup does not call the shared strict thread replay or initialize their history.
-The shared offline `_validate_coding_source_idle` semantics are unchanged.
-Startup retains the existing native-writer and workflow publication/profile,
-dispatch, recovery, remote-operation and active team-move owner refusals.
-A participating live owner holding SH still prevents EX; the original source
-observation also refuses concurrent changes. No new PID/timestamp heuristic is
-introduced and no absence observation settles an UNKNOWN record.
-
-EM R7/R8: native `task_completion_recoveries` is carried-forward history under
-R3, not a sequential source owner under R4. An unresolved receipt is permitted
-only when its native task belongs to the existing `run_step.TERMINAL_STATES`;
-non-terminal or missing tasks still refuse with `workflow_setup_history_not_idle`.
-Every recovery row remains byte-identical; no receipt is settled, expired or
-rewritten. The shared offline validator remains unchanged. A private DB copy has
-no process holding its org fence: source-daemon running rows are prior-boot
-evidence relative to the copy, handled by ordinary `OrgState.load` recovery as
-on old-layout fallback. Original A1 EX and existing native-writer/workflow owner
-predicates remain the live-owner proof; no new live reader is added.
-
-Preservation-only reads remain mandatory: full typed whole-DB inventory,
-complete schema/Pause validation, physical integrity and all existing source/
-backup/target/default-reader checks are unchanged. The install copies every
-`workflow_task_ownership` row, including rowid/types/bytes, and requires exact
-retained-table inventory equality before COMMIT. It creates no runs, visits or
-settings. Qualified registration adds only definition bytes. Native source
-owners cannot become sequential runs merely by installation or loading; genuine
-current callback/session/result admission and the existing old-fresh fence remain.
-
-Unneeded producer/thread/Pause/repository replays and aggregate 8192-row/64MiB
-history acquisition are removed from startup. Only the still-required native
-writer category retains those scalar bounds and its strict reader. Remaining
-current-domain checks use bounded-output `LIMIT 1` scans. The five-second history
-read, cumulative SQL meter, 120s/org and 180s total windows do not change.
-
-The required registrar native-writer census uses one advancing rowid lower
-bound instead of two equivalent bounds, so SQLite cannot repeatedly rescan the
-original prefix. Its singleton whole-row gate is materialized once instead of
-being flattened into every projected cell. Strict validation, live safety checks
-and the default SQL, time, row and byte limits are unchanged.
-
-The historical rehearsal loaded private disposable copies; P05 retires it.
-Registration and subsequent ordinary load run the unchanged Pause owner's normal
-boot recovery. Acceptance compares all `task_pause_controls` typed rows after install/registration/normal load with
-an identical source copy given an ordinary old-layout fallback load. Every other
-retained table must equal the preboot source, apart from intended sequential
-additions. Observe this boundary at the ordinary loader return; later daemon
-authority-selector initialization retains its ordinary native-writer audit
-additions. This differential rule grants no installer journal writer or repair.
-
-There is no supported latch reset or fresh automatic-attempt command. A retained
-`not_installed` hold still falls back without retry; preserve the latch and route
-operator assessment separately. This change does not release prior attempts.
-
-Pre-intent refusals publish a private no-follow `hold.json` latch
-when possible; status reports only observed absence, otherwise unknown. Integrity,
-backup and history refusals use `integrity_check_failed`,
-`backup_verification_failed` and `history_check_failed`.
-`writer_exclusion_unproven` means EX could not be acquired or original custody
-was lost; missing predecessor proof never selects it. Existing attempt phases
-are never replaced by a hold. Status now includes advisory `writer_blockers`
-for this reason: on Linux it names recorded jobs holding the fence, with job
-ID, live PID/PGID and process age. It compares the fence device/inode in
-`/proc/locks` and matching groups' FD lock records; an inherited flock can be
-absent from the global list after the acquiring daemon dies. Legacy jobs without
-process sidecars, missing `/proc`, read errors and observation-budget exhaustion
-report `unavailable`. Job IDs come only from an existing fenced org attachment;
-an unattached org reports unavailable without a database open or new fence.
-An empty sampled list never proves the fence free. This
-observation does not release, adopt, kill or clear any owner or setup latch.
-`pre_commit` stays `unknown/commit_uncertain`;
-committed/verified without registered stays installed_unverified. Failed,
-unfinished, malformed and unknown recorded attempts never replay or auto-restore,
-even after restart. Backups and records remain for separately authorized operator
-assessment. Missing evidence is never success. Existing machine-wide profile
-dependency uncertainty may also hold other consumers; A4 does not waive it.
-
-The unchanged 1,024-discovery bookkeeping cap is inside the per-org startup
-boundary. Exhaustion produces `startup_upgrade_budget_unavailable` in the
-org's visible HOLD without acquiring its DB, fence or publication resources;
-remaining orgs and listener startup continue. This in-memory refusal claims no
-persisted latch. Shutdown checks original pre-worker selection connections,
-untransferred fences and descriptor custody as well as workers. Unresolved
-originals prevent successful shutdown; the first close failure remains retained
-and its failed native close is never retried.
-Every startup attempt-evidence read uses one custodied selection path, including
-the final registered read after the original helper returns. Each new child is
-retained before the parent close. A close fault holds the org visibly, keeps the
-FIRST error and original EX through repeated refused shutdowns, and leaves any
-committed install/registration intact. It authorizes no restore, undo or new
-attempt. The advisory status route retains its independent traversal.
-
-The one-time **pre-serving upgrade window** is at most **120s/org, 180s total**,
-with a **20s final reserve**, **at least 60s remaining before another attempt**,
-**0.5s cumulative fence admission/busy wait**, and **100s pre-COMMIT work**
-(TASK-16625 step23/MEM-703). It is separate from the **<=10s ordinary all-org
-load/listener gate**. Complete reads remain **32M SQL steps and 5s per read**,
-with the original separate A/B/C limits. No limit is raised. Diagnostics expose
-`startup_total` and `workflow_upgrade` separately; `normal_startup` and the ordinary
-launcher-to-serving partition exclude only actual one-time upgrade work.
-First-start upgrade duration, ordinary load/listener and installed subsequent
-startup are distinct acceptance observations, never inferred from shell duration.
-
-Parent EOF/cancellation withdraws permission, bounds terminate/kill/reap within
-the original reserve and retains unknown originals. The startup owner keeps its
-original event loop alive for pending spawn/reap callbacks, including a late
-child kill; it never cancels those originals merely to close a temporary loop.
-Unknown closure retains EX and prevents a successful daemon close claim. A late
-result never becomes readiness. Native filesystem calls remain cooperative.
-A later worker refused before entry in the original startup worker ledger has
-acquired no worker socket or subprocess; its discovery closes through the
-existing one-shot path. This includes refusal while another org's original spawn
-is pending. That earlier worker's unknown EX remains retained even after reap;
-both orgs remain visibly held and no replay/restore is authorized.
-The focused `--bootstrap-startup[=CASE]` shell tests drive the real build and
-supervisor, including failed checks, late history over a real WAL, native COMMIT
-denial, killed child, uncertain registrar close and no replay. They are private
-synthetic evidence, not live-org or whole-listener timing qualification.
-
-Earlier A4 checkpoint sections below record delivery history; their unmounted,
-legacy writable fallback, missing-positive-owner and unfinished registrar
-statements are superseded by this R2 amendment and startup contract. Offline manual-install requirements,
-Coding setup/roles/Allow, PR1252's hold, and deploy/restart authority are unchanged.
+Stored attempt records, backups, dormant tables and bundled seeds remain
+unchanged. Ordinary startup isolation, A1 custody, current readiness, complete
+readers, A2 direct-v2 creation and I1a/I1b integrity retain their own contracts.
+Source removal authorizes no live install, restore, cleanup, deployment or restart.
 
 ## I1a: mandatory full integrity during offline installation
 
@@ -449,7 +282,7 @@ existing 32768/65536 traversal and SQL/byte limits stay unchanged. The original
 org fence, no-follow file identity and one `mode=ro`, `query_only` snapshot remain
 held through close. Historical attempt directories are untouched and do not
 determine current readiness. No upgrade proof is projected: `attempt_time` and
-`backup_path` are null. The dormant A4 parser/evidence code remains for later cleanup units; startup no longer calls it.
+`backup_path` are null. The historical A4 parser remains separately owned; P09 removes its obsolete publisher and startup coordinator.
 Daily integrity reporting remains independent and grants no admission authority.
 Unknown slugs return a closed 404, unexpected query/body is 422, idle is 409,
 and success uses no-store. Existing authentication and DTO fields are unchanged.
@@ -469,7 +302,12 @@ success. No raw integrity diagnostics cross the route. Setup/report evidence
 grants no workflow permission. English and Simplified Chinese share this
 behavior. No page, Audit UI, notification or required check is added.
 
-The retained A4 startup evidence reader recognizes `workflow-setup-event@1`
+### Historical A4 attempt evidence
+
+P09 retires the publisher and `--bootstrap-journal` cases. Existing records and
+their original uncertainty remain untouched; current readiness is independent.
+
+The separately retained historical A4 evidence parser recognizes `workflow-setup-event@1`
 records named `00.json` onward
 under the private runtime-key/org/attempt backup namespace. The closed record
 contains runtime_key, org_slug, attempt_id, sequence, previous_digest (SHA-256
@@ -630,42 +468,28 @@ Startup SQLite uses no busy retries and restores the original serving timeout
 after the profile tails. Parts 2–7, original reader budgets, A1 fencing and A2
 registration remain unchanged. This checkpoint contains no automatic backup or
 installer caller and supplies no first/next rehearsal or whole-startup timing
-acceptance. The complete A4 protocol and its remaining proof obligations are
-still required before source readiness or any separately authorized restart.
+acceptance. P09 retires the remaining A4 setup scaffolding; these ordinary
+startup isolation and custody obligations remain current.
 
-### A4 phase-publication and COMMIT-boundary checkpoint
+<a id="a4-phase-publication-and-commit-boundary-checkpoint"></a>
+### Historical A4 phase publication retired (P09)
 
-`install_sequential_schema` now offers the approved optional `before_commit`
-callback after all original target, preservation, FK, physical-integrity and
-identity checks, immediately before its attempted-COMMIT boundary. The automatic
-coordinator must use it for the actual default target reader, durable pre_commit
-and original parent permit; returning from that callback never replenishes the
-original operation deadline. An exception remains pre-COMMIT and rolls back;
-attempted COMMIT retains the original uncertain disposition. Offline callers
-omit the callback and retain their existing behavior and guards.
+P09 removes `workflow_sequential_bootstrap.BootstrapAttempt`, its private
+phase-chain publisher, filesystem helpers and `--bootstrap-journal` cases after
+the final A4 consumers retire. The shell-only `retained_attempt_status` helper
+also retires. No source, backup, stored event or uncertain original handle is
+rewritten, restored or cleared by source removal.
 
-`workflow_sequential_bootstrap.BootstrapAttempt` owns private, descriptor-relative
-phase publication under an original EX description. It creates/fsyncs private
-parents and intent before later setup effects, writes exclusive 0600 pending
-records, fsyncs/closes them, publishes without overwrite and fsyncs the directory.
-Its bounded ordered records match the independent A3 reader. Any observed old
-attempt, partial namespace, publication error or insufficient original 20-second
-pre-COMMIT reserve latches the publisher. Original descriptor-close uncertainty
-is retained; neither new attempts nor success/absence records clear a failed
-publisher. Evidence and backups are never restored, overwritten or pruned.
-
-Focused `--bootstrap-precommit` observes actual target validation, permit/deadline
-refusal, rollback and attempted-COMMIT uncertainty. `--bootstrap-journal` checks
-the externally consumed wire/storage contract with synthetic phase inputs and
-real private files/fsync calls; it does not prove installation, native-owner
-qualification or closure. These retained owners are unmounted. The following
-historical checkpoint
-records verified-backup construction, retired by P07 after P02 disconnected
-existing-org upgrades; writable FIRST/NEXT rehearsal was retired by P05.
+The independent installer primitive's optional `before_commit` callback and
+focused `--bootstrap-precommit` cases remain with their existing owner. They
+observe real target validation, permit/deadline refusal, rollback and attempted
+COMMIT uncertainty. The shared I1a fixture, physical checks, current status,
+ordinary startup identity/failed-close/no-write checks and A1 custody remain;
+they do not claim continued A4 phase-publication behavior.
 
 <a id="a4-coherent-source-and-verified-backup-checkpoint"></a>
 
-### A4 coherent source and verified backup retired (P07)
+### Historical: A4 coherent source and verified backup retired (P07)
 
 The original checkpoint introduced `BootstrapSource`: a coherent query-only WAL
 snapshot, exact typed inventory and independent native backup, with file/directory
@@ -683,9 +507,9 @@ remain untouched; their presence grants no cleanup, restore or retry authority.
 The shared I1a fixture and actual install-integrity source/target assertions,
 complete load/reader exhaustion checks and I1b daily read-only checker remain
 with their current owners. P08 retires the historical selector/discovery owners;
-P09 still owns `BootstrapStartup`/`BootstrapAttempt` and evidence residue.
-Their shared file/companion, directory/close helpers and module imports stay
-until those owners retire them. The offline interface retains its own explicit
+P09 removes the remaining `BootstrapStartup`/`BootstrapAttempt` evidence residue.
+Their file/companion, directory/close helpers and module imports retire with
+those owners in P09. The offline interface retains its own explicit
 backup and guards; no live setup operation follows from this source retirement.
 
 <a id="a4-private-writable-rehearsal-checkpoint"></a>
@@ -707,7 +531,7 @@ live setup operation is introduced.
 P08 removes the unmounted `BootstrapSelection` and its 22 owned
 `--bootstrap-selection[=CASE]` cases after P02 disconnected existing-org
 upgrades. Its raw presence/phase/identity routing and prior-attempt selection
-are historical behavior. The retained journal publisher refuses every nonempty
+are historical behavior. Before P09 removed the journal publisher, it refused every nonempty
 attempt namespace without reading or adopting a predecessor; old evidence never
 authorizes another attempt. Existing records, backups and dormant Coding v1
 seeds remain untouched.
@@ -737,8 +561,8 @@ check together with source acquisition and the backup implementation.
 P08 removes the unmounted `BootstrapDiscovery` and its 15 owned
 `--bootstrap-discovery[=CASE]` cases. The old SH/EX reselection, upgrade windows,
 contention fallback and selector-to-loader transfer are retired A4 behavior.
-P09 retains the unreachable `BootstrapStartup` scaffolding until its own unit;
-its remaining references supply no supported discovery or installation path.
+P09 removes the unreachable `BootstrapStartup` scaffolding;
+the retired references supply no supported discovery or installation path.
 
 Ordinary startup isolation, the no-upgrade entry path, A1 shared-fence
 acquisition/attachment and A2/direct-v2 creation remain current. Their retained
@@ -802,9 +626,9 @@ Existing `--startup-isolation=main_owner|main_selector|main_sweep|main_unexpecte
 rows observe this production boundary with real private OrgStates/connections,
 a native SQL authorizer refusal, actual later-org tails and independent ASGI
 health. They do not claim whole-listener startup timing or setup qualification.
-Automatic bootstrap qualification/supervision/registration/status/mount and
-whole-startup acceptance remain incomplete. No budget or native/authentication
-semantic predicate is relaxed.
+P09 retires the automatic bootstrap scaffolding. These ordinary startup
+isolation checks remain current; no budget or native/authentication semantic
+predicate is relaxed.
 
 
 ### P03 private worker providers retired
@@ -812,7 +636,7 @@ semantic predicate is relaxed.
 After P02 disconnected A4 startup and its source/frozen helper dispatch, P03
 removes the private worker control, helper main and supervisor definitions.
 There is no mounted worker launch or parent COMMIT-permit transport. Remaining
-A4 support classes and wire helpers retire under their separate cleanup units;
+A4 support classes and wire helpers are removed through P09;
 they confer no current startup installation authority. Ordinary A1 fences,
 fresh-org direct-schema2 creation and current engine/load/integrity checks stay.
 
