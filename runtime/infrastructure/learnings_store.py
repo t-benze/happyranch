@@ -5,7 +5,7 @@ Per-entry markdown under ``<workspace>/learnings/``; filename is
 """
 from __future__ import annotations
 
-from runtime.org_secrets.content import admit, command_scope
+from runtime.org_secrets.content import admit, command_scope, command_time
 
 import logging
 import os
@@ -485,7 +485,7 @@ class MemoryStore:
             raise LearningIdExists(entry.id)
         if self._find_by_slug(entry.slug) is not None:
             raise LearningSlugExists(entry.slug)
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now = command_time().strftime("%Y-%m-%dT%H:%M:%SZ")
         stamped = MemoryItem(**{**entry.__dict__})
         stamped.authored_by = agent
         stamped.authored_at = now
@@ -776,24 +776,70 @@ class MemoryStore:
         admit(self._root.parents[2], *content)
 
     def check_proposed(self, entry: MemoryItem | None = None) -> None:
-        self.check_batch([] if entry is None else [entry])
+        self.check_batch([] if entry is None else [entry], sequential_writes=False)
 
-    def check_batch(self, entries: list[MemoryItem]) -> None:
-        """Admit a complete compound write and its derived index before effects."""
-        # Match the later write_entry/check_proposed sequence, including every
-        # intermediate topic heading. A final-only preview can hide a refusal
-        # in a prefix after an earlier thread/import reservation has committed.
-        summaries = {item.id: item for item in self.list_entries()}
+    @command_scope()
+    def check_batch(self, entries: list[MemoryItem], *, sequential_writes: bool = True, agent: str | None = None) -> None:
+        """Admit every sequential write/index, including inline auto-compaction."""
+        current: dict[str, MemoryItem] = {}
+        paths = self._entry_paths()
+        for path in paths:
+            try:
+                item = self._parse(path.read_text())
+            except InvalidLearningEntry:
+                continue
+            if sequential_writes and self._root.name == 'learnings':
+                from runtime.infrastructure.memory_migration import _rewrite_entry_file
+                item = self._parse(_rewrite_entry_file(self, path.read_text())[0])
+            current[item.id] = item
+        count = len(paths)
+        now = command_time()
+        stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def check_index() -> None:
+            summaries = [LearningSummary(**{key: getattr(item, key)
+                for key in LearningSummary.__dataclass_fields__})
+                for item in current.values() if item.lifecycle != 'evicted']
+            self._content(self._index_content(summaries))
+
+        def check_compaction() -> None:
+            cfg = self._compaction_config
+            if not (sequential_writes and cfg is not None and cfg.enabled
+                    and cfg.auto_trigger_entry_count > 0 and count >= cfg.auto_trigger_entry_count):
+                return
+            policy = MemoryCompactionPolicy(salience_floor=cfg.salience_floor, stale_days=cfg.stale_days,
+                superseded_grace_days=cfg.superseded_grace_days, max_evictions_per_run=cfg.max_evictions_per_run)
+            refs = _CompactionReferences()
+            for item in current.values():
+                refs.replace(self.path_for(item.id, item.slug), item)
+            # Use the same native protection/eligibility decisions and initial
+            # candidate cap as compact(), then the same per-candidate recheck.
+            selected = [item for item in current.values()
+                if self._compact_candidate(item, policy, now, references=refs) is not None][:policy.max_evictions_per_run]
+            self._content([item.__dict__ for item in selected])
+            for item in selected:
+                if self._compact_candidate(item, policy, now, references=refs) is not None:
+                    item.lifecycle = 'evicted'
+                    item.updated_by, item.updated_at = 'compaction', stamp
+                    refs.replace(self.path_for(item.id, item.slug), item)
+            check_index()
+
         if not entries:
-            self._content(self._index_content([item for item in summaries.values() if item.lifecycle != 'evicted']))
+            check_index()
         for entry in entries:
             self._content({key: value for key, value in entry.__dict__.items()
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
-            summaries[entry.id] = LearningSummary(**{key: getattr(entry, key)
-                for key in LearningSummary.__dataclass_fields__})
             if entry.supersedes is not None:
                 self._content(self.read_entry(entry.supersedes).__dict__)
-            self._content(self._index_content([item for item in summaries.values() if item.lifecycle != 'evicted']))
+            count += int(entry.id not in current)
+            item = deepcopy(entry)
+            current[item.id] = item
+            check_index()
+            # write_entry stamps before compaction; simulate those metadata
+            # fields without writing files, changing candidates or auditing.
+            item.authored_by = item.updated_by = agent if agent is not None else entry.authored_by
+            item.authored_at = item.updated_at = stamp
+            check_compaction()
 
     @command_scope()
     def regenerate_index(self) -> None:
@@ -807,7 +853,7 @@ class MemoryStore:
             groups.setdefault(s.topic, []).append(s)
         for topic in groups:
             groups[topic].sort(key=_lrn_numeric_suffix, reverse=True)  # newest first
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now = command_time().strftime("%Y-%m-%dT%H:%M:%SZ")
         total = sum(len(v) for v in groups.values())
         lines = [
             f"# Memory Index",
@@ -1318,7 +1364,7 @@ class MemoryStore:
         if policy is None:
             policy = MemoryCompactionPolicy()
         if now is None:
-            now = datetime.now(timezone.utc)
+            now = command_time()
 
         # Phase 1: parse each entry once and index its reference contributions.
         # Callers serialize the whole run. Other files use this run snapshot;

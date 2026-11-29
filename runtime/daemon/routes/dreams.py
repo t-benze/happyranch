@@ -167,13 +167,14 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
         workspace = org.root / "workspaces" / dream.agent_name
         check_workspace_content(workspace)
         source = workspace / ('memory' if (workspace / 'memory').exists() else 'learnings')
-        preview = MemoryStore(source)
+        compaction_config = load_org_config(OrgPaths(root=org.root)).memory_compaction
+        preview = MemoryStore(source, compaction_config=compaction_config)
         first = int(preview.next_id().split('-')[1])
         preview.check_batch([MemoryItem(
             id=f"MEM-{first + index:03d}", slug=item.slug, title=item.title,
             topic=item.topic, body=item.body if item.body.endswith('\n') else item.body + '\n',
             source_task=dream_id,
-        ) for index, item in enumerate(body.learnings)])
+        ) for index, item in enumerate(body.learnings)], agent=dream.agent_name)
         founder_thread_id = None
         founder_thread_seq: int | None = None
         founder_thread_preview = ""
@@ -203,7 +204,7 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
             memory_dir = workspace / "memory"
             memory_dir.mkdir(parents=True, exist_ok=True)
             store = MemoryStore(
-                memory_dir, compaction_config=load_org_config(OrgPaths(root=org.root)).memory_compaction,
+                memory_dir, compaction_config=compaction_config,
                 on_auto_compaction=partial(AuditLogger(org.db).log_memory_compaction,
                                            agent=dream.agent_name, reason="compaction (auto_trigger)"),
             )

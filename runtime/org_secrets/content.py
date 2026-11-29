@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime, timezone
 from pathlib import Path
 import asyncio
 
@@ -15,6 +16,7 @@ REFUSAL_MESSAGE = ('This content may contain an org secret. Remove sensitive con
                    'Short secret values can match ordinary text. Replace the value in Settings > Secrets.')
 REFUSAL_MESSAGE_ZH = '此内容可能包含组织密钥。请移除敏感内容后再发布。较短的密钥值也可能匹配普通文本。请在“设置 > 密钥”中替换该值。'
 _COMMAND: ContextVar[dict[Path, Snapshot] | None] = ContextVar('org_secret_admission', default=None)
+_COMMAND_TIME: ContextVar[datetime | None] = ContextVar('org_secret_admission_time', default=None)
 
 
 @contextmanager
@@ -24,10 +26,17 @@ def command_scope():
         yield
         return
     token = _COMMAND.set({})
+    time_token = _COMMAND_TIME.set(datetime.now(timezone.utc))
     try:
         yield
     finally:
         _COMMAND.reset(token)
+        _COMMAND_TIME.reset(time_token)
+
+
+def command_time() -> datetime:
+    """Keep derived memory previews/writes on one command clock."""
+    return _COMMAND_TIME.get() or datetime.now(timezone.utc)
 
 
 def snapshot_for(root: Path) -> Snapshot:

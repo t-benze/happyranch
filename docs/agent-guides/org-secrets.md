@@ -265,8 +265,10 @@ attachment allocation or shared-artifact lookup. Attachment bytes are checked
 regardless of MIME. Retained titles and authored metadata copied into a new
 memory/KB index or adapter audit are checked before the compound write.
 Dream completion and memory imports check the retained index and every intermediate
-reflection index, including topic headings, before creating a founder thread or
-reserving an import. A refused dream leaves memory, threads, audits and dream state
+reflection index, including topic headings and inline compaction, before creating a founder thread or
+reserving an import. Memory previews/writes share one command clock and the
+same compaction configuration; preview uses the native eligibility/protection
+rules without evicting or auditing. A refused dream leaves memory, threads, audits and dream state
 unchanged; a clean retry creates one founder thread. Saved Todo briefs, then legs
 and workflow inputs are checked again before a new copy is materialized. Native owner failure
 and settlement paths retain their existing disposition; no replay is added.

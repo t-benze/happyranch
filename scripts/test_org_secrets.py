@@ -395,6 +395,45 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 400)
             self.assertEqual(len(rows(org, 'threads')), len(before[2][0]) + 1)
 
+    async def test_content_dream_compaction_index_before_thread(self) -> None:
+        from scripts.test_agent_retirement import fixture, files, rows
+        from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
+        from runtime.models import DreamRecord, DreamStatus
+        from datetime import datetime, timezone, timedelta
+        async with fixture(self.root / 'content-dream-compaction') as (org, client):
+            memory = MemoryStore(org.root / 'workspaces/worker/memory')
+            for index in range(3):
+                item = memory.write_entry(MemoryItem(id=f'MEM-{index + 1:03d}', slug=f'old-{index}',
+                    title='Clean old reflection', topic='synthetic', body='Clean old body', salience=0), agent='worker')
+                # Seed genuinely historical data; production writes stamp the current time.
+                item.authored_at = '2020-01-01T00:00:00Z'
+                item.updated_at = item.authored_at
+                memory.path_for(item.id, item.slug).write_text(memory._serialize(item))
+            (org.root / 'org/config.yaml').write_text('memory_compaction:\n  enabled: true\n  auto_trigger_entry_count: 1\n')
+            now = datetime.now(timezone.utc)
+            org.db.insert_dream(DreamRecord(id='DRM-compaction', agent_name='worker', local_date=now.date().isoformat(),
+                scheduled_for=now, window_end=now + timedelta(hours=1), status=DreamStatus.RUNNING))
+            store = store_for(org.root)
+            store.mutate('create', 'SYNTH_NAME', '## synthetic (2)', operation())
+            body = dict(summary='Clean summary', learnings=[
+                dict(slug='first', title='First clean reflection', topic='synthetic', body='Clean first body'),
+                dict(slug='second', title='Second clean reflection', topic='synthetic', body='Clean second body')],
+                founder_thread=dict(needed=True, subject='Clean subject', body_markdown='Clean message'))
+            def effects():
+                return (files(memory._root), files(org.root / 'threads'),
+                        tuple(rows(org, table) for table in ('threads', 'thread_messages', 'audit_log', 'dreams')))
+            before = effects()
+            response = await client.post('/api/v1/orgs/alpha/dreams/DRM-compaction/complete', json=body)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['detail']['code'], 'org_secret_content_refused')
+            self.assertTrue(effects() == before)
+            store.mutate('replace', 'SYNTH_NAME', self.sentinels[0], operation())
+            response = await client.post('/api/v1/orgs/alpha/dreams/DRM-compaction/complete', json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(org.db.get_dream('DRM-compaction').status, DreamStatus.COMPLETED)
+            self.assertEqual(len(rows(org, 'threads')), len(before[2][0]) + 1)
+            self.assertEqual(sum(item.lifecycle == 'evicted' for item in memory.list_entries()), 3)
+
     async def test_content_retained_native_writer_refusal_zero_effect(self) -> None:
         from scripts.test_agent_retirement import fixture, files, rows
         from runtime.org_secrets.content import REFUSAL_CODE
