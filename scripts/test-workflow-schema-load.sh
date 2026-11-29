@@ -10259,10 +10259,13 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         real_client = httpx.Client
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://private') as client:
+                responses = []
                 def transport(request):
                     response = asyncio.run_coroutine_threadsafe(client.send(request), loop).result(timeout=10)
+                    responses.append((response.status_code, response.json()))
                     return httpx.Response(response.status_code, content=response.content, headers=response.headers)
                 for form in ('repository-resolve', 'repository-bind', 'repository-preflight', 'finalize'):
+                    responses.clear()
                     declaration = dict(format='workflow-sequential-repository-command@1', repo_key='private', base='a'*40, scope=['runtime'])
                     if form == 'finalize':
                         workspace = Path(os.environ['HAPPYRANCH_DAEMON_HOME']) / 'org/workspaces/manager'
@@ -10285,7 +10288,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 return exc.code
                         return 0
                     status = await asyncio.to_thread(invoke)
-                    assert status == 2 and not out.getvalue() and 'sequential_domain_transport_unavailable' in err.getvalue(), (
+                    # The route owns the domain code; CLI diagnostics are sanitized.
+                    assert responses == [(409, {'detail': {'code': 'sequential_domain_transport_unavailable'}})], (form, responses)
+                    assert status == 2 and not out.getvalue() and err.getvalue().endswith(': local_transport_unavailable\n'), (
                         'new_transport_refused', form, status, out.getvalue(), err.getvalue())
                     assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes, form+' wrote rows'
                     assert payload.read_bytes() == s4bytes(declaration)
