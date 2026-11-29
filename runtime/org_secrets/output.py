@@ -219,10 +219,11 @@ def _close_exception(record: logging.LogRecord, snapshot: Snapshot) -> bool:
 def install_closed_secret_logging() -> None:
     """Guard existing AND future standard Python/Uvicorn handlers.
 
-    B calls this immediately after initial basicConfig, before any org/key
-    initialization. Wrapping Handler.format also covers later dictConfig
-    handlers, without modifying record/exception objects used by native owners.
-    Native writes outside Python handlers require separate B qualification.
+    Daemon main installs this immediately after initial basicConfig, before
+    the first startup record or any org/key initialization, on native, frozen
+    and service launches. Wrapping Handler.format also covers later Uvicorn
+    dictConfig handlers, without modifying record/exception objects used by
+    native owners. Native writes outside Python handlers are not intercepted.
     """
     original = logging.Handler.format
     if getattr(original, '_org_secret_closed', False):

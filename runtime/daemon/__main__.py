@@ -1140,6 +1140,8 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    from runtime.org_secrets import output
+    output.install_closed_secret_logging()
     # Parse the command line BEFORE any daemon-home initialization that can
     # throw: a hostile/malformed daemon home must never leak an uncaught
     # traceback out of an otherwise-controlled invocation.
