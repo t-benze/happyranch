@@ -5146,3 +5146,18 @@ numbers, not a latency promise. Full keeper/local CI/OpenAPI checks run through
 an owned persistent job at the committed head. B owns initial logging wiring,
 C41 cold-start and native/service qualification; direct helper tests do not
 qualify startup.
+
+### #1944 slice 4 queued-drain checks
+
+`uv run --frozen python -B -m unittest scripts.test_thread_startup_release.ThreadQueuedDrainTests -v`
+uses the existing standalone private-org venue: real ThreadQueue/worker, runner,
+materialization/effect intervals, host FIFO and lifespan order, SQLite append
+writers, startup capture/sweep and normal reservation. Native/provider I/O and
+injected failures are synthetic; the private daemon lock is actually held.
+It covers submission refusal, FIFO drain, certificate-before-deferral interruption,
+closed preparation, pre-arm failures and missing/stale/open/unproven/live/held/
+revoked/terminal negatives. It adds no daemon action or CI lane. Model F's
+`current.cfg` and `drain-no-deferral.cfg` use the pinned TLC recipe in its README.
+Full focused module, `scripts/local_ci.sh all`, OpenAPI `--check` and publication
+use persistent jobs and actual receipts as required by the explicit task brief.
+Retired units and ad hoc Product E2E remain excluded; integration stays SKIPPED.

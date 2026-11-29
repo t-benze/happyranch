@@ -1789,3 +1789,16 @@ cleanup: these audit receipts never authorize journal settlement. Existing
 unknowns (including the cancelled pilot's 256 entries), strict journal limits,
 producer checks, preparation_recovery and original-owner proof rules above are
 unchanged. Later preparation/launch uncertainty retains those same rules.
+
+### Queued thread drain (#1944 slice 4)
+
+Original no-launch drain now preserves the same pending TASK_FOLLOWUP as a real
+deferral, including through shutdown's closed native admission. The original
+owner joins submitted workers/dispatch, writes a bounded exact-row
+`thread_no_launch_closed` companion, then settles its lifecycle using the retained
+runner's DB-only finish. Startup captures before recovery, requires proven prior
+daemon exclusion and revalidates positive closure, permission and holds before
+one deferral append. Open repository preparations, failed prepare/abandon,
+missing/stale certificates, current owners and terminal followups retain their
+blocks. No token/range/source/retry or founder-aborted terminality is reset.
+See the [host closure contract](../../specs/2026-08-24-host-resource-concurrency.md) for the complete ordering and limits.

@@ -83,6 +83,7 @@ class ThreadLifecycle(Closed):
 ATTESTATION_ACTION = "thread_abort_predecessor_attested"
 CLOSURE_ACTION = "thread_original_producer_closed"
 QUIESCENT_ACTION = "thread_abort_predecessor_quiescent"
+NO_LAUNCH_ACTION = "thread_no_launch_closed"
 
 
 class ClosedEffect(Closed):
@@ -149,6 +150,36 @@ class PreviousDaemonProof(Closed):
     transition_boot: bool
     reason: Literal["earlier_lock_holders_gone", "previous_pid_confirmed_dead"]
     previous_pid: Annotated[int, Field(gt=0)] | None
+
+
+class ThreadNoLaunchClosure(Closed):
+    version: Annotated[int, Field(ge=1, le=1)] = 1
+    org_slug: ID
+    thread_id: ID
+    invocation_id: Annotated[int, Field(gt=0)]
+    agent_id: ID
+    session_id: ID
+    preparation_id: ID
+    lifecycle_audit_id: Annotated[int, Field(gt=0)]
+    generation: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    workers: Annotated[tuple[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")], ...], Field(max_length=128)]
+    repository_worker: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None
+    inventory: ClosedInventory
+    preparation_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    closure: Literal["refused_before_submit", "joined_before_backend_prepare"]
+    retry_initialized: bool
+    boundary: Literal["host", "provider"]
+    phase: Literal["initial", "fallback", "nudge"]
+    ordinal: Annotated[int, Field(ge=0, le=64)]
+    schedule: Annotated[tuple[Annotated[float, Field(ge=0, le=86400)], ...], Field(max_length=64)]
+
+    @model_validator(mode="after")
+    def worker_inventory(self) -> ThreadNoLaunchClosure:
+        if (len(set(self.workers)) != len(self.workers)
+                or self.repository_worker is not None and self.repository_worker not in self.workers
+                or self.closure == "joined_before_backend_prepare" and self.repository_worker is None):
+            raise ValueError("no-launch original worker inventory")
+        return self
 
 
 class ThreadCleanupEvidence(Closed):
@@ -246,13 +277,17 @@ class ThreadAdmissionStore:
             if (org, owner.thread_id, owner.agent_id) != (self.org_slug, inv.thread_id, row["agent"]):
                 raise ValueError("cleanup fact scope")
             if owner.invocation_id == inv.id:
-                if (owner.agent_id, owner.session_id) != (inv.agent_name, inv.session_id):
+                if (owner.agent_id != inv.agent_name or owner.session_id != inv.session_id
+                        and not (isinstance(fact, ThreadNoLaunchClosure) and inv.session_id is None)):
                     raise ValueError("cleanup fact invocation")
                 result.append((row["id"], fact))
             else:
                 # Count siblings toward the same bound, without selecting them.
                 result.append((row["id"], None))
         return [(key, fact) for key, fact in result if fact is not None]
+
+    def no_launch_closures_uncommitted(self, inv: Any) -> list[tuple[int, ThreadNoLaunchClosure]]:
+        return self._facts_uncommitted(inv, NO_LAUNCH_ACTION, ThreadNoLaunchClosure)
 
     def closures_uncommitted(self, inv: Any) -> list[tuple[int, ThreadProducerClosure]]:
         return self._facts_uncommitted(inv, CLOSURE_ACTION, ThreadProducerClosure)
@@ -283,7 +318,7 @@ class ThreadAdmissionStore:
         return facts
 
     def append_fact_uncommitted(self, inv: Any, action: str, fact: Any) -> int:
-        if action not in (CLOSURE_ACTION, QUIESCENT_ACTION):
+        if action not in (CLOSURE_ACTION, QUIESCENT_ACTION, NO_LAUNCH_ACTION):
             raise ValueError("invalid cleanup action")
         payload = json.loads(fact.model_dump_json())
         raw = json.dumps(payload)
@@ -292,7 +327,8 @@ class ThreadAdmissionStore:
         owner = fact.owner if isinstance(fact, ThreadCleanupEvidence) else fact
         org = owner.org if isinstance(fact, ThreadCleanupEvidence) else owner.org_slug
         if (org, owner.thread_id, owner.invocation_id, owner.agent_id, owner.session_id) != (
-                self.org_slug, inv.thread_id, inv.id, inv.agent_name, inv.session_id):
+                self.org_slug, inv.thread_id, inv.id, inv.agent_name,
+                fact.session_id if isinstance(fact, ThreadNoLaunchClosure) and inv.session_id is None else inv.session_id):
             raise ValueError("cleanup fact owner")
         return self.db.insert_audit_log_uncommitted(task_id=inv.thread_id, agent=inv.agent_name,
             action=action, payload=payload)

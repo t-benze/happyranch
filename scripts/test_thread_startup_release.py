@@ -24,7 +24,7 @@ from runtime.infrastructure.thread_delivery_release import (
     STARTUP_ACTION, Budget, PreviewRequest, ReleaseCommand, ReleaseReader, ReleaseUnavailable,
     Selection, digest, delivery_view, native_read, preview,
 )
-from runtime.models import ThreadMessageKind, ThreadRecord
+from runtime.models import ThreadMessageKind, ThreadRecord, ThreadInvocationStatus
 from runtime.orchestrator.team_move import DeferredTeamMove
 
 PROVEN = LockProof(True, False, "earlier_lock_holders_excluded", None)
@@ -505,6 +505,17 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                         raise AssertionError("original provider not released")
                     return ExecutorResult(success=True, duration_seconds=0.0)
 
+                original_finish = ThreadPreparation.finish
+                def finish(owner: Any, **kwargs: Any) -> Any:
+                    if crash and owner._drain_mode:
+                        raise RuntimeError("synthetic crash after certificate commit")
+                    return original_finish(owner, **kwargs)
+                def prepare_failure(*args: Any, **kwargs: Any) -> Any:
+                    if window == "prepare_failure":
+                        raise OSError("synthetic backend preparation failed")
+                    if window == "abandon_failure":
+                        return PendingHandle(state.host_supervisor._backend.name, "synthetic", "synthetic", invocation_kind="thread")
+                    raise AssertionError("no backend prepare")
                 executor = SimpleNamespace(build_launch_spec=lambda **kw: LaunchSpec(("synthetic-provider",)), run=provider)
                 shutil.rmtree(native.cg)
                 with patch.object(native.backend, "prepare", return_value=pending), patch.object(
@@ -1738,6 +1749,312 @@ raise AssertionError("crash window was not reached")
                         release.set()
                         await recovery.close()
             asyncio.run(scenario())
+
+
+class ThreadQueuedDrainTests(unittest.IsolatedAsyncioTestCase):
+    """Real queue/runner/preparation/host admission; synthetic provider only."""
+
+    @asynccontextmanager
+    async def drain_case(self, root: Path, window: str, *, crash: bool = False) -> Any:
+        import asyncio
+        from runtime.daemon import thread_runner as runner
+        from runtime.daemon.thread_queue import ThreadJob, thread_worker_loop
+        from runtime.orchestrator.workspace_adapters import write_canonical_instruction_pair
+        from runtime.org_secrets.keyring import OSKeyring
+        from runtime.platform.session_backend import LaunchSpec, PendingHandle
+        from runtime.platform.passthrough_backend import PassthroughBackend
+        from runtime.orchestrator.thread_move import ThreadPreparation
+        try:
+            from runtime.orchestrator.thread_move import ThreadDrainDeferred
+        except ImportError:  # Exercise observable contracts against the pre-fix code.
+            ThreadDrainDeferred = DeferredTeamMove
+        from runtime.models import ThreadInvocationPurpose
+
+        with patch.object(OSKeyring, "read", return_value=b"x"*32), patch(
+            "runtime.platform.backend_factory.select_session_backend", return_value=PassthroughBackend()
+        ):
+            async with fixture(root/"org") as (org, client):
+                state = client._transport.app.state.daemon
+                state.host_cleanup_recovery.store.home.chmod(0o700)
+                state.host_cleanup_recovery.turn()
+                write_canonical_instruction_pair(org.root/"workspaces/worker", "Synthetic drain.\n")
+                db = org.db
+                db.insert_thread(ThreadRecord(id="THR-drain", subject="Queued drain"))
+                db.add_thread_participant("THR-drain", "worker", added_by="founder")
+                db.record_conversational_arrival(thread_id="THR-drain", speaker="founder",
+                    kind=ThreadMessageKind.MESSAGE, body_markdown="Synthetic followup", recipients=[])
+                inv = db.mint_thread_invocation(thread_id="THR-drain", agent_name="worker",
+                    triggering_seq=1, purpose=ThreadInvocationPurpose.TASK_FOLLOWUP)
+                before = db.get_invocation_any_status(inv.invocation_token)
+                acquired, owners = [], []
+                original_acquire = org._acquire_native_task
+                original_fifo = state.host_supervisor._admission.acquire
+                def acquire(worker: Any) -> bool:
+                    owners.append(worker.owner)
+                    if window == "submission":
+                        org._runner_admission_closed = True
+                    acquired.append(original_acquire(worker))
+                    return acquired[-1]
+                def fifo(*args: Any, **kwargs: Any) -> Any:
+                    if window != "lifespan":
+                        state.host_supervisor._admission.shutdown()
+                    return original_fifo(*args, **kwargs)
+                original_finish = ThreadPreparation.finish
+                def finish(owner: Any, **kwargs: Any) -> Any:
+                    if crash and owner._drain_mode:
+                        raise RuntimeError("synthetic crash after certificate commit")
+                    return original_finish(owner, **kwargs)
+                def prepare_failure(*args: Any, **kwargs: Any) -> Any:
+                    if window == "prepare_failure":
+                        raise OSError("synthetic backend preparation failed")
+                    if window == "abandon_failure":
+                        return PendingHandle(state.host_supervisor._backend.name, "synthetic", "synthetic", invocation_kind="thread")
+                    raise AssertionError("no backend prepare")
+                executor = SimpleNamespace(build_launch_spec=lambda **kw: LaunchSpec(("synthetic-provider",)),
+                    run=lambda **kw: self.fail("drain must never reach provider"))
+                with patch.object(org, "_acquire_native_task", side_effect=acquire), patch.object(
+                    runner, "_build_executor_for_provider", return_value=executor
+                ), patch.object(state.host_supervisor._backend, "prepare", side_effect=prepare_failure) as prepare, patch.object(
+                    ThreadPreparation, "finish", finish
+                ), (patch.object(runner, "materialize_workspace_skills", side_effect=RuntimeError("synthetic materialization failure"))
+                    if window == "materialization" else nullcontext()
+                ), (patch.object(ThreadPreparation, "_thread_move_commit", side_effect=ThreadDrainDeferred("synthetic prelaunch refusal"))
+                    if window == "abandon_failure" else nullcontext()
+                ), (patch.object(state.host_supervisor._backend, "abandon", side_effect=OSError("synthetic abandon failure"))
+                    if window == "abandon_failure" else nullcontext()
+                ), (
+                    patch.object(state.host_supervisor._admission, "acquire", side_effect=fifo)
+                    if window in ("fifo", "lifespan") else nullcontext()
+                ):
+                    if window == "lifespan":
+                        state.host_supervisor._residue.note_measurement_failure("synthetic independent host block")
+                    job = ThreadJob(org.slug, inv.invocation_token)
+                    await org.thread_queue.put_once(job)
+                    worker = asyncio.create_task(thread_worker_loop(state, state.settings))
+                    try:
+                        for _ in range(160):
+                            if window == "lifespan" and state.host_supervisor._admission.queue_depth():
+                                break
+                            if owners and inv.invocation_token not in org.thread_queue._published_once_tokens:
+                                break
+                            await asyncio.sleep(0.025)
+                        if window != "lifespan":
+                            self.assertNotIn(inv.invocation_token, org.thread_queue._published_once_tokens,
+                                "queue must release original deferral")
+                        else:
+                            self.assertEqual(state.host_supervisor._admission.queue_depth(), 1)
+                        yield SimpleNamespace(org=org, state=state, db=db, inv=inv, before=before,
+                            app=client._transport.app, worker=worker,
+                            owner=owners[0],
+                            acquired=acquired, prepare=prepare)
+                    finally:
+                        worker.cancel()
+                        await asyncio.gather(worker, return_exceptions=True)
+                        org._runner_admission_closed = False
+
+    async def test_both_drain_windows_preserve_followup_and_defer(self) -> None:
+        for window in ("submission", "fifo"):
+            with self.subTest(window=window), tempfile.TemporaryDirectory() as scratch:
+                async with self.drain_case(Path(scratch), window) as case:
+                    inv = case.db.get_invocation_any_status(case.inv.invocation_token)
+                    state = case.db._team_move_coordinator.threads.store.read_uncommitted(inv)
+                    self.assertEqual(inv.status.value, "pending", "clean drain must preserve TASK_FOLLOWUP")
+                    self.assertTrue(state.deferred and state.producer_settled,
+                        "clean drain must persist real deferral")
+                    self.assertFalse(state.unknown)
+                    self.assertEqual(state.attempts, ())
+                    self.assertEqual((inv.invocation_token, inv.triggering_seq, inv.purpose, inv.session_id),
+                        (case.before.invocation_token, case.before.triggering_seq, case.before.purpose, case.before.session_id))
+                    self.assertTrue(case.db._thread_release_pair_permitted_uncommitted(inv.thread_id, inv.agent_name))
+                    self.assertFalse(case.org._native_task_users)
+                    self.assertEqual(case.acquired, [False] if window == "submission" else [True, True, True],
+                        "DB-only finish must not reenter native admission")
+                    facts = case.db._team_move_coordinator.threads.store.no_launch_closures_uncommitted(inv)
+                    self.assertEqual(len(facts), 1)
+                    self.assertEqual(facts[0][1].closure, "refused_before_submit" if window == "submission" else "joined_before_backend_prepare")
+                    if window == "fifo":
+                        self.assertTrue(facts[0][1].inventory.intervals)
+                        self.assertTrue(all(v.closed for v in facts[0][1].inventory.intervals))
+                    case.prepare.assert_not_called()
+                    admission = case.db._team_move_coordinator.threads
+                    self.assertNotIn(inv.id, admission.live)
+                    self.assertIn(inv.invocation_token, sweep(case.org, _StartupThreadReleases(case.db, case.org.slug, PROVEN)))
+                    self.assertIn(inv.invocation_token, sweep(case.org, _StartupThreadReleases(case.db, case.org.slug, PROVEN)))
+                    import asyncio
+                    from runtime.daemon.thread_breaker_scheduler import thread_breaker_scheduler_loop
+                    case.worker.cancel()
+                    await asyncio.gather(case.worker, return_exceptions=True)
+                    published = asyncio.Event()
+                    original_put = case.org.thread_queue.put_once
+                    publications = []
+                    async def put_once(job: Any) -> None:
+                        publications.append(job.invocation_token)
+                        await original_put(job)
+                        if len(publications) >= 2:
+                            published.set()
+                    with patch.object(case.org.thread_queue, "put_once", side_effect=put_once):
+                        publisher = asyncio.create_task(thread_breaker_scheduler_loop(case.state, interval_seconds=0.01))
+                        try:
+                            await asyncio.wait_for(published.wait(), 4)
+                        finally:
+                            publisher.cancel()
+                            await asyncio.gather(publisher, return_exceptions=True)
+                    self.assertEqual(set(publications), {inv.invocation_token})
+                    self.assertEqual(case.org.thread_queue.size, 1, "publisher polls must dedupe the same followup")
+                    job = await case.org.thread_queue.get()
+                    self.assertEqual(job.invocation_token, inv.invocation_token)
+                    later = admission.reserve(inv.invocation_token)
+                    self.assertIsNotNone(later)
+                    with self.assertRaises(DeferredTeamMove):
+                        admission.reserve(inv.invocation_token)
+                    later.finish(deferred=True, failed=False)
+
+    async def test_real_lifespan_closes_queued_owner_before_database(self) -> None:
+        import asyncio
+        from runtime.daemon import jobs_runner
+        async def dormant(*args: Any, **kwargs: Any) -> None:
+            await asyncio.Event().wait()
+        loops = ("thread_queue.thread_worker_loop", "thread_breaker_scheduler.thread_breaker_scheduler_loop",
+            "dream_queue.dream_worker_loop", "dream_scheduler.dream_scheduler_loop", "wake_queue.wake_worker_loop",
+            "work_hours_scheduler.work_hours_scheduler_loop", "schedule_queue.schedule_worker_loop",
+            "schedule_scheduler.schedule_scheduler_loop", "zombie_reaper.zombie_reaper_loop", "disk_sweeper.disk_sweeper_loop",
+            "exchange_reaper.exchange_reaper_loop", "direct_connect_projection_sweep.direct_connect_projection_sweep_loop",
+            "workspace_cleanup_scheduler.workspace_cleanup_scheduler_loop", "shared_artifacts_scheduler.shared_artifacts_scheduler_loop")
+        with tempfile.TemporaryDirectory() as scratch:
+            async with self.drain_case(Path(scratch), "lifespan") as case:
+                observed = []
+                original_close = case.db.close
+                def close_db() -> None:
+                    inv = case.db.get_invocation_any_status(case.inv.invocation_token)
+                    state = case.db._team_move_coordinator.threads.store.read_uncommitted(inv)
+                    self.assertTrue(state.deferred and state.producer_settled,
+                        "lifespan must persist queued deferral before database close")
+                    self.assertFalse(state.unknown)
+                    self.assertEqual(inv.status.value, "pending")
+                    self.assertFalse(case.org._runner_tasks or case.org._native_task_users)
+                    self.assertTrue(case.org._runner_admission_closed)
+                    case.prepare.assert_not_called()
+                    observed.append("closed")
+                    original_close()
+                with ExitStack() as stack:
+                    for name in loops:
+                        stack.enter_context(patch("runtime.daemon."+name, side_effect=dormant))
+                    for name in ("_RESUME_MAIN_LOOP", "_ORCH_RESOLVER", "_JOBS_SHUTTING_DOWN"):
+                        stack.enter_context(patch.object(jobs_runner, name, getattr(jobs_runner, name)))
+                    stack.enter_context(patch.object(case.db, "close", side_effect=close_db))
+                    lifespan = case.app.router.lifespan_context(case.app)
+                    await lifespan.__aenter__()
+                    closing = asyncio.create_task(lifespan.__aexit__(None, None, None))
+                    try:
+                        done, _ = await asyncio.wait({closing}, timeout=4)
+                        self.assertIn(closing, done,
+                            "lifespan must join the original queued consumer before DB close")
+                        await closing
+                    finally:
+                        # Test hygiene only: a failing bounded join still reports
+                        # its timeout; release the original consumer before exit.
+                        if not closing.done():
+                            case.worker.cancel()
+                            await asyncio.wait_for(closing, 4)
+                self.assertEqual(observed, ["closed"])
+
+    async def test_preparation_errors_remain_sticky_without_certificate(self) -> None:
+        for window in ("materialization", "prepare_failure", "abandon_failure"):
+            with self.subTest(window=window), tempfile.TemporaryDirectory() as scratch:
+                async with self.drain_case(Path(scratch), window) as case:
+                    inv = case.db.get_invocation_any_status(case.inv.invocation_token)
+                    admission = case.db._team_move_coordinator.threads
+                    state = admission.store.read_uncommitted(inv)
+                    self.assertTrue(state.failed_cleanup, "pre-arm preparation error must stay sticky")
+                    if window == "materialization":
+                        case.prepare.assert_not_called()
+                    else:
+                        case.prepare.assert_called_once()
+                    self.assertEqual(admission.store.no_launch_closures_uncommitted(inv), [])
+                    self.assertEqual(admission.capture_no_launch_drains(PROVEN), ())
+                    self.assertNotIn(inv.invocation_token, admission.runnable_tokens())
+
+    async def test_certificate_crash_window_and_startup_negatives(self) -> None:
+        import os
+        from runtime.daemon.lifetime_lock import acquire_daemon_lock
+        for negative in ("none", "startup", "unproven", "live", "missing", "open_preparation", "revoked", "changed", "terminal", "hold"):
+            with self.subTest(negative=negative), tempfile.TemporaryDirectory() as scratch:
+                async with self.drain_case(Path(scratch), "fifo", crash=True) as case:
+                    admission = case.db._team_move_coordinator.threads
+                    inv = case.db.get_invocation_any_status(case.inv.invocation_token)
+                    state = admission.store.read_uncommitted(inv)
+                    self.assertFalse(state.producer_settled)
+                    self.assertEqual(len(getattr(admission.store, "no_launch_closures_uncommitted", lambda inv: [])(inv)), 1,
+                        "drain crash window needs a durable positive no-launch certificate")
+                    self.assertTrue(all(w.returned.is_set() for w in case.owner._invocation_workers))
+                    # Actual private lock exclusion; a child that owned the lock-era
+                    # marker has exited. No live daemon home or DB is involved.
+                    home = Path(scratch)/"lock-home"
+                    home.mkdir()
+                    child = subprocess.run([sys.executable, "-c", "from pathlib import Path; import sys; "
+                        "from runtime.daemon.lifetime_lock import acquire_daemon_lock, record_daemon_pid; "
+                        "p=Path(sys.argv[1]); acquire_daemon_lock(p); record_daemon_pid(p)", str(home)],
+                        capture_output=True, text=True, timeout=5)
+                    self.assertEqual(child.returncode, 0, child.stderr)
+                    lock = acquire_daemon_lock(home)
+                    try:
+                        self.assertTrue(lock.proof.proven)
+                        if negative == "open_preparation":
+                            import time
+                            from runtime.orchestrator.workspace_adapters import _RepoPreparationEvidence
+                            from runtime.infrastructure.memory_collection import CollectionObserver
+                            case.db._memory_collection_context = SimpleNamespace(db=case.db,
+                                memory_collection=CollectionObserver(org=case.org.slug, root=case.org.root, db=case.db))
+                            repository = Path(scratch)/"opened-repository"
+                            repository.mkdir()
+                            info = repository.stat()
+                            evidence = _RepoPreparationEvidence(case.owner, case.state.host_supervisor,
+                                {"path": str(repository), "device": info.st_dev, "inode": info.st_ino},
+                                lambda **kwargs: None, time.monotonic()+10, None)
+                            case.owner._repository_preparations[evidence.obligation] = evidence
+                            from runtime.infrastructure.db.tasks import repository_preparation_event
+                            case.db.append_repository_preparation_uncommitted(repository_preparation_event(
+                                evidence.binding, evidence.repository, evidence.obligation, 0, "opened"))
+                            case.db._conn.commit()
+                            self.assertEqual(case.db.repository_preparation_history_uncommitted(inv.thread_id)[-1]["event"]["phase"], "opened")
+                        captured = admission.capture_no_launch_drains(lock.proof)
+                        self.assertEqual(len(captured), 1)
+                        if negative != "live":
+                            # Original runner and every independent return above are
+                            # closed; reconstruct only process-local admission maps.
+                            admission.live.clear()
+                            admission.controls.clear()
+                        if negative == "missing":
+                            captured = ()
+                        if negative == "revoked":
+                            case.db.remove_thread_participant(inv.thread_id, inv.agent_name)
+                        if negative == "terminal":
+                            case.db.fail_invocation(inv.invocation_token, status=ThreadInvocationStatus.FAILED, decline_reason="synthetic terminal followup")
+                        if negative == "changed":
+                            admission.write(case.owner, phase="fallback", retry_initialized=False, schedule=(), ordinal=0)
+                        before = snapshot(case.db, inv.thread_id)
+                        proof = LockProof(False, True, "synthetic unproven", None) if negative == "unproven" else lock.proof
+                        with (patch.object(admission, "check_agent_uncommitted", side_effect=DeferredTeamMove("team_move_thread_held"))
+                            if negative == "hold" else nullcontext()
+                        ):
+                            if negative == "startup":
+                                entry._initialize_runnable_startup(case.state, lock_proof=proof)
+                            else:
+                                admission.recover_no_launch_drains(proof, captured)
+                        final = admission.store.read_uncommitted(case.db.get_invocation_any_status(inv.invocation_token))
+                        if negative in ("none", "startup"):
+                            self.assertTrue(final.deferred and final.producer_settled,
+                                "certified no-launch crash must recover as a real deferral")
+                            after = snapshot(case.db, inv.thread_id)
+                            admission.recover_no_launch_drains(proof, captured)
+                            self.assertEqual(snapshot(case.db, inv.thread_id), after)
+                            self.assertIn(inv.invocation_token, admission.runnable_tokens())
+                        else:
+                            self.assertEqual(snapshot(case.db, inv.thread_id), before,
+                                "negative no-launch evidence must append nothing")
+                            self.assertFalse(final.producer_settled)
+                    finally:
+                        os.close(lock.fd)
 
 
 class StartupReleaseTests(unittest.IsolatedAsyncioTestCase):

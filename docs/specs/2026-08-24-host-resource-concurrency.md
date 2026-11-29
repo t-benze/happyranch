@@ -474,7 +474,7 @@ successor; no manual step or restart is needed. The bounded
 [host-cleanup Model F](formal/host-cleanup/README.md) checks exact-row proof,
 append-only history, cause generations, discovery, FIFO and indefinite retry,
 with intended negative configurations. It is not Python/systemd proof. Health
-projection and queued-drain repair remain later slices of this draft PR.
+projection remains a later slice of this draft PR; queued-drain closure is described below.
 
 An absent aggregate slice is materialized before arming, including on a fresh
 host. Start/query/path/identity readback failure refuses launch with a fixed WHY
@@ -884,3 +884,34 @@ does not itself mark measurement failure without an earlier sampler error.
 Reconcile the exception/receipt and authenticated termination contracts, plus
 any supervisor scope, before a separate lifecycle repair. This annotation
 records the conflict rather than changing that policy or claiming termination.
+
+### Queued thread drain with positive no-launch closure (#1944 slice 4)
+
+A refusal before executor submission raises the existing typed deferral path.
+Cancellation in the host FIFO likewise defers before `backend.prepare`; genuine
+materialization, preparation and abandonment failures retain their failure and
+cleanup uncertainty. Original worker/context returns and stop dispatch are joined.
+The DB-only finish tail stays under the retained runner lifetime and does not
+request closed native admission. Founder-aborted invocation rows stay terminal.
+
+On these two drain paths only, the original owner appends `thread_no_launch_closed`
+in the existing thread/agent audit scope before its ordinary lifecycle deferral.
+Its strict, at-most-16-KiB payload binds the selected final row, full thread owner,
+worker generation/returned submissions, closed effect inventory, validated closed
+repository-preparation digest, and the unchanged explicit retry state. No attempt
+or possible launch may exist. An empty map, missing PID or absent journal proves
+nothing. Open/failed repository preparation and failed prepare/abandon never gain
+this certificate. Lifecycle-v1, settled attempts, sticky cleanup failures and
+append validation remain unchanged.
+
+Normal startup captures the pending population before any org recovery tail,
+with a proven lifetime-lock exclusion. The prepass runs before delivery cutover,
+recovery and generic reaping. It rechecks the captured invocation and exact final
+row/certificate, preparation streams, absence of current original owners, open
+thread/participant, delivery permission and move holds before appending one real
+`deferred=true, producer_settled=true` lifecycle row. Existing bounded readers and
+the 4096-row/2-MiB capture sentinel refuse exhaustion. Repeated passes append
+nothing; ordinary `runnable_tokens`/queue dedupe reserve the same pending followup
+once. This grants no new delivery permission, retry allowance or native census
+exemption. Historical no-attempt/unsettled rows without positive closure remain
+blocked, and terminal followups are never revived.

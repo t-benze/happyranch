@@ -596,6 +596,10 @@ def _sweep_on_startup(
             # THR-357 Fix 1: one captured pre-admission population, only with
             # proven lifetime-lock exclusion and recorded late-failure proof.
             if startup_releases is not None:
+                move = getattr(db, "_team_move_coordinator", None)
+                if move is not None:
+                    move.threads.recover_no_launch_drains(startup_releases.proof,
+                        getattr(startup_releases, "no_launch_drains", ()))
                 startup_releases.run()
 
             # 6a. Activate per-pair reply delivery state for every OPEN thread
@@ -776,6 +780,7 @@ def _initialize_runnable_startup(state: DaemonState, *, lock_proof: LockProof | 
         try:
             org.db._conn.execute('PRAGMA busy_timeout=0')
             startup_releases = _StartupThreadReleases(org.db, org.slug, lock_proof)
+            startup_releases.no_launch_drains = org.db._team_move_coordinator.threads.capture_no_launch_drains(lock_proof)
             startup_preparations = getattr(org.orchestrator, "_startup_preparations", None)
         except Exception as exc:
             initial.append((org, None, None, exc))

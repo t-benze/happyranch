@@ -20,13 +20,17 @@ from runtime.infrastructure.thread_admission import (
     AbortPredecessorAttestation, ThreadAdmissionStore, ThreadAttempt, ThreadLifecycle,
     CLOSURE_ACTION, QUIESCENT_ACTION, ClosedInventory, ThreadProducerClosure,
     ThreadCleanupEvidence, cleanup_target_digest,
-    ThreadCleanupBinding,
+    ThreadCleanupBinding, ThreadNoLaunchClosure, NO_LAUNCH_ACTION,
 )
 from runtime.infrastructure.team_move_store import MoveRequest, _decode
 from runtime.models import ThreadInvocationPurpose, ThreadInvocationStatus
 from runtime.orchestrator.team_move import DeferredTeamMove, PermanentAgentIdentity
 
 logger = logging.getLogger(__name__)
+
+
+class ThreadDrainDeferred(DeferredTeamMove):
+    """Positive drain before native preparation/launch; not provider failure."""
 
 
 class AbortPredecessorAttestationRefused(Exception):
@@ -222,6 +226,7 @@ class ThreadPreparation:
         self._original_returned = False
         self._finish_failed = True
         self._cleanup_unrelated = False
+        self._drain_mode: str | None = None
         self._cleanup_records: dict[str, ThreadCleanupBinding] = {}
 
     def note_cleanup_record(self, record: Any) -> None:
@@ -500,6 +505,61 @@ class ThreadPreparation:
                 if not deferred:
                     self.admission.controls.pop(self.inv.id)
 
+    def close_no_launch_drain(self) -> None:
+        """Original runner only, after all callables and stop dispatch joined."""
+        if self._drain_mode is None or self.state.attempts or self.state.unknown:
+            return
+        from runtime.orchestrator.workspace_adapters import _repo_effect_inventory
+        inventory = ClosedInventory.model_validate_json(json.dumps(_repo_effect_inventory(self)), strict=True)
+        a, c = self.admission, self.abort_control
+        with a.move.gate, a.db._lock:
+            if not c.token.cancelled:
+                a.revalidate_uncommitted(self)
+            else:
+                # Shutdown may cancel the waiter after FIFO drain. Only the
+                # still-pending exact original can close; founder abort is terminal.
+                pending = a.db.get_pending_invocation(self.inv.invocation_token)
+                a.check_agent_uncommitted(self.inv.agent_name)
+                a._abort_predecessors_uncommitted(self)
+                thread = a.db.get_thread(self.inv.thread_id)
+                if (pending is None or pending.id != self.inv.id
+                        or a.live.get(self.inv.id) is not self or a.controls.get(self.inv.id) is not c
+                        or not a.db._thread_release_pair_permitted_uncommitted(self.inv.thread_id, self.inv.agent_name)
+                        or thread is None or thread.status != "open"
+                        or not a.db.is_thread_participant(self.inv.thread_id, self.inv.agent_name)):
+                    raise DeferredTeamMove("thread_no_launch_owner_changed")
+            workers = self._invocation_workers
+            if (not self.owner_live or self._repository_worker_active or self.attempt_open
+                    or any(not v.closed for v in self._repository_preparations.values())
+                    or any(w.key != c.key or not w.returned.is_set() or w.submission_error is not None
+                        or w.original_error is not None and not isinstance(w.original_error, ThreadDrainDeferred)
+                        for w in workers)):
+                raise DeferredTeamMove("thread_no_launch_original_unclosed")
+            with c.lock:
+                if (c.failure is not None or c.children or c.worker_running or c.launched
+                        or c.dispatch_future is not None and (not c.dispatch_future.done()
+                            or c.dispatch_future.cancelled() or c.dispatch_future.exception() is not None)):
+                    raise DeferredTeamMove("thread_no_launch_dispatch_unclosed")
+            final = a.store.read_final_uncommitted(self.inv)
+            if final is None or final[1] != self.state:
+                raise DeferredTeamMove("thread_no_launch_row_changed")
+            fact = ThreadNoLaunchClosure(org_slug=self.state.org_slug, thread_id=self.inv.thread_id,
+                invocation_id=self.inv.id, agent_id=self.inv.agent_name, session_id=self.session_id,
+                preparation_id=self.state.preparation_id, lifecycle_audit_id=final[0],
+                generation=self._worker_generation, workers=tuple(w.generation for w in workers),
+                repository_worker=next((w.generation for w in workers if w.repository_preparation), None),
+                inventory=inventory, preparation_digest=a._preparation_digest_uncommitted(self.inv, self.state),
+                closure=self._drain_mode, retry_initialized=self.state.retry_initialized,
+                boundary=self.state.boundary, phase=self.state.phase, ordinal=self.state.ordinal,
+                schedule=self.state.schedule)
+            a.db._conn.execute("BEGIN IMMEDIATE")
+            try:
+                a.store.append_fact_uncommitted(self.inv, NO_LAUNCH_ACTION, fact)
+                a.db._conn.commit()
+            except BaseException:
+                a.db._conn.rollback()
+                raise
+
     def acknowledge_runner_return(self) -> None:
         """Only the original runner tail calls this after its final worker join."""
         workers = self._invocation_workers
@@ -527,6 +587,71 @@ class ThreadMoveAdmission:
         self.cleanup_database: str | None = None
         self._local_closures: dict[int, int] = {}
         self._cleanup_checks: dict[str, ThreadCleanupEvidence] = {}
+
+    def capture_no_launch_drains(self, proof: Any) -> tuple[tuple[dict, int, ThreadNoLaunchClosure], ...]:
+        """Capture before startup tails; no map-absence or journal-absence proof."""
+        from runtime.daemon.lifetime_lock import LockProof
+        if type(proof) is not LockProof or proof.proven is not True:
+            return ()
+        with self.db._lock:
+            rows = list(self.db._conn.execute(
+                "SELECT * FROM thread_invocations WHERE status='pending' ORDER BY id LIMIT 4097"))
+            if len(rows) > 4096 or sum(len(json.dumps(dict(r)).encode()) for r in rows) > 2*1024*1024:
+                raise ValueError("no-launch startup population bound")
+            captured = []
+            for row in rows:
+                inv = self.db._row_to_invocation(row)
+                facts = self.store.no_launch_closures_uncommitted(inv)
+                if not facts:
+                    continue
+                final = self.store.read_final_uncommitted(inv)
+                matches = [fact for _, fact in facts if final is not None and fact.lifecycle_audit_id == final[0]]
+                if len(matches) > 1:
+                    raise ValueError("duplicate no-launch certificate")
+                if matches:
+                    captured.append((dict(row), final[0], matches[0]))
+            return tuple(captured)
+
+    def recover_no_launch_drains(self, proof: Any, captured: Any) -> None:
+        from runtime.daemon.lifetime_lock import LockProof
+        if type(proof) is not LockProof or proof.proven is not True:
+            return
+        for original, row_id, fact in captured:
+            with self.move.gate, self.db._lock:
+                row = self.db._conn.execute("SELECT * FROM thread_invocations WHERE id=?", (original["id"],)).fetchone()
+                if row is None or dict(row) != original:
+                    continue
+                inv = self.db._row_to_invocation(row)
+                if inv.id in self.live or inv.id in self.controls:
+                    continue
+                try:
+                    self.check_agent_uncommitted(inv.agent_name)
+                    if not self.db._thread_release_pair_permitted_uncommitted(inv.thread_id, inv.agent_name):
+                        continue
+                    thread = self.db.get_thread(inv.thread_id)
+                    if thread is None or thread.status != "open" or not self.db.is_thread_participant(inv.thread_id, inv.agent_name):
+                        continue
+                    final = self.store.read_final_uncommitted(inv)
+                    if final is None or final[0] != row_id:
+                        continue
+                    state = final[1]
+                    if (state.attempts or state.unknown or state.producer_settled or state.deferred
+                            or (fact.session_id, fact.preparation_id, fact.retry_initialized, fact.boundary,
+                                fact.phase, fact.ordinal, fact.schedule) != (state.session_id, state.preparation_id,
+                                state.retry_initialized, state.boundary, state.phase, state.ordinal, state.schedule)
+                            or fact.preparation_digest != self._preparation_digest_uncommitted(inv, state)
+                            or not any(value == fact for _, value in self.store.no_launch_closures_uncommitted(inv))):
+                        continue
+                    candidate = state.model_copy(update={"deferred": True, "producer_settled": True})
+                    self.db._conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        self.store.save_uncommitted(inv, candidate)
+                        self.db._conn.commit()
+                    except BaseException:
+                        self.db._conn.rollback()
+                        raise
+                except (ValueError, DeferredTeamMove):
+                    continue  # Positive closure missing/changed: retain the original block.
 
     def cleanup_record_retired(self, invocation_id: int) -> None:
         with self.db._lock:

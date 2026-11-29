@@ -1,10 +1,9 @@
 # Host cleanup recovery: bounded Model F
 
-Issue #1944 slices 1–3b, on the retained PR1949 branch. This is a finite
+Issue #1944 slices 1–4, on the retained PR1949 branch. This is a finite
 protocol model, **not a proof of Python execution, SQLite/systemd behavior,
 native containment or deployment**. TLC is review evidence; no dependency,
-CI trigger, merge gate or live recovery operation is added. Slice 4 will add
-queued-drain/no-launch deferral and `drain-no-deferral.cfg`; those are absent here.
+CI trigger, merge gate or live recovery operation is added. Slice 4 adds queued-drain/no-launch deferral and `drain-no-deferral.cfg`.
 
 Two outstanding records represent two uncertain attempts of one invocation and
 carry immutable owner/attempt/record/target identities. Shared invocation controls
@@ -29,6 +28,7 @@ Exclusion alone never substitutes for original-return or native proof.
 | `causes` / `NewCauseGeneration` | Accountant cause ownership; record captures generation 1, and a concurrent generation 2 must survive compare-clear |
 | `Discover` / `Restart` / `ExcludePriorDaemon` | Discovery latch through a complete inventory; startup due-now recovery and separate proven prior-daemon exclusion with retained original closure population |
 | `Retry` / `retry` / `Delays` | Cleanup backoff 1,2,5,10,30,60,60…; the model quotients intermediate delay indices to first (0) and capped (5), whose transition repeats and leaves observation enabled. These are cleanup intervals, not provider retry allowances |
+| `DrainClose` / `DrainDefer` / `DrainReserve` | Original queued no-launch closure certificate, ordinary deferral append, then normal pending followup reservation; no process or native clearance inferred from an empty attempt list |
 | `Admit` / `Release` / `queue` | Daemon-wide host gate plus predecessor proof coverage; two existing waiters keep order and identity, with the first lease released before the second admission |
 
 Safety checks retain every required cause until its obligation retires, preserve
@@ -84,6 +84,7 @@ nor a passing model.
 | `empty-active.cfg` | Accepting an empty active unit violates `NativeProofSound` (exit 12) |
 | `stale-row.cfg` | Using old-row evidence violates `ExactFinalRowRetirement` (exit 12) |
 | `finite-retry.cfg` | A finite retry cap strands a now-safe record and violates `Recovery` (exit 13) |
+| `drain-no-deferral.cfg` | Dropping the real deferral before ordinary reservation violates `DrainDeferral` (exit 12) |
 
 An initial unquotiented exploratory current run exhausted the 512 MiB heap during
 liveness checking (exit 1 after 145.274s, 1,598,915 distinct states last reported).
@@ -121,3 +122,29 @@ These model results do not repair or waive the post-main-merge executable fixtur
 failure: the focused startup suite failed before recovery assertions because
 its shared fresh-org fixture did not explicitly initialize the workflow schema.
 C08's executable two-attempt/one-proof fixture remains outstanding.
+
+## Slice 4 drain extension
+
+`drainState` adds a distinct pending TASK_FOLLOWUP with no native attempt. Its
+original callable/dispatch and repository preparation must positively close
+before an exact-row certificate; durable writes and prior-daemon exclusion after
+restart precede the real deferral stamp. Only that deferral permits the ordinary
+reservation. `DrainDeferral` rejects reservation after silently dropping the
+stamp. Weak fairness for closure/deferral/reservation extends conditional
+`Recovery` to this pending token. The finite model abstracts the closed evidence;
+it does not prove Python/SQLite preparation, lock ordering or systemd behavior.
+Existing negative configs retain their original definitions; the new config
+overrides the zero-argument `DrainNoDeferral` definition.
+
+TASK-19976 / JOB-10233, same pinned digest, Java21/TLC2.19, one worker, fp0/seed1,
+512-MiB heap and separate scratch metadirs:
+
+| Config | Exit | Generated | Distinct | Seconds | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `current.cfg` | 0 | 1882185 | 278128 | 29.989 | Safety, AppendOnly, conditional Recovery |
+| `drain-no-deferral.cfg` | 12 | 71877 | 14071 | 1.008 | Intended `DrainDeferral` violation |
+
+The negative trace closes the original producer, passes certificate/deferral
+publication, then reserves while `drainDeferred=FALSE`. Its invariant violation is
+intentional. Exact commands, stream sizes/hashes and authenticated receipt are in
+`output/TASK-19976/tlc-results.json` and `tlc-job-receipt.json` (task recall).
