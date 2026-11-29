@@ -209,6 +209,75 @@ listener remains. Only the immutable admitted home peer:443 can open; at most
 Mixed protocol versions refuse without a listener fallback. SSE stays incremental
 and quiet streams remain open until abort, policy revocation or the owner deadline;
 slow-reader failure closes their remote stream. WS stays denied.
+
+#### Manual client listener census (THR-327)
+
+From the repository root, with the existing Go/C toolchain and cached pinned
+Tailscale source available, run the combined adapter/helper fixture:
+
+```sh
+python3 -B scripts/client_census.py --output /absolute/client-census.json
+```
+
+This command builds the shipping helper and a `go test -c` executable from
+`app/mac/tsnet-bridge`. The latter's `_test.go` entry runs the production
+`prepareHomeProcess`, `homeSession`, HRP1 mux and tsnet owners. It changes only
+the existing test-side `homeTransport.upstream` address override; the real
+`net.Dialer` and pinned outer TLS still execute. No overlay, production hook,
+build tag, exported seam or shipping source rewrite is involved. To use existing
+builds instead, pass both `--test-helper /absolute/test-helper` and
+`--shipping-helper /absolute/shipping-helper`. The report records binary SHA256s.
+
+The runner starts the TLS/control/DERP/peer upstream as its own child **before**
+starting each adapter host. That server is a sibling, outside the censused
+adapter PID and all its descendants. The production Linux `ClientSession` and
+`RemoteCall` exercise join, an exact SSE event, abort and teardown over inherited
+pipes. Coordination also uses pipes. At launch, HRP1 launch/version exchange,
+join, successful stream open, abort and teardown, the observer joins `/proc`
+descriptor inodes to TCP4/TCP6, UDP4/UDP6 and Unix socket tables. Only TCP LISTEN
+and Unix accept/listen states count as listeners; connected socketpairs do not.
+Filesystem and abstract Unix names are included. All established TCP remotes
+must equal the single declared upstream endpoint; UDP is reported separately.
+If a refused helper exits during a sample, the report retains its PID/start
+identity and positive terminal-state or process-disappearance observation.
+Unreadable live owners and PID reuse fail the census; terminal processes are
+never used to discard sockets already observed.
+The unmodified existing Go TCP/filesystem-Unix/abstract-Unix oracle runs inside
+each adapter tree and must be detected before removal and a clean sample.
+Any other client listener immediately fails as a product defect.
+
+The separate shipping-binary leg runs the same adapter launch path with invalid
+version, refused target and wrong-pin join inputs, then observes refusal and
+teardown. Those pre-trust failures never dial a real home network. The HRP1
+protocol has no independent version-negotiation request: its magic and launch
+version are checked on the launch frame, followed by READY/refusal.
+
+For native QA, the existing `happyranch-mac-native-probe` string parameter accepts
+`SUITE=client-census` at the reviewed source SHA. The equivalent native fixture
+uses Foundation `Process` and the **shipping `HomePipeTransport.swift`**, compiled
+with the shipping error type, to launch the real Darwin helper/session over
+pipes. It uses the same sibling upstream, phase checks and established-TCP
+endpoint assertion. Darwin observations retain PID/PPID/start-time trees and
+selected-PID `lsof -nP` TCP/UDP and Unix fields, including Unix `ACCEPTCONN` from
+`-Tf`. Its synthetic oracle covers TCP4/TCP6 and filesystem Unix; Linux abstract
+Unix addresses are unavailable on Darwin. Missing observations or a failed
+oracle cannot produce a zero-listener acceptance. QA can also run directly:
+
+```sh
+python3 -B scripts/mac_native/probe.py --suite client-census --output /absolute/probe.json
+```
+
+This adds no Jenkins configuration, submission, CI trigger or product E2E run.
+The native fixture directly owns the production pipe transport rather than
+launching the app or claiming App/WebKit GUI coverage. Linux WebKit inclusion
+depends on the preinstalled GI/WebKit/display venue; report its executed result
+or exact unavailable prerequisite separately. Its offscreen static page selects
+WebKit's software renderer because an offscreen Wayland window has no GL
+surface; real WebKit descendant owners remain in the census. No package or
+display server is installed by this harness.
+
+Census covers production HRP1/session/tsnet owners and the production outer TLS dial against a test upstream hosted outside the censused process tree (address supplied by the existing test-only override), plus the unmodified shipping binary through pre-trust phases; the admitted RFC1918:28443 destination check and real home-network path are covered by code review and the founder home-network run, not by this harness.
+
 Its private Go module cache uses `-modcacherw` so build cleanup can remove it.
 Existing version/architecture outputs are refused; use a fresh destination.
 
@@ -938,10 +1007,10 @@ registry/summary push landed in S6-W2b (#1804). `ready=False` denotes
 a selected remote session still connecting; only its owner publishes readiness.
 The adapter calls that session's existing pinned-peer `dial`, `release` and
 native `_credential` callbacks, without constructing a proxy/listener. It shares
-the loopback proxy's authority-header stripping, injects the device credential,
+the native transport's authority-header stripping, injects the device credential,
 and reconstructs Content-Length from bounded payload bytes/streams. Response
 Content-Length/chunk framing is decoded incrementally, including SSE. Existing
-remote windows/listeners stay unchanged until S7; candidate/commit ownership
+remote windows use the inherited-pipe transport; candidate/commit ownership
 remains S5. No enrollment or daemon authentication changes.
 
 Every scheme transfer captures its target before worker dispatch. Native
