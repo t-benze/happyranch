@@ -29,18 +29,18 @@ Existing images, records and original uncertainty remain untouched; source
 retirement grants no restore, retry, unlatch, chmod, cleanup or repair authority.
 Current readiness observes storage independently of these historical records.
 
-## Explicit schema2 reference target (S2a)
+<a id="explicit-schema2-reference-target-s2a"></a>
+## Final schema2 reference target (S2a)
 
-The explicit offline command below may select `--schema-version 2` to install a
-fresh schema2 layout or upgrade a validated **zero-run, zero-history** schema1
-layout. Omission retains the offline schema1 default; the former A4 target is
-historical below. The distinct positively fresh POST `/orgs` A2 initializer
-creates final schema2 storage.
-`--check --schema-version 2` reports install-needed for a valid older layout;
-actual upgrade still requires the original verified backup/offline guards.
-Any @1 run/history refuses with `workflow_seq_nonempty_upgrade_refused`, including
-finished history. Successful upgrade reports `upgraded`; compatible schema2
-reruns remain read-only. No downgrade, live install or @2 start is authorized.
+P10 retires the standalone offline installer/check command. The distinct
+positively fresh POST `/orgs` A2 initializer creates final schema2 storage.
+Existing-org startup validates without installing or upgrading. Current setup
+requires complete installed storage and never repairs it. No replacement
+installation command, downgrade, live install or @2 start is authorized here.
+
+The former CLI could upgrade a validated zero-run, zero-history schema1 layout;
+any @1 run/history refused, including finished history. The following preserves
+that historical storage contract and attribution, not an operating procedure.
 
 Definitions/settings/original-save operations and evidence keep exact SQL and
 typed rows/rowids; only affected empty sequential tables and the ownership
@@ -105,7 +105,13 @@ current setup status, direct-v2 new-org creation and complete readers remain.
 No deployment, restart, live installation, settings/Allow change, new run or
 PR1252 release follows. Explicit offline operations below retain their own guards.
 
-## Current install-time physical integrity (I1a)
+<a id="current-install-time-physical-integrity-i1a"></a>
+## Install-time physical integrity (I1a)
+
+P10 removes only the standalone CLI orchestration. Physical integrity primitives,
+fresh-org target validation and generic invalid-result/IO/busy/budget/deadline
+checks remain. The four-stage CLI protocol below is historical; current startup
+performs no installation.
 
 I1a adds mandatory explicit full physical checks at the coherent source,
 RO/query-only verified backup, writer source after `BEGIN IMMEDIATE`, and actual
@@ -116,7 +122,8 @@ no ownership/inventory allowance. Failures use sanitized
 `install_integrity_unavailable stage=... cause=sql_budget|deadline|busy|io|invalid_result`.
 After writer acquisition, `not_installed` requires owned rollback, writer close
 and independent RO original-inventory equality; uncertain proof is `unknown`
-(exit 4). There is no new post-COMMIT physical veto or automatic restore.
+under the retired CLI. There is no new post-COMMIT physical veto or automatic
+restore.
 The existing offline backup remains operator-created and untouched; automatic
 A4 bootstrap/phase publication is retired. I2 removes inline physical checks;
 the daily read-only report is I1b. See the
@@ -156,7 +163,8 @@ This component adds no installer/startup caller or new reuse and retains
 full FK/domain checks and every existing runtime/operator allowance below.
 
 **SOURCE ONLY; isolated-copy installer evidence, no live acceptance.** TASK-14597 adds
-`scripts/install_workflow_sequential_schema.py` and the explicit installer in
+the now-retired `scripts/install_workflow_sequential_schema.py` and the installer
+primitive in
 `runtime/infrastructure/workflow_schema.py`. It uses the U2a
 complete readers and ownership@2 reference; importing source installs nothing.
 Founder THR336 msg85 / TASK14461 revision3 authorizes source delivery, selected
@@ -201,24 +209,15 @@ through P09. Their former SH/EX routing and upgrade windows supply no current
 startup, retry or installation authority. See the historical
 [discovery checkpoint](../specs/2026-11-14-automatic-workflow-setup.md#a4-original-discovery-and-upgrade-window-checkpoint).
 
-## Explicit check/install interface (isolated copies executed)
+<a id="explicit-checkinstall-interface-isolated-copies-executed"></a>
+## Retired check/install interface (historical isolated-copy evidence)
 
-Use compatible source and a separately authorized cooperative offline operation.
-The command names below describe the delivered interface, not permission to run
-it on a real org:
-
-```sh
-python scripts/install_workflow_sequential_schema.py --runtime-root /absolute/runtime --org ORG --check
-python scripts/install_workflow_sequential_schema.py --runtime-root /absolute/runtime --org ORG --confirm-cooperative-offline --backup /absolute/backup/happyranch.db --backup-sha256 VERIFIED_SHA256
-```
-
-Exit codes: **0** `compatible-already-installed` (or observed `installed`),
-**3** `install-needed` for a valid original source in check mode, **1** `refused`,
-**2** usage error, **4** `uncertain` after attempted COMMIT or connection-close
-failure. A failed COMMIT remains uncertain even if a later rollback returns.
-Keep stdout, stderr, exit status, source/backup inventory and original operation
-custody; reconcile with the original owner before any explicitly admitted retry.
-No automatic retry or success claim follows an ambiguous return.
+P10 removes the standalone installer/check entry. Its prior isolated-copy
+receipts and original source/backup/operation custody remain historical evidence.
+A failed COMMIT or uncertain close never becomes success merely because a later
+rollback returns. No compatibility command or automatic retry replaces it.
+Current registration/setup remains documented in the
+[cutover runbook](sequential-coding-cutover.md#install-and-setup-sequence).
 
 ### Historical A4 checkpoints
 
@@ -275,7 +274,11 @@ present DB path/device/inode. Nothing here restores a backup or authorizes live
 maintenance. The automatic startup caller was incomplete at that checkpoint;
 P08 retires selection and P09 removes the remaining startup scaffolding.
 
-### Explicit offline guards
+### Historical standalone installer guards
+
+The following records the retired CLI's preservation protocol. It supplies no
+current installer/check instructions. Kept setup clients retain their own
+checkpoint, identity, lifecycle, backup and fence guards.
 
 Every invocation starts with `resolve_org_database` and an immutable read-only
 SQLite connection (`mode=ro&immutable=1`, query-only, foreign keys enabled), one

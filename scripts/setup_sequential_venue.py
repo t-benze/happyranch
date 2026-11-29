@@ -18,7 +18,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.install_workflow_sequential_schema import _checkpoint_observation  # noqa: E402
 from scripts.migrate_workflow_submission_schema import (  # noqa: E402
     _lifecycle_snapshot, resolve_org_database,
 )
@@ -36,6 +35,32 @@ from runtime.workflows.sequential_venue import (  # noqa: E402
 # Exact setup_coding._MARKERS values; importing that host setup would couple owners.
 _MARKERS = ('HAPPYRANCH_RUNTIME_SESSION_ID', 'HAPPYRANCH_ORG_SLUG',
             'HAPPYRANCH_TASK_TMP_ROOT', 'HAPPYRANCH_TASK_SCRATCH_MANIFEST')
+
+
+def _file_observation(path: Path) -> tuple:
+    info = path.lstat()
+    if (not path.is_absolute() or path.resolve(strict=True) != path
+            or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+        raise ValueError('workflow_seq_file_identity_invalid:' + str(path))
+    return (str(path), info.st_dev, info.st_ino, info.st_mode,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _checkpoint_observation(path: Path) -> tuple:
+    """Immutable RO never creates/writes sidecars; nonempty recovery data refuses."""
+    observed = [_file_observation(path)]
+    for suffix in ('-wal', '-journal', '-shm'):
+        sidecar = Path(str(path) + suffix)
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            item = None
+        else:
+            item = _file_observation(sidecar)
+        if item is not None and suffix != '-shm' and item[4] != 0:
+            raise ValueError('workflow_seq_checkpoint_required:' + str(sidecar))
+        observed.append(item)
+    return tuple(observed)
 
 
 def _digest(raw: bytes) -> str:

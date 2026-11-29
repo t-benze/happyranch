@@ -1664,50 +1664,30 @@ is UNVERIFIED. V3 and actual runs remain NOT RUN; old bytes and historical
 receipts remain unchanged. U4–U9 remain held on the separate U4.0 NO-GO.
 
 
-## U2b explicit installer/check source
+<a id="u2b-explicit-installercheck-source"></a>
+## U2b retired standalone installer/check source
 
-`scripts/install_workflow_sequential_schema.py` is the sole caller of
-`workflow_schema.install_sequential_schema`; no daemon/startup/org-init
-path calls it. Both check and install first use the existing complete scoped
-reader on an immutable RO checkpointed image. Nonempty WAL/journal files refuse;
-file bookends detect observed drift. Exit0 means compatible/installed storage,
-exit3 means install-needed, exit1 refusal, exit2 usage and exit4 uncertainty.
+P10 removes `scripts/install_workflow_sequential_schema.py`, its launcher and
+source/backup/check orchestration. There is no replacement compatibility command.
+The existing venue owner now holds the exact file/checkpoint observation helpers;
+Coding setup imports both there. Identity, hardlink/symlink, sidecar and drift
+refusals, lifecycle/database resolution, cooperative org fencing, current
+Coding@2/@3 selectors and setup publication remain unchanged.
 
-New installation requires a complete original v1 ownership companion, maintained
-cooperative offline/native-owner exclusion, registered stopped lifecycle and a
-separate checksum-verified backup matching the entire source SQL/typed-row/rowid
-inventory. One native `BEGIN IMMEDIATE` with foreign keys enabled installs the
-unchanged literal extension and marker, rebuilds only ownership table/view to v2
-and copies all original v1 values/rowids. Complete independent target/data/FK
-validation and preservation comparison precede COMMIT. No ordinary-source
-adoption, old-layout upgrade, startup initialization or guard change occurs.
-Known mismatch rolls back with error evidence; failed COMMIT stays uncertain,
-never success. Installed complete storage reruns are RO no-ops. Missing marks or
-partial extension refuses; there is no repair/backfill mode.
+Fresh POST `/orgs` creation retains direct schema2 storage and physical target
+validation. Existing-org startup only validates; setup requires already-installed
+complete storage. The underlying historical installer/schema1 providers remain
+for the separate P11 disposition, including the current venue's full
+`inspect_sequential_install` reader. Default complete-reader budgets and all
+history/org/ownership/FK checks remain unchanged.
 
-The separate preservation inventory defaults to 8192 rows/64MiB/five seconds.
-TASK-15719's explicit installer alone opts into 8,388,608 rows/16GiB encoded cells,
-32MiB raw bytes per row, 32GiB chunk-hashed backup and one original 900s deadline,
-plus 640M ownership SQL steps per complete read. Every retained row/rowid is
-preserved; file-backed SQL staging replaces the capped Python ownership list.
-TASK-15741 additionally bounds inherited complete-reader sets/dicts BEFORE every
-acquisition in the same snapshot: at most160,000 tasks AND ownership marks,
-checked with COUNT limited to160,001; over-cap refuses
-`workflow_seq_install_task_ownership_count_exhausted:TABLE` before writes.
-SQL scalar lengths also gate at most64MiB of tasks.id plus all ownership cells
-(`workflow_seq_install_ownership_bytes_exhausted`), before payload fetch.
-Every original ownership/binding predicate still runs; no shared reader changes.
-See the cutover runbook for sizing and measured Python peaks.
-Runtime/venue/startup and default callers keep their budgets; unsupported rowid/virtual/generated
-shapes refuse. Original complete-reader caps and refusals remain intact. File and
-lifecycle checks are cooperative observations, not an OS fence or native closure
-proof. Even empty installed ownership@2/storage requires compatible code;
-old-code-only downgrade is unsupported and must refuse. See the
-[runbook](../../operations/sequential-workflow-storage.md) for backup, custody and
-backout limits. Execution behavior remains **UNVERIFIED**: disposable structural
-SQLite observations do not establish real install/reopen/backout safety, V3,
-current authority, native settlement or ordinary-use acceptance. U3–U9 remain
-outside this source unit.
+Historical U2b source delivery and TASK-15719/TASK-15741 isolated-copy sizing
+receipts remain attributed in the [storage runbook](../../operations/sequential-workflow-storage.md).
+They grant no live installation, restore, retry, deployment or admission authority.
+Even empty installed ownership@2/storage requires compatible code; old-code-only
+downgrade is unsupported. Preserve original backups, settings, pins, events,
+marks and uncertain effects with their original owners. Current setup and
+backout/drain rules remain in the [cutover runbook](../../operations/sequential-coding-cutover.md).
 
 
 ## Bounded U2/U3 startup composition (F-M1-REOPEN)

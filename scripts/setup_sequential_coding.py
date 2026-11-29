@@ -20,7 +20,7 @@ from pydantic import TypeAdapter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.install_workflow_sequential_schema import (  # noqa: E402
+from scripts.setup_sequential_venue import (  # noqa: E402
     _checkpoint_observation, _file_observation,
 )
 from scripts.migrate_workflow_submission_schema import (  # noqa: E402
