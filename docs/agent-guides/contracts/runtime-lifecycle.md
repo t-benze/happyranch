@@ -131,8 +131,9 @@ whole ordinary startup interval; there is no upgrade-time subtraction or
 `workflow_upgrade` partition. The ordinary <=10s load/listener target and bounded
 32M SQL, separate A/B/C and five-second complete readers remain unchanged.
 `bash scripts/test-daemon-startup-timing.sh --no-upgrade` drives the actual build
-on private bare, legacy, schema1 and current orgs, observing unchanged workflow schema/rows
-and no upgrade artifacts without starting listeners, workers or providers.
+on private bare, legacy and current orgs, observing unchanged workflow schema/rows
+and no upgrade artifacts without starting listeners, workers or providers. P11
+retires the schema1 scenario with its creation/reference support.
 
 `DaemonState.from_runtime` contains each org's construction and post-load binding
 before adding it to the runnable map. Expected SQLite/filesystem/data refusals

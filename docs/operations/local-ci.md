@@ -1421,7 +1421,7 @@ fixture, so it proves neither serving time nor production-size savings.
 It starts no daemon/worker and adds no CI selection, trigger or dependency;
 retired Python units, general integration and Product E2E are not executed.
 
-After P10, S2a schema2 observes real final storage on private databases. Its
+After P11, S2a schema2 observes real final storage on private databases. Its
 schema2 constraint fixture uses the production fresh-org initializer directly:
 
 ```bash
@@ -1429,12 +1429,15 @@ WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --schema2=
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --schema2=all
 ```
 
-Named selectors: `two_runs_one_result`, `schema1_preserved`, `one_outstanding`.
+Named selectors: `two_runs_one_result`, `engine1_in_schema2`, `one_outstanding`.
 `two_runs_one_result` checks two runs sharing one source task/result, scoped
 operation uniqueness, wait-set ownership, indexed inbox lookup, receipt uniqueness
-and immutable histories. `schema1_preserved` checks ordinary settlement without
-writes on absent/schema1 storage, and engine@1 epoch/content-return semantics plus
-complete/selected readers inside schema2. `one_outstanding` checks selected-visit
+and immutable histories. `engine1_in_schema2` retains engine@1 epoch/content-return
+semantics and complete/selected readers inside schema2. Schema1/upgrade and the
+installer precommit cases are retired with their owners; generic physical
+integrity cases remain under `--install-integrity`. The shared sequential fixture
+uses the real fresh initializer; snapshot consumers retain exact SQL and typed
+row/rowid comparisons. `one_outstanding` checks selected-visit
 uniqueness, the active-pointer FK, counters that cannot reset and immutable
 assignments. The constraint cases also check FKs and refusal to interpret @2
 reference rows as @1 history.

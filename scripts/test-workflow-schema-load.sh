@@ -189,7 +189,7 @@ if startup_tail:
     sys.argv[1:] = ['--bounded-acquisition']
 
 schema2_case = None
-SCHEMA2_CASES = ('two_runs_one_result', 'schema1_preserved', 'one_outstanding')
+SCHEMA2_CASES = ('two_runs_one_result', 'engine1_in_schema2', 'one_outstanding')
 if len(sys.argv) == 2 and sys.argv[1].startswith('--schema2='):
     schema2_case = sys.argv[1].split('=', 1)[1]
     assert schema2_case in ('all', *SCHEMA2_CASES)
@@ -245,7 +245,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--retained-corruption-phase=')
         uncommitted='between uncommitted')[sys.argv[1].split('=', 1)[1]]
     sys.argv[1:] = ['--retained-corruption']
 
-assert sys.argv[1:] in ([], ['--s8a'], ['--assignments'], ['--schema2'], ['--generic-abi'], ['--start-compose'], ['--start-context'], ['--bundled-catalog'], ['--returned-storage'], ['--bootstrap-precommit'], ['--startup-isolation'], ['--fresh-catalog'], ['--org-access-fence'], ['--org-access-openers'], ['--org-access-native'], ['--org-access-guardian'], ['--org-access-profile'], ['--setup-status'], ['--daily-integrity'], ['--install-integrity'], ['--bounded-acquisition'], ['--trace-custody'], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted'], ['--i2-cutover'], ['--i2-native']), 'unknown schema-load selection'
+assert sys.argv[1:] in ([], ['--s8a'], ['--assignments'], ['--schema2'], ['--generic-abi'], ['--start-compose'], ['--start-context'], ['--bundled-catalog'], ['--returned-storage'], ['--startup-isolation'], ['--fresh-catalog'], ['--org-access-fence'], ['--org-access-openers'], ['--org-access-native'], ['--org-access-guardian'], ['--org-access-profile'], ['--setup-status'], ['--daily-integrity'], ['--install-integrity'], ['--bounded-acquisition'], ['--trace-custody'], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted'], ['--i2-cutover'], ['--i2-native']), 'unknown schema-load selection'
 
 
 print('SCHEMA_RUNTIME', json.dumps(dict(python=sys.version, executable=sys.executable, sqlite=sqlite3.sqlite_version,
@@ -638,34 +638,37 @@ if sys.argv[1:] in ([], ['--generic-abi'], ['--s8a']):
 
 # Private storage fixtures shared by returned-tail and retained-reader cases.
 from runtime.infrastructure.workflow_schema import (
-    initialize_complete_org_schema, install_sequential_schema,
-    sequential_storage_inventory, _coding_org_identity, _schema_snapshot,
+    initialize_complete_org_schema, initialize_fresh_org_database, _schema_snapshot,
 )
 from runtime.workflows.sequential_history import read_sequential_history
 from runtime.workflows import sequential_history as seq_history
 
+def storage_snapshot(conn):
+    """Independent test oracle: exact SQL plus ordered native typed rows/rowids."""
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    try:
+        schema = tuple(cursor.execute('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name,tbl_name'))
+        tables = {}
+        for kind, table, _, _ in schema:
+            if kind == 'table':
+                quoted = '"' + table.replace('"', '""') + '"'
+                rows = tuple(tuple((type(value).__name__, value) for value in row)
+                             for row in cursor.execute('SELECT _rowid_,* FROM ' + quoted + ' ORDER BY _rowid_'))
+                tables[table] = (len(rows), rows)
+        return schema, tables
+    finally:
+        cursor.close()
+
 @contextmanager
-def sequential_fixture(*, schema_version=1, trace=True):
+def sequential_fixture(*, trace=True):
     with tempfile.TemporaryDirectory(prefix='sequential-load-reuse-') as scratch:
         root = Path(scratch) / 'orgs' / 'scratch'
         (root / 'org/agents').mkdir(parents=True)
-        db = Database(OrgPaths(root).db_path)
+        db = initialize_fresh_org_database(OrgPaths(root).db_path, expected_org_slug='scratch')
         try:
-            initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
             install_pause_schema(db, org_slug='scratch')
-            install_task_ownership(db, org_slug='scratch')
             db.insert_task(TaskRecord(id='TASK-seq-load', brief='synthetic ordinary owner'))
-            with _schema_snapshot(db._conn):
-                identity = _coding_org_identity(db._conn, expected_org_slug='scratch',
-                                               expected_path=str(db.db_path))
-                inventory = sequential_storage_inventory(db._conn)
-            def offline():
-                assert _coding_org_identity(db._conn, expected_org_slug='scratch',
-                                            expected_path=str(db.db_path)) == identity
-            if schema_version:
-                assert install_sequential_schema(db._conn, expected_org_slug='scratch',
-                    expected_path=str(db.db_path), source_identity=identity,
-                    source_inventory=inventory, offline_check=offline, schema_version=schema_version) == 'installed'
             sql = []
             with (db.observe_trace(sql.append) if trace else ExitStack()):
                 yield db, root, sql
@@ -1311,12 +1314,6 @@ def returned_tail_cases(selected):
 # Reference DML below tests persisted SQLite constraints, not engine admission.
 if sys.argv[1:] in ([], ['--schema2']):
     from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
-    from runtime.infrastructure.workflow_sequential_schema import SEQUENTIAL_RETAINED_TABLES
-
-    def schema2_inventory(path):
-        with closing(sqlite3.connect(path)) as conn:
-            conn.execute('BEGIN')
-            return sequential_storage_inventory(conn)
 
     @contextmanager
     def schema2_fixture():
@@ -1343,7 +1340,7 @@ if sys.argv[1:] in ([], ['--schema2']):
                 history = read_sequential_history(db._conn, expected_org_slug='scratch')
                 assert history.layout.schema_version == 2 and history.run_ids == ()
                 assert all(db._conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] == 1
-                           for table in SEQUENTIAL_RETAINED_TABLES)
+                           for table in ('workflow_seq_definitions', 'workflow_seq_settings', 'workflow_seq_settings_operations'))
                 path = db.db_path.resolve()
             finally:
                 db.close()
@@ -1388,33 +1385,10 @@ if sys.argv[1:] in ([], ['--schema2']):
 
     cases = SCHEMA2_CASES if schema2_case in (None, 'all') else (schema2_case,)
     for case in cases:
-        if case == 'schema1_preserved':
-            from runtime.orchestrator.workflow_continuation import WorkflowContinuation
-            for version in (0, 1):
-                with sequential_fixture(schema_version=version, trace=False) as (db, _, _):
-                    if version:
-                        populate_sequential(db)
-                        assert read_sequential_history(db._conn, expected_org_slug='scratch').run_ids == ('run',)
-                    original = schema2_inventory(db.db_path)
-                    before = hashlib.sha256(db.db_path.read_bytes()).hexdigest()
-                    changes = db._conn.total_changes
-                    statements = []
-                    db._conn.set_trace_callback(statements.append)
-                    failure = None
-                    try:
-                        org = SimpleNamespace(db=db, slug='scratch', orchestrator=SimpleNamespace(_db=db))
-                        WorkflowContinuation(org).settled('TASK-seq-load')
-                    except (ValueError, sqlite3.Error) as exc:
-                        failure = exc
-                    finally:
-                        db._conn.set_trace_callback(None)
-                    assert failure is None, 'S6b R2 F1: ordinary settlement failed on retained storage: ' + repr(failure)
-                    assert db._conn.total_changes == changes and schema2_inventory(db.db_path) == original
-                    assert hashlib.sha256(db.db_path.read_bytes()).hexdigest() == before
-                    assert not any('engine_version' in sql or 'progress' in sql for sql in statements), statements
+        if case == 'engine1_in_schema2':
             # Original @1 rows also remain readable/settleable under the new
             # reference; versions never reinterpret epoch or verified checks.
-            with sequential_fixture(schema_version=2) as (db, _, _):
+            with sequential_fixture() as (db, _, _):
                 populate_returned(db)
                 history = read_sequential_history(db._conn, expected_org_slug='scratch')
                 assert history.layout.schema_version == 2 and history.run_ids == ('run',)
@@ -1971,12 +1945,12 @@ if sys.argv[1:] in ([], ['--bundled-catalog'], ['--start-context'], ['--start-co
                 def observe_register(store):
                     conn = store.db._conn
                     with _schema_snapshot(conn):
-                        before = sequential_storage_inventory(conn)
+                        before = storage_snapshot(conn)
                     files = {p: p.read_bytes() for p in (root/'org').rglob('*') if p.is_file()}
                     changes = conn.total_changes
                     original_register(store)
                     with _schema_snapshot(conn):
-                        after = sequential_storage_inventory(conn)
+                        after = storage_snapshot(conn)
                     assert before[0] == after[0]
                     assert all(after[1][table] == rows for table, rows in before[1].items() if table != 'workflow_seq_definitions'), 'no_setup_effect: registrar changed another table'
                     assert {p: p.read_bytes() for p in (root/'org').rglob('*') if p.is_file()} == files, 'no_setup_effect: metadata/roles changed'
@@ -2028,7 +2002,7 @@ if sys.argv[1:] in ([], ['--bundled-catalog'], ['--start-context'], ['--start-co
 
                     def inventory():
                         with _schema_snapshot(conn):
-                            return sequential_storage_inventory(conn)
+                            return storage_snapshot(conn)
 
                     if s8a_case or not sys.argv[1:]:
                         assert len(registration) == 1
@@ -3147,7 +3121,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     s4startreplay(f, command, later=True)
                 assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
             if case == 'start_replay_cancel_boundary':
-                from runtime.infrastructure.workflow_schema import _schema_snapshot, sequential_storage_inventory
+                from runtime.infrastructure.workflow_schema import _schema_snapshot
 
                 with s4fixture(document=True) as f:
                     # Apply the same 2904-byte reduction to the upper tail.
@@ -3168,7 +3142,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     # at the original prefix with all five history runs closed.
                     for phase in ('held', 'cancelled'):
                         with _schema_snapshot(f.conn):
-                            before = sequential_storage_inventory(f.conn)
+                            before = storage_snapshot(f.conn)
                         try:
                             f.admit(command, task_suffix='-replayed-start')
                         except ValueError as exc:
@@ -3177,7 +3151,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             raise AssertionError(('over-edge replayed-start unexpectedly admitted', phase))
                         assert not f.conn.in_transaction, 'over-edge admission retained transaction'
                         with _schema_snapshot(f.conn):
-                            assert sequential_storage_inventory(f.conn) == before, ('over-edge admission changed schema/rows/rowids', phase)
+                            assert storage_snapshot(f.conn) == before, ('over-edge admission changed schema/rows/rowids', phase)
                         if phase == 'held':
                             receipt = s4apply(f, cancel)
                         assert s4apply(f, cancel) == receipt, 'over-edge cancellation receipt changed'
@@ -13547,7 +13521,7 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
     from runtime.infrastructure.workflow_schema import (
         initialize_complete_org_schema, initialize_fresh_org_database,
         _layout, _canonical_layout, _canonical_sequential_layout,
-        sequential_storage_inventory, _schema_snapshot,
+        _schema_snapshot,
     )
     from runtime.workflows.sequential_builtin import SequentialBuiltinStore, PRESET_CATALOG
     from runtime.workflows.sequential_history import read_sequential_history, StorageSettings, _bytes
@@ -13555,7 +13529,7 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
 
     def a2_inventory(conn):
         with _schema_snapshot(conn):
-            return sequential_storage_inventory(conn)
+            return storage_snapshot(conn)
 
     def a2_definition_fixture(db, sql, args=()):
         # Adversarial private input only. Restore the ORIGINAL trigger SQL and
@@ -14171,8 +14145,7 @@ if sys.argv[1:] in ([], ['--setup-status']):
     from runtime.daemon import org_integrity_monitor as monitor
     from runtime.runtime import RuntimeDir
     from runtime.infrastructure.workflow_schema import (
-        initialize_complete_org_schema, install_sequential_schema,
-        sequential_storage_inventory, _coding_org_identity, _schema_snapshot,
+        initialize_complete_org_schema, initialize_fresh_org_database, _schema_snapshot,
     )
 
     from runtime.daemon.workflow_setup_status import _attempt_record, WorkflowSetupStatus
@@ -14266,19 +14239,26 @@ if sys.argv[1:] in ([], ['--setup-status']):
                     value = await client.get(task_path, headers=auth)
                     assert value.status_code == 200 and value.json()['run'] is None, ('A3 validated absent layout must be empty', value.status_code, value.text)
                     print('PASS A3 ordinary absent layout: real task/authority/full history then null', flush=True)
-                    # Supported installer, no admission/settings/runs, full history unchanged.
-                    with _schema_snapshot(org.db._conn):
-                        identity = _coding_org_identity(org.db._conn, expected_org_slug='scratch', expected_path=str(org.db.db_path))
-                        inventory = sequential_storage_inventory(org.db._conn)
-                    def offline():
-                        assert _coding_org_identity(org.db._conn, expected_org_slug='scratch', expected_path=str(org.db.db_path)) == identity
-                    assert install_sequential_schema(org.db._conn, expected_org_slug='scratch', expected_path=str(org.db.db_path),
-                        source_identity=identity, source_inventory=inventory, offline_check=offline) == 'installed'
+                    # A distinct real final-v2 org observes the same ordinary task view.
+                    installed_root = runtime.orgs_dir / 'installed'
+                    _seed_skeleton(installed_root, from_example=None)
+                    (installed_root / 'org/config.yaml').write_text('reviewer_agents: []\n')
+                    installed_db = initialize_fresh_org_database(OrgPaths(installed_root).db_path, expected_org_slug='installed')
+                    initialize_fresh_reviewer_agents(OrgPaths(installed_root), installed_db)
+                    installed_db.close()
+                    installed = OrgState.load(slug='installed', root=installed_root, settings=Settings())
+                    state.orgs['installed'] = installed
+                    installed._profile_coordinator = state.profile_coordinator
+                    installed.workflow_authority._profile_coordinator = state.profile_coordinator
+                    state.profile_coordinator.reconcile_startup()
+                    installed.db.insert_task(TaskRecord(id='TASK-A3', brief='Synthetic ordinary task'))
+                    task_path = '/api/v1/orgs/installed/tasks/TASK-A3/sequential-workflow'
                     value = await client.get(task_path, headers=auth)
                     assert value.status_code == 200 and value.json()['run'] is None, value.text
                     print('PASS A3 ordinary installed: no workflow banner', flush=True)
+                    key_org = 'installed'
                     # Complete private append-only evidence, independent of the DB.
-                    attempt = home / 'backups/workflow-sequential' / key / 'scratch' / 'synthetic-attempt'
+                    attempt = home / 'backups/workflow-sequential' / key / key_org / 'synthetic-attempt'
                     attempt.mkdir(parents=True, mode=0o700)
                     backup = attempt / 'before.db'
                     backup.write_bytes(b'Synthetic backup path observation only')
@@ -14291,19 +14271,19 @@ if sys.argv[1:] in ([], ['--setup-status']):
                         ('verified', 'installed_unverified', 'installation_unverified'),
                         ('registered', 'installed_verified', 'registered')]
                     for seq, (phase, status, reason) in enumerate(states):
-                        event = dict(format='workflow-setup-event@1', runtime_key=key, org_slug='scratch',
+                        event = dict(format='workflow-setup-event@1', runtime_key=key, org_slug=key_org,
                             attempt_id=attempt.name, sequence=seq, previous_digest=prior, phase=phase,
                             state=status, reason=reason, attempt_time='2001-01-01T00:00:00+00:00', backup_path=str(backup),
-                            db_identity=dict(path=str(org.db.db_path), device=org.db.db_path.stat().st_dev, inode=org.db.db_path.stat().st_ino),
+                            db_identity=dict(path=str(installed.db.db_path), device=installed.db.db_path.stat().st_dev, inode=installed.db.db_path.stat().st_ino),
                             source_inventory_digest='a'*64, backup_sha256=hashlib.sha256(backup.read_bytes()).hexdigest(), target_version=1)
                         raw = json.dumps(event, sort_keys=True, separators=(',', ':')).encode()
                         record = attempt / f'{seq:02}.json'
                         record.write_bytes(raw); record.chmod(0o600)
                         prior = hashlib.sha256(raw).hexdigest()
-                    status = await client.get(path + 'scratch', headers=auth)
-                    assert (status.json()['state'], status.json()['reason']) == ('installed_unverified', 'installation_unverified'), status.text
-                    assert attempt_status(home, runtime.root, 'scratch')['state'] == 'installed_verified'
-                    print('PASS A3 complete schema1 chain: preserved evidence, schema2 unverified', flush=True)
+                    status = await client.get(path + key_org, headers=auth)
+                    assert (status.json()['state'], status.json()['reason']) == ('installed_verified', 'registered'), status.text
+                    assert attempt_status(home, runtime.root, key_org)['state'] == 'installed_verified'
+                    print('PASS A3 complete schema1 chain: preserved evidence, current schema2 verified', flush=True)
                     original_records = {item.name: item.read_bytes() for item in attempt.glob('*.json')}
                     for length in (1, 2, 3):
                         for item in attempt.glob('*.json'):
@@ -14312,16 +14292,16 @@ if sys.argv[1:] in ([], ['--setup-status']):
                             if int(filename[:2]) < length:
                                 target = attempt / filename
                                 target.write_bytes(body); target.chmod(0o600)
-                        prefix_status = (await client.get(path + 'scratch', headers=auth)).json()
-                        assert prefix_status['state'] == 'installed_unverified', prefix_status
-                        assert attempt_status(home, runtime.root, 'scratch')['state'] == 'unknown'
+                        prefix_status = (await client.get(path + key_org, headers=auth)).json()
+                        assert prefix_status['state'] == 'installed_verified', prefix_status
+                        assert attempt_status(home, runtime.root, key_org)['state'] == 'unknown'
                         terminal = dict(json.loads(original_records['00.json']), sequence=length,
                             previous_digest=hashlib.sha256(original_records[f'{length-1:02}.json']).hexdigest(),
                             phase='not_installed', state='not_installed', reason='not_installed')
                         target = attempt / f'{length:02}.json'
                         target.write_text(json.dumps(terminal)); target.chmod(0o600)
-                        assert attempt_status(home, runtime.root, 'scratch')['state'] == 'not_installed'
-                        assert (await client.get(path + 'scratch', headers=auth)).json()['state'] == 'installed_unverified'
+                        assert attempt_status(home, runtime.root, key_org)['state'] == 'not_installed'
+                        assert (await client.get(path + key_org, headers=auth)).json()['state'] == 'installed_verified'
                         print('PASS A3 recorded pre-COMMIT refusal:', states[length-1][0], 'positive terminal only', flush=True)
                     for item in attempt.glob('*.json'):
                         item.unlink()
@@ -14338,17 +14318,17 @@ if sys.argv[1:] in ([], ['--setup-status']):
                         ('record cap', b'x'*65537)):
                         record.write_bytes(damaged)
                         try:
-                            attempt_status(home, runtime.root, 'scratch')
+                            attempt_status(home, runtime.root, key_org)
                         except (OSError, ValueError):
                             pass
                         else:
                             raise AssertionError('A3 retained parser accepted ' + case)
-                        value = (await client.get(path + 'scratch', headers=auth)).json()
-                        assert value['state'] == 'installed_unverified' and value['backup_path'] is None and 'PRIVATE' not in json.dumps(value), (case, value)
+                        value = (await client.get(path + key_org, headers=auth)).json()
+                        assert value['state'] == 'installed_verified' and value['backup_path'] is None and 'PRIVATE' not in json.dumps(value), (case, value)
                         record.write_bytes(saved_event)
                         assert record.read_bytes() == saved_event
-                        print('PASS A3 retained attempt refusal:', case, 'current schema1 unverified; exact fixture restore', flush=True)
-                    assert (await client.get(path + 'scratch', headers=auth)).json()['state'] == 'installed_unverified'
+                        print('PASS A3 retained attempt refusal:', case, 'current schema2 verified; exact fixture restore', flush=True)
+                    assert (await client.get(path + key_org, headers=auth)).json()['state'] == 'installed_verified'
                     # Real direct-v2 route, no settings row and no upgrade proof.
                     response = await client.post('/api/v1/orgs', headers=auth, json={'slug': 'current'})
                     assert response.status_code == 200, response.text
@@ -14417,7 +14397,7 @@ if sys.argv[1:] in ([], ['--setup-status']):
                         assert tuple(variant_db._conn.iterdump()) == variant_before
                         variant_db.close()
                     print('PASS P01 three sanitized live F+coding/schema2 variants; zero writes', flush=True)
-                    with sequential_fixture(schema_version=2) as (history_db, history_root, _):
+                    with sequential_fixture() as (history_db, history_root, _):
                         populate_returned(history_db)
                         retained = read_sequential_history(history_db._conn, expected_org_slug='scratch')
                         assert retained.run_ids
@@ -14516,12 +14496,12 @@ if sys.argv[1:] in ([], ['--setup-status']):
                     await current_status('installed_verified')
                     print('PASS P01 identity drift and real busy snapshot refuse; deadline bounded; restored verified; zero writes', flush=True)
                     # Native corrupt history, not a mocked reader or setup permission.
-                    org.db._conn.execute('DELETE FROM workflow_task_ownership WHERE task_id=?', ('TASK-A3',))
-                    org.db._conn.commit()
+                    installed.db._conn.execute('DELETE FROM workflow_task_ownership WHERE task_id=?', ('TASK-A3',))
+                    installed.db._conn.commit()
                     value = await client.get(task_path, headers=auth)
                     assert value.status_code == 409, ('A3 corrupt history must remain error', value.status_code, value.text)
-                    assert (await client.get(path + 'scratch', headers=auth)).json()['state'] == 'installed_unverified'
-                    assert (await client.get('/api/v1/orgs/scratch/tasks/TASK-missing/sequential-workflow', headers=auth)).status_code == 404
+                    assert (await client.get(path + key_org, headers=auth)).json()['state'] == 'installed_verified'
+                    assert (await client.get('/api/v1/orgs/installed/tasks/TASK-missing/sequential-workflow', headers=auth)).status_code == 404
                     print('PASS A3 corrupt history: real 409; absent native task 404', flush=True)
                     # Inject a negative existing role-authority refusal, never a successful grant.
                     from runtime.workflows import sequential_views
@@ -14529,6 +14509,7 @@ if sys.argv[1:] in ([], ['--setup-status']):
                     with patch.object(sequential_views, '_current_authority', side_effect=SequentialRefusal('role_ineligible')):
                         assert (await client.get(task_path, headers=auth)).status_code == 403
                     print('PASS A3 injected role authority denial: 403 preserved', flush=True)
+                installed.close()
                 org.close()
                 state.metrics_store.close()
                 state.direct_connect_authority_store.close()
@@ -14969,135 +14950,9 @@ runpy.run_module('runtime.daemon',run_name='__main__')
     if sys.argv[1:]:
         raise SystemExit(0)
 
-# I1a extends this existing disposable venue, with no new execution lane.
-if sys.argv[1:] in ([], ['--install-integrity'], ['--bootstrap-precommit']):
-    from runtime.infrastructure import workflow_schema as schema
+# I1a retains generic physical integrity checks after installer retirement.
+if sys.argv[1:] in ([], ['--install-integrity']):
     from runtime.infrastructure import workflow_integrity as physical
-
-    @contextmanager
-    def install_integrity_fixture(*, idle: bool = False):
-        with tempfile.TemporaryDirectory(prefix='workflow-install-integrity-') as scratch:
-            root = Path(scratch)
-            runtime = root / 'runtime'
-            org = runtime / 'orgs/scratch'
-            (org / 'org').mkdir(parents=True)
-            (runtime / 'happyranch.yaml').write_text('schema_version: 2\ntype: multi-org-runtime\n')
-            (org / 'org/teams.yaml').write_text('teams: {}\n')
-            home = root / 'daemon-home'
-            home.mkdir()
-            (home / 'runtimes.yaml').write_text(json.dumps({'active': str(runtime), 'registered': [str(runtime)]}))
-            path = org / 'happyranch.db'
-            db = Database(path)
-            try:
-                schema.initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
-                install_pause_schema(db, org_slug='scratch')
-                install_task_ownership(db, org_slug='scratch')
-                from runtime.models import TaskStatus
-                db.insert_task(TaskRecord(id='TASK-integrity', brief='private preservation sentinel',
-                    status=TaskStatus.COMPLETED if idle else TaskStatus.PENDING))
-            finally:
-                db.close()
-            backup = root / 'verified-backup.db'
-            # Genuine SQLite backup, checkpointed and closed before the primitive.
-            with sqlite3.connect(path) as source, sqlite3.connect(backup) as target:
-                source.backup(target)
-            source.close()
-            target.close()
-            before = hashlib.sha256(path.read_bytes()).hexdigest()
-            backup_hash = hashlib.sha256(backup.read_bytes()).hexdigest()
-            def inventory():
-                with sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True) as conn:
-                    conn.execute('PRAGMA query_only=ON')
-                    conn.execute('BEGIN')
-                    result = schema.sequential_storage_inventory(conn)
-                conn.close()
-                return result
-            original = inventory()
-            with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
-                yield (path, inventory, original, before, backup, backup_hash,
-                       ['--runtime-root', str(runtime), '--org', 'scratch',
-                        '--confirm-cooperative-offline', '--backup', str(backup),
-                        '--backup-sha256', backup_hash])
-
-    # A4-P uses the nearest I1a fixture and real primitive. All mutation,
-    # deadline, authorizer and trace observers stay on this side of the boundary.
-    if sys.argv[1:] in ([], ['--bootstrap-precommit']):
-        from runtime.workflows.sequential_history import read_sequential_history
-
-        for fault in ('none', 'permit', 'deadline', 'target', 'commit'):
-            with install_integrity_fixture() as fixture:
-                path, inventory, original, before, backup, backup_hash, argv = fixture
-                statements, stages, callbacks = [], [], []
-                conn = sqlite3.connect(path, timeout=0)
-                conn.row_factory = sqlite3.Row
-                conn.execute('PRAGMA foreign_keys=ON')
-                conn.set_trace_callback(statements.append)
-                allowance = schema.SequentialInstallAllowance(deadline=time.monotonic()+30)
-                with schema._schema_snapshot(conn):
-                    identity = schema._coding_org_identity(conn, expected_org_slug='scratch', expected_path=str(path))
-                statements.clear()
-
-                def physical_gate(connection, ledger, stage):
-                    physical.require_install_integrity(connection, ledger, stage)
-                    stages.append(stage)
-                    if stage == 'target' and fault == 'target':
-                        raise ValueError('synthetic target failure before permit')
-
-                def offline():
-                    assert schema._coding_org_identity(conn, expected_org_slug='scratch', expected_path=str(path)) == identity
-
-                with ExitStack() as stack:
-                    def permit():
-                        assert stages == ['writer_source', 'target'], 'A4-P permit preceded full target integrity'
-                        assert conn.in_transaction and 'COMMIT' not in statements, 'A4-P rehearsal/default gate after COMMIT'
-                        history = read_sequential_history(conn, expected_org_slug='scratch')
-                        assert history.layout.sequential and history.layout.ownership == 2
-                        callbacks.append('default-target')
-                        if fault == 'permit':
-                            raise ValueError('synthetic original parent withheld permit')
-                        if fault == 'deadline':
-                            stack.enter_context(patch.object(schema.time, 'monotonic', return_value=allowance.deadline+1))
-                        if fault == 'commit':
-                            conn.set_authorizer(lambda action, arg1, *_: sqlite3.SQLITE_DENY
-                                if action == sqlite3.SQLITE_TRANSACTION and arg1 == 'COMMIT' else sqlite3.SQLITE_OK)
-
-                    stack.enter_context(patch.object(schema, 'require_install_integrity', physical_gate))
-                    error = None
-                    try:
-                        result = schema.install_sequential_schema(conn, expected_org_slug='scratch', expected_path=str(path),
-                            source_identity=identity, source_inventory=original, offline_check=offline,
-                            allowance=allowance, before_commit=permit)
-                    except (ValueError, schema.SequentialCommitUncertain) as exc:
-                        error = exc
-                if error is not None and isinstance(error.__cause__, AssertionError):
-                    raise error.__cause__  # retain attribution from the real callback boundary
-                assert stages == ['writer_source', 'target'], ('A4-P integrity gates changed', fault, stages)
-                assert callbacks == ([] if fault == 'target' else ['default-target']), ('A4-P callback absent/repeated', fault, callbacks)
-                if fault == 'none':
-                    assert error is None and result == 'installed' and statements.count('COMMIT') == 1
-                    assert not conn.in_transaction
-                else:
-                    assert error is not None, ('A4-P refused permit/target/deadline accepted', fault)
-                    if fault == 'commit':
-                        assert isinstance(error, schema.SequentialCommitUncertain), 'A4-P lost COMMIT uncertainty'
-                    else:
-                        assert type(error) is ValueError and 'COMMIT' not in statements, ('A4-P premature COMMIT', fault)
-                    if fault == 'deadline':
-                        assert str(error) == 'workflow_seq_install_deadline_exhausted'
-                    assert 'ROLLBACK' in statements and not conn.in_transaction, ('A4-P lost owned rollback', fault)
-                conn.close()
-                if fault != 'none':
-                    assert inventory() == original, ('A4-P changed original typed cells/rowids/SQL', fault)
-                    assert hashlib.sha256(path.read_bytes()).hexdigest() == before, ('A4-P changed checkpointed fixture bytes', fault)
-                else:
-                    with closing(sqlite3.connect(path)) as reopened:
-                        reopened.execute('PRAGMA foreign_keys=ON')
-                        assert read_sequential_history(reopened, expected_org_slug='scratch').layout.sequential
-                assert hashlib.sha256(backup.read_bytes()).hexdigest() == backup_hash, 'A4-P modified retained backup'
-                print('PASS A4-P pre-COMMIT default target/gates/permit:', fault,
-                      'committed-once' if fault == 'none' else 'original-preserved', flush=True)
-        if sys.argv[1:] == ['--bootstrap-precommit']:
-            raise SystemExit(0)
 
     with tempfile.TemporaryDirectory(prefix='workflow-bad-integrity-') as scratch:
         bad_path = Path(scratch) / 'bad.db'
@@ -15386,8 +15241,7 @@ if sys.argv[1:] == ['--trace-custody']:
 # oracles; no validator replacement, success stub or fabricated epoch.
 if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted']):
     from runtime.infrastructure.workflow_schema import (
-        initialize_complete_org_schema, install_sequential_schema,
-        sequential_storage_inventory, _coding_org_identity, _schema_snapshot,
+        initialize_complete_org_schema, initialize_fresh_org_database, _schema_snapshot,
     )
     from runtime.workflows.coding_authority_history import _Budget
     from runtime.workflows.sequential_history import read_sequential_history

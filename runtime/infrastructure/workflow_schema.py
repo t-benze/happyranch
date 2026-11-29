@@ -18,14 +18,13 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from runtime.infrastructure.workflow_integrity import (
-    InstallIntegrityError, IntegrityLedger, require_install_integrity,
+    IntegrityLedger, require_install_integrity,
 )
 
 if TYPE_CHECKING:
@@ -852,7 +851,7 @@ def _sequential_validated_rows(conn: sqlite3.Connection) -> dict[str, list[dict]
 
 @lru_cache(maxsize=72)
 def _canonical_sequential_layout(layout: str, *, coding_extension: bool,
-                                 owner_indexed: bool, ownership: int, schema_version: int = 1) -> tuple[object, ...]:
+                                 owner_indexed: bool, ownership: int, schema_version: int = 2) -> tuple[object, ...]:
     """Independent combined reference for every installed-layout reader."""
     from runtime.infrastructure.workflow_sequential_schema import sequential_ddl
     from runtime.infrastructure.workflow_sequential_ownership import (
@@ -910,16 +909,14 @@ def _read_structure(conn: sqlite3.Connection) -> tuple[Literal['F', 'E', 'G', 'H
                                  owner_marked='workflow_task_ownership' in names or 'workflow_task_owner_bindings' in names)
     if any(str(value).casefold().startswith('workflow_seq_')
            for row in actual[0] for value in row[1:3]):
-        from runtime.infrastructure.workflow_sequential_ownership import SEQUENTIAL_OWNERSHIP_DDL
-        companion = ' '.join(SEQUENTIAL_OWNERSHIP_DDL.strip().removesuffix(';').split())
         marked = bool(names & {'workflow_task_ownership', 'workflow_task_owner_bindings'})
         from runtime.infrastructure.workflow_sequential_ownership import SEQUENTIAL_V2_OWNERSHIP_DDL
         companion2 = ' '.join(SEQUENTIAL_V2_OWNERSHIP_DDL.strip().removesuffix(';').split())
-        ownership = (2 if any(row[1] == 'workflow_task_ownership' and row[3] in (companion, companion2)
+        ownership = (2 if any(row[1] == 'workflow_task_ownership' and row[3] == companion2
                               for row in actual[0]) else 1) if marked else 0
         expected = _canonical_sequential_layout(layout, coding_extension=coding,
             owner_indexed=bool(_owner_indexes_present(conn)), ownership=ownership,
-            schema_version=2 if 'workflow_seq_source_wait_sets' in names else 1)
+            schema_version=2)
     if _object_keys(actual) != _object_keys(expected):
         raise ValueError('workflow_schema_object_set_mismatch')
     if actual != expected:
@@ -2603,319 +2600,14 @@ def migrate_coding_schema(conn: sqlite3.Connection, *, expected_org_slug: str,
         raise
 
 
-class SequentialInstallUncertain(RuntimeError):
-    """Original install effects or connection closure could not be proved."""
-
-
-class SequentialCommitUncertain(SequentialInstallUncertain):
-    """COMMIT was attempted; preserve its cause and reconcile before retry."""
-
-
-class SequentialRollbackUncertain(SequentialInstallUncertain):
-    """Original pre-COMMIT rollback could not be proved."""
-
-
-@dataclass(frozen=True)
-class SequentialInstallAllowance:
-    """Explicit offline installer only; default readers never select these caps."""
-
-    deadline: float
-    rows: int = 8 * 1024**2
-    cell_bytes: int = 16 * 1024**3
-    row_bytes: int = 32 * 1024**2
-
-    def __post_init__(self) -> None:
-        import math
-
-        if (type(self.deadline) not in (int, float) or not math.isfinite(self.deadline)
-                or any(type(value) is not int or not 0 < value <= maximum
-                       for value, maximum in ((self.rows, 8 * 1024**2),
-                                              (self.cell_bytes, 16 * 1024**3),
-                                              (self.row_bytes, 32 * 1024**2)))):
-            raise ValueError('workflow_seq_install_allowance_invalid')
-
-    def check(self) -> None:
-        if time.monotonic() >= self.deadline:
-            raise ValueError('workflow_seq_install_deadline_exhausted')
-
-    def check_ownership_acquisition(self, conn: sqlite3.Connection) -> None:
-        """Bound inherited complete-reader collections BEFORE any payload fetch.
-
-        Installer-only admission, not ownership validation. The unchanged reader
-        still checks every mark and binding in this SAME native snapshot.
-        """
-        self.check()
-        present = []
-        for table, columns in (('tasks', ('id',)),
-                               ('workflow_task_ownership', ('task_id', 'org_slug', 'version', 'kind', 'owner_id'))):
-            # Missing companions retain their complete-reader refusal. Invalid
-            # layouts still reach that oracle; this preflight grants no validity.
-            if conn.execute('SELECT 1 FROM sqlite_schema WHERE type=\'table\' AND name=?',
-                            (table,)).fetchone() is None:
-                continue
-            self.check()
-            if conn.execute('SELECT count(*) FROM (SELECT 1 FROM ' + table
-                            + ' LIMIT 160001)').fetchone()[0] > 160000:
-                raise ValueError('workflow_seq_install_task_ownership_count_exhausted:' + table)
-            present.append((table, columns))
-        # Count alone cannot bound arbitrarily long IDs/marks. Acquire only SQL
-        # scalar lengths; unrelated native payloads stay with streaming inventory.
-        consumed = 0
-        for table, columns in present:
-            self.check()
-            sizes = '+'.join('coalesce(length(CAST(' + column + ' AS BLOB)),0)' for column in columns)
-            consumed += conn.execute('SELECT coalesce(sum(' + sizes + '),0) FROM ' + table).fetchone()[0]
-            if consumed > 64 * 1048576:
-                raise ValueError('workflow_seq_install_ownership_bytes_exhausted')
-        self.check()
-
-
-def sequential_storage_inventory(conn: sqlite3.Connection, *,
-                                 allowance: SequentialInstallAllowance | None = None) -> tuple[tuple, dict[str, tuple[int, str]]]:
-    """Exact whole-database SQL and typed row/rowid inventory, never a reference.
-
-    Defaults retain 8192 rows/64MiB/five seconds. Only the explicit offline
-    installer selects a larger finite allowance. Its SQL preflight gates raw
-    row bytes BEFORE fetching payloads; hashing retains at most one bounded row,
-    never a history-sized collection. Complete readers still own acceptance.
-    """
-    import hashlib
-    import time
-
-    if type(conn) is not sqlite3.Connection or not conn.in_transaction:
-        raise ValueError('workflow_seq_inventory_requires_native_snapshot')
-    cursor = conn.cursor()
-    cursor.row_factory = None
-    deadline = time.monotonic() + 5.0
-    consumed = count = 0
-
-    def encode(value: object) -> bytes:
-        nonlocal consumed
-        if value is None:
-            raw = b'n'
-        elif type(value) is bytes:
-            raw = b'b' + value
-        elif type(value) is str:
-            raw = b's' + value.encode('utf8')
-        elif type(value) is int:
-            raw = b'i' + str(value).encode('ascii')
-        elif type(value) is float:
-            raw = b'f' + value.hex().encode('ascii')
-        else:
-            raise ValueError('workflow_seq_inventory_storage_invalid')
-        consumed += len(raw)
-        if allowance is not None:
-            allowance.check()
-        if consumed > (64 * 1048576 if allowance is None else allowance.cell_bytes) or time.monotonic() > (deadline if allowance is None else allowance.deadline):
-            raise ValueError('workflow_seq_inventory_exhausted')
-        return str(len(raw)).encode('ascii') + b':' + raw
-
-    try:
-        schema = tuple(cursor.execute(
-            'SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name,tbl_name'))
-        for row in schema:
-            for value in row:
-                encode(value)
-        tables = {}
-        for kind, table, _, _ in schema:
-            if kind != 'table':
-                continue
-            quoted = '"' + table.replace('"', '""') + '"'
-            metadata = tuple(cursor.execute('PRAGMA table_xinfo(' + quoted + ')'))
-            columns = ','.join('"' + row[1].replace('"', '""') + '"' for row in metadata)
-            # Unsupported virtual/WITHOUT ROWID or shadowed rowid tables refuse;
-            # never silently omit an identity from preservation evidence.
-            if any(row[6] for row in metadata) or any(row[1].lower() == '_rowid_' for row in metadata):
-                raise ValueError('workflow_seq_inventory_table_unsupported:' + table)
-            digest = hashlib.sha256()
-            rows = 0
-            if allowance is not None:
-                sizes = '+'.join('coalesce(length(CAST("' + item[1].replace('"', '""')
-                                + '" AS BLOB)),0)' for item in metadata)
-                allowance.check()
-                if cursor.execute('SELECT 1 FROM ' + quoted + ' WHERE (' + sizes
-                                  + ')>? LIMIT 1', (allowance.row_bytes,)).fetchone() is not None:
-                    raise ValueError('workflow_seq_inventory_row_exhausted')
-                allowance.check()
-            for row in cursor.execute('SELECT _rowid_,' + columns + ' FROM ' + quoted + ' ORDER BY _rowid_'):
-                count += 1
-                rows += 1
-                if allowance is not None:
-                    allowance.check()
-                if count > (8192 if allowance is None else allowance.rows):
-                    raise ValueError('workflow_seq_inventory_exhausted')
-                for value in row:
-                    digest.update(encode(value))
-            tables[table] = (rows, digest.hexdigest())
-        return schema, tables
-    finally:
-        cursor.close()
-
-
-def inspect_sequential_install(conn: sqlite3.Connection, *, expected_org_slug: str,
-                               allowance: SequentialInstallAllowance | None = None) -> SequentialLayout:
-    """Use complete existing readers; absent ownership needs its original owner."""
+def inspect_sequential_install(conn: sqlite3.Connection, *, expected_org_slug: str) -> SequentialLayout:
+    """Validate complete venue history, organization, ownership and foreign keys."""
     from runtime.workflows.sequential_history import read_sequential_history
 
-    options = {} if allowance is None else {'deadline': allowance.deadline,
-                                            'ownership_sql_limit': 640000000}
-    if allowance is None:
-        history = read_sequential_history(conn, expected_org_slug=expected_org_slug, **options)
-    else:
-        with _schema_snapshot(conn):
-            allowance.check_ownership_acquisition(conn)
-            history = read_sequential_history(conn, expected_org_slug=expected_org_slug, **options)
+    history = read_sequential_history(conn, expected_org_slug=expected_org_slug)
     layout = history.layout
     if layout.document is None or layout.ownership != (2 if layout.sequential else 1):
         raise ValueError('workflow_seq_install_requires_complete_document_and_ownership_companion')
     if conn.execute('PRAGMA foreign_key_check').fetchone() is not None:
         raise ValueError('workflow_seq_install_foreign_key_mismatch')
-    if allowance is not None:
-        allowance.check()
     return layout
-
-
-def install_sequential_schema(conn: sqlite3.Connection, *, expected_org_slug: str,
-                              expected_path: str, source_identity: tuple,
-                              source_inventory: tuple, offline_check: Callable[[], None],
-                              allowance: SequentialInstallAllowance | None = None,
-                              integrity: IntegrityLedger | None = None,
-                              before_commit: Callable[[], None] | None = None,
-                              schema_version: int = 1) -> str:
-    """One explicit owning writer; no adoption or implicit migration.
-
-    The original RO inventory/identity remain authoritative across RW reopen.
-    A failed COMMIT is uncertain even if SQLite subsequently permits rollback.
-    Physical checks share the caller's operation ledger; an omitted ledger
-    creates only a physical allowance, never an ownership/inventory extension.
-    The automatic coordinator's callback owns default target qualification,
-    durable pre_commit and the original parent's permit. It runs only after
-    every existing target gate, while rollback is still positively available.
-    Offline callers omit it and retain their original guard/COMMIT behavior.
-    """
-
-    from runtime.infrastructure.workflow_sequential_schema import (
-        SEQUENTIAL_TABLES, SEQUENTIAL_RETAINED_TABLES, SEQUENTIAL_V2_UPGRADE_DDL, SEQUENTIAL_V2_REBUILT_TABLES,
-        sequential_ddl, sequential_tables,
-    )
-    from runtime.infrastructure.workflow_sequential_ownership import (
-        sequential_ownership_ddl, sequential_binding_view_ddl,
-    )
-    ddl = sequential_ddl(schema_version)
-    tables = sequential_tables(schema_version)
-
-    if (type(conn) is not sqlite3.Connection or conn.in_transaction
-            or conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1
-            or conn.execute('PRAGMA defer_foreign_keys').fetchone()[0] != 0):
-        raise ValueError('workflow_seq_install_requires_idle_native_foreign_keys')
-    committing = False
-    operation_deadline = time.monotonic() + 900.0 if allowance is None else allowance.deadline
-    if integrity is None:
-        integrity = IntegrityLedger(deadline=operation_deadline)
-    else:
-        integrity.deadline = min(integrity.deadline, operation_deadline)
-    try:
-        if allowance is not None:
-            allowance.check()
-            # Disk-backed staging, owned by this connection and transaction;
-            # no persistent intermediate stage or Python ownership collection.
-            conn.execute('PRAGMA temp_store=FILE')
-        conn.execute('BEGIN IMMEDIATE')
-        offline_check()
-        if _coding_org_identity(conn, expected_org_slug=expected_org_slug,
-                                expected_path=expected_path) != source_identity:
-            raise ValueError('workflow_seq_install_source_identity_changed')
-        require_install_integrity(conn, integrity, 'writer_source')
-        layout = inspect_sequential_install(conn, expected_org_slug=expected_org_slug, allowance=allowance)
-        if sequential_storage_inventory(conn, allowance=allowance) != source_inventory:
-            raise ValueError('workflow_seq_install_source_inventory_changed')
-        upgrading = layout.sequential and layout.schema_version == 1 and schema_version == 2
-        if layout.sequential and not upgrading:
-            if layout.schema_version != schema_version:
-                raise ValueError('workflow_seq_schema_downgrade_refused')
-            conn.rollback()
-            return 'compatible-already-installed'
-        if upgrading and any(source_inventory[1][table][0] for table in SEQUENTIAL_TABLES
-                             if table not in (*SEQUENTIAL_RETAINED_TABLES, 'workflow_seq_schema_versions')):
-            raise ValueError('workflow_seq_nonempty_upgrade_refused')
-        # Complete source and exact preservation inventory bound this acquisition.
-        if allowance is None and source_inventory[1]['workflow_task_ownership'][0] > 8192:
-            raise ValueError('workflow_seq_inventory_exhausted')
-        conn.execute('CREATE TEMP TABLE workflow_seq_install_owners AS '
-                     'SELECT rowid AS original_rowid,task_id,org_slug,version,kind,owner_id '
-                     'FROM workflow_task_ownership')
-        conn.execute('DROP VIEW workflow_task_owner_bindings')
-        if upgrading:
-            # Proven empty by the complete source reader AND exact typed/rowid
-            # inventory under this writer. No history conversion or FK bypass.
-            for table in reversed(SEQUENTIAL_TABLES):
-                if table in SEQUENTIAL_V2_REBUILT_TABLES:
-                    conn.execute('DROP TABLE ' + table)
-            _execute_ddl(conn, SEQUENTIAL_V2_UPGRADE_DDL)
-        else:
-            _execute_ddl(conn, ddl)
-        conn.execute('INSERT INTO workflow_seq_schema_versions(version) VALUES (?)', (schema_version,))
-        conn.execute('DROP TABLE workflow_task_ownership')
-        conn.execute(sequential_ownership_ddl(schema_version))
-        conn.execute('INSERT INTO workflow_task_ownership '
-                     '(rowid,task_id,org_slug,version,kind,owner_id) '
-                     'SELECT original_rowid,task_id,org_slug,version,kind,owner_id '
-                     'FROM temp.workflow_seq_install_owners ORDER BY original_rowid')
-        conn.execute('DROP TABLE temp.workflow_seq_install_owners')
-        conn.execute(sequential_binding_view_ddl(layout.document, coding_extension=layout.coding, schema_version=schema_version))
-        target = inspect_sequential_install(conn, expected_org_slug=expected_org_slug, allowance=allowance)
-        if (not target.sequential or target.ownership != 2 or target.schema_version != schema_version
-                or (target.document, target.coding, target.owner_indexed)
-                != (layout.document, layout.coding, layout.owner_indexed)):
-            raise ValueError('workflow_seq_install_target_mismatch')
-        after_schema, after_tables = sequential_storage_inventory(conn, allowance=allowance)
-        old_schema, old_tables = source_inventory
-        changed_tables = (set(tables) - set(SEQUENTIAL_TABLES)) | set(SEQUENTIAL_V2_REBUILT_TABLES) if upgrading else set(tables)
-        if (set(after_tables) != set(old_tables) | set(tables)
-                or any(after_tables[table] != rows for table, rows in old_tables.items() if table not in changed_tables)
-                or any(after_tables[table][0] != (1 if table == 'workflow_seq_schema_versions' else 0)
-                       for table in changed_tables)):
-            raise ValueError('workflow_seq_install_retained_data_mismatch')
-        # Complete independent target comparison above owns the two replacements
-        # and new objects. Every other pre-existing SQL byte must be unchanged.
-        replacements = {'workflow_task_ownership', 'workflow_task_owner_bindings'}
-        old_objects = {(row[0], row[1]): row for row in old_schema
-                       if row[1] not in replacements and row[2] not in changed_tables}
-        new_objects = {(row[0], row[1]): row for row in after_schema}
-        if any(new_objects.get(key) != row for key, row in old_objects.items()):
-            raise ValueError('workflow_seq_install_retained_sql_mismatch')
-        if (conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1
-                or conn.execute('PRAGMA defer_foreign_keys').fetchone()[0] != 0
-                or conn.execute('PRAGMA foreign_key_check').fetchone() is not None):
-            raise ValueError('workflow_seq_install_foreign_key_mismatch')
-        require_install_integrity(conn, integrity, 'target')
-        offline_check()
-        if allowance is not None:
-            allowance.check()
-        if _coding_org_identity(conn, expected_org_slug=expected_org_slug,
-                                expected_path=expected_path) != source_identity:
-            raise ValueError('workflow_seq_install_source_identity_changed')
-        if before_commit is not None:
-            before_commit()
-            # Publication/permit acquisition consumes the SAME operation window.
-            # It cannot authorize a late COMMIT or replenish an exhausted owner.
-            if time.monotonic() >= operation_deadline:
-                raise ValueError('workflow_seq_install_deadline_exhausted')
-        committing = True
-        conn.commit()
-        return 'upgraded' if upgrading else 'installed'
-    except BaseException as exc:
-        rollback_error = None
-        try:
-            conn.rollback()
-        except BaseException as rollback_exc:
-            rollback_error = rollback_exc
-        if committing:
-            raise SequentialCommitUncertain(
-                f'workflow_seq_commit_uncertain: {exc}; rollback_error={rollback_error!r}') from exc
-        if rollback_error is not None:
-            if isinstance(exc, InstallIntegrityError):
-                raise SequentialRollbackUncertain(
-                    str(exc) + '; workflow_seq_rollback_failed') from None
-            raise RuntimeError(f'{exc}; workflow_seq_rollback_failed: {rollback_error}') from exc
-        raise

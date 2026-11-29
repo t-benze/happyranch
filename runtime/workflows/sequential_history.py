@@ -28,7 +28,7 @@ from runtime.infrastructure.workflow_schema import (
     _schema_snapshot, _structure_cells,
 )
 from runtime.infrastructure.workflow_sequential_ownership import (
-    SEQUENTIAL_OWNERSHIP_DDL, SEQUENTIAL_V2_OWNERSHIP_DDL, sequential_ownership_ddl, sequential_binding_view_ddl,
+    SEQUENTIAL_V2_OWNERSHIP_DDL, sequential_ownership_ddl, sequential_binding_view_ddl,
     validate_sequential_ownership, validate_sequential_ownership_guards,
 )
 from runtime.infrastructure.workflow_sequential_schema import (
@@ -418,11 +418,9 @@ def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
     # Select a finite literal dimension, then compare the entire independent
     # reference. Candidate SQL never becomes reference DDL. This also avoids
     # rebuilding both ownership references for an empty companion.
-    companion = ' '.join(SEQUENTIAL_OWNERSHIP_DDL.strip().removesuffix(';').split())
-    version2 = any(row[1] == 'workflow_task_ownership' and row[3] == companion for row in actual[0])
     companion2 = ' '.join(SEQUENTIAL_V2_OWNERSHIP_DDL.strip().removesuffix(';').split())
-    schema_version = 2 if 'workflow_seq_source_wait_sets' in names else 1
-    version2 = version2 or any(row[1] == 'workflow_task_ownership' and row[3] == companion2 for row in actual[0])
+    schema_version = 2 if sequential else 1
+    version2 = any(row[1] == 'workflow_task_ownership' and row[3] == companion2 for row in actual[0])
     versions = ((2,) if version2 and sequential else (1,)) if marked else (0,)
     for ownership in versions:
         reference.step()

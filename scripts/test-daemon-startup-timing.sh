@@ -52,8 +52,7 @@ from runtime.daemon.routes.orgs import _seed_skeleton
 from runtime.daemon.org_state import OrgState
 from runtime.infrastructure.database import Database
 from runtime.infrastructure.workflow_schema import (
-    initialize_complete_org_schema, initialize_fresh_org_database, install_sequential_schema,
-    sequential_storage_inventory, _coding_org_identity, _schema_snapshot,
+    initialize_complete_org_schema, initialize_fresh_org_database,
 )
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
@@ -76,7 +75,7 @@ def workflow_snapshot(path: Path) -> tuple:
         return objects, rows
 
 
-for slug in ('bare', 'legacy', 'schemaone', 'current'):
+for slug in ('bare', 'legacy', 'current'):
     with tempfile.TemporaryDirectory(prefix='p02-no-upgrade-') as scratch:
         home = Path(scratch).resolve()
         runtime = RuntimeDir.init(home / 'runtime')
@@ -91,7 +90,7 @@ for slug in ('bare', 'legacy', 'schemaone', 'current'):
             db = (initialize_fresh_org_database(root / 'happyranch.db', expected_org_slug=slug)
                   if slug == 'current' else Database(root / 'happyranch.db'))
             try:
-                if slug in ('legacy', 'schemaone'):
+                if slug == 'legacy':
                     initialize_complete_org_schema(db, expected_org_slug=slug, layout='J')
                 initialize_fresh_reviewer_agents(OrgPaths(root), db)
             finally:
@@ -99,18 +98,7 @@ for slug in ('bare', 'legacy', 'schemaone', 'current'):
             if slug != 'bare':
                 # Normalize ordinary, retained startup extensions/registration.
                 org = OrgState.load(slug=slug, root=root, settings=entry.Settings())
-                if slug == 'schemaone':
-                    with _schema_snapshot(org.db._conn):
-                        identity = _coding_org_identity(org.db._conn, expected_org_slug=slug, expected_path=str(org.db.db_path))
-                        inventory = sequential_storage_inventory(org.db._conn)
-                    def offline() -> None:
-                        assert _coding_org_identity(org.db._conn, expected_org_slug=slug, expected_path=str(org.db.db_path)) == identity
-                    assert install_sequential_schema(org.db._conn, expected_org_slug=slug, expected_path=str(org.db.db_path),
-                        source_identity=identity, source_inventory=inventory, offline_check=offline) == 'installed'
                 org.close()
-                if slug == 'schemaone':
-                    org = OrgState.load(slug=slug, root=root, settings=entry.Settings())
-                    org.close()
             before = workflow_snapshot(root / 'happyranch.db')
             guard = NoStartupUpgrade()
             sys.meta_path.insert(0, guard)

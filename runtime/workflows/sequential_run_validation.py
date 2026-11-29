@@ -92,7 +92,7 @@ def _selected_layout(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str,
                 'E' if 'workflow_draft_adapter_versions' in names else 'F')
     if document == 'I' and coding:
         document = 'J'
-    schema_version = 2 if any(row[0] == 'workflow_seq_source_wait_sets' for row in actual[1]) else 1
+    schema_version = 2
     expected = sqlite3.connect(':memory:')
     try:
         with _sql_budget(expected, budget):
@@ -289,7 +289,7 @@ def validate_selected_run_uncommitted(conn: sqlite3.Connection, *, org_slug: str
         compiled, settings, snapshot = _original_pins(conn, metadata, org_slug=org_slug,
             definition_id=run['definition_id'], settings_id=run['settings_id'], budget=budget)
         for table, where, args, omit in (
-            ('workflow_seq_schema_versions', 'version=?', (2 if 'workflow_seq_source_wait_sets' in metadata else 1,), ()),
+            ('workflow_seq_schema_versions', 'version=?', (2,), ()),
             ('workflow_seq_visits', 'run_id=?', (run_id,), ('result_bytes', 'verified_checks_bytes')),
             ('workflow_seq_events', 'run_id=?', (run_id,), ()),
             ('workflow_seq_outbox', 'event_id=?', (run['last_event_id'],), ()),
@@ -299,8 +299,7 @@ def validate_selected_run_uncommitted(conn: sqlite3.Connection, *, org_slug: str
             'id IN (' + ','.join('?' for _ in evidence_ids) + ')', evidence_ids) if evidence_ids else [])
         _require({row['id'] for row in data['workflow_seq_evidence']} == set(evidence_ids), 'evidence_missing')
         _types(data, budget)
-        schema_version = 2 if 'workflow_seq_source_wait_sets' in metadata else 1
-        _require(data['workflow_seq_schema_versions'] == [{'version': schema_version}], 'schema_marker_invalid')
+        _require(data['workflow_seq_schema_versions'] == [{'version': 2}], 'schema_marker_invalid')
         _require(len(data['workflow_seq_visits']) == len(data['workflow_seq_events']) == len(data['workflow_seq_outbox']) == 1,
                  'admission_closure_invalid')
         visit, event = data['workflow_seq_visits'][0], data['workflow_seq_events'][0]

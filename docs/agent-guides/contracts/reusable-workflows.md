@@ -1456,7 +1456,10 @@ full review and scoped QA precede manager guarded merge.
 
 THR-336 / TASK-17139 added a separately selected schema2 reference. The former
 standalone installer accepted `--schema-version 2`; omission selected schema1 for
-compatibility. P10 retires that CLI. P01 fresh-org creation directly selects
+compatibility. P10 retires that CLI; P11 removes its underlying installer,
+allowance/inventory/uncertainty types, schema1 DDL and upgrade construction.
+Only final-v2 reference selection remains; residual schema1 layouts fail closed.
+P01 fresh-org creation directly selects
 schema2/ownership2; existing-org startup validates without installing or upgrading.
 This source change grants no live installation, migration,
 restart, @2 admission, controls or inbox processing.
@@ -1481,7 +1484,7 @@ execution authority. S2a originally refused all populated @2 runtime history. S3
 its inert first-admission assignments, as described above; later units own the
 remaining semantic writers/readers. @1 semantics never interpret @2 rows.
 
-Historical installer contract (retired by P10): an absent sequential family
+Historical installer contract (CLI retired by P10, underlying owner by P11): an absent sequential family
 installed schema2 directly when explicitly selected. An installed schema1 upgraded
 only with zero runs **and zero history** (visits, outputs, evidence, events and
 outbox), after the existing verified backup and
@@ -1491,9 +1494,16 @@ marker, runs, visits, outputs, events, outbox and ownership companion; definitio
 settings, original-save operations, evidence, all other SQL and typed cells/rowids
 were preserved exactly. Fresh and upgraded targets matched one independent
 complete reference. Full FK checks, original physical install checks, rollback/uncertainty
-handling and all existing allowances remain. There is no downgrade or restore.
+handling were part of that retired transaction. Current complete-reader and
+fresh-creation budgets remain unchanged. There is no downgrade or restore.
 
-The original schema1 constants/readers remain available and unchanged in meaning.
+Schema1 SQLite references are removed; engine@1 history in schema2 keeps its
+original parser, epoch, content-return and verified-check semantics. Final v2 DDL,
+ownership SQL/native versions2/3, dormant family relations and the original
+ten-table `SEQUENTIAL_TABLES` current view remain unchanged.
+`inspect_sequential_install` remains a no-allowance full-reader wrapper for the
+current venue: complete history/org/ownership checks and the whole FK refusal
+retain their original default budgets and error strings, with no installer.
 No generic `Database` workflow hook or limit increase is introduced. The supported
 private proof selector is `scripts/test-workflow-schema-load.sh --schema2=all`;
 [local verification](../../operations/local-ci.md) lists the named cases and limits.
@@ -1510,8 +1520,8 @@ readers-only composition below; TASK-14597 added the now-retired U2b
 installer/check source.
 Real installation and U3 producers remain separate.
 
-`runtime/infrastructure/workflow_sequential_schema.py` owns a separate version1
-marker and nine tables: definitions, settings snapshots, settings operations,
+Historically, U2a owned a separate version1 marker and nine tables (P11 removes
+that SQLite reference; current final schema2 is described above): definitions, settings snapshots, settings operations,
 runs, visits, outputs, evidence, events and outbox. Definitions, settings,
 operations, outputs, evidence, events and notifications are immutable, with
 UPDATE/DELETE refusal triggers. Runs retain immutable admission pins; visits
@@ -1678,9 +1688,9 @@ Coding@2/@3 selectors and setup publication remain unchanged.
 
 Fresh POST `/orgs` creation retains direct schema2 storage and physical target
 validation. Existing-org startup only validates; setup requires already-installed
-complete storage. The underlying historical installer/schema1 providers remain
-for the separate P11 disposition, including the current venue's full
-`inspect_sequential_install` reader. Default complete-reader budgets and all
+complete storage. P11 removes the underlying historical installer/schema1
+providers. The current venue keeps `inspect_sequential_install` solely as a
+no-allowance full-reader wrapper. Default complete-reader budgets and all
 history/org/ownership/FK checks remain unchanged.
 
 Historical U2b source delivery and TASK-15719/TASK-15741 isolated-copy sizing
