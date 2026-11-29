@@ -197,7 +197,7 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
           const code = (error as { code?: string } | null)?.code;
           const definite = ['sequential_settings_request_invalid', 'sequential_settings_generation_stale',
             'sequential_settings_operation_conflict', 'sequential_definition_not_found',
-            'sequential_definition_conflict', 'sequential_settings_defaults_invalid', 'sequential_settings_defaults_required', 'sequential_authority_denied'];
+            'sequential_definition_conflict', 'sequential_settings_format_retired', 'sequential_settings_limits_invalid', 'sequential_settings_definition_required', 'sequential_authority_denied'];
           setFence(store, slug, code === 'sequential_settings_generation_stale' || code === 'sequential_settings_operation_conflict'
             ? { command, phase: 'conflict' } : code && definite.includes(code) ? null : { command, phase: 'uncertain' });
           throw error;

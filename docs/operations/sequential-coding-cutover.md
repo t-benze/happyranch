@@ -2,18 +2,16 @@
 
 ## R2 unit (a) source delivery — founder operation remains separate
 
-Workflows → Setup now reads Coding v3, Saves its four role defaults and offers
-separate Allow new runs / Disable new runs controls under the existing setup
-Founder authentication. First Save initializes Disabled; later Save preserves
-admission and creates no work. Admission uses the exact saved pin and shared
-identity-wide generation CAS, copies defaults/limits, and creates no work.
-Disable leaves admitted-run pins unchanged. Original-key replay/lookup is
-read-only and distinct from current settings; uncertain writes are never retried.
+Workflows → Setup reads Coding v3 and offers only Allow new runs / Disable new
+runs under existing Founder authentication. First admission uses definition caps
+without Save; later admission preserves exact org caps. Optional role-free API
+Save preserves admission. Every launch supplies all four eligible distinct agents.
+No current settings binding is stored; original historical bytes/pins remain readable.
 See [the route and custody contract](../agent-guides/contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission).
 
 This is source support, not authorization for live operation. This PR performs
 no deploy/restart/live DB mutation/Allow. Founder must separately operate the
-saved four-role setup and Allow when the release is accepted. Public Start@2
+admission and four explicit per-launch role inputs when the release is accepted. Public Start@2
 admission/continuation is supported by [R2 unit (b)](../agent-guides/contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation);
 R2 unit(c) now adds `release/happyranch/draft-review@1` on generic ABI@2 via the same catalog, definition-only registrar and Start@2 path. Draft setup is API-only; the Coding Setup list/selector and offline script stay unchanged. See the [current contract](../agent-guides/contracts/reusable-workflows.md#r2-unit-c-supported-draft--review-bundle). The offline setup script
 is unchanged and still refuses fresh admission; its original replay is retained.

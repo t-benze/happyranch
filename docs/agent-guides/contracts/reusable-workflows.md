@@ -176,20 +176,12 @@ pilot and then/fanout retirement remain outside this delivery. See the
 
 ## R2 unit (a): saved defaults and new-run admission
 
-THR-336 msg472 current precedence: PR A requires explicit assignments at every
-fresh Start@2 and ignores saved bindings for role selection. Setup UI and Save
-still use bindings in this intermediate release; their removal belongs to PR B.
-The setup storage/API details below remain current until that change. No live
-settings operation or workflow run is performed by source delivery.
-
-Workflows → Setup supports the shipped Coding v3/@2 definition and its four
-roles (`developer`, `reviewer`, `qa`, `final_manager`). Save is explicit and
-creates no work. The first Save for a definition identity initializes Disabled;
-later Saves preserve the latest admission, including across @1→@2 versions.
-Generations belong to the identity, not the ABI or release version. Old-version
-saved defaults are shown as such and cannot be used to Allow a different pin.
-Generic root/node limits retain their supplied values within compiled ceilings;
-no legacy content-return/epoch limits are invented.
+THR-336 msg472: settings contain no role bindings. Setup is Coding-only and
+provides Allow/Disable; every Start@2 initiator supplies all eligible role agents.
+Optional Founder API Save@2 sets scalar/node ceilings within definition maxima;
+first Save is Disabled and later Save preserves admission. Generations are
+identity-wide across versions. A saved different definition pin requires an
+explicit role-free Save before admission can change it.
 
 All routes use exactly the existing setup Founder bearer dependency. Task/agent
 or CLI-surface session credentials provide no fallback. No auth/permission or
@@ -199,23 +191,26 @@ are relative to `/api/v1/orgs/{slug}`:
 | Operation | Additive path | Closed format |
 | --- | --- | --- |
 | Mixed @1/@2 definition list/detail | GET `/workflows/sequential/views/v2/definitions[/{definition_id}]` | definitions-view@2 / original definition JSON and exact pin |
-| Latest identity-wide defaults | GET `/workflows/sequential/views/v2/settings?definition_identity=…` | settings-view@1 or @2, preserving the stored ABI |
+| Latest identity-wide caps/admission | GET `/workflows/sequential/views/v2/settings?definition_identity=…` | settings-view@1 or @2, preserving the stored ABI |
 | Generic Save | PUT `/workflows/sequential/settings/v2` | `workflow-sequential-settings-put@2` |
 | Original generic Save | GET `/workflows/sequential/settings/v2/operations?operation_key=…` | `workflow-sequential-settings-receipt@2` |
 | Allow/Disable | PUT `/workflows/sequential/settings/admission` | `workflow-sequential-admission@1` |
 | Original admission | GET `/workflows/sequential/settings/admission/operations?operation_key=…` | `workflow-sequential-admission-receipt@1` |
 
 Save@2 has exactly format, operation_key, expected_generation, definition,
-bindings and limits. Admission has exactly format, operation_key,
+and limits, with no role field or empty binding placeholder. Admission has exactly format, operation_key,
 expected_generation, definition (exact @1 or @2 pin), and admission
 (`Allowed` or `Disabled`). Canonical UTF8 JSON is bounded to 16384 bytes;
 queries/extra fields/duplicate keys/noncanonical bodies refuse with
-`sequential_settings_request_invalid` (422). Existing @1 routes, command grammar,
-response formats and historical bytes are unchanged.
+`sequential_settings_request_invalid` (422), including any `bindings`, `roles`
+or `role_overrides` key. Invalid ceilings return `sequential_settings_limits_invalid`
+(422). Old Save@1 PUT returns `sequential_settings_format_retired` (409) without
+writing. Historical @1 reads and immutable engine@1 bytes remain readable.
 
-Admission requires current saved defaults for that exact definition pin
-(`sequential_settings_defaults_required`, 409). It copies bindings/limits without
-normalization, advances one generation under the same Save CAS, and allocates no
+First Allow or Disable creates generation 1 directly using definition ceilings.
+Later admission preserves exact saved caps, including node-bound omission; a
+mismatched saved definition returns `sequential_settings_definition_required`
+(409). The operation advances one generation under the same Save CAS, and allocates no
 run/task/event. A fresh key advances even for the same admission value. Stale
 CAS is `sequential_settings_generation_stale` (409). A changed body or action
 under a committed key is `sequential_settings_operation_conflict` (409).
@@ -232,20 +227,25 @@ replay selects the original operation's setting even when the new body conflicts
 Every generation from 1 for the definition identity, its immutable operation and
 receipt, and all referenced definition versions authenticate. The appended chain
 is read again after INSERT before publication. Disconnected run payload corruption
-does not veto setup. Latest-generation CAS, role eligibility/independence, admission
-behavior, current-authority bookends and original locks/transactions/budgets stay.
+does not veto setup. Latest-generation CAS, admission behavior, current-authority
+bookends and original locks/transactions/budgets stay. Eligibility and independence
+are enforced at fresh Start, never Setup.
 No future cancellation headroom policy is added to settings.
 
-The separate Allow new runs / Disable new runs controls use saved defaults;
-they neither Save a dirty draft nor start work. Dirty role edits survive an
-admission result and can later be explicitly Saved on the new valid CAS. One
-synchronous per-org fence locks both actions before token/transport awaits,
-including navigation/org changes. A conflict retains its original basis and
-requires explicit continuation from a separately read current generation.
-Uncertain outcomes permit only the original action's read-only lookup; malformed,
-foreign, wrong-kind/body or missing receipts keep custody. Locale changes retain
-draft, focus/selection and original key/body. Newer confirmed generations cannot
-be replaced by late older reads.
+The UI has no role pickers, Save/Discard or agent-list fetch. One synchronous
+per-org fence locks admission before token/transport awaits, including navigation
+and org changes. Conflict requires deliberate adoption of an independently read
+current generation; uncertainty permits only original-key lookup. Absent/error,
+malformed or foreign receipts retain custody. Locale changes preserve action,
+focus and key without requests. Late older reads cannot lower a known commit.
+Run detail renders pinned actual assignments, including historical org origins.
+
+Storage@2/current snapshots contain exactly `format`, `definition`, `limits`,
+`admission`. Readers authenticate original raw bytes/digests, then ignore only the
+obsolete top-level `bindings` key without interpreting it; no migration, fallback
+or stored-byte rewrite occurs. Original generic Save lookup projects a role-free
+command/snapshot with its original ID/generation/digest. That digest covers the
+original bytes, not the current projection. Role-bearing replay requests refuse422.
 
 Disable affects only NEW starts: latest Disabled and stale former Allowed pins
 refuse at fresh admission. Already-admitted runs retain their immutable settings,
@@ -256,9 +256,9 @@ live setup/Allow and the actual four-role pilot remain founder-reserved.
 
 Scoped verification extends the existing private schema-load venue (Python 3.12
 or 3.14): `bash scripts/test-workflow-schema-load.sh --setup-admission=all`;
-individual selections are `first_save`, `validation`, `replay`, `race`, `pins`,
+individual selections are `first_admission`, `first_save`, `validation`, `replay`, `race`, `pins`,
 `rollback`, `history`. `legacy_golden` is separate: set a task-owned absolute
-`WORKFLOW_SETUP_GOLDEN_OUTPUT` and compare raw base/branch response/row records.
+`WORKFLOW_SETUP_GOLDEN_OUTPUT` to export retained engine@1 reads; the case also asserts the retired Save fence.
 Retain `--s8b=legacy_replay` and `--s8b=old_fresh_refused`. This is scoped direct
 source verification, not a restored Python/Vitest suite or Product E2E trigger.
 The required checks remain Source Boundary Lint and Web Lint (Node 24).

@@ -98,7 +98,7 @@ export interface GenericSequentialLimits {
 export interface GenericSequentialSettings {
   format: 'workflow-sequential-settings-view@2'; id: string; generation: number; snapshot_digest: string;
   snapshot: { format: 'workflow-sequential-settings-storage@2'; definition: GenericDefinitionPin;
-    bindings: SequentialBinding[]; limits: GenericSequentialLimits; admission: 'Disabled' | 'Allowed' };
+    limits: GenericSequentialLimits; admission: 'Disabled' | 'Allowed' };
 }
 export type SetupSettings = SequentialSettings | GenericSequentialSettings;
 export type SetupPin = DefinitionPin | GenericDefinitionPin;
@@ -108,7 +108,7 @@ export interface SetupDefinitions {
 }
 export interface GenericSequentialSettingsCommand {
   format: 'workflow-sequential-settings-put@2'; operation_key: string; expected_generation: number;
-  definition: GenericDefinitionPin; bindings: SequentialBinding[]; limits: GenericSequentialLimits;
+  definition: GenericDefinitionPin; limits: GenericSequentialLimits;
 }
 export interface SequentialAdmissionCommand {
   format: 'workflow-sequential-admission@1'; operation_key: string; expected_generation: number;
@@ -196,12 +196,12 @@ function setupReceipt(value: SetupReceipt, slug: string, command: SetupCommand):
     || !/^[0-9a-f]{64}$/.test(original.snapshot_digest)
     || original.format !== (generic ? 'workflow-sequential-settings-view@2' : 'workflow-sequential-settings-view@1')
     || snapshot.format !== (generic ? 'workflow-sequential-settings-storage@2' : 'workflow-sequential-settings-storage@1')
-    || !keys(snapshot, ['format', 'definition', 'bindings', 'limits', 'admission'])
-    || !same(snapshot.definition, command.definition) || !['Allowed', 'Disabled'].includes(snapshot.admission)
-    || !Array.isArray(snapshot.bindings) || !snapshot.bindings.every(b => keys(b, ['role', 'principal']) && typeof b.role === 'string' && typeof b.principal === 'string')) fail();
+    || !keys(snapshot, ['format', 'definition', 'limits', 'admission', ...(generic ? [] : ['bindings'])])
+    || !same(snapshot.definition, command.definition) || !['Allowed', 'Disabled'].includes(snapshot.admission)) fail();
+  if ('bindings' in snapshot && (!Array.isArray(snapshot.bindings) || !snapshot.bindings.every(b => keys(b, ['role', 'principal']) && typeof b.role === 'string' && typeof b.principal === 'string'))) fail();
   if (admission) {
     if (snapshot.admission !== command.admission) fail();
-  } else if (!same(snapshot.bindings, command.bindings) || !same(snapshot.limits, command.limits)) fail();
+  } else if (!same(snapshot.limits, command.limits) || 'bindings' in command && (!('bindings' in snapshot) || !same(snapshot.bindings, command.bindings))) fail();
   const limits = snapshot.limits;
   if (generic) {
     if (!('max_recoveries' in limits) || !keys(limits, ['max_visits', 'max_events', 'max_recoveries', ...('node_revisions' in limits ? ['node_revisions'] : [])])

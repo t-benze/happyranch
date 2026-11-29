@@ -112,14 +112,14 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
             // made here; commands are asserted independently in the case below.
             const admission = command.format === 'workflow-sequential-admission@1';
             const generic = command.definition.compiler.endsWith('@2');
-            const original = copy(current[slug] || baseline());
+            const original = copy(current[slug] || seed.first_admission.original);
             original.format = `workflow-sequential-settings-view@${generic ? 2 : 1}`;
             original.generation = command.expected_generation + 1;
             original.id = `browser-settings-${original.generation}`;
             original.snapshot.format = `workflow-sequential-settings-storage@${generic ? 2 : 1}`;
             original.snapshot.definition = copy(command.definition);
             if (admission) original.snapshot.admission = command.admission;
-            else { original.snapshot.bindings = copy(command.bindings); original.snapshot.limits = copy(command.limits); }
+            else original.snapshot.limits = copy(command.limits);
             const receipt = { format: admission ? 'workflow-sequential-admission-receipt@1' : `workflow-sequential-settings-receipt@${generic ? 2 : 1}`,
               org_slug: slug, operation_key: command.operation_key, command: copy(command),
               receipt: { format: 'workflow-sequential-settings-receipt-storage@1', operation_id: `browser-operation-${original.generation}`,
@@ -132,6 +132,10 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
         });
         return true;
       }
+      const run = seed.history?.find(d => leaf.endsWith('/runs/'+d.run.id));
+      // The private exporter uses its own org slug; keep every admitted field
+      // unchanged while addressing this controlled response to the browser org.
+      if (run) { json(res, 200, { ...run, org_slug: slug }); return true; }
       if (leaf.endsWith('/runs')) { json(res, 200, { format: 'workflow-sequential-runs-view@2', org_slug: slug, storage: 'readable', runs: [] }); return true; }
       return false;
     },
@@ -158,23 +162,15 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     const page = await openPage(`${base}/orgs/${org}/workflows/setup`, { width, height: width === 390 ? 844 : 900,
       init: `${seedLocale(locale)}\nlocalStorage.setItem('happyranch.theme', ${quote(theme)});` });
     const hasForm = !['loading','empty','malformed','error','denied'].includes(options.definitions);
-    await waitTrue(page, hasForm ? `Boolean(${SELECT('developer')})` : `Boolean(document.querySelector('main'))`, 'setup mounted');
-    if (hasForm) await waitTrue(page, `!(${SELECT('developer')}.disabled)`, 'settings and roster settled');
+    await waitTrue(page, hasForm ? `Boolean(${section('admission')})` : `Boolean(document.querySelector('main'))`, 'setup mounted');
+    if (hasForm) await waitTrue(page, `!(${text(tr(locale,'seqwf.loading'))})`, 'settings settled');
     return page;
-  }
-  async function pick(page, role, value) {
-    await evaluate(page, `(() => { const el = ${SELECT(role)}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, ${quote(value)}); el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-    await waitTrue(page, `${SELECT(role)}?.value === ${quote(value)}`, `selected ${role}`);
-  }
-  async function dirty(page) {
-    // Swap two independent worker roles in separate event turns, ending valid.
-    await pick(page, 'qa', 's3_review'); await pick(page, 'reviewer', 's3_alt');
   }
   async function fire(page, key, locale = 'en') {
     await clickSrc(page, button(key, locale));
   }
-  async function mutation(page, key) {
-    const from = ledger.length; await fire(page, key);
+  async function mutation(page, key, locale = 'en') {
+    const from = ledger.length; await fire(page, key, locale);
     const deadline = Date.now() + 5000;
     while (!puts(from).length && Date.now() < deadline) await pause(20);
     await pause(150); return puts(from);
@@ -189,19 +185,12 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   }
 
   if (want('A00.2')) {
-    for (const definitions of ['mixed','reverse','legacy']) {
-      beginCase(`A00.2-${definitions}`, 'real setup parser selects latest release in either order and keeps @1 Save');
+    for (const definitions of ['mixed','reverse']) {
+      beginCase(`A00.2-${definitions}`, 'latest Coding pin is selected without role editing or ABI fallback');
       const page = await open({ state: 'none', definitions });
-      const released = JSON.parse(f.seed.definitions.definitions.find(d => d.pin.version === (definitions==='legacy'?2:3)).definition_json);
-      check('declared responsibilities are rendered',await evaluate(page,quote(released.nodes.flatMap(n=>n.responsibilities))+'.every(s=>document.body.textContent.includes(s))'),true);
-      check('declared independence is rendered',await evaluate(page,quote(Object.values(released.roles).flatMap(r=>r.independent_of))+'.every(s=>document.body.textContent.includes(s))'),true);
-      for (const [role, agent] of [['developer','s3_author'],['reviewer','s3_review'],['qa','s3_alt'],['final_manager','s3_manager']]) await pick(page, role, agent);
-      const rows = await mutation(page, 'save');
-      check('one explicit Save', rows.length, 1);
-      check('correct ABI route', rows[0]?.path.endsWith(definitions === 'legacy' ? '/settings' : '/settings/v2'), true);
-      check('exact released pin', rows[0]?.body.definition, definitions === 'legacy' ? f.seed.legacy_command.definition : f.seed.saved.command.definition);
-      check('four actual roles', rows[0]?.body.bindings.map(b => b.role).sort(), ['developer','final_manager','qa','reviewer']);
-      check('current CAS starts at zero', rows[0]?.body.expected_generation, 0);
+      const rows = await mutation(page, 'allow');
+      check('latest released pin', rows[0]?.body.definition, f.seed.saved.command.definition);
+      check('admission route only', rows[0]?.path.endsWith('/settings/admission'), true);
       await closePage(page); endCase();
     }
     for (const definitions of ['malformed','empty']) {
@@ -213,56 +202,47 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     }
   }
   if (want('W01')) {
-    beginCase('W01', 'admission preserves unsaved v3 roles and explicit Save uses new CAS');
-    const page = await open(); await dirty(page);
-    const before = f.current();
-    const allow = await mutation(page, 'allow');
-    check('one separate Allow PUT', allow.length, 1);
-    check('admission has closed action-only keys', Object.keys(allow[0]?.body || {}).sort(), ['admission','definition','expected_generation','format','operation_key']);
-    check('Allow uses saved pin and basis', [allow[0]?.body.definition,allow[0]?.body.expected_generation,allow[0]?.body.admission], [before.snapshot.definition,1,'Allowed']);
-    check('admission response leaves draft dirty', await waitTrue(page, `${SELECT('qa')}?.value === 's3_review' && ${text(label('unsaved'))}`, 'dirty retained'), true);
-    check('admission receipt rendered',await waitTrue(page,`Boolean(${section('receipt')})`,'admission receipt'),true);
-    check('admission receipt never claims Save or unchanged admission',await evaluate(page,`!${section('receipt')}.textContent.includes('Your confirmed save') && !${section('receipt')}.textContent.includes('admission was not changed')`),true);
-    check('saved defaults unchanged by Allow stimulus', f.current().snapshot.bindings, before.snapshot.bindings);
-    const allowedSave = await mutation(page, 'save');
-    check('explicit Save while Allowed sends dirty choices at new CAS', [allowedSave.length,allowedSave[0]?.body.expected_generation,allowedSave[0]?.body.bindings.find(b => b.role === 'qa')?.principal,allowedSave[0]?.body.bindings.find(b => b.role === 'reviewer')?.principal], [1,2,'s3_review','s3_alt']);
-    check('Save response preserves Allowed', f.current().snapshot.admission, 'Allowed');
-    await pick(page,'qa','s3_alt'); await pick(page,'reviewer','s3_review');
-    const disable = await mutation(page, 'disable');
-    check('Disable separate at new CAS', [disable.length,disable[0]?.body.expected_generation,disable[0]?.body.admission], [1,3,'Disabled']);
-    check('Disable preserves dirty choices',await evaluate(page,`${SELECT('qa')}.value === 's3_alt' && ${text(label('unsaved'))}`),true);
-    const save = await mutation(page, 'save');
-    check('explicit Save sends intended dirty choices', [save.length,save[0]?.body.expected_generation,save[0]?.body.bindings.find(b => b.role === 'qa')?.principal,save[0]?.body.bindings.find(b => b.role === 'reviewer')?.principal], [1,4,'s3_alt','s3_review']);
-    check('Save response preserves Disabled', f.current().snapshot.admission, 'Disabled');
+    for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
+    beginCase(`W01-${locale}-${width}`, 'first Allow without Save, followed by Disable at confirmed CAS');
+    const from = ledger.length, page = await open({ state:'none' }, {locale,width});
+    check('no role picker, Save or Discard', await evaluate(page, `!document.querySelector('select') && !${button('save',locale)} && !${button('discard',locale)}`), true);
+    const allow = await mutation(page, 'allow', locale);
+    check('one first admission', allow.length, 1);
+    check('closed action-only keys', Object.keys(allow[0]?.body || {}).sort(), ['admission','definition','expected_generation','format','operation_key']);
+    check('no Save prerequisite', [allow[0]?.body.expected_generation,allow[0]?.body.admission], [0,'Allowed']);
+    check('confirmed first generation rendered', await waitTrue(page,text(tr(locale,'seqwf.setup.admissionConfirmed',{generation:1})),'first receipt'),true);
+    await evaluate(page, `document.getElementById('seqwf-setup-receipt')?.scrollIntoView({block:'center'})`);
+    await shot(page,`setup-first-allow-${locale}-${width}`,{locale,viewport:`${width}x${width===390?844:900}`,state:'first Allow confirmed'});
+    const disable = await mutation(page, 'disable', locale);
+    check('Disable uses confirmed generation',[disable.length,disable[0]?.body.expected_generation,disable[0]?.body.admission],[1,1,'Disabled']);
+    check('Setup fetched no agent roster', ledger.slice(from).filter(r=>r.path.endsWith('/agents')), []);
     await closePage(page); endCase();
-    for (const state of ['none','legacy']) {
-      beginCase(`W01-${state}`, 'unconfigured/wrong-version current settings cannot be allowed');
-      const page = await open({ state }); const from = ledger.length;
-      await evaluate(page, `${button('allow')}?.click()`);
-      check('Allow locked', await evaluate(page, locked('allow')), true);
-      check('no mutation', puts(from).length, 0);
-      if (state === 'legacy') check('old release distinguished', await evaluate(page, text(tr('en','seqwf.setup.versionMismatch',{ version:2 }))), true);
-      await closePage(page); endCase();
     }
+    beginCase('W01-legacy','different saved definition requires cap review');
+    const legacy = await open({state:'legacy'}), before = ledger.length;
+    await fire(legacy,'allow');
+    check('different pin stays blocked', [await evaluate(legacy,locked('allow')),puts(before).length], [true,0]);
+    check('old release distinguished',await evaluate(legacy,text(tr('en','seqwf.setup.versionMismatch',{version:2}))),true);
+    await closePage(legacy); endCase();
   }
   if (want('W02')) {
-    for (const first of ['save','allow','disable']) {
+    for (const first of ['allow','disable']) {
       beginCase(`W02-${first}`, 'same-turn shared fence survives unmount and isolates org completion');
-      const page = await open({ state: first === 'disable' ? 'Allowed' : 'Disabled' }); await dirty(page); f.setMutation('hold');
+      const page = await open({ state: first === 'disable' ? 'Allowed' : 'Disabled' }); f.setMutation('hold');
       const from = ledger.length;
-      await evaluate(page, `(() => { const first=${button(first)}, save=${button('save')}, allow=${button('allow')}, disable=${button('disable')}; first.click(); first.click(); save.click(); allow.click(); disable.click(); first.dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); first.dispatchEvent(new KeyboardEvent('keyup', { key:'Enter', bubbles:true })); })()`);
+      await evaluate(page, `(() => { const first=${button(first)}, allow=${button('allow')}, disable=${button('disable')}; first.click(); first.click(); allow.click(); disable.click(); first.dispatchEvent(new KeyboardEvent('keydown', { key:'Enter', bubbles:true })); first.dispatchEvent(new KeyboardEvent('keyup', { key:'Enter', bubbles:true })); })()`);
       await waitTrue(page, text(label('sending')), 'sending fence');
-      check('pending badge names the original action', await evaluate(page, text(first === 'save' ? label('locked') : tr('en','seqwf.setup.admissionLocked',{action:label(first)}))), true);
-      if (first !== 'save') check('pending admission never uses the Save lock', await evaluate(page, `!(${text(label('locked'))})`), true);
+      check('pending badge names the original action', await evaluate(page, text(tr('en','seqwf.setup.admissionLocked',{action:label(first)}))), true);
+      check('pending admission never uses the Save lock', await evaluate(page, `!(${text(label('locked'))})`), true);
       check('same-turn actions send once', puts(from).length, 1);
       const original = copy(puts(from)[0]);
-      for (const key of ['save','allow','disable']) check(`${key} locked`, await evaluate(page, locked(key)), true);
+      for (const key of ['allow','disable']) check(`${key} locked`, await evaluate(page, locked(key)), true);
       await evaluate(page, `${button('allow')}.focus()`);
       for (const type of ['keyDown','keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13, nativeVirtualKeyCode:13, ...(type==='keyDown'?{text:'\r'}:{}) },page.sessionId);
       check('trusted keyboard activation also stays fenced',puts(from).length,1);
       await navigate(page, org, 'runs'); await navigate(page, org);
       check('pending original survives pane unmount', await waitTrue(page, text(original.body.operation_key), 'original key'), true);
-      await navigate(page, OTHER); await dirty(page);
+      await navigate(page, OTHER);
       await fire(page, 'allow'); await pause(150);
       check('other org has its own pending action', puts(from).filter(r => r.path.includes(`/${OTHER}/`)).length, 1);
       // Release A only while B remains pending; the fixture captures requests in order.
@@ -271,46 +251,45 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('A completion cannot release B fence',await evaluate(page,locked('allow')),true);
       f.release(); await pause(100);
       await navigate(page, org);
-      check('A completion returns to its own org', await waitTrue(page, text(tr('en',first !== 'save' ? 'seqwf.setup.admissionConfirmed' : 'seqwf.setup.saved',{generation:2})), 'own receipt'), true);
+      check('A completion returns to its own org', await waitTrue(page, text(tr('en','seqwf.setup.admissionConfirmed',{generation:2})), 'own receipt'), true);
       check('one mutation in originating org', puts(from).filter(r => r.path.includes(`/${org}/`)).length, 1);
       check('original kind/body/key unchanged', puts(from)[0].body, original.body);
       await closePage(page); endCase();
     }
   }
   if (want('W03')) {
-    for (const first of ['allow','save']) for (const refusal of ['stale','key']) {
+    for (const first of ['allow','disable']) for (const refusal of ['stale','key']) {
       beginCase(`W03-${first}-${refusal}`, 'cross-action conflict requires explicit adoption and retains generation floor');
-      const page = await open(); await dirty(page); f.setMutation(refusal);
-      const newer = f.view(4, 'Allowed'); f.setCurrent(newer);
+      const page = await open({state:first==='disable'?'Allowed':'Disabled'}); f.setMutation(refusal);
+      const newer = f.view(4, first==='allow'?'Allowed':'Disabled'); f.setCurrent(newer);
       const rows = await mutation(page, first);
       check('original refused basis is one', rows[0]?.body.expected_generation, 1);
       check('conflict visible', await waitTrue(page, text(label('conflict')), 'conflict'), true);
-      check('conflict recovery names the original operation',await waitTrue(page,text(tr('en',first === 'save' ? 'seqwf.setup.conflictBody' : 'seqwf.setup.admissionConflictBody',{generation:4,action:label(first)})),'operation-specific conflict'),true);
+      check('conflict recovery names the original operation',await waitTrue(page,text(tr('en','seqwf.setup.admissionConflictBody',{generation:4,action:label(first)})),'operation-specific conflict'),true);
       if (first === 'allow') check('admission adoption asks to retry Allow',await evaluate(page,text(tr('en','seqwf.setup.admissionAdoptHelp',{action:label(first)}))),true);
       const from = ledger.length;
-      await evaluate(page, `${button('allow')}.click(); ${button('save')}.click(); ${button('disable')}.click()`);
+      await evaluate(page, `${button('allow')}.click(); ${button('disable')}.click()`);
       check('other action cannot escape conflict', puts(from).length, 0);
-      check('draft retained in conflict', await evaluate(page, `${SELECT('qa')}.value`), 's3_review');
+      check('original conflict action retained',await evaluate(page,text(rows[0].body.operation_key)),true);
       f.setMutation('ok'); await fire(page, 'adopt');
-      const next = await mutation(page, first === 'allow' ? 'save' : 'disable');
+      const next = await mutation(page, first === 'allow' ? 'disable' : 'allow');
       check('explicit adoption uses independently read CAS', next[0]?.body.expected_generation, 4);
       // An own receipt (g5) must outrank a later current read returning old g2.
       f.setCurrent(f.view(2));
       await navigate(page, org, 'runs'); await navigate(page, org);
-      await waitTrue(page, `Boolean(${SELECT('qa')})`, 'returned setup');
-      if (first === 'allow') await dirty(page);
-      const floor = await mutation(page, first === 'allow' ? 'disable' : 'allow');
+      await waitTrue(page, `Boolean(${section('admission')})`, 'returned setup');
+      const floor = await mutation(page, first === 'allow' ? 'allow' : 'disable');
       check('late older current never lowers own commit floor', floor[0]?.body.expected_generation, 5);
       await closePage(page); endCase();
     }
   }
   if (want('W03') || want('W03-inflight')) {
-    for (const action of ['save','allow']) {
-      beginCase(`W03-inflight-${action}`, 'older current GET stays held across own receipt and cannot lower committed defaults or CAS');
-      const page = await open();
-      f.setCurrent(f.view(2)); await crossTabSwitch(page,'en');
+    for (const action of ['disable','allow']) {
+      beginCase(`W03-inflight-${action}`, 'older current GET stays held across own receipt and cannot lower committed admission CAS');
+      const page = await open({state:action==='disable'?'Allowed':'Disabled'});
+      f.setCurrent(f.view(2,action==='disable'?'Allowed':'Disabled')); await crossTabSwitch(page,'en');
       check('cached current starts at g2',await waitTrue(page,`${section('current')}.textContent.includes('Generation 2 ·')`,'cached g2'),true);
-      await dirty(page);
+
       const older = f.view(1); f.setCurrent(older);
       f.setRead('hold');
       const from = ledger.length;
@@ -324,7 +303,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       // Invalidation may cancel/reissue the original GET. Keep that refetch stale
       // too: an up-to-date response must not mask a missing committed floor.
       f.setCurrent(older);
-      check('own g3 receipt arrives before releasing older GET',await waitTrue(page,text(tr('en',action === 'save' ? 'seqwf.setup.saved' : 'seqwf.setup.admissionConfirmed',{generation:3})),'own committed receipt'),true);
+      check('own g3 receipt arrives before releasing older GET',await waitTrue(page,text(tr('en','seqwf.setup.admissionConfirmed',{generation:3})),'own committed receipt'),true);
       check('original older GET still unreleased after receipt',oldRead?.responseReleased,false);
       const deadline = Date.now() + 5000;
       while (f.heldReadCount() < 2 && Date.now() < deadline) await pause(20);
@@ -333,35 +312,32 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('original older response is now released',oldRead?.responseReleased,true);
       check('shipping UI observes stale current separately from own receipt',await waitTrue(page,text(label('currentOlder')),'older current after own receipt'),true);
       await pause(150);
-      check('late current cannot replace submitted roles',await evaluate(page,`${SELECT('qa')}.value === 's3_review' && ${SELECT('reviewer')}.value === 's3_alt'`),true);
-      // Allow keeps the existing dirty draft; Save marks it clean.
-      if (action === 'save') { await pick(page,'qa','s3_alt'); await pick(page,'reviewer','s3_review'); }
+      check('original action/key remains visible',await evaluate(page,text(rows[0].body.operation_key)),true);
       f.setMutation('ok');
-      const next = await mutation(page,'save');
-      check('next explicit Save never regresses below committed g3',next[0]?.body.expected_generation,3);
+      const next = await mutation(page,action==='allow'?'disable':'allow');
+      check('next admission never regresses below committed g3',next[0]?.body.expected_generation,3);
       await closePage(page); endCase();
     }
   }
   if (want('W04')) {
-    for (const action of ['save','allow','disable']) for (const failure of ['lost','malformed']) {
+    for (const action of ['allow','disable']) for (const failure of ['lost','malformed']) {
       beginCase(`W04-${action}-${failure}`, 'uncertain custody resolves only the exact original operation');
-      const page = await open({ state: action === 'disable' ? 'Allowed' : 'Disabled' }); await dirty(page); f.setMutation(failure);
+      const page = await open({ state: action === 'disable' ? 'Allowed' : 'Disabled' }); f.setMutation(failure);
       const original = (await mutation(page, action))[0];
       check('unknown outcome visible', await waitTrue(page, `Boolean(document.getElementById('seqwf-setup-uncertain'))`, 'uncertain'), true);
-      check('uncertain badge names the original action',await evaluate(page,text(action === 'save' ? label('locked') : tr('en','seqwf.setup.admissionLocked',{action:label(action)}))),true);
-      if (action !== 'save') check('uncertain admission never uses the Save lock',await evaluate(page,`!(${text(label('locked'))})`),true);
+      check('uncertain badge names the original action',await evaluate(page,text(tr('en','seqwf.setup.admissionLocked',{action:label(action)}))),true);
+      check('uncertain admission never uses the Save lock',await evaluate(page,`!(${text(label('locked'))})`),true);
       await navigate(page, OTHER);
       check('uncertain original never enters another org',await evaluate(page,`!(${text(original.body.operation_key)})`),true);
       await navigate(page,org);
       check('uncertain original survives org round trip',await waitTrue(page,text(original.body.operation_key),'original org custody'),true);
       const from = ledger.length;
-      await evaluate(page, `${button('allow')}.click(); ${button('disable')}.click(); ${button('save')}.click()`);
+      await evaluate(page, `${button('allow')}.click(); ${button('disable')}.click()`);
       check('uncertain actions cannot mutate', puts(from).length, 0);
       for (const mode of ['absent','error','foreign','key','kind','pin','body','metadata','limits']) {
         f.setLookup(mode); await fire(page, 'check');
         await waitTrue(page, `Boolean(${button('check')})`, 'lookup finished'); await pause(150);
         check(`${mode} lookup retains original custody`, await evaluate(page, `Boolean(document.getElementById('seqwf-setup-uncertain')) && ${text(original.body.operation_key)}`), true);
-        check(`${mode} preserves unsaved selection`, await evaluate(page, `${SELECT('qa')}.value`), 's3_review');
       }
       // Newer current is a distinct input, never a replacement original.
       f.setCurrent(f.view(9,'Disabled'));
@@ -369,10 +345,9 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('uncertain body/key survives remount', await waitTrue(page, text(original.body.operation_key), 'restored original'), true);
       f.setLookup('ok'); await fire(page, 'check');
       check('exact original releases custody', await waitTrue(page, `!document.getElementById('seqwf-setup-uncertain')`, 'confirmed original'), true);
-      check('only original-kind GETs while uncertain', ledger.slice(from).filter(r => r.method === 'GET' && r.path.endsWith('/operations')).every(r => r.path.endsWith(action !== 'save' ? '/settings/admission/operations' : '/settings/v2/operations')), true);
+      check('only original-kind GETs while uncertain', ledger.slice(from).filter(r => r.method === 'GET' && r.path.endsWith('/operations')).every(r => r.path.endsWith('/settings/admission/operations')), true);
       check('no automatic mutation/retry', puts(from).length, 0);
       check('original result is separate from newer current', await evaluate(page, text(tr('en','seqwf.setup.currentNewer'))), true);
-      if (action !== 'save') check('admission recovery leaves dirty draft', await evaluate(page, text(label('unsaved'))), true);
       await closePage(page); endCase();
     }
     beginCase('W04-late-refusal', 'late original success after access refusal stays refused');
@@ -382,7 +357,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     f.setRead('denied'); await navigate(page,org,'runs'); await navigate(page,org);
     check('sibling read refusal hides protected form', await waitTrue(page, text(tr('en','seqwf.denied')), 'access refused'), true);
     f.releaseLookup(); await pause(250);
-    check('late original cannot expose protected defaults', await evaluate(page, `!${SELECT('qa')}`), true);
+    check('late original cannot expose protected defaults', await evaluate(page, `!${section('admission')}`), true);
     f.setRead('ok'); await navigate(page,org,'runs'); await navigate(page,org);
     check('fresh access still has original custody', await waitTrue(page, `Boolean(document.getElementById('seqwf-setup-uncertain'))`, 'custody after access return'), true);
     await closePage(page); endCase();
@@ -441,11 +416,11 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   }
   if (want('W05') || want('W05-switch')) {
     for (const theme of ['light','dark']) for (const width of [1440,390]) {
-    beginCase(`W05-switch-${theme}-${width}`, 'locale preserves dirty focus and uncertain original without feature HTTP');
-    const page = await open({}, {theme,width}); await dirty(page); f.setMutation('lost');
+    beginCase(`W05-switch-${theme}-${width}`, 'locale preserves action focus and uncertain original without feature HTTP');
+    const page = await open({}, {theme,width}); f.setMutation('lost');
     const original=(await mutation(page,'allow'))[0];
     await waitTrue(page,`Boolean(document.getElementById('seqwf-setup-uncertain'))`,'uncertain');
-    await evaluate(page,`(() => { window.__workflowControl=${SELECT('qa')}; ${button('check')}.focus(); window.__workflowFocus=document.activeElement; window.__workflowVisibility=[]; document.addEventListener('visibilitychange',()=>window.__workflowVisibility.push(document.visibilityState)); return true; })()`);
+    await evaluate(page,`(() => { window.__workflowControl=${button('check')}; ${button('check')}.focus(); window.__workflowFocus=document.activeElement; window.__workflowVisibility=[]; document.addEventListener('visibilitychange',()=>window.__workflowVisibility.push(document.visibilityState)); return true; })()`);
     // Control: unchanged locale with foreground tab activation causes the existing
     // window-focus refresh. Keep it separate from the real background storage event.
     const controlFrom=ledger.length;
@@ -459,14 +434,36 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       const from=ledger.length; await crossTabSwitch(page,locale,{background:true});
       check(`${locale} isolates locale from window-focus refresh`,await evaluate(page,`[document.visibilityState,window.__workflowVisibility]`),['visible',[]]);
       check(`${locale} creates zero feature reads/mutations`,featureReads(from).length,0);
-      check(`${locale} retains control/draft/focus`,await evaluate(page,`${SELECT('qa')}===window.__workflowControl && ${SELECT('qa')}.value==='s3_review' && document.activeElement===window.__workflowFocus`),true);
+      check(`${locale} retains control/draft/focus`,await evaluate(page,`${button('check',locale)}===window.__workflowControl && document.activeElement===window.__workflowFocus`),true);
       check(`${locale} retains original operation`,await evaluate(page,text(original.body.operation_key)),true);
     }
     await closePage(page); endCase();
     }
   }
+  if (want('W06')) {
+    beginCase('W06-history-fixture', 'baseline-produced finished run exports are available');
+    check('baseline history exports present',f.seed.history?.length,4);
+    endCase();
+    for (const locale of ['en','zh-CN']) for (const width of [1440,390]) for (const detail of f.seed.history) {
+      beginCase(`W06-${locale}-${width}-${detail.run.id}`, 'historical assignments render independently of current role-free settings');
+      f.reset();
+      const page = await openPage(`${base}/orgs/${org}/workflows/runs/${detail.run.id}`, {width,height:width===390?844:900,init:seedLocale(locale)});
+      check('assignments fetched',await waitTrue(page,`Boolean(document.getElementById('seqwf-v2-assignments'))`,'assignments fetched'),true);
+      for (const assignment of detail.assignments) {
+        const expected = assignment.role==='author' || assignment.role==='developer' ? 's3_author' : assignment.role==='reviewer' ? 's3_review' : assignment.role==='qa' ? 's3_alt' : 's3_manager';
+        check('baseline principal and org origin',[assignment.principal,assignment.principal_source],[expected,'org']);
+        check('actual node/role/principal displayed',await evaluate(page,`(() => { const el=document.getElementById('seqwf-v2-assignments')?.parentElement; return Boolean(el) && ${quote([assignment.node_id,assignment.role,expected])}.every(v=>el.textContent.includes(v)); })()`),true);
+      }
+      check('historical org source label',await evaluate(page,text(tr(locale,'seqwf.v2.source.org'))),true);
+      check('no horizontal overflow',await evaluate(page,'document.documentElement.scrollWidth <= innerWidth+1'),true);
+      await evaluate(page,`document.getElementById('seqwf-v2-assignments')?.scrollIntoView({block:'start'})`);
+      await shot(page,`run-assignments-${locale}-${width}-${detail.run.id}`,{locale,viewport:`${width}x${width===390?844:900}`,outcome:detail.run.terminal_outcome});
+      await closePage(page); endCase();
+    }
+  }
   beginCase('P01-browser-boundary','setup never sends a Start or domain registration mutation');
   check('no workflow Start/Draft registration request',ledger.filter(r => r.method !== 'GET' && /\/workflows\//.test(r.path) && !/\/settings(?:\/v2|\/admission)?$/.test(r.path)),[]);
-  check('real setup GET and mutation paths exercised',ledger.some(r=>r.path.endsWith('/views/v2/definitions'))&&ledger.some(r=>r.method==='PUT'),true);
+  if (selected === 'W06') check('real run detail GET exercised',ledger.some(r=>r.method==='GET'&&r.path.includes('/views/v2/runs/')),true);
+  else check('real setup GET and mutation paths exercised',ledger.some(r=>r.path.endsWith('/views/v2/definitions'))&&ledger.some(r=>r.method==='PUT'),true);
   endCase();
 }

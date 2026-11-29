@@ -6348,6 +6348,15 @@ U8b (below) adds Setup/Save custody and the Settings → Coding pointer (removed
 
 ## U8b Workflows Setup and Settings → Coding redirect (TASK-15605)
 
+Current THR-336 msg472 precedence: Coding Setup has Allow/Disable only, with no
+role editor, agent-list fetch, Save/Discard or Save prerequisite. Each launch
+supplies all eligible role agents. Optional API Save@2 sets role-free org caps;
+Save@1 PUT refuses409 `sequential_settings_format_retired`, retaining historical
+reads. Original-action custody, conflict adoption, committed-generation floors
+and locale/focus preservation remain. Run detail displays pinned assignments.
+The original U8b/U7b descriptions below record historical behavior; the
+[current setup contract](contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission) owns precedence.
+
 `/orgs/:slug/workflows/setup` (Setup tab) edits the CURRENT repo-free default agents of
 the latest stored definition version through the merged settings routes and provider
 custody: one row per definition role (permanent agent IDs; the agents list is advisory,

@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Annotated, ClassVar, Literal, TypeVar, TYPE_CHECKING
 
-from pydantic import BeforeValidator, Field, WithJsonSchema, field_serializer
+from pydantic import BeforeValidator, Field, WithJsonSchema, field_serializer, model_validator
 
 from runtime.workflows._read_exhaustion import ReadExhaustion, check as _budget_check
 
@@ -82,13 +82,19 @@ def _generic_limits_value(value: GenericLimits) -> dict:
 
 
 class GenericStorageSettings(Closed):
-    """Immutable @2 org defaults; supported Founder setup is separate from starts."""
+    """Role-free @2 caps/admission projection; original bytes retain their digest."""
 
     format: Literal['workflow-sequential-settings-storage@2']
     definition: GenericDefinitionPin
-    bindings: Annotated[tuple[BindingClaim, ...], BeforeValidator(_array), Field(max_length=16)]
     limits: Annotated[GenericLimits, WithJsonSchema(_GENERIC_LIMITS_SCHEMA)]
     admission: Literal['Disabled', 'Allowed']
+
+    @model_validator(mode='before')
+    @classmethod
+    def current_projection(cls, value: object) -> object:
+        # Discard only the obsolete key, without interpreting its contents.
+        # History owners authenticate the original bytes, never this projection.
+        return {key: item for key, item in value.items() if key != 'bindings'} if isinstance(value, dict) else value
 
     @field_serializer('limits')
     def limits_value(self, value: GenericLimits) -> dict:
@@ -102,6 +108,8 @@ def _storage_settings(raw: bytes, budget: _ReadBudget) -> StorageSettings | Gene
 
 
 def _settings_bindings(snapshot: StorageSettings | GenericStorageSettings, definition: object) -> None:
+    if isinstance(snapshot, GenericStorageSettings):
+        return
     bindings = {item.role: item.principal for item in snapshot.bindings}
     roles = dict(definition.definition.roles)
     _require(len(bindings) == len(snapshot.bindings) and bindings.keys() <= roles.keys(), 'settings_pin_conflict')
