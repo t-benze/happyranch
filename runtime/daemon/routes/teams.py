@@ -35,7 +35,7 @@ async def ensure_default(slug: str, org: OrgDep, response: Response) -> dict:
                 except ValueError as exc:
                     raise HTTPException(status_code=409, detail={
                         "code": "default_team_conflict", "committed": False,
-                        "message": str(exc),
+                        "message": "default_team_conflict",
                     }) from exc
                 if needed:
                     # Read-only full snapshot precedes the mutation lease.
@@ -74,7 +74,7 @@ async def ensure_default(slug: str, org: OrgDep, response: Response) -> dict:
                 except (WorkflowAuthorityError, OrgConsistencyError, OSError, ValueError) as exc:
                     response.status_code = 202
                     authority = {"ready": False, "code": "default_team_authority_not_ready",
-                                 "reason": exc.code if isinstance(exc, WorkflowAuthorityError) else str(exc),
+                                 "reason": exc.code if isinstance(exc, WorkflowAuthorityError) else "default_team_authority_not_ready",
                                  "message": "Default exists. Existing supported publication/recovery must complete; "
                                             "repeating this command does not repair authority."}
                 return {"created": created, "team": org.teams.team_row("default"),
@@ -83,7 +83,7 @@ async def ensure_default(slug: str, org: OrgDep, response: Response) -> dict:
     except (WorkflowAuthorityError, OrgConsistencyError) as exc:
         raise HTTPException(status_code=409, detail={
             "code": exc.code if isinstance(exc, WorkflowAuthorityError) else "teams_consistency_drift",
-            "committed": created, "message": str(exc),
+            "committed": created, "message": "teams_consistency_unavailable",
         }) from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail={

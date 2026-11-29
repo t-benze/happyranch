@@ -172,6 +172,8 @@ class Orchestrator:
         self._settings = settings
         self._paths = paths
         self._slug = slug
+        from runtime.org_secrets.store import store_for
+        self._org_secrets = store_for(paths.root)
         self._name_metadata_reader = None
         self._audit = AuditLogger(db)
         self._teams = teams
@@ -306,7 +308,8 @@ class Orchestrator:
         continuation = getattr(self, '_workflow_continuation', None)
         if continuation is not None:
             try:
-                continuation.rediscover(queue=queue)
+                with _startup_span('org_rediscover_continuation', org=self._slug):
+                    continuation.rediscover(queue=queue, diagnostics=False)
             except (ValueError, TypeError, sqlite3.Error):
                 logger.exception('workflow initiator continuation rediscovery unavailable')
 
@@ -773,6 +776,10 @@ class Orchestrator:
         It is passed directly to ``run_step_impl`` as a function parameter —
         no shared mutable state.
         """
+        if not self._org_secrets.ready():
+            self._team_moves.defer_task(task_id, metadata)
+            logger.info('task %s held: org_secrets_locked', task_id)
+            return
         from runtime.orchestrator.run_step import run_step_impl
         run_step_impl(self, task_id, metadata=metadata)
 
@@ -2012,18 +2019,21 @@ class Orchestrator:
         path = ws / "task_history.md"
 
         recent = self._db.list_agent_tasks(task.assigned_agent, limit=self._HISTORY_CAP)
-        header = f"{self._HISTORY_HEADER}: {task.assigned_agent}\n\n"
-        lines: list[str] = []
+        from runtime.org_secrets.output import current_snapshot, mask, mask_rendered
+        snapshot = current_snapshot(self._paths.workspaces_dir.parent)
+        parts: list[tuple[str, bool]] = [(f"{self._HISTORY_HEADER}: ", False),
+                                        (task.assigned_agent, True), ("\n\n", False)]
         for t in recent:
             date = t.completed_at or t.updated_at or t.created_at
             date_str = date.date().isoformat() if hasattr(date, "date") else str(date)[:10]
-            brief = (t.brief or "").replace("\n", " ").strip()[:120]
-            outcome = (t.note or "").replace("\n", " ").strip()[:160]
-            lines.append(f"- **{t.id}** ({date_str}, {t.status.value}) — {brief}")
-            lines.append(f"  - Outcome: {outcome}" if outcome else "  - Outcome: (none)")
+            brief = mask(t.brief or "", snapshot).replace("\n", " ").strip()[:120]
+            outcome = mask(t.note or "", snapshot).replace("\n", " ").strip()[:160]
+            parts.extend([("- **", False), (t.id, True), ("** (", False), (date_str, True),
+                          (", ", False), (t.status.value, True), (f") — {brief}\n", False)])
+            parts.append((f"  - Outcome: {outcome}\n" if outcome else "  - Outcome: (none)\n", False))
             if t.final_output_dir:
-                lines.append(f"  - Output: `{t.final_output_dir}`")
-        path.write_text(header + "\n".join(lines) + ("\n" if lines else ""))
+                parts.append((f"  - Output: `{mask(t.final_output_dir, snapshot)}`\n", False))
+        path.write_text(mask_rendered(parts, snapshot))
 
     def _log_step_result(
         self,

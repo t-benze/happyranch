@@ -329,13 +329,22 @@ class NoticeCollectionTests(unittest.TestCase):
         self.collector = runpy.run_path(str(BUILDER.with_name('collect-notices.py')))
         self.count = 0
 
-    def collect(self, modules: list[dict]) -> Path:
+    def collect(self, modules: list[dict], *, missing_original: bool = False) -> Path:
         self.count += 1
         payload = self.work / f'payload-{self.count}'
         (payload / 'licenses').mkdir(parents=True)
         python = payload / 'python/lib/python3.12'
         python.mkdir(parents=True)
         (python / 'LICENSE.txt').write_text('synthetic interpreter notice\n')
+        distributions = []
+        site = python / 'site-packages'
+        for name in ('cryptography', 'cffi', 'pycparser', 'SecretStorage', 'jeepney'):
+            original = Path(name + '.dist-info/licenses/LICENSE')
+            target = site / original
+            target.parent.mkdir(parents=True)
+            if not (missing_original and name == 'cryptography'):
+                target.write_text('synthetic wheel original for ' + name)
+            distributions.append(SimpleNamespace(metadata={'Name': name}, version='0.0', files=[original]))
         goroot = self.work / 'goroot'
         goroot.mkdir(exist_ok=True)
         (goroot / 'LICENSE').write_text('synthetic Go notice\n')
@@ -370,7 +379,7 @@ class NoticeCollectionTests(unittest.TestCase):
 
         with patch.object(sys, 'argv', ['collect-notices.py', str(self.source), str(payload)]), \
                 patch.dict(os.environ, GOMODCACHE=str(self.work / 'go-modules')), \
-                patch('importlib.metadata.distributions', return_value=[]), \
+                patch('importlib.metadata.distributions', return_value=distributions), \
                 patch.dict(self.collector['main'].__globals__, headscale_pin=lambda: pin), \
                 patch('subprocess.check_output', side_effect=go_output):
             self.collector['main']()
@@ -395,6 +404,14 @@ class NoticeCollectionTests(unittest.TestCase):
                 self.assertFalse((notices / 'go/happyranch').exists())
                 self.assertEqual((notices / 'HappyRanch-LICENSE').read_bytes(),
                                  (self.source / 'LICENSE').read_bytes())
+                python_notices = json.loads((notices / 'python-distributions.json').read_text())
+                self.assertEqual({d['name'] for d in python_notices},
+                                 {'cryptography', 'cffi', 'pycparser', 'SecretStorage', 'jeepney'})
+                self.assertTrue(all(d['notices'] for d in python_notices))
+                self.assertEqual(json.loads((notices / 'client-go-modules.json').read_text()),
+                                 [{key: self.vendor[key] for key in ('Path', 'Version', 'Sum')}])
+                self.assertEqual((notices / 'client-go/example.com/vendor@v1.0.0/LICENSE').read_bytes(),
+                                 self.original)
                 self.assertTrue((notices / 'headscale-modules.json').is_file())
                 self.assertTrue((notices / 'client-go-modules.json').is_file())
                 self.assertEqual(json.loads((notices / 'client-go-modules.json').read_text()),
@@ -405,6 +422,10 @@ class NoticeCollectionTests(unittest.TestCase):
                                  [{key: self.vendor[key] for key in ('Path', 'Version', 'Sum')}])
                 self.assertEqual((notices / 'headscale/modules/example.com/vendor@v1.0.0/LICENSE').read_bytes(),
                                  self.original)
+
+    def test_secret_dependency_missing_original_is_refused(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, 'LINUX_SECRET_DEPENDENCY_ORIGINAL_INVALID: cryptography'):
+            self.collect([], missing_original=True)
 
     def test_unlicensed_near_miss_replacements_still_refused(self) -> None:
         for label, change in (
@@ -600,7 +621,7 @@ class DebPackageTests(unittest.TestCase):
             'TimeoutStopSec=60',
             '',
             '[Install]',
-            'WantedBy=default.target',
+            'WantedBy=graphical-session.target',
         ])
 
     def test_unsafe_elf_stacks_are_refused_before_output(self) -> None:

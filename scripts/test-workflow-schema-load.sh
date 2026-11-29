@@ -68,14 +68,14 @@ EXPECTED_REGISTERED_DEFINITIONS = (
      '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
      'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65'),
 )
-DRAFT_REVIEW_CASES = tuple('C%02d' % n for n in range(1, 35)) + ('caller_ledger', 'U1_policy')
+DRAFT_REVIEW_CASES = tuple('C%02d' % n for n in range(1, 36)) + ('caller_ledger', 'U1_policy')
 draft_review_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     draft_review_case = sys.argv[1].split('=', 1)[1]
     assert draft_review_case in ('all', *DRAFT_REVIEW_CASES)
     sys.argv[1:] = ['--assignments']
 START2_CASES = ('staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
-    'batch', 'member8', 'overrides', 'advisory', 'bounds', 'read_only', 'catalog', 'legacy_bytes', 'prompt', 'no_ui', 'admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief', 'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout', 'recovery_input_retired', 'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'populated_long_batch')
+    'batch', 'member8', 'overrides', 'advisory', 'bounds', 'read_only', 'catalog', 'legacy_bytes', 'prompt', 'no_ui', 'admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief', 'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout', 'recovery_input_retired', 'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'populated_long_batch', 'ordinary_pause_history')
 start2_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--start2='):
     start2_case = sys.argv[1].split('=', 1)[1]
@@ -100,7 +100,18 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--s8a='):
     assert s8a_case in ('all', *S8A_CASES)
     sys.argv[1:] = ['--s8a']
 S7A_CASES = ('plural_links', 'held_cause', 'history_label', 'unavailable',
-    'task_scoped_data', 'task_empty', 'task_corruption', 'task_unrelated', 'task_absent')
+    'task_scoped_data', 'task_empty', 'task_corruption', 'task_unrelated', 'task_absent',
+    'write_settings_chain', 'write_headroom', 'start_admission', 'start_preflight', 'start_legacy',
+    'initiator_scope', 'dispatch_scope', 'hold_scope', 'start_callback_scope',
+    'source_outer_positive', 'source_outer_negative', 'source_outer_stale',
+    'source_outer_sibling', 'source_outer_earlier', 'source_outer_receipt',
+    'source_outer_unrelated_positive', 'source_outer_unrelated_negative',
+    'source_outer_capacity', 'source_outer_replay', 'source_outer_rollback',
+    'control_scope', 'cancel_fence_scope', 'cancel_finish_scope',
+    'settings_scope', 'settings_corruption', 'builtin_scope',
+    'mixed_empty', 'mixed_corruption', 'mixed_unrelated', 'mixed_fallback', 'mixed_budget', 'mixed_default', 'mixed_native',
+    'mixed_candidates', 'mixed_candidate_fallback', 'mixed_native_candidates', 'mixed_native_fallback',
+    'mixed_escaped_candidates', 'mixed_escaped_fallback')
 s7a_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s7a='):
     s7a_case = sys.argv[1].split('=', 1)[1]
@@ -119,7 +130,7 @@ S6A_CASES = ('control_result_binding', 'workflow_wait', 'done_outstanding_refuse
     'initiator_event_run_B_live', 'ordinary_done_lag', 'modern_missing_no_fallback', 'final_done_after_drain',
     'blocked_job_wait_passthrough', 'settled_history_not_veto', 'event_session_dispatch_refused',
     'legacy_summary_workflow_not_terminal', 'resume_publishes_ready_initiator',
-    'resume_queue_refused_retains_release', 'manager_work_not_terminal')
+    'resume_queue_refused_retains_release', 'manager_work_not_terminal', 'fanout_metadata_refused')
 s6a_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6a='):
     s6a_case = sys.argv[1].split('=', 1)[1]
@@ -172,14 +183,10 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--returned-storage='):
     returned_case = sys.argv[1].split('=', 1)[1]
     sys.argv[1:] = ['--returned-storage']
 
-automatic_schema2_case = None
-AUTOMATIC_SCHEMA2_CASES = ('absent_schema2', 'installed_empty', 'installed_history',
-    'qualification_failure', 'next_load', 'startup_budget',
-    'unknown_close_registered', 'unknown_close_unregistered')
-if len(sys.argv) == 2 and sys.argv[1].startswith('--automatic-schema2='):
-    automatic_schema2_case = sys.argv[1].split('=', 1)[1]
-    assert automatic_schema2_case in ('all', *AUTOMATIC_SCHEMA2_CASES)
-    sys.argv[1:] = ['--automatic-schema2']
+# Run the unchanged default startup/reopen tail with its acquisition prelude.
+startup_tail = sys.argv[1:] == ['--startup-tail']
+if startup_tail:
+    sys.argv[1:] = ['--bounded-acquisition']
 
 schema2_case = None
 SCHEMA2_CASES = ('two_runs_one_result', 'schema1_preserved', 'empty_upgrade', 'nonempty_upgrade_refused', 'rollback', 'one_outstanding')
@@ -223,22 +230,6 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--fresh-catalog='):
     a2_case = sys.argv[1].split('=', 1)[1]
     assert a2_case in ('route', 'historical', 'registration')
     sys.argv[1:] = ['--fresh-catalog']
-
-bootstrap_startup_case = None
-if len(sys.argv) == 2 and sys.argv[1].startswith('--bootstrap-startup='):
-    bootstrap_startup_case = sys.argv[1].split('=', 1)[1]
-    assert bootstrap_startup_case in ('success', 'integrity', 'backup', 'ex', 'history', 'history_precommit', 'commit_uncertain', 'kill', 'close', 'late_spawn',
-                                     'discovery_cap', 'discovery_close', 'discovery_fence_close', 'discovery_descriptor_close', 'discovery_evidence_close',
-                                     'discovery_registered_close', 'evidence_custody')
-    sys.argv[1:] = ['--bootstrap-startup']
-
-worker_case = None
-if len(sys.argv) == 2 and sys.argv[1].startswith('--bootstrap-worker='):
-    worker_case = sys.argv[1].split('=', 1)[1]
-    assert worker_case in ('success', 'refuse_source', 'refuse_commit', 'cancel', 'kill',
-                           'reserve', 'late_spawn', 'source_error', 'source_eof', 'attempt_eof', 'unsolicited',
-                           'foreign_permit', 'duplicate_permit', 'qualification_false', 'late_spawn_after_timeout')
-    sys.argv[1:] = ['--bootstrap-worker']
 
 owners_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--bootstrap-owners='):
@@ -309,8 +300,16 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--retained-corruption-phase=')
         uncommitted='between uncommitted')[sys.argv[1].split('=', 1)[1]]
     sys.argv[1:] = ['--retained-corruption']
 
-assert sys.argv[1:] in ([], ['--s8a'], ['--assignments'], ['--automatic-schema2'], ['--schema2'], ['--generic-abi'], ['--start-compose'], ['--start-context'], ['--bundled-catalog'], ['--returned-storage'], ['--bootstrap-startup'], ['--bootstrap-worker'], ['--bootstrap-owners'], ['--bootstrap-discovery'], ['--bootstrap-selection'], ['--bootstrap-install'], ['--bootstrap-rehearsal'], ['--bootstrap-backup'], ['--bootstrap-journal'], ['--bootstrap-precommit'], ['--startup-isolation'], ['--fresh-catalog'], ['--org-access-fence'], ['--org-access-openers'], ['--org-access-native'], ['--org-access-guardian'], ['--org-access-profile'], ['--setup-status'], ['--daily-integrity'], ['--install-integrity'], ['--bounded-acquisition'], ['--trace-custody'], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted'], ['--i2-cutover'], ['--i2-native']), 'unknown schema-load selection'
+assert sys.argv[1:] in ([], ['--s8a'], ['--assignments'], ['--schema2'], ['--generic-abi'], ['--start-compose'], ['--start-context'], ['--bundled-catalog'], ['--returned-storage'], ['--bootstrap-owners'], ['--bootstrap-discovery'], ['--bootstrap-selection'], ['--bootstrap-install'], ['--bootstrap-rehearsal'], ['--bootstrap-backup'], ['--bootstrap-journal'], ['--bootstrap-precommit'], ['--startup-isolation'], ['--fresh-catalog'], ['--org-access-fence'], ['--org-access-openers'], ['--org-access-native'], ['--org-access-guardian'], ['--org-access-profile'], ['--setup-status'], ['--daily-integrity'], ['--install-integrity'], ['--bounded-acquisition'], ['--trace-custody'], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted'], ['--i2-cutover'], ['--i2-native']), 'unknown schema-load selection'
 
+
+def retained_attempt_status(home, runtime, slug):
+    """A4 parser keeper; advisory readiness now has separate current-layout tests."""
+    from runtime.daemon.workflow_setup_status import _attempt_record, WorkflowSetupStatus
+    from runtime.daemon.org_integrity_monitor import runtime_key
+    record = _attempt_record(home, runtime, runtime_key(runtime), slug, time.monotonic()+1)
+    return WorkflowSetupStatus(org_slug=slug, **{key: record[key] for key in
+        ('state', 'reason', 'attempt_time', 'backup_path')})
 
 print('SCHEMA_RUNTIME', json.dumps(dict(python=sys.version, executable=sys.executable, sqlite=sqlite3.sqlite_version,
     source=sys.modules[Database.__module__].__file__)), flush=True)
@@ -737,13 +736,12 @@ def sequential_fixture(*, schema_version=1, trace=True):
             db.close()
 
 def schema2_routing_fixture(db, *, slug='scratch'):
-    """Existing A4 routing keepers now start from the installed schema2 target."""
-    from runtime.infrastructure import workflow_schema as schema
-    with schema._schema_snapshot(db._conn):
-        identity = schema._coding_org_identity(db._conn, expected_org_slug=slug, expected_path=str(db.db_path))
-        inventory = schema.sequential_storage_inventory(db._conn)
-    assert schema.install_sequential_schema(db._conn, expected_org_slug=slug, expected_path=str(db.db_path),
-        source_identity=identity, source_inventory=inventory, offline_check=lambda: None, schema_version=2) == 'upgraded'
+    """A4 routing fixtures observe the real direct-v2 fresh target, no upgrade."""
+    before, changes = tuple(db._conn.iterdump()), db._conn.total_changes
+    history = read_sequential_history(db._conn, expected_org_slug=slug)
+    assert history.layout.schema_version == 2 and history.layout.ownership == 2
+    assert db._conn.execute('SELECT version FROM workflow_seq_schema_versions').fetchall()[0][0] == 2
+    assert tuple(db._conn.iterdump()) == before and db._conn.total_changes == changes
 
 # Synthetic storage only: compiler/parser and the unmodified public reader
 # validate the nonempty graph. These rows confer no execution authority.
@@ -946,13 +944,204 @@ def returned_tail_cases(selected):
     from runtime.orchestrator.teams import TeamsRegistry
     from runtime.daemon.sessions import SessionTracker
 
+    scoped_cases = ('selected_scope', 'selected_unrelated', 'selected_corruption',
+                    'selected_nonreturn', 'discovery_corruption', 'discovery_budget')
     cases = ('thread_source', 'thread_ancestor', 'thread_root_return', 'thread_ancestor_nonroot_return',
         'parked_no_tail', 'duplicate_return', 'concurrent_return', 'restart_before_tail', 'restart_marker_only',
-        'restart_pending_or_settled_tail', 'composed_archive_recheck', 'marker_read_unavailable')
+        'restart_pending_or_settled_tail', 'composed_archive_recheck', 'marker_read_unavailable', *scoped_cases)
     assert selected in (None, 'all', 'absence', *cases), selected
     if selected in (None, 'all', 'absence'):
         returned_storage_absence()
+    for case in scoped_cases:
+        if selected not in (None, 'all', case):
+            continue
+        variants = ('native', 'retained') if case == 'selected_unrelated' else (
+            ('event_digest', 'outbox_digest', 'outbox_source', 'outbox_event', 'outbox_visit',
+             'missing_outbox', 'wrong_source', 'duplicate_return', 'ownership', 'reverse_ownership')
+            if case == 'selected_corruption' else ('base',))
+        for variant in variants:
+            with sequential_fixture(trace=False) as (db, root, sql):
+                populate_returned(db)
+                conn = db._conn
+                db.insert_task(TaskRecord(id='parent', assigned_agent='synthetic-manager',
+                    brief='Private parked parent', status='in_progress', block_kind='delegated'))
+                conn.execute("UPDATE tasks SET parent_task_id='parent' WHERE id='source'")
+                conn.commit()
+                histories, wakes = [], []
+                class Queue:
+                    thread_queue = SimpleNamespace()
+                    def enqueue_if_absent(self, slug, task, publisher=None):
+                        assert not conn.in_transaction, 'parent wake inside read snapshot'
+                        if task not in wakes:
+                            wakes.append(task)
+                def history(task):
+                    assert not conn.in_transaction, 'history rebuild inside read snapshot'
+                    histories.append(task)
+                queue = Queue()
+                orch = SimpleNamespace(_db=db, _slug='scratch', _audit=AuditLogger(db),
+                    _main_loop=None, _update_task_history=history)
+                dispatcher = SequentialDispatcher(SimpleNamespace(db=db, slug='scratch', orchestrator=orch))
+                db._workflow_sequential_dispatch = dispatcher
+                source = lambda: sequential_return.returned_source(db, 'scratch', 'run', 'source')
+                notify = lambda: sequential_return.notify_returned(dispatcher, 'run', queue=queue)
+                discover = lambda: sequential_return.returned_run_ids(dispatcher)
+                def damage(table, statement, args=()):
+                    # Restore exact canonical triggers/check enforcement before
+                    # any production read; successful validation is never mocked.
+                    triggers = [tuple(row) for row in conn.execute(
+                        "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name=?", (table,))]
+                    conn.commit()
+                    conn.execute('PRAGMA foreign_keys=OFF')
+                    conn.execute('PRAGMA ignore_check_constraints=ON')
+                    for name, _ in triggers:
+                        conn.execute('DROP TRIGGER "' + name + '"')
+                    conn.execute(statement, args)
+                    for _, ddl in triggers:
+                        conn.execute(ddl)
+                    conn.commit()
+                    conn.execute('PRAGMA ignore_check_constraints=OFF')
+                    conn.execute('PRAGMA foreign_keys=ON')
+                def refused(operation, token):
+                    before = conn.total_changes
+                    failure = None
+                    try:
+                        operation()
+                    except (ValueError, sqlite3.Error) as exc:
+                        assert token in str(exc), (case, variant, 'wrong refusal', str(exc))
+                        failure = exc
+                        print('REFUSED G5', case, variant, str(exc), flush=True)
+                    else:
+                        raise AssertionError(case + '/' + variant + ' returned partial/accepted damaged history')
+                    assert conn.total_changes == before and not histories and not wakes
+                    assert not conn.in_transaction
+                    return failure
+                if case == 'selected_unrelated':
+                    if variant == 'native':
+                        db.insert_task(TaskRecord(id='unrelated', assigned_agent='historical', brief='Unrelated native row'))
+                        db.insert_task_result('unrelated', 'historical', 'historical-sid', 'Private result', 80,
+                            decision_json='{"action":"workflow_start","workflow":{"identity":"release/happyranch/coding"}}')
+                        token = 'coding'
+                    else:
+                        conn.execute('INSERT INTO workflow_template_drafts VALUES (?,?,?,?,?,?,?,?,?,?)',
+                            ('unrelated-draft', 'org/scratch', 'private', b'{}', '0'*64,
+                             'workflow-compiler@1', 'workflow-validator@1', 'private-source',
+                             'historical', '2026-11-14T00:00:00+00:00'))
+                        conn.commit()
+                        token = 'workflow_source_data_corrupt'
+                    # All-run rediscovery intentionally keeps complete validation.
+                    refused(discover, token)
+                elif case == 'selected_corruption':
+                    if variant in ('event_digest', 'outbox_digest'):
+                        table, column = ('workflow_seq_events', 'event_digest') if variant == 'event_digest' else (
+                            'workflow_seq_outbox', 'notification_digest')
+                        damage(table, 'UPDATE ' + table + ' SET ' + column + "=? WHERE " + (
+                            "kind='returned'" if variant == 'event_digest' else "kind='run_return'"), ('0'*64,))
+                        token = 'digest'
+                    elif variant.startswith('outbox_'):
+                        row = dict(conn.execute("SELECT * FROM workflow_seq_outbox WHERE kind='run_return'").fetchone())
+                        column, value = dict(outbox_source=('task_id', 'parent'), outbox_event=('event_id',
+                            conn.execute("SELECT id FROM workflow_seq_events WHERE kind='admitted'").fetchone()[0]),
+                            outbox_visit=('visit_id', 'visit'))[variant]
+                        payload = json.loads(row['notification_bytes'])
+                        payload[column] = value
+                        raw = seq_history._bytes(payload)
+                        damage('workflow_seq_outbox', 'UPDATE workflow_seq_outbox SET ' + column +
+                            "=?,notification_bytes=?,notification_digest=? WHERE kind='run_return'",
+                            (value, raw, hashlib.sha256(raw).hexdigest()))
+                        token = 'outbox_return_conflict'
+                    elif variant == 'missing_outbox':
+                        damage('workflow_seq_outbox', "DELETE FROM workflow_seq_outbox WHERE kind='run_return'")
+                        token = 'outbox_return_missing'
+                    elif variant == 'wrong_source':
+                        damage('workflow_seq_runs', "UPDATE workflow_seq_runs SET source_task_id='parent'")
+                        # Keep marks coherent with the changed selector so the
+                        # original INTEGER-result/source check owns this case.
+                        # Wrong/reverse marks have separate cases below.
+                        damage('workflow_task_ownership', "UPDATE workflow_task_ownership SET version=1,kind='legacy',owner_id=NULL WHERE task_id='source'")
+                        damage('workflow_task_ownership', "UPDATE workflow_task_ownership SET version=2,kind='seq_source_waiting',owner_id='run' WHERE task_id='parent'")
+                        token = 'native_result_conflict'
+                    elif variant == 'duplicate_return':
+                        from runtime.workflows import sequential_engine as engine
+                        run = dict(conn.execute("SELECT * FROM workflow_seq_runs WHERE id='run'").fetchone())
+                        prior = conn.execute('SELECT event_digest FROM workflow_seq_events WHERE id=?',
+                            (run['last_event_id'],)).fetchone()[0]
+                        event = engine._event(conn, run, 'duplicate-return', 'returned', prior)
+                        engine._move_run(conn, run, event, state='completed', active_visit_id=None,
+                            epoch=1, content_returns=0, visits=1)
+                        engine._outbox(conn, run, event, 'run_return', None, 'source')
+                        conn.commit()
+                        token = 'return_conflict'
+                    elif variant == 'ownership':
+                        damage('workflow_task_ownership', "UPDATE workflow_task_ownership SET owner_id='wrong' WHERE task_id='source'")
+                        token = 'ownership'
+                    else:
+                        db.insert_task(TaskRecord(id='reverse-extra', brief='Duplicate reverse owner'))
+                        damage('workflow_task_ownership', "UPDATE workflow_task_ownership SET version=2,kind='seq_visit',owner_id='visit' WHERE task_id='reverse-extra'")
+                        token = 'ownership'
+                    for operation in (source, notify, discover):
+                        refused(operation, token)
+                    print('PASS G5', case, variant, 'zero tail effects', flush=True)
+                    continue
+                elif case == 'discovery_corruption':
+                    # A state-only completed filter would hide this obligation.
+                    damage('workflow_seq_runs', "UPDATE workflow_seq_runs SET state='active'")
+                    refused(discover, 'run_history_conflict')
+                    print('PASS G5', case, 'noncompleted run still authenticated', flush=True)
+                    continue
+                elif case == 'discovery_budget':
+                    assert discover() == ('run',)
+                    # Real bounded acquisition exceeds the unchanged 64MiB
+                    # ledger before decoding; no budget/reader is mocked.
+                    for index in range(144):
+                        raw = seq_history._bytes(dict(index=index, padding='x'*524288))
+                        conn.execute('INSERT INTO workflow_seq_evidence '
+                            '(id,run_id,kind,evidence_bytes,evidence_digest) VALUES (?,?,?,?,?)',
+                            ('budget-'+str(index), 'run', 'preflight', raw, hashlib.sha256(raw).hexdigest()))
+                    conn.commit()
+                    from runtime.workflows._read_exhaustion import ReadExhaustion
+                    failure = refused(discover, 'coding_authority_history_invalid')
+                    assert isinstance(failure.__cause__, ReadExhaustion)
+                    assert failure.__cause__.dimension == 'bytes', 'not a byte-budget refusal'
+                    print('PASS G5', case, 'no partial tuple', flush=True)
+                    continue
+                elif case == 'selected_nonreturn':
+                    damage('workflow_seq_outbox', "DELETE FROM workflow_seq_outbox WHERE kind='run_return'")
+                    damage('workflow_seq_events', "DELETE FROM workflow_seq_events WHERE kind='returned'")
+                    event = conn.execute("SELECT id FROM workflow_seq_events WHERE kind='transition'").fetchone()[0]
+                    damage('workflow_seq_runs', 'UPDATE workflow_seq_runs SET last_event_id=?,event_count=event_count-1,cas=cas-1', (event,))
+                    assert not source() and not notify() and discover() == ()
+                    assert not sequential_return.returned_source(db, 'scratch', 'absent', 'source')
+                    assert not sequential_return.notify_returned(dispatcher, 'absent', queue=queue)
+                    assert not histories and not wakes
+                    with tempfile.TemporaryDirectory(prefix='returned-absent-') as scratch:
+                        empty = Database(Path(scratch)/'org.db')
+                        try:
+                            absent = SequentialDispatcher(SimpleNamespace(db=empty, slug='scratch'))
+                            for installed in (False, True):
+                                if installed:
+                                    install_or_recover(empty, expected_org_slug='scratch')
+                                assert not sequential_return.returned_source(empty, 'scratch', 'absent', 'source')
+                                assert not sequential_return.notify_returned(absent, 'absent', queue=queue)
+                        finally:
+                            empty.close()
+                    print('PASS G5', case, 'verified nonreturn/absence', flush=True)
+                    continue
+                before = conn.total_changes
+                outbox = tuple(tuple(row) for row in conn.execute('SELECT * FROM workflow_seq_outbox ORDER BY id'))
+                assert source()
+                assert not sequential_return.returned_source(db, 'scratch', 'run', 'parent')
+                if case == 'selected_scope':
+                    assert discover() == ('run',), 'terminal source omitted or wrong IDs'
+                assert notify() and notify()
+                assert histories == ['carrier', 'source']*2 and wakes == ['parent']
+                assert db.get_task('source').status == TaskStatus.COMPLETED
+                assert db.get_task('parent').status == TaskStatus.IN_PROGRESS
+                assert tuple(tuple(row) for row in conn.execute('SELECT * FROM workflow_seq_outbox ORDER BY id')) == outbox
+                assert conn.total_changes == before, 'return replay wrote/acknowledged outbox'
+                print('PASS G5', case, variant, 'source/history/parent wake; inert outbox replay', flush=True)
     for case in cases:
+        if case in scoped_cases:
+            continue  # Executed above with the same real returned-history fixture.
         if selected not in (None, 'all', case):
             continue
         variants = ('pending', 'consumed', 'failed') if case == 'restart_pending_or_settled_tail' else ('base',)
@@ -2759,6 +2948,16 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         # refusal. Full-history document cases never use this cursor fixture.
         f.cursor_patches.enter_context(patch(
             'runtime.workflows.sequential_history.read_sequential_history', incomplete_cursor_history))
+        # Same missing-prefix isolation after scoped writer wiring. This is
+        # still only a persisted-capacity boundary, never full-history proof.
+        from runtime.workflows.sequential_control import validate_control_write
+        def incomplete_selected_history(conn, **kwargs):
+            try:
+                return validate_control_write(conn, **kwargs)
+            except ValueError as exc:
+                assert str(exc) == 'workflow_seq_generic_history_order', (case, str(exc))
+        f.cursor_patches.enter_context(patch(
+            'runtime.workflows.sequential_control.validate_control_write', incomplete_selected_history))
 
     def s4stored_event(f, event_id, sequence, kind):
         row = s4row(f, 'workflow_seq_events', event_id)
@@ -4061,22 +4260,19 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         elif case == 'read_budget_rollback':
             with s4fixture() as f:
                 s4closed(f, f.ids.visit_id, summary=s4bsummary(), terminal='success')
-                original_read = seq_history.read_sequential_history
+                from runtime.workflows import sequential_task_history
+                original_read = sequential_task_history.read_write_history
                 def limited_read(conn, **kwargs):
-                    # The existing reader's real byte ledger must refuse the
-                    # resulting complete history, rolling back tentative rows.
+                    # The resulting scoped history's actual data ledger must
+                    # refuse, rolling back the tentative rows.
                     assert conn.execute('SELECT count(*) FROM workflow_seq_outputs').fetchone()[0] == 1
-                    original_budget = seq_history._ReadBudget
-                    ledgers = []
-                    def nearly_spent(**values):
-                        ledger = original_budget(**values)
-                        ledgers.append(ledger)
-                        if len(ledgers) == 3:  # Real complete reader's data ledger C.
-                            ledger.consumed = 64 * 1048576 - 1
-                        return ledger
-                    with patch.object(seq_history, '_ReadBudget', side_effect=nearly_spent):
+                    original_layout = sequential_task_history._read_layout
+                    def nearly_spent(conn, observed, reference, data):
+                        data.consumed = 64 * 1048576 - 1
+                        return original_layout(conn, observed, reference, data)
+                    with patch.object(sequential_task_history, '_read_layout', side_effect=nearly_spent):
                         return original_read(conn, **kwargs)
-                with patch.object(seq_history, 'read_sequential_history', side_effect=limited_read):
+                with patch.object(sequential_task_history, 'read_write_history', side_effect=limited_read):
                     s4refuses(f, lambda: s4baccept(f), 'workflow_seq_read_bytes_exhausted')
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_outputs').fetchone()[0] == 0
                 assert s4baccept(f)
@@ -4523,12 +4719,28 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     metrics_registry=SimpleNamespace(record_loop_tick=lambda *args: None))
                 async def startup():
                     await discover_completed_workflow_handoffs(state)
-                async def periodic():
-                    # Stop only after the real loop's first complete pass.
+                    # The real startup hook settles before workers; publication
+                    # belongs to the subsequent native thread-queue attachment.
+                    f.org.orchestrator.attach_thread_queue(None, asyncio.get_running_loop())
+                async def periodic(*, during_delay=None):
+                    # Observe the real loop's initial scheduling boundary, then
+                    # stop after its first complete pass without wall-clock sleeps.
                     class EndTick(BaseException): pass
-                    with patch('runtime.daemon.zombie_reaper.asyncio.sleep', side_effect=EndTick):
+                    before = s5snap(f)
+                    queued = tuple(f.queue._queue._queue)
+                    sleeps = []
+                    async def interval(seconds):
+                        sleeps.append(seconds)
+                        assert seconds == 30, 'reaper changed the normal interval'
+                        if len(sleeps) == 1:
+                            assert s5snap(f) == before and tuple(f.queue._queue._queue) == queued, 'reaper worked before its initial interval'
+                            if during_delay is not None: during_delay()
+                            return
+                        raise EndTick
+                    with patch('runtime.daemon.zombie_reaper.asyncio.sleep', side_effect=interval):
                         try: await zombie_reaper_loop(state)
                         except EndTick: pass
+                    assert sleeps == [30, 30], 'periodic publication did not follow one normal interval'
                 if case == 'settlement_receipt':
                     from runtime.orchestrator.task_pause import TaskInvocation
                     async def original_p0():
@@ -4635,7 +4847,19 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         assert conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 2
                     assert f.queue._queue.qsize() == 3, 'entry wakes plus coalesced source wake changed'
                 elif case == 'settlement_delivery':
-                    s5hold(f)
+                    # A native completion during the initial interval is durable
+                    # before the next sweep; no in-memory notification is needed.
+                    while not f.queue._queue.empty(): f.queue._queue.get_nowait()
+                    def complete_during_delay():
+                        s4closed(f, f.ids.visit_id)
+                        with s5reopen(f) as conn:
+                            assert conn.execute('SELECT status FROM tasks WHERE id=?', (f.ids.visit_task_id,)).fetchone()[0] == 'failed'
+                            assert conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 0
+                    asyncio.run(periodic(during_delay=complete_during_delay))
+                    assert s4row(f, 'workflow_seq_runs', f.ids.run_id)['state'] == 'held'
+                    assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 1
+                    assert f.source.id in [item[1] for item in f.queue._queue._queue]
+                    # Existing job barrier and coalesced-redelivery keepers.
                     f.conn.execute("UPDATE tasks SET block_kind='blocked_on_job' WHERE id=?", (f.source.id,))
                     f.conn.commit()
                     while not f.queue._queue.empty(): f.queue._queue.get_nowait()
@@ -5010,6 +5234,13 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     assert s4row(f, 'workflow_seq_runs', f.ids.run_id)['state'] == 'held'
                 assert s4row(f, 'workflow_seq_runs', f.batch_ids[1].run_id) == sibling, case + ': sibling run changed'
                 assert f.dispatcher.queue_admission_allowed(f.batch_ids[1].visit_task_id), case + ': sibling blocked'
+                if case == 'hold_A_run_B':
+                    from runtime.daemon.workflow_setup_status import read_setup_status
+                    before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
+                    status = read_setup_status(f.root.parents[2], f.root.parents[1], f.org.slug)
+                    assert status.state == 'installed_verified', status
+                    assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes
+                    print('PASS P01 current readiness preserves real populated @2 two-run pilot-shaped history; zero writes', flush=True)
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 1, case + ': missing or duplicate durable wake'
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == 0, case + ': queue insertion acknowledged wake'
                 if case == 'duplicate_wake':
@@ -5407,11 +5638,18 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     native = s4bytes(dict(legs=[dict(agent='s3_review', prompt='next ordinary chain leg')], step_index=0, step_audit_id=1)).decode()
                     f.conn.execute('UPDATE tasks SET active_chain=? WHERE id=?', (native, f.source.id))
                 else:
-                    native = s4bytes(dict(children_ids=[child.id], children_details=[], width=1,
-                        manager_agent=f.source.assigned_agent, status='spawned')).decode()
+                    from runtime.orchestrator.fanout import FanoutState
+                    sibling = s6ordinary(f, parent=f.source.id, task_id='TASK-' + 'x' * 123)
+                    native = FanoutState(children_ids=[child.id, sibling.id], children_details=[
+                        dict(agent=member.assigned_agent, prompt='Native fanout 中文') for member in (child, sibling)],
+                        width=2, manager_agent=f.source.assigned_agent, join_summary='Join both children').serialize()
                     f.conn.execute('UPDATE tasks SET active_fanout=? WHERE id=?', (native, f.source.id))
                 f.conn.commit()
                 source = f.db.get_task(f.source.id)
+                if case == 'fanout_not_joined':
+                    state = observation(f.db, source.id)
+                    assert set(state['ordinary_task_ids']) == {child.id, sibling.id}, state
+                    assert state['ordinary_join_outstanding'], state
                 assert eligible(f.org.orchestrator, source), 'inbox could not admit I with ordinary work live'
                 if case == 'fanout_not_joined':
                     assert not fanout_join_ready(f.org.orchestrator, source)
@@ -5444,9 +5682,65 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     assert new_leg.id not in {member.carrier_task_id for member in f.batch_ids}
                     assert s6queue(f) == [new_leg.id], 'ordinary chain published a workflow carrier or enclosing parent'
                 else:
+                    assert s6queue(f) == [], 'unfinished ordinary sibling released fanout join'
+                    f.db.update_task(sibling.id, status='completed')
+                    _enqueue_parent_if_waiting(f.org.orchestrator, sibling.id)
+                    _enqueue_parent_if_waiting(f.org.orchestrator, child.id)
                     assert s6queue(f) == [f.source.id], 'live workflow carrier blocked actual ordinary fanout join'
                     assert f.db.get_task(f.source.id).active_fanout == native
+                    # The native wake accepts a landed report before the task's
+                    # terminal tail; dependency observation reads task status.
+                    f.db.update_task(child.id, status='completed')
+                    state = observation(f.db, source.id)
+                    assert set(state['ordinary_task_ids']) == {child.id, sibling.id}, state
+                    assert not state['ordinary_join_outstanding'], state
                 assert s4row(f, 'workflow_seq_runs', f.batch_ids[1].run_id)['state'] == 'running'
+        elif case == 'fanout_metadata_refused':
+            from runtime.orchestrator.fanout import FanoutState
+            from runtime.orchestrator.workflow_continuation import ordinary_children
+            from runtime.workflows.sequential_history import _ReadBudget, _decode
+            with s6fixture(hold=False) as f:
+                child = s6ordinary(f, parent=f.source.id, status='completed')
+                long_child = s6ordinary(f, parent=f.source.id, task_id='界' * 43, status='completed')
+                native = FanoutState(children_ids=[child.id], children_details=[], width=1,
+                    manager_agent=f.source.assigned_agent).serialize()
+                invalid = dict(json_syntax=native[:-1], nonobject='[]',
+                    missing_ids=json.dumps({key: value for key, value in json.loads(native).items() if key != 'children_ids'}),
+                    null_ids=json.dumps(dict(json.loads(native), children_ids=None)),
+                    empty_ids=json.dumps(dict(json.loads(native), children_ids=[])),
+                    string_ids=json.dumps(dict(json.loads(native), children_ids=child.id)),
+                    nonstring_id=json.dumps(dict(json.loads(native), children_ids=[1])),
+                    empty_id=json.dumps(dict(json.loads(native), children_ids=[''])),
+                    nul_id=json.dumps(dict(json.loads(native), children_ids=['bad\x00id'])),
+                    long_id=json.dumps(dict(json.loads(native), children_ids=[long_child.id])),
+                    surrogate_id=json.dumps(dict(json.loads(native), children_ids=['\ud800'])),
+                    duplicate_id=json.dumps(dict(json.loads(native), children_ids=[child.id, child.id], width=2)),
+                    too_many_ids=json.dumps(dict(json.loads(native), children_ids=['child-' + str(i) for i in range(9)], width=9)),
+                    duplicate_key=native[:-1] + ', "children_ids": []}',
+                    nonfinite=native[:-1] + ', "ignored": NaN}',
+                    depth=native[:-1] + ', "ignored":' + '[' * 25 + '0' + ']' * 25 + '}',
+                    oversize=native + ' ' * (1048577 - len(native)),
+                    utf8_oversize=native[:-1] + ', "ignored": "' + '界' * 349526 + '"}')
+                for label, payload in invalid.items():
+                    f.db.update_task_active_fanout(f.source.id, payload)
+                    before = s5snap(f)
+                    try:
+                        observation(f.db, f.source.id)
+                    except ValueError as exc:
+                        if label == 'long_id':
+                            assert str(exc) == 'workflow_seq_initiator_dependency_bounds', str(exc)
+                    else:
+                        raise AssertionError(label + ': invalid fanout became an empty join')
+                    assert ordinary_children(f.org.orchestrator, f.db.get_task(f.source.id)) is None, label
+                    _enqueue_parent_if_waiting(f.org.orchestrator, child.id)
+                    assert s6queue(f) == [] and s5snap(f) == before, label
+                    print('S6a fanout_metadata_refused:', label, flush=True)
+                try:
+                    _decode(native.encode('utf8'), _ReadBudget())
+                except ValueError as exc:
+                    assert str(exc) == 'noncanonical_bytes', str(exc)
+                else:
+                    raise AssertionError('canonical workflow decoding accepted native JSON')
         elif case == 'manager_event_race':
             with s6fixture() as f:
                 bridge = f.db._workflow_continuation
@@ -5951,6 +6245,57 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 assert s6queue(f).count('s5-parent') == 1
         print('PASS S6a', case, 'real native/result/dependency boundaries; provider FORBIDDEN', flush=True)
 
+    def s7legacy(f):
+        from runtime.workflows.sequential_definition import compile_definition
+        from runtime.workflows.sequential_contracts import Limits
+        limits = dict(content_returns=0, max_content_epochs=1, max_visits=1, max_events=4)
+        definition = dict(format='workflow-sequential-definition@1', identity='release/synthetic/history', version=1,
+            description='Private retained history', required_inputs=[dict(name='request', contract='bounded-text@1', required=True)],
+            roles=dict(author=dict(kind='agent', executable=True, eligibility='worker', independent_of=[])),
+            entry_node='author', nodes=[dict(id='author', role='author', responsibilities=['Write retained report'],
+                inputs=[dict(name='request', source='run.request', required=True)],
+                output_contract=dict(slot='document', type='immutable-document@1'), completion_checks=['immutable-document@1'],
+                outcomes=dict(produced=dict(action='terminal', condition='done'), BLOCK=dict(action='fail', code='blocked')))],
+            limits=limits, terminal_conditions=dict(done=dict(output='document', requires=['immutable-document@1', 'native-success-and-positive-outer-settlement@1'])))
+        raw = s4bytes(definition)
+        compiled = compile_definition(raw, source_digest=hashlib.sha256(raw).hexdigest())
+        pin = compiled.pin
+        bindings = [dict(role='author', principal='s3_author')]
+        saved = s4bytes(dict(format='workflow-sequential-settings-storage@1', definition=pin.model_dump(mode='json'),
+            bindings=bindings, limits=limits, admission='Allowed'))
+        digest = hashlib.sha256(saved).hexdigest()
+        request = s4bytes(dict(format='workflow-sequential-settings-operation-storage@1', operation_key='s7-save',
+            principal='founder', settings_id='s7-settings', expected_generation=0, snapshot_digest=digest))
+        receipt = s4bytes(dict(format='workflow-sequential-settings-receipt-storage@1', operation_id='s7-operation',
+            settings_id='s7-settings', generation=1, snapshot_digest=digest))
+        f.conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
+            ('s7-definition', pin.identity, pin.version, raw, pin.definition_digest, pin.source_digest,
+             pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
+        f.conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
+            ('s7-settings', 'scratch', 's7-definition', pin.identity, 1, saved, digest))
+        f.conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
+            ('s7-operation', 'scratch', 'founder', 's7-save', request, hashlib.sha256(request).hexdigest(), 's7-settings', receipt, hashlib.sha256(receipt).hexdigest()))
+        f.conn.commit()
+        source = TaskRecord(id='s7-source', assigned_agent='s3_manager', team='engineering', task_type='task',
+            status='in_progress', current_session_id='s7-session', brief='Retained source')
+        f.db.insert_task(source)
+        result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,created_at) VALUES (?,?,?,?,?)',
+            (source.id, source.assigned_agent, source.current_session_id, 'completed', source.created_at.isoformat())).lastrowid
+        f.conn.commit()
+        start = s4bytes(dict(format='workflow-sequential-start@1', operation_key='s7-start', definition=pin.model_dump(mode='json'),
+            settings=dict(generation=1, snapshot_digest=digest), request='Retained request', inputs=[], bindings=bindings, lower_limits=limits))
+        capture = f.org.workflow_authority.capture_admission()
+        setting = dict(f.conn.execute("SELECT * FROM workflow_seq_settings WHERE id='s7-settings'").fetchone())
+        with f.org.workflow_authority.admission_writer(capture) as writer:
+            ids = admit_uncommitted(writer, f.db, org_slug='scratch', compiled=compiled, settings_row=setting, start=start,
+                source=RetryClaim.from_task(source, result_row_id=result), original_limits=Limits(**limits),
+                carrier_task=TaskRecord(id='s7-carrier', parent_task_id=source.id, assigned_agent=source.assigned_agent,
+                    team='engineering', task_type='subtask', brief='Retained carrier'),
+                visit_task=TaskRecord(id='s7-task', parent_task_id='s7-carrier', assigned_agent='s3_author',
+                    team='engineering', task_type='subtask', brief='Retained visit'),
+                authority=f.org.workflow_authority, capture=capture)
+        return ids
+
     # S6b reuses S5/S6a's private SQLite/native fixtures. Real production cancel
     # writers and original source-result identities are exercised; no provider
     # or external host effect is allowed. Faults wrap existing commit boundaries.
@@ -6012,10 +6357,139 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         assert not f.dispatcher.queue_admission_allowed(ids.visit_task_id)
         return run
 
+    def s6bdamage(f, table, sql, args):
+        # Corruption stays in synthetic storage. Restore canonical guards before
+        # the real cancellation owner observes the deliberately damaged history.
+        triggers = [tuple(row) for row in f.conn.execute(
+            "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name=?", (table,))]
+        for name, _ in triggers:
+            f.conn.execute('DROP TRIGGER "' + name + '"')
+        f.conn.execute(sql, args)
+        for _, ddl in triggers:
+            f.conn.execute(ddl)
+        f.conn.commit()
+
     for case in (S6B_CASES if s6b_case or not sys.argv[1:] else ()):
         if s6b_case not in (None, 'all', case):
             continue
         if case == 'cancel_source_all_runs':
+            with s6fixture() as f:
+                old = s7legacy(f)
+                s6bdamage(f, 'workflow_seq_events',
+                    'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?', ('0'*64, old.run_id))
+                before = s5snap(f)
+                tasks = {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM tasks')}
+                candidates = {f.source.id, *(ids.carrier_task_id for ids in f.batch_ids),
+                    *(ids.visit_task_id for ids in f.batch_ids)}
+                live = {key for key in candidates if tasks[key]['status'] not in ('completed','failed','cancelled','superseded')}
+                audit = f.conn.execute('SELECT coalesce(max(id),0) FROM audit_log').fetchone()[0]
+                try:
+                    reply = s6bcancel(f)
+                except Exception as exc:
+                    raise AssertionError('7b valid scoped mixed stop refused') from exc
+                assert reply['ok'] and set(reply['cancelled']) == live, '7b exact cancellation live set'
+                after_tasks = {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM tasks')}
+                assert {key for key in tasks if tasks[key] != after_tasks[key]} == live, '7b changed a foreign native row'
+                mutable={'status','block_kind','note','cancelled_at','completed_at','updated_at'}
+                for key in live:
+                    assert all(tasks[key][column]==after_tasks[key][column] for column in tasks[key] if column not in mutable), ('7b unexpected native field delta',key)
+                    assert after_tasks[key]['status']=='cancelled' and after_tasks[key]['block_kind'] is None
+                    assert after_tasks[key]['note']=='cancelled by founder: private S6b stop'
+                    assert after_tasks[key]['cancelled_at']==after_tasks[key]['updated_at'] and after_tasks[key]['cancelled_at'] is not None
+                    if key in {ids.visit_task_id for ids in f.batch_ids}:
+                        assert after_tasks[key]['completed_at']==tasks[key]['completed_at'], '7b visit completion timestamp changed'
+                    else:
+                        assert after_tasks[key]['completed_at']==after_tasks[key]['cancelled_at'], '7b native cancellation timestamp drift'
+                cancelled = [dict(row) for row in f.conn.execute(
+                    "SELECT * FROM audit_log WHERE id>? AND action='task_cancelled' ORDER BY id", (audit,))]
+                assert len(cancelled) == len(live) and {row['task_id'] for row in cancelled} == live, '7b exact cancellation audits'
+                assert all(row['agent']=='founder' and json.loads(row['payload']) ==
+                    dict(rationale='private S6b stop',cascade=True) for row in cancelled), '7b cancellation audit shape'
+                for ids in f.batch_ids: s6bfenced(f, ids)
+                assert s4row(f,'workflow_seq_runs',old.run_id) == next(dict(zip(
+                    [r[1] for r in f.conn.execute('PRAGMA table_info(workflow_seq_runs)')], row, strict=True))
+                    for row in before['workflow_seq_runs'] if row[0]==old.run_id), '7b disconnected run changed'
+                assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_events WHERE run_id=? ORDER BY sequence',
+                    (old.run_id,))) == tuple(row for row in before['workflow_seq_events'] if row[1]==old.run_id)
+                print('PASS 7b disconnected source cancellation exact native write set/audits; old corrupt run preserved',flush=True)
+                from runtime.workflows.sequential_legacy_cancel import legacy_cancellation_scope
+                stable=tuple(f.conn.iterdump())
+                with f.db.coherent_read_view() as conn, legacy_cancellation_scope(conn,org_slug='scratch',task_id=f.source.id):
+                    assert f.db.get_task(f.source.id).status=='cancelled'
+                assert tuple(f.conn.iterdump())==stable, '7b legacy source/target certificate changed rows'
+                visit=s4row(f,'workflow_seq_visits',f.ids.visit_id)
+                # OrgState.load's private fixture has no daemon attachment; bind
+                # its actual tracker as mounted original-owner callers require.
+                f.org.orchestrator._sessions=f.org.sessions
+                unbound=TaskInvocation(f.org.orchestrator,f.db.get_task(visit['task_id']),visit['principal'],
+                    visit['session_id'],owner='sequential',workflow_dispatcher=f.dispatcher)
+                from runtime.workflows.sequential_cancellation_tail import cancelled_owner_disposition_uncommitted
+                from runtime.workflows.sequential_history import _ReadBudget
+                from runtime.workflows.coding_authority_history import _Budget
+                with f.db._lock, f.db.coherent_read_view() as conn:
+                    assert conn is f.org.db._conn and conn.in_transaction and f.org.db._lock._is_owned(), '7b test snapshot identity'
+                    assert unbound.store is f.db._task_pause_store and unbound.store.org_slug==f.org.slug, '7b test store identity'
+                    assert f.org.workflow_sequential_dispatch is f.org.orchestrator._workflow_sequential_dispatch, '7b test dispatcher identity'
+                    assert f.org.sessions is f.org.orchestrator._sessions, '7b test sessions identity'
+                    disposition=cancelled_owner_disposition_uncommitted(conn,f.org,unbound,failed=False,cleanup=None,
+                        native_entry=None,close_disposition=None,release_disposition=None,
+                        budget=_ReadBudget(),retained_budget=_Budget())
+                assert disposition.settled is False and tuple(f.conn.iterdump())==stable, '7b missing original proof gained tail clearance'
+                print('PASS 7b scoped legacy source/target and tail retain disconnected rows and missing-proof UNSETTLED',flush=True)
+            with s6fixture(hold=False) as f:
+                task=f.db.get_task(f.ids.visit_task_id)
+                original=TaskInvocation(f.org.orchestrator,task,task.assigned_agent,'7b-member-original',
+                    owner='sequential',workflow_dispatcher=f.dispatcher)
+                original.prepare()
+                old=s7legacy(f)
+                s6bdamage(f,'workflow_seq_events','UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',('0'*64,old.run_id))
+                from runtime.workflows.sequential_cancel_owners import capture_member_cancel
+                stable=tuple(f.conn.iterdump())
+                capture=f.org.workflow_authority.capture_admission()
+                with f.org.workflow_authority.admission_writer(capture) as conn, ExitStack() as captures:
+                    member=capture_member_cancel(f.org,conn,f.ids.run_id,captures)
+                    assert list(member['owners'].originals)==[original.identity]
+                    assert member['owners'].originals[original.identity][1] is original
+                    assert member['owners'].incomplete, '7b member lookup supplied settlement'
+                assert not original._sequential_cancel_owners and tuple(f.conn.iterdump())==stable, '7b capture rollback leaked handoff/DML'
+                print('PASS 7b scoped member capture retains exact original and rollback; disconnected history excluded',flush=True)
+            for phase in ('source', 'target'):
+                with s6fixture() as f:
+                    from fastapi import HTTPException
+                    if phase == 'source':
+                        s6bdamage(f,'workflow_seq_events',
+                            'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',('0'*64,f.ids.run_id))
+                    before = tuple(f.conn.iterdump())
+                    import runtime.workflows.sequential_control as control_owner
+                    real = control_owner.native_cancel_fence_uncommitted
+                    def corrupt_target(*args, **kwargs):
+                        result = real(*args, **kwargs)
+                        # Corrupt only AFTER the last native fence's own checks:
+                        # the enclosing mixed target certificate must own refusal.
+                        if kwargs['run_id']==max(ids.run_id for ids in f.batch_ids):
+                            f.conn.execute('UPDATE workflow_seq_runs SET cas=cas+1 WHERE id=?',(kwargs['run_id'],))
+                        return result
+                    with ExitStack() as faults:
+                        if phase == 'target': faults.enter_context(patch.object(control_owner,'native_cancel_fence_uncommitted',corrupt_target))
+                        try:
+                            s6bcancel(f)
+                        except HTTPException as exc:
+                            assert exc.status_code==409 and exc.detail['code']=='sequential_cancellation_reconciliation_required'
+                        else:
+                            raise AssertionError('7b accepted affected '+phase+' corruption')
+                    assert tuple(f.conn.iterdump()) == before, '7b affected corruption escaped rollback: '+phase
+                    print('PASS 7b affected '+phase+' corruption HTTP409/exact rollback',flush=True)
+            with s6fixture() as f:
+                from fastapi import HTTPException
+                before = tuple(f.conn.iterdump())
+                try:
+                    asyncio.run(founder_cancel_task('s5-parent',CancelBody(cascade=False),f.org))
+                except HTTPException as exc:
+                    assert exc.status_code==409 and exc.detail['code']=='sequential_cancellation_reconciliation_required'
+                else:
+                    raise AssertionError('7b point stop severed a live sequential dependency')
+                assert tuple(f.conn.iterdump())==before, '7b dependency refusal wrote rows'
+                print('PASS 7b point dependency HTTP409/exact rollback',flush=True)
             with s6fixture(hold=False) as f:
                 task = f.db.get_task(f.ids.visit_task_id)
                 invocation = TaskInvocation(f.org.orchestrator, task, task.assigned_agent,
@@ -6023,6 +6497,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 invocation.prepare()
                 ids = s6blaunch(f, 0)
                 visit = s4row(f, 'workflow_seq_visits', ids.visit_id)
+                old = s7legacy(f)
+                old_events=[tuple(row) for row in f.conn.execute('SELECT id,event_digest FROM workflow_seq_events WHERE run_id=?',(old.run_id,))]
+                s6bdamage(f,'workflow_seq_events','UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',('0'*64,old.run_id))
                 sibling = s4row(f, 'workflow_seq_runs', f.batch_ids[1].run_id)
                 parent = f.db.get_task('s5-parent')
                 stops = []
@@ -6052,6 +6529,20 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         async with callback_bridge.callback_admission(f.source.id, decision):
                             f.db.admit_task_completion_callback(**f.s6_last_kwargs)
                 import asyncio
+                # This original native control result is an uncertain retained
+                # encoding for 7R, so complete fallback MUST retain its refusal.
+                try:
+                    asyncio.run(rollback_capture())
+                except ValueError as exc:
+                    assert str(exc)=='workflow_seq_digest_invalid', ('7b wrong complete fallback',str(exc))
+                else:
+                    raise AssertionError('7b native control uncertainty bypassed complete refusal')
+                assert s5snap(f)==before and stops==[] and not bridge._cancel_publications
+                assert not getattr(invocation,'_sequential_cancel_owners',()), '7b fallback leaked owner handoff'
+                for event_id,event_digest in old_events:
+                    s6bdamage(f,'workflow_seq_events','UPDATE workflow_seq_events SET event_digest=? WHERE id=?',(event_digest,event_id))
+                before=s5snap(f)
+                print('PASS 7b uncertain native control retains complete refusal/exact rollback; synthetic digest restored',flush=True)
                 try:
                     asyncio.run(rollback_capture())
                 except RuntimeError as exc:
@@ -6092,6 +6583,18 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 assert len(owners) == 1 and owners[0].sealed and owners[0].incomplete
                 assert not owners[0].unknown and owners[0].observations == {}, case + ': live original became permanently unknown'
                 assert owners[0].originals[invocation.identity][1] is invocation
+                from copy import copy
+                impostor = copy(invocation)
+                assert impostor.identity==invocation.identity and impostor is not invocation
+                try:
+                    owners[0].observe(impostor,failed=False,cleanup=None,native_entry=None,
+                        close_disposition=None,release_disposition=None)
+                except ValueError as exc:
+                    assert str(exc)=='sequential_cancellation_reconciliation_required', ('7b wrong captured-invocation refusal',str(exc))
+                else:
+                    raise AssertionError('7b accepted recreated captured invocation')
+                assert owners[0].observations=={}, '7b wrong invocation changed aggregate'
+                print('PASS 7b exact captured invocation required; no aggregate clearance',flush=True)
                 assert all(original.task.id == visit['task_id'] for _, original in owners[0].originals.values())
                 assert invocation.store._live[invocation.identity] is invocation
                 assert f.db.get_task(f.source.id).status == 'in_progress' and f.db.get_task('s5-parent') == parent
@@ -6223,6 +6726,17 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         f.conn.commit()
                         assert replay == saved and s5snap(f) == before, case + ': exact receipt replay advanced'
         elif case == 'source_failed':
+            with s6fixture() as f:
+                old=s7legacy(f)
+                s6bdamage(f,'workflow_seq_events','UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',('0'*64,old.run_id))
+                f.conn.execute("UPDATE tasks SET status='failed',completed_at=?,block_kind=NULL WHERE id=?",
+                    ('2026-11-20T00:00:00+00:00',f.source.id));f.conn.commit()
+                source=f.db.get_task(f.source.id)
+                from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
+                assert fence_terminal_source(f.org,f.source.id), '7b terminal source fence not observed'
+                assert f.db.get_task(f.source.id)==source, '7b terminal source cause changed'
+                for ids in f.batch_ids: s6bfenced(f,ids)
+                print('PASS 7b terminal source mixed writer excludes disconnected corruption; source cause retained',flush=True)
             for status, before_release in product(('failed', 'cancelled', 'superseded'), (False, True)):
                 with s5fixture() as f, patch.object(f.org.orchestrator, '_run_agent', side_effect=AssertionError('provider launch forbidden')):
                     if not before_release:
@@ -6289,6 +6803,65 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 assert tuple(tuple(row) for row in f.conn.execute('SELECT id,original_limits_bytes,visit_count,recovery_count FROM workflow_seq_runs ORDER BY id')) == limits
                 assert observation(f.db, source.id)['pending'], case + ': Pause/Resume lost obligation'
         elif case == 'unknown_effect_kept':
+            from runtime.workflows.sequential_legacy_cancel import legacy_cancellation_scope, _mixed_lookup_scope
+            from runtime.infrastructure.workflow_sequential_schema import SEQUENTIAL_TABLES
+            from runtime.infrastructure.workflow_schema import _sequential_legacy_read
+            from runtime.workflows.coding_authority_history import _Budget
+            from runtime.workflows.sequential_history import _ReadBudget
+            with s6fixture(hold=False) as f:
+                s4closed(f,f.ids.visit_id,summary=s4bsummary('finish'),terminal='success');s4baccept(f)
+                for table in SEQUENTIAL_TABLES:
+                    assert f.conn.execute('SELECT count(*) FROM '+table).fetchone()[0]>0, ('7b unexercised core table',table)
+                    before=tuple(f.conn.iterdump())
+                    f.conn.execute('BEGIN');f.conn.execute('PRAGMA defer_foreign_keys=ON')
+                    try:
+                        with legacy_cancellation_scope(f.conn,org_slug='scratch',task_id=f.source.id,cancelled=False):
+                            triggers=[tuple(row) for row in f.conn.execute(
+                                "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name=?",(table,))]
+                            for name,_ in triggers: f.conn.execute('DROP TRIGGER "'+name+'"')
+                            f.conn.execute('DELETE FROM '+table+' WHERE rowid=(SELECT rowid FROM '+table+' LIMIT 1)')
+                            for _,ddl in triggers: f.conn.execute(ddl)
+                    except ValueError as exc:
+                        assert str(exc)=='sequential_cancellation_reconciliation_required',('7b wrong preservation refusal',table,str(exc))
+                    else:
+                        raise AssertionError('7b legacy consumer changed enrolled core table: '+table)
+                    finally:
+                        f.conn.rollback()
+                    assert _sequential_legacy_read.get() is None and tuple(f.conn.iterdump())==before
+                    print('PASS 7b whole-core legacy preservation '+table+'; exact rollback',flush=True)
+                for drift in ('dml','reverted_dml','query_only','savepoint','main_cookie','temp_cookie'):
+                    before=tuple(f.conn.iterdump())
+                    f.conn.execute('BEGIN')
+                    try:
+                        with _mixed_lookup_scope(f.conn,org_slug='scratch',task_id=f.source.id,
+                                retained_budget=_Budget(),budget=_ReadBudget()):
+                            if drift=='dml':
+                                f.conn.execute("UPDATE tasks SET note='forbidden' WHERE id=?",(f.source.id,))
+                            elif drift=='savepoint':
+                                f.conn.execute('RELEASE SAVEPOINT workflow_seq_cancel_lookup')
+                            else:
+                                f.conn.execute('PRAGMA query_only=OFF')
+                                if drift=='reverted_dml':
+                                    original=f.conn.execute('SELECT note FROM tasks WHERE id=?',(f.source.id,)).fetchone()[0]
+                                    f.conn.execute("UPDATE tasks SET note='reverted' WHERE id=?",(f.source.id,))
+                                    f.conn.execute('UPDATE tasks SET note=? WHERE id=?',(original,f.source.id))
+                                elif drift.endswith('_cookie'):
+                                    temp='TEMP ' if drift=='temp_cookie' else ''
+                                    f.conn.execute('CREATE '+temp+'TABLE forbidden_lookup_cookie(x)')
+                                    f.conn.execute('DROP TABLE forbidden_lookup_cookie')
+                                if drift!='query_only': f.conn.execute('PRAGMA query_only=ON')
+                    except (ValueError,sqlite3.Error) as exc:
+                        if drift in ('reverted_dml','query_only','main_cookie','temp_cookie'):
+                            assert str(exc)=='sequential_cancellation_reconciliation_required',('7b wrong lookup refusal',drift,str(exc))
+                        else:
+                            assert ('readonly' in str(exc) if drift=='dml' else 'no such savepoint' in str(exc)),(drift,str(exc))
+                    else:
+                        raise AssertionError('7b lookup accepted '+drift)
+                    finally:
+                        f.conn.rollback()
+                    assert _sequential_legacy_read.get() is None and f.conn.execute('PRAGMA query_only').fetchone()[0]==0
+                    assert tuple(f.conn.iterdump())==before, '7b lookup drift escaped rollback: '+drift
+                    print('PASS 7b lookup '+drift+' refused; context reset/exact rollback',flush=True)
             for source_loss in ('founder', 'failed'):
                 with s6fixture(hold=False) as f:
                     ids = f.ids
@@ -6475,7 +7048,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout',
         'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources')
 
-    async def start2_public(case, *, b_first=True):
+    async def start2_public(case, *, b_first=True, scope_case=None):
         import httpx
         from runtime.daemon.app import create_app
         from runtime.daemon.state import DaemonState
@@ -6532,7 +7105,12 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             async def post(value, *, code=200, payload=None):
                 body=payload or dict(session_id=f.source.current_session_id,agent='s3_manager',status='completed',
                     confidence=80,output_summary='Private Start2 public '+case,decision=value)
-                response=await client.post('/api/v1/orgs/scratch/tasks/'+f.source.id+'/completion',headers=dict(cli,authorization='Bearer synthetic-public'),json=body)
+                with ExitStack() as stack:
+                    if case == 'scope':
+                        from runtime.workflows import sequential_history
+                        stack.enter_context(patch.object(sequential_history, 'read_sequential_history',
+                            side_effect=AssertionError('native start callback reached complete validation')))
+                    response=await client.post('/api/v1/orgs/scratch/tasks/'+f.source.id+'/completion',headers=dict(cli,authorization='Bearer synthetic-public'),json=body)
                 assert response.status_code==code,(case,value.get('action'),code,response.status_code,response.text)
                 return response,body
             def consume():
@@ -6723,6 +7301,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         discovery=await client.get('/api/v1/orgs/scratch/workflows/sequential/start-context/v2',
                             params={'session_id':f.source.current_session_id},headers=cli)
                         assert discovery.status_code==200 and discovery.json()['availability']=='admission-supported'
+                        if case == 'scope':
+                            old = s7legacy(f)
+                            damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                                ('0'*64, old.run_id))
                         value=deepcopy(f.value)
                         if case=='admission':
                             value['workflows'][0]['role_overrides']=[dict(role='developer',principal='s3_alt')]
@@ -6795,6 +7377,35 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         conflict=dict(original_payload,output_summary='changed normalized payload')
                         await post(value,payload=conflict,code=409)
                         assert inventory()==before,'B10 conflict mutated'
+                        if case == 'scope':
+                            if scope_case == 'mixed_native':
+                                from runtime.workflows import sequential_mixed_history as mixed_owner
+                                from runtime.workflows.coding_authority_history import _Budget
+                                from runtime.workflows.sequential_history import _ReadBudget
+                                before_mixed = inventory()
+                                with s5reopen(f) as selected_conn, patch.object(mixed_owner, 'read_sequential_history',
+                                        side_effect=AssertionError('genuine native mixed entry called complete reader')):
+                                    selected = mixed_owner.read_mixed_write_history_uncommitted(selected_conn,
+                                        org_slug='scratch', task_id=f.source.id, budget=_ReadBudget(), retained_budget=_Budget())
+                                assert set(selected.run_ids) == {ids.run_id for ids in f.batch_ids}
+                                assert not any(vars(selected.retained[1].queued).values())
+                                assert selected.task_history.result(row['id'], task_id=f.source.id,
+                                    principal='s3_manager', session_id=f.source.current_session_id)[0] == row['id']
+                                assert inventory() == before_mixed
+                                print('PASS S7a mixed_native genuine HTTP callback/result/audit/receipt with EMPTY retained inventory', flush=True)
+                            # Stop at the callback boundary: source outer settlement
+                            # intentionally still uses complete validation.
+                            await sid('g3-native-wait')
+                            before = inventory()
+                            response, _ = await post(dict(action='workflow_wait', run_ids=[old.run_id]), code=409)
+                            assert 'workflow_run_not_owned' in response.text and inventory() == before
+                            response, _ = await post(dict(action='workflow_wait', run_ids=[],
+                                consume_notifications=['not-delivered']), code=409)
+                            assert 'consume_not_delivered' in response.text and inventory() == before
+                            assert f.db.get_task(f.source.id).completed_at is None
+                            print('PASS S7a start_callback_scope HTTP200 allocation/result/receipt/replay; '
+                                'foreign run/undelivered notification HTTP409; no complete callback validation', flush=True)
+                            return 'mixed-native-observed' if scope_case == 'mixed_native' else None
                         if case=='replay':
                             for mode in ('defaults','disable'):
                                 await settings_change(mode)
@@ -7097,6 +7708,83 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         state.metrics_store.close();state.direct_connect_authority_store.close()
 
     async def start2_cases(case):
+        if case == 'ordinary_pause_history':
+            from runtime.infrastructure.task_pause_controls import decode_journal
+            from runtime.workflows.coding_authority_history import CodingAuthorityHistoryError
+            from runtime.workflows.coding_saved_records import CodingSavedRecordError
+            async with dr_fixture() as f:
+                runs = await dr_start(f, (DR_IDENTITY, 'release/happyranch/coding'))
+                coding = next(run for run in runs if json.loads(run['start_bytes'])['definition']['identity'] == 'release/happyranch/coding')
+                dr_select(f, coding['id'])
+                f.ids = dr_ids(f, coding)
+                s5hold(f, f.batch_ids.index(f.ids))
+                held = s4row(f, 'workflow_seq_runs', coding['id'])
+                sibling = next(run for run in runs if run['id'] != coding['id'])
+                await f.sid('ordinary-history-retry')
+                # Valid ordinary history exceeds the Coding aggregate byte cap,
+                # while each native journal stays below its unchanged 1 MiB cap.
+                for i in range(512):
+                    root = 'ordinary-pause-' + str(i)
+                    f.db.insert_task(TaskRecord(id=root, assigned_agent='s3_author', team='engineering',
+                        task_type='task', status='completed', brief='Retained ordinary history'))
+                    f.db._task_pause_store.ensure_uncommitted(root)
+                    entry = dict(id='ordinary-entry-' + str(i), org='scratch', root_task_id=root,
+                        task_id=root, agent='s3_author', session_id='ordinary-history-sid', owner='ordinary',
+                        owner_identity={}, fingerprint=dict(status='completed', block_kind=None, count=1,
+                            session_id='ordinary-history-sid', agent='s3_author', fanout=None, jobs=None,
+                            parent=None, brief_digest='a' * 64), generation=0, phase='unknown', retry={},
+                        context=dict(execution_unknown=True, cleanup=dict(suffix_lines=['x' * 32768])),
+                        started_at=None, captured_generation=None)
+                    journal = s4bytes(dict(version=1, entries=[entry])).decode()
+                    decode_journal(journal)
+                    f.conn.execute('UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=?',
+                        (journal, root))
+                f.conn.commit()
+                assert f.conn.execute("SELECT sum(length(CAST(admission_journal_json AS BLOB))) "
+                    "FROM task_pause_controls WHERE root_task_id GLOB 'ordinary-pause-*'").fetchone()[0] > 16777216
+                command = s4command(f, 'retry')
+                row, _ = await dr_post(f, dict(action='workflow_control', workflow=command))
+                after = s4row(f, 'workflow_seq_runs', coding['id'])
+                assert after['state'] == 'running' and after['cas'] == held['cas'] + 1
+                assert after['recovery_count'] == held['recovery_count'] + 1
+                assert s4row(f, 'workflow_seq_runs', sibling['id']) == sibling
+                control = f.conn.execute('SELECT actor_result_id,new_visit_id FROM workflow_seq_controls '
+                    'WHERE run_id=? AND operation_key=?', (coding['id'], command['operation_key'])).fetchone()
+                assert control['actor_result_id'] == row['id'] and control['new_visit_id'] == after['active_visit_id']
+                assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumption_receipts WHERE result_id=?',
+                    (row['id'],)).fetchone()[0] == 1
+                assert f.db.get_task(f.source.id).status == 'in_progress'
+                read_sequential_history(f.conn, expected_org_slug='scratch')
+                # Ordinary rows remain fully bounded and validated; owner labels
+                # cannot hide an orphan Coding invocation or malformed journal.
+                root = 'ordinary-pause-0'
+                original = f.conn.execute('SELECT admission_journal_json FROM task_pause_controls '
+                    'WHERE root_task_id=?', (root,)).fetchone()[0]
+                orphan = json.loads(original); orphan['entries'][0]['owner'] = 'coding'
+                for label, raw, error in (
+                    ('native type', sqlite3.Binary(original.encode()), AttributeError),
+                    ('per-value bytes', ' ' * 1048577, CodingAuthorityHistoryError),
+                    ('malformed journal', '{"version":1,"entries":[],"entries":[]}', PauseControlError),
+                    ('orphan Coding owner', s4bytes(orphan).decode(), CodingSavedRecordError),
+                ):
+                    f.conn.execute('SAVEPOINT ordinary_pause_corruption')
+                    try:
+                        f.conn.execute('UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=?',
+                            (raw, root))
+                        try:
+                            read_sequential_history(f.conn, expected_org_slug='scratch')
+                        except error:
+                            pass
+                        else:
+                            raise AssertionError('ordinary_pause_history accepted ' + label)
+                    finally:
+                        f.conn.execute('ROLLBACK TO ordinary_pause_corruption')
+                        f.conn.execute('RELEASE ordinary_pause_corruption')
+                assert f.conn.execute('SELECT admission_journal_json FROM task_pause_controls '
+                    'WHERE root_task_id=?', (root,)).fetchone()[0] == original
+                print('PASS Start2 ordinary_pause_history 512 native journals >16MiB; HTTP200 retry, '
+                    'exact result/control/receipt, unchanged sibling, all corruptions refused', flush=True)
+            return
         if case == 'populated_long_batch':
             async with dr_fixture() as f:
                 stamp = f.source.created_at.isoformat()
@@ -7962,9 +8650,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 assert (await s7read(f,'/workflows/sequential/views/v2/runs/'+ids.run_id))['run']['settings_id']==allowed['original']['id']
             if case=='rollback':
                 # Real owner transaction cut: fault its existing post-insert
-                # complete reader, never a new production injection hook.
+                # scoped reader, never a new production injection hook.
                 from runtime.workflows import sequential_settings as owner
-                original=owner.read_sequential_history
+                original=owner.read_write_history
                 def after_insert(conn,**kwargs):
                     if conn.execute('SELECT 1 FROM workflow_seq_settings_operations WHERE operation_key=?',('unit-a-rollback',)).fetchone():
                         raise ValueError('private precommit fault')
@@ -7973,7 +8661,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     tables=[r[0] for r in f.conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND (name GLOB 'workflow_seq_*' OR name IN ('tasks','task_results')) ORDER BY name")]
                     return {table:tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in tables}
                 before=business()
-                with patch.object(owner,'read_sequential_history',after_insert):
+                with patch.object(owner,'read_write_history',after_insert):
                     await setup_put(f,setup_admission(first,'unit-a-rollback',5),expected=409,code='sequential_history_unverified')
                 assert business()==before and not f.conn.in_transaction, 'A09 partial business append or retained transaction'
             # Original Save/admission are independent of newer opposite-kind work.
@@ -8031,65 +8719,36 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             print('TRANSCRIPT unit-a Save -> Allow -> readback -> Save-while-Allowed -> replay -> stale -> Disable',
                 json.dumps(dict(save=saved,allow=allowed,save_allowed=kept,disable=disabled)),flush=True)
 
-    def s7legacy(f):
-        from runtime.workflows.sequential_definition import compile_definition
-        from runtime.workflows.sequential_contracts import Limits
-        limits = dict(content_returns=0, max_content_epochs=1, max_visits=1, max_events=4)
-        definition = dict(format='workflow-sequential-definition@1', identity='release/synthetic/history', version=1,
-            description='Private retained history', required_inputs=[dict(name='request', contract='bounded-text@1', required=True)],
-            roles=dict(author=dict(kind='agent', executable=True, eligibility='worker', independent_of=[])),
-            entry_node='author', nodes=[dict(id='author', role='author', responsibilities=['Write retained report'],
-                inputs=[dict(name='request', source='run.request', required=True)],
-                output_contract=dict(slot='document', type='immutable-document@1'), completion_checks=['immutable-document@1'],
-                outcomes=dict(produced=dict(action='terminal', condition='done'), BLOCK=dict(action='fail', code='blocked')))],
-            limits=limits, terminal_conditions=dict(done=dict(output='document', requires=['immutable-document@1', 'native-success-and-positive-outer-settlement@1'])))
-        raw = s4bytes(definition)
-        compiled = compile_definition(raw, source_digest=hashlib.sha256(raw).hexdigest())
-        pin = compiled.pin
-        bindings = [dict(role='author', principal='s3_author')]
-        saved = s4bytes(dict(format='workflow-sequential-settings-storage@1', definition=pin.model_dump(mode='json'),
-            bindings=bindings, limits=limits, admission='Allowed'))
-        digest = hashlib.sha256(saved).hexdigest()
-        request = s4bytes(dict(format='workflow-sequential-settings-operation-storage@1', operation_key='s7-save',
-            principal='founder', settings_id='s7-settings', expected_generation=0, snapshot_digest=digest))
-        receipt = s4bytes(dict(format='workflow-sequential-settings-receipt-storage@1', operation_id='s7-operation',
-            settings_id='s7-settings', generation=1, snapshot_digest=digest))
-        f.conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
-            ('s7-definition', pin.identity, pin.version, raw, pin.definition_digest, pin.source_digest,
-             pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
-        f.conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
-            ('s7-settings', 'scratch', 's7-definition', pin.identity, 1, saved, digest))
-        f.conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
-            ('s7-operation', 'scratch', 'founder', 's7-save', request, hashlib.sha256(request).hexdigest(), 's7-settings', receipt, hashlib.sha256(receipt).hexdigest()))
-        f.conn.commit()
-        source = TaskRecord(id='s7-source', assigned_agent='s3_manager', team='engineering', task_type='task',
-            status='in_progress', current_session_id='s7-session', brief='Retained source')
-        f.db.insert_task(source)
-        result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,created_at) VALUES (?,?,?,?,?)',
-            (source.id, source.assigned_agent, source.current_session_id, 'completed', source.created_at.isoformat())).lastrowid
-        f.conn.commit()
-        start = s4bytes(dict(format='workflow-sequential-start@1', operation_key='s7-start', definition=pin.model_dump(mode='json'),
-            settings=dict(generation=1, snapshot_digest=digest), request='Retained request', inputs=[], bindings=bindings, lower_limits=limits))
-        capture = f.org.workflow_authority.capture_admission()
-        setting = dict(f.conn.execute("SELECT * FROM workflow_seq_settings WHERE id='s7-settings'").fetchone())
-        with f.org.workflow_authority.admission_writer(capture) as writer:
-            ids = admit_uncommitted(writer, f.db, org_slug='scratch', compiled=compiled, settings_row=setting, start=start,
-                source=RetryClaim.from_task(source, result_row_id=result), original_limits=Limits(**limits),
-                carrier_task=TaskRecord(id='s7-carrier', parent_task_id=source.id, assigned_agent=source.assigned_agent,
-                    team='engineering', task_type='subtask', brief='Retained carrier'),
-                visit_task=TaskRecord(id='s7-task', parent_task_id='s7-carrier', assigned_agent='s3_author',
-                    team='engineering', task_type='subtask', brief='Retained visit'),
-                authority=f.org.workflow_authority, capture=capture)
-        return ids
-
     for case in (S7A_CASES if s7a_case or not sys.argv[1:] else ()):
         if s7a_case not in (None, 'all', case):
             continue
         import asyncio
         path = '/workflows/sequential/views/v2/runs'
-        if case in ('task_scoped_data', 'task_empty', 'task_corruption', 'task_unrelated', 'task_absent'):
+        if case.startswith('source_outer_') or case in ('task_scoped_data', 'task_empty', 'task_corruption', 'task_unrelated', 'task_absent',
+                    'write_settings_chain', 'write_headroom', 'start_admission', 'start_preflight', 'start_legacy',
+                    'initiator_scope', 'dispatch_scope', 'hold_scope', 'start_callback_scope',
+                    'control_scope', 'cancel_fence_scope', 'cancel_finish_scope',
+                    'settings_scope', 'settings_corruption', 'builtin_scope',
+                    'mixed_empty', 'mixed_corruption', 'mixed_unrelated', 'mixed_fallback', 'mixed_budget', 'mixed_default', 'mixed_native',
+                    'mixed_candidates', 'mixed_candidate_fallback', 'mixed_native_candidates', 'mixed_native_fallback',
+                    'mixed_escaped_candidates', 'mixed_escaped_fallback'):
             from runtime.workflows import sequential_history, sequential_views
             from runtime.workflows.sequential_control import validate_control_write
+            from runtime.workflows.sequential_task_history import read_write_history, read_cancellation_headroom
+
+            def scoped(f, **roots):
+                with s5reopen(f) as conn:
+                    return read_write_history(conn, expected_org_slug='scratch', deadline=time.monotonic()+5, **roots)
+
+            def scoped_refuses(f, token, **roots):
+                before = s4snap(f)
+                try:
+                    scoped(f, **roots)
+                except (ValueError, RuntimeError) as exc:
+                    assert token in str(exc), ('wrong scoped refusal', token, str(exc))
+                else:
+                    raise AssertionError('selected write history accepted ' + token)
+                assert s4snap(f) == before, 'scoped refusal changed persisted rows'
 
             def damage(f, table, sql, args):
                 # Synthetic scratch corruption with exact canonical triggers
@@ -8106,9 +8765,598 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 f.conn.commit()
                 f.conn.execute('PRAGMA foreign_keys=ON')
 
+            if case.startswith('source_outer_'):
+                from runtime.workflows import sequential_initiator
+                from runtime.workflows.sequential_dispatch import _evidence
+                with s5fixture() as f:
+                    failed = case.endswith('negative')
+                    if case in ('source_outer_earlier', 'source_outer_receipt', 'source_outer_capacity'):
+                        s5release(f)
+                        if case == 'source_outer_capacity':
+                            other = TaskRecord(id='group-a-other-source', assigned_agent='s3_manager', team='engineering',
+                                task_type='task', status='in_progress', current_session_id='group-a-other-sid', brief='Other source')
+                            f.db.insert_task(other)
+                            result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,created_at) VALUES (?,?,?,?,?)',
+                                (other.id, other.assigned_agent, other.current_session_id, 'completed', '2026-11-20T00:00:00+00:00')).lastrowid
+                            f.conn.commit()
+                            actor = RetryClaim.from_task(other, result_row_id=result)
+                            raw = s4bytes(dict(f.command, operation_key='group-a-other-start'))
+                            capture = prepare_generic_start(f.org, start=raw, source=actor)
+                            with f.org.workflow_authority.admission_writer(capture.authority) as writer:
+                                admit_uncommitted(writer, f.db, org_slug='scratch', compiled=f.compiled,
+                                    settings_row=s4row(f, 'workflow_seq_settings', 's3-settings'), start=raw, source=actor,
+                                    carrier_task=TaskRecord(id='group-a-other-carrier', parent_task_id=other.id, assigned_agent=other.assigned_agent,
+                                        team='engineering', task_type='subtask', brief='Other carrier'),
+                                    visit_task=TaskRecord(id='group-a-other-visit', parent_task_id='group-a-other-carrier', assigned_agent='s3_author',
+                                        team='engineering', task_type='subtask', brief='Other visit'),
+                                    original_limits=f.compiled.definition.limits, authority=f.org.workflow_authority, capture=capture)
+                        if case == 'source_outer_receipt':
+                            s5hold(f)
+                            sid = 'group-a-original-receipt'
+                            s5newsession(f, sid)
+                            s5page(f, sid, write=True)
+                            s5consume(f, sid, dict(action='workflow_wait', consume_notifications=[]), lambda: dict(wait=True))
+                        # Admit a later genuine SID/batch before its original
+                        # outer settlement. Prior proofs/receipts stay original.
+                        sid = 'group-a-later-batch'
+                        f.source = s6sid(f, sid)
+                        commands = [dict(deepcopy(f.command), operation_key='group-a-later')]
+                        f.value = dict(action='workflow_start', workflows=commands)
+                        f.decision = s4bytes(f.value)
+                        result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) VALUES (?,?,?,?,?,?)',
+                            (f.source.id, f.source.assigned_agent, sid, 'completed', f.decision.decode(), '2026-11-20T00:00:00+00:00')).lastrowid
+                        f.conn.commit()
+                        f.actor = RetryClaim.from_task(f.source, result_row_id=result)
+                        f.remaining = GenericLimits(max_visits=24, max_events=64, max_recoveries=0, node_revisions={})
+                        f.captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
+                        if case == 'source_outer_capacity':
+                            # Construct four unfinished runs in private storage;
+                            # restore reservation before the observed settlement.
+                            with patch.object(sequential_history, '_reserve_generic_cancellation'):
+                                later = f.batch()
+                        else:
+                            later = f.batch()
+                        f.batch_ids = (*f.batch_ids, *later)
+                        if case == 'source_outer_earlier':
+                            damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                                ('0'*64, f.batch_ids[0].run_id))
+                        elif case == 'source_outer_receipt':
+                            damage(f, 'workflow_seq_consumption_receipts',
+                                'UPDATE workflow_seq_consumption_receipts SET receipt_digest=?', ('0'*64,))
+                    elif case == 'source_outer_sibling':
+                        damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                            ('0'*64, f.batch_ids[1].run_id))
+                    elif case == 'source_outer_stale':
+                        f.source = s6sid(f, 'group-a-ordinary-no-batch')
+                        damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                            ('0'*64, f.batch_ids[0].run_id))
+                    elif case.startswith('source_outer_unrelated_'):
+                        old = s7legacy(f)
+                        damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                            ('0'*64, old.run_id))
+                        try:
+                            read_sequential_history(f.conn, expected_org_slug='scratch')
+                        except ValueError as exc:
+                            assert 'digest' in str(exc), (case, str(exc))
+                        else:
+                            raise AssertionError('Group A unrelated fixture did not damage complete history')
+                    before, queued = s5snap(f), f.queue._queue.qsize()
+                    expected = dict(source_outer_sibling='digest', source_outer_earlier='digest',
+                        source_outer_receipt='digest', source_outer_capacity='read_bytes_exhausted',
+                        source_outer_rollback='group-a-after-proof-fault')
+                    real_validate = sequential_initiator._validate_write
+                    def after_proof(*args, **kwargs):
+                        assert f.conn.execute("SELECT count(*) FROM workflow_seq_evidence WHERE visit_id IS NULL AND kind='outer'").fetchone()[0] == 2
+                        real_validate(*args, **kwargs)
+                        raise RuntimeError('group-a-after-proof-fault')
+                    try:
+                        with ExitStack() as stack:
+                            if case == 'source_outer_rollback':
+                                stack.enter_context(patch.object(sequential_initiator, '_validate_write', after_proof))
+                            s5release(f, failed=failed)
+                    except (ValueError, RuntimeError) as exc:
+                        assert case in expected and expected[case] in str(exc), ('Group A wrong refusal', case, str(exc))
+                        assert s5snap(f) == before and f.queue._queue.qsize() == queued, 'Group A refusal leaked proofs/native rows/publication'
+                    else:
+                        assert case not in expected, 'Group A accepted '+case
+                        if case == 'source_outer_stale':
+                            assert s5snap(f) == before and f.queue._queue.qsize() == queued, 'Group A no-member SID changed state'
+                        else:
+                            proofs = [_evidence(f.conn, ids.run_id, None, 'outer') for ids in f.batch_ids]
+                            assert all(body['positive'] is (not failed) for body in proofs), 'Group A changed original outer polarity'
+                            assert all(body['session_id'] == f.source.current_session_id and body['result_id'] == f.actor.result_row_id
+                                for body in proofs), 'Group A changed original outer identity'
+                            assert f.queue._queue.qsize() == (0 if failed else 2), 'Group A wrong first-visit publication'
+                            assert all(f.dispatcher.queue_admission_allowed(ids.visit_task_id) is (not failed) for ids in f.batch_ids)
+                            if case == 'source_outer_replay':
+                                saved, queued = s5snap(f), f.queue._queue.qsize()
+                                s5release(f)
+                                assert s5snap(f) == saved and f.queue._queue.qsize() == queued, 'Group A exact outer replay changed bytes/effects'
+                    with s5reopen(f) as reopened:
+                        assert tuple(reopened.execute('SELECT run_id,evidence_bytes,evidence_digest FROM workflow_seq_evidence WHERE visit_id IS NULL')) == tuple(
+                            f.conn.execute('SELECT run_id,evidence_bytes,evidence_digest FROM workflow_seq_evidence WHERE visit_id IS NULL'))
+                    print('PASS S7a', case, 'original source outer writer/proofs/publication/rollback', flush=True)
+                continue
+
+            if case in ('mixed_candidates', 'mixed_native_candidates', 'mixed_escaped_candidates'):
+                from runtime.workflows import sequential_mixed_history as mixed_owner
+                from runtime.workflows.coding_authority_history import _Budget
+                with s6fixture() as f:
+                    raw = s4bytes({'items': [{'note': 'ordinary', 'number': i} for i in range(120)]})
+                    native_raw = raw
+                    if case == 'mixed_escaped_candidates':
+                        native_raw = json.dumps({'items': [{'note': 'ordinary \u4e2d\u6587', 'number': i}
+                            for i in range(120)]}, ensure_ascii=True).encode('ascii')
+                        assert native_raw.isascii() and '\u4e2d\u6587' in json.loads(native_raw)['items'][0]['note']
+                    for i in range(100):
+                        damage(f, 'workflow_publication_journals',
+                            'INSERT INTO workflow_publication_journals VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                            ('negative-journal-'+str(i), 'unrelated', i+1, i, raw, '0'*64,
+                             'synthetic', 'unrelated-sid', 0, 'cache_installed', 'unrelated', None))
+                    if case in ('mixed_native_candidates', 'mixed_escaped_candidates'):
+                        f.db.insert_task(TaskRecord(id='negative-native', assigned_agent='s3_manager',
+                            team='engineering', brief='Private plain native negatives'))
+                        f.conn.executemany('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) '
+                            'VALUES (?,?,?,?,?,?)', [('negative-native', 'synthetic', 'sid', 'completed',
+                            native_raw if case == 'mixed_escaped_candidates' and i % 2 else native_raw.decode(),
+                            '2026-11-01T00:00:00+00:00') for i in range(100)])
+                        f.conn.executemany('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) '
+                            'VALUES (?,?,?,?,?)', [('negative-native', 'synthetic', action,
+                            native_raw if case == 'mixed_escaped_candidates' and i % 2 else native_raw.decode(),
+                            '2026-11-01T00:00:00+00:00') for action in
+                            ('workflow_integrity_check', 'coding_observation', 'CoDiNg_observation', 'completion_report', 'org_config_write')
+                            for i in range(20)])
+                        f.conn.commit()
+                    damage(f, 'workflow_coding_events',
+                        'INSERT INTO workflow_coding_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        ('negative-event', 'unrelated', 1, None, 'scratch', 'synthetic', 'negative',
+                         '0'*64, 'run_started', None, b'{"task_id":"unrelated"}', '0'*64, '2026-11-01T00:00:00+00:00'))
+                    # Complete validation owns these corrupt disconnected rows;
+                    # the mixed writer must prove every column has no reference.
+                    before_journals = tuple(tuple(r) for r in f.conn.execute('SELECT * FROM workflow_publication_journals ORDER BY id'))
+                    if case in ('mixed_native_candidates', 'mixed_escaped_candidates'):
+                        before_native = {table: tuple(tuple(r) for r in f.conn.execute(
+                            'SELECT * FROM '+table+" WHERE task_id='negative-native' ORDER BY id"))
+                            for table in ('task_results','audit_log')}
+                    try:
+                        read_sequential_history(f.conn, expected_org_slug='scratch')
+                    except ValueError:
+                        pass
+                    else:
+                        raise AssertionError('B1 fixture did not exercise disconnected retained corruption')
+                    supplied = _Budget()
+                    with s5reopen(f) as conn, patch.object(mixed_owner, 'read_sequential_history',
+                            side_effect=AssertionError('B1 negative journals called complete reader')):
+                        selected = mixed_owner.read_mixed_write_history_uncommitted(conn, org_slug='scratch',
+                            task_id=f.source.id, budget=sequential_history._ReadBudget(), retained_budget=supplied)
+                    assert selected.retained[1].budget is supplied and not any(vars(selected.retained[1].queued).values())
+                    # Real source/target cancellation, not just helper success.
+                    candidates = {f.source.id, *(ids.carrier_task_id for ids in f.batch_ids),
+                                  *(ids.visit_task_id for ids in f.batch_ids)}
+                    live = {key for key in candidates if f.db.get_task(key).status not in
+                            ('completed','failed','cancelled','superseded')}
+                    with patch.object(mixed_owner, 'read_sequential_history',
+                            side_effect=AssertionError('B1 mixed write fell back on unrelated JSON')):
+                        reply = s6bcancel(f)
+                    assert reply['ok'] and set(reply['cancelled']) == live, ('B1 cancellation set', reply, live)
+                    assert all(f.db.get_task(key).status == 'cancelled' for key in live)
+                    assert all(s4row(f, 'workflow_seq_runs', ids.run_id)['state'] == 'finished' for ids in f.batch_ids)
+                    assert tuple(tuple(r) for r in f.conn.execute('SELECT * FROM workflow_publication_journals ORDER BY id')) == before_journals
+                    if case in ('mixed_native_candidates', 'mixed_escaped_candidates'):
+                        assert {table: tuple(tuple(r) for r in f.conn.execute(
+                            'SELECT * FROM '+table+" WHERE task_id='negative-native' ORDER BY id"))
+                            for table in ('task_results','audit_log')} == before_native
+                    print('PASS S7a', case, '100 disconnected journals/native negatives; EMPTY inventory; real mixed cancellation committed', flush=True)
+                continue
+
             with s4fixture() as f:
                 task_path = '/tasks/' + f.source.id + '/sequential-workflows'
-                if case == 'task_scoped_data':
+                if case.startswith('mixed_') and case != 'mixed_native':
+                    from runtime.workflows.sequential_mixed_history import read_selected_mixed_history_uncommitted
+                    from runtime.workflows.coding_authority_history import _Budget
+
+                    def mixed(f, *, budget=None, retained=None):
+                        from runtime.workflows.sequential_mixed_history import read_mixed_write_history_uncommitted
+                        with s5reopen(f) as conn:
+                            return read_mixed_write_history_uncommitted(conn, org_slug='scratch',
+                                task_id=f.source.id, budget=budget or sequential_history._ReadBudget(),
+                                retained_budget=retained if retained is not None else _Budget())
+
+                    def complete_mixed(f):
+                        with s5reopen(f) as conn:
+                            return sequential_history.read_sequential_history(conn, expected_org_slug='scratch',
+                                task_id=f.source.id)
+
+                    if case in ('mixed_native_fallback', 'mixed_escaped_fallback'):
+                        from runtime.workflows import sequential_mixed_history as mixed_owner
+                        from runtime.workflows import sequential_retained_absence as absence_owner
+                        from runtime.workflows._read_exhaustion import exhausted
+                        variants = ('reference', 'escaped_reference', 'result_array', 'reference_key',
+                            'duplicate', 'escaped_duplicate', 'opaque', 'base64', 'hex', 'typed',
+                            'nested', 'deep', 'nonfinite', 'scalar', 'unicode', 'compiler_pin')
+                        if case == 'mixed_escaped_fallback':
+                            variants = ('surrogate_high', 'surrogate_low', 'surrogate_pair', 'nul',
+                                'unicode_key', 'unicode_nested', 'unicode_duplicate', 'unicode_base64',
+                                'unicode_result', 'large_integer', 'invalid_json')
+                        mismatches = []
+                        def outcome(call):
+                            try:
+                                value = call()
+                            except (ValueError, RuntimeError, sqlite3.Error) as exc:
+                                return (type(exc).__name__, str(exc), exhausted(exc))
+                            return ('accepted', value.layout, value.status, value.definition_ids, value.run_ids,
+                                value.task_history, vars(value.retained[1].queued))
+                        for table in ('task_results', 'audit_log'):
+                            for variant in variants:
+                                with s4fixture() as victim:
+                                    target = victim.source.id
+                                    result = victim.conn.execute('SELECT source_result_id FROM workflow_seq_runs WHERE id=?',
+                                        (victim.ids.run_id,)).fetchone()[0]
+                                    bodies = dict(reference=s4bytes(dict(task_id=target)),
+                                        escaped_reference=('{"task_id":"'+''.join('\\u%04x' % ord(c) for c in target)+'"}').encode(),
+                                        result_array=s4bytes(dict(result_ids=[result])), reference_key=s4bytes({target: 'ordinary'}),
+                                        duplicate=b'{"ordinary":1,"ordinary":2}', escaped_duplicate=b'{"ordinary":1,"\\u006frdinary":2}',
+                                        opaque=b'{"ordinary":"\xff"}', base64=b'{"snapshot_base64":"bad$"}', hex=b'{"snapshot_hex":"bad$"}',
+                                        typed=s4bytes(dict(name='id', storage_class='blob', value='ordinary')),
+                                        nested=s4bytes(dict(payload=json.dumps(dict(task_id=target)))),
+                                        deep=b'{"x":'*25+b'{}'+b'}'*25, nonfinite=b'{"ordinary":1e999}', scalar=b'17',
+                                        unicode=s4bytes(dict(ordinary='plain \u4e2d')),
+                                        compiler_pin=s4bytes(dict(compiler_pin='workflow-coding-unknown')),
+                                        surrogate_high=b'{"ordinary":"\\ud800"}', surrogate_low=b'{"ordinary":"\\udfff"}',
+                                        surrogate_pair=b'{"ordinary":"\\uD83D\\uDE00"}', nul=b'{"ordinary":"\\u0000tail"}',
+                                        unicode_key=b'{"\\u4e2d":"ordinary"}',
+                                        unicode_nested=json.dumps(dict(payload='\u3000'+json.dumps(dict(task_id=target))), ensure_ascii=True).encode(),
+                                        unicode_duplicate=b'{"\\u4e2d":1,"\\u4e2d":2}',
+                                        unicode_base64=b'{"capture_\\u0062ase64":"bad$"}',
+                                        unicode_result=json.dumps(dict(note='\u4e2d',result_ids=[str(result)]),ensure_ascii=True).encode(),
+                                        large_integer=b'{"ordinary":'+b'1'*4301+b'}', invalid_json=b'{"ordinary":"\\u4e2d",}')
+                                    raw = bodies[variant]
+                                    if variant in ('reference','duplicate','nested','unicode','compiler_pin',
+                                                   'surrogate_high','surrogate_pair','unicode_nested','unicode_duplicate','large_integer'):
+                                        raw = raw.decode('utf8')
+                                    victim.db.insert_task(TaskRecord(id='native-fallback', assigned_agent='s3_manager',
+                                        team='engineering', brief='Private uncertain native input'))
+                                    if table == 'task_results':
+                                        sql = ('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) '
+                                               'VALUES (?,?,?,?,?,?)')
+                                        args = ('native-fallback','synthetic','sid','completed',raw,'2026-11-01T00:00:00+00:00')
+                                    else:
+                                        sql = 'INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?)'
+                                        args = ('native-fallback','synthetic','workflow_integrity_check',raw,'2026-11-01T00:00:00+00:00')
+                                    damage(victim, table, sql, args)
+                                    before = s5snap(victim)
+                                    expected = outcome(lambda: complete_mixed(victim))
+                                    with patch.object(mixed_owner, 'read_sequential_history', wraps=mixed_owner.read_sequential_history) as fallback, \
+                                            patch.object(absence_owner, '_reference', wraps=absence_owner._reference) as decoder:
+                                        actual = outcome(lambda: mixed(victim))
+                                    if variant in ('unicode', 'compiler_pin', 'surrogate_high', 'surrogate_low',
+                                                   'surrogate_pair', 'nul', 'unicode_key'):
+                                        decoded = any(call.args and call.args[0] == raw for call in decoder.call_args_list)
+                                        matched = actual[0] == 'accepted' and not any(actual[-1].values()) and decoded
+                                    else:
+                                        matched = actual == expected and fallback.call_count == 1
+                                    if not matched:
+                                        mismatches.append((table,variant))
+                                        print('B1 native fallback mismatch', table, variant, 'complete_calls', fallback.call_count, flush=True)
+                                    else:
+                                        print('PASS S7a',case,table,variant,actual[0],flush=True)
+                                    assert s5snap(victim) == before, ('native fallback wrote rows',table,variant)
+                        assert not mismatches, ('B1 native fallback lost original outcome',mismatches)
+                    elif case == 'mixed_empty':
+                        full = complete_mixed(f)
+                        from runtime.workflows import sequential_mixed_history as mixed_owner
+                        original_retained = _Budget(consumed=1024)
+                        original_budget = sequential_history._ReadBudget(consumed=4096)
+                        with patch.object(mixed_owner, 'read_sequential_history',
+                                side_effect=AssertionError('absence path called complete reader')):
+                            selected = mixed(f, budget=original_budget, retained=original_retained)
+                        assert selected.retained[1].budget is original_retained
+                        assert original_retained.consumed > 1024 and original_budget.consumed > 4096
+                        assert selected.task_history == full.task_history
+                        assert selected.run_ids == (f.ids.run_id,)
+                        expected_definitions = tuple(row[0] for row in f.conn.execute(
+                            'SELECT DISTINCT definition_id FROM workflow_seq_settings WHERE definition_identity='
+                            '(SELECT d.identity FROM workflow_seq_definitions d JOIN workflow_seq_runs r '
+                            'ON r.definition_id=d.id WHERE r.id=?) ORDER BY definition_id', (f.ids.run_id,)))
+                        assert selected.definition_ids == expected_definitions
+                        assert selected.layout == full.layout and selected.status == full.status
+                        assert selected.retained is not None and selected.retained[1] is not None
+                        saved = selected.retained[1]
+                        assert vars(saved.queued) == vars(full.retained[1].queued)
+                        assert not any(vars(saved.queued).values()), vars(saved.queued)
+                        assert saved.release is saved.imported is saved.mappings is None
+                        print('PASS S7a mixed_empty: original closure and real empty queued inventory', flush=True)
+                    elif case == 'mixed_default':
+                        from dataclasses import asdict
+                        if os.environ.get('MIXED_DEFAULT_READ_DATABASE'):
+                            f.conn = f.cursor_patches.enter_context(closing(sqlite3.connect(
+                                Path(os.environ['MIXED_DEFAULT_READ_DATABASE']).as_uri() + '?mode=ro', uri=True)))
+                            f.conn.row_factory = sqlite3.Row
+                        if os.environ.get('MIXED_DEFAULT_DATABASE'):
+                            with closing(sqlite3.connect(os.environ['MIXED_DEFAULT_DATABASE'])) as target:
+                                f.conn.backup(target)
+                        full = complete_mixed(f)
+                        with s5reopen(f) as conn:
+                            old = read_selected_mixed_history_uncommitted(conn, org_slug='scratch', task_id=f.source.id)
+                        assert old == full.task_history
+                        snapshot = s4snap(f)
+                        assert complete_mixed(f) == full and s4snap(f) == snapshot
+                        if os.environ.get('MIXED_DEFAULT_OUTPUT'):
+                            def encode(value):
+                                if isinstance(value, bytes):
+                                    return {'hex': value.hex()}
+                                if isinstance(value, set):
+                                    return sorted(value)
+                                raise TypeError(type(value).__name__)
+                            Path(os.environ['MIXED_DEFAULT_OUTPUT']).write_text(json.dumps(asdict(full),
+                                sort_keys=True, separators=(',', ':'), default=encode))
+                        print('PASS S7a mixed_default: old wrapper/default complete rows, inventory and ledger', flush=True)
+                    elif case in ('mixed_corruption', 'mixed_fallback', 'mixed_candidate_fallback'):
+                        import base64
+
+                        from runtime.infrastructure.task_pause_controls import PauseControlError
+                        def outcome(call):
+                            try:
+                                value = call()
+                            except (ValueError, RuntimeError, sqlite3.Error, PauseControlError) as exc:
+                                return (type(exc).__name__, str(exc))
+                            return ('accepted', value.layout, value.status, value.definition_ids, value.run_ids,
+                                value.task_history, vars(value.retained[1].queued))
+
+                        native_registrars = {
+                            'native_callback_registrar_v2': 'builtin:coding-v2',
+                            'native_callback_registrar_upper_v1': 'BUILTIN:CODING-V1',
+                        }
+                        if case == 'mixed_corruption':
+                            variants = ('event', 'parent_cycle', 'parent_missing', 'namespace')
+                        elif case == 'mixed_candidate_fallback':
+                            variants = ('disconnected_duplicate', 'escaped_duplicate', 'opaque_utf8',
+                                'encoded_unknown', 'typed_unknown', 'deep_unknown', 'nonfinite', 'integer_overflow', 'scalar_json',
+                                'nested_json', 'array_result', 'string_result', 'key_reference')
+                        else:
+                            variants = ('mapping', 'task_scalar', 'run_scalar', 'instance_scalar',
+                                'result_scalar', 'document_result', 'json', 'escaped_json', 'base64', 'hex',
+                                'native_cell', 'native_integer', 'native_callback', *native_registrars, 'ordinary_audit', 'native_journal',
+                                'ownership', 'revisit', 'settings_pointer', 'duplicate_json', 'unknown_journal', 'unknown_native_shape', 'unknown')
+                        candidate_mismatches = []
+                        for variant in variants:
+                            if variant in native_registrars:
+                                from fastapi import HTTPException
+                                with s6fixture() as victim:
+                                    # An older result on the SELECTED source, outside its
+                                    # current start result/SID, still reserves Coding metadata.
+                                    registrar = native_registrars[variant]
+                                    victim.conn.execute('INSERT INTO task_results'
+                                        '(task_id,agent,session_id,status,decision_json,created_at) VALUES (?,?,?,?,?,?)',
+                                        (victim.source.id, 's3_manager', 'old-affected-sid', 'completed',
+                                         json.dumps(dict(registrar=registrar)), '2026-11-01T00:00:00+00:00'))
+                                    victim.conn.commit()
+                                    before = tuple(victim.conn.iterdump())
+                                    try:
+                                        read_sequential_history(victim.conn, expected_org_slug='scratch', task_id=victim.source.id)
+                                    except ValueError as exc:
+                                        assert 'workflow_coding_data_unsupported: task_results.decision_json' in str(exc), str(exc)
+                                    else:
+                                        raise AssertionError((variant, 'COMPLETE accepted selected native metadata'))
+                                    refused = False
+                                    try:
+                                        s6bcancel(victim)
+                                    except HTTPException as exc:
+                                        assert exc.status_code == 409 and exc.detail['code'] == 'sequential_cancellation_reconciliation_required'
+                                        refused = True
+                                    unchanged = tuple(victim.conn.iterdump()) == before
+                                    if not (refused and unchanged):
+                                        candidate_mismatches.append(variant)
+                                    assert not victim.conn.in_transaction, (variant, 'cancellation left an open transaction')
+                                    print('PASS' if refused and unchanged else 'FAIL', 'S7a', case, variant,
+                                        registrar, 'HTTP409', refused, 'exact persisted-row rollback', unchanged, flush=True)
+                                continue
+                            with s4fixture() as victim:
+                                target = victim.source.id
+                                event = {'task_id': target}
+                                if variant == 'event':
+                                    damage(victim, 'workflow_seq_events',
+                                        'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?', ('0'*64, victim.ids.run_id))
+                                elif variant in ('parent_cycle', 'parent_missing'):
+                                    parent = target if variant == 'parent_cycle' else 'missing-parent'
+                                    damage(victim, 'tasks', 'UPDATE tasks SET parent_task_id=? WHERE id=?', (parent, target))
+                                elif variant == 'namespace':
+                                    damage(victim, 'workflow_task_ownership',
+                                        'UPDATE workflow_task_ownership SET org_slug=? WHERE task_id=?', ('foreign', target))
+                                elif variant == 'ownership':
+                                    victim.db.insert_task(TaskRecord(id='unrelated-owner', assigned_agent='s3_manager',
+                                        team='engineering', brief='Private unrelated native owner'))
+                                    damage(victim, 'workflow_task_ownership',
+                                        'UPDATE workflow_task_ownership SET version=1,kind=?,owner_id=? WHERE task_id=?',
+                                        ('coding_carrier', victim.ids.run_id, 'unrelated-owner'))
+                                elif variant == 'revisit':
+                                    victim.db.insert_task(TaskRecord(id='unrelated-revisit', assigned_agent='s3_manager',
+                                        team='engineering', brief='Private native revisit', revisit_of_task_id=target))
+                                elif variant == 'native_callback':
+                                    damage(victim, 'task_results',
+                                        'INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) '
+                                        'VALUES (?,?,?,?,?,?)', (target, 'synthetic', 'sid', 'completed',
+                                        json.dumps({'format': 'workflow-coding-start@1'}), '2026-11-01T00:00:00+00:00'))
+                                elif variant == 'ordinary_audit':
+                                    damage(victim, 'audit_log',
+                                        'INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?)',
+                                        ('unrelated', 'synthetic', 'coding_ordinary_cancellation',
+                                         json.dumps({'command': {'tasks': [target]}}), '2026-11-01T00:00:00+00:00'))
+                                elif variant == 'unknown_native_shape':
+                                    damage(victim, 'task_pause_controls',
+                                        'ALTER TABLE task_pause_controls ADD COLUMN unknown_reference TEXT', ())
+                                elif variant == 'unknown_journal':
+                                    damage(victim, 'task_pause_controls',
+                                        'INSERT OR REPLACE INTO task_pause_controls '
+                                        '(root_task_id,schema_version,held,generation,updated_at,actor,admission_journal_json) '
+                                        'VALUES (?,1,0,0,?,?,?)', (target, '2026-11-01T00:00:00+00:00', 'synthetic', '{bad'))
+                                elif variant == 'native_journal':
+                                    from runtime.infrastructure.task_pause_controls import decode_journal
+                                    task = victim.db.get_task(target)
+                                    entry = dict(id='retained-native', org='scratch', root_task_id=target, task_id=target,
+                                        agent=task.assigned_agent, session_id='retained-sid', owner='coding',
+                                        owner_identity={}, fingerprint=dict(status=task.status.value, block_kind=None,
+                                            count=0, session_id=task.current_session_id, agent=task.assigned_agent,
+                                            fanout=None, jobs=None, parent=None, brief_digest='0'*64),
+                                        generation=0, phase='prepared', retry={}, context={}, started_at=None,
+                                        captured_generation=None)
+                                    raw = json.dumps(dict(version=1, entries=[entry]))
+                                    decode_journal(raw)  # Prove the reference class is not a decoder failure.
+                                    damage(victim, 'task_pause_controls',
+                                        'INSERT OR REPLACE INTO task_pause_controls '
+                                        '(root_task_id,schema_version,held,generation,updated_at,actor,admission_journal_json) '
+                                        'VALUES (?,1,0,0,?,?,?)', (target, '2026-11-01T00:00:00+00:00', 'synthetic', raw))
+                                elif variant == 'task_scalar':
+                                    damage(victim, 'workflow_contexts', 'INSERT INTO workflow_contexts VALUES (?,?,?,?,?,?)',
+                                        ('unrelated-context', 'missing-binding', b'{}', '0'*64, 'task', target))
+                                elif variant == 'instance_scalar':
+                                    damage(victim, 'workflow_instances', 'INSERT INTO workflow_instances VALUES (?,?,?,?,?,?)',
+                                        (victim.ids.run_id, 'missing-binding', 'missing-context', 'unrelated-root', 'synthetic', 'draft'))
+                                elif variant == 'settings_pointer':
+                                    damage(victim, 'org_settings',
+                                        'INSERT INTO org_settings VALUES (?,?,?,?)',
+                                        ('coding', json.dumps({'task_id': target}), '2026-11-01T00:00:00+00:00', 'synthetic'))
+                                elif variant == 'document_result':
+                                    result = victim.conn.execute('SELECT source_result_id FROM workflow_seq_runs WHERE id=?',
+                                        (victim.ids.run_id,)).fetchone()[0]
+                                    damage(victim, 'workflow_submission_result_links',
+                                        'INSERT INTO workflow_submission_result_links VALUES (?,?,?,?,?,?,?)',
+                                        ('unrelated', 'unrelated', 'sid', result, b'{}', '0'*64, '2026-11-01T00:00:00+00:00'))
+                                elif variant == 'mapping':
+                                    damage(victim, 'workflow_coding_mappings',
+                                        'INSERT INTO workflow_coding_mappings VALUES (?,?,?,?,?,?,?,?,?,?)',
+                                        ('unrelated', 'scratch', 'release/happyranch/coding', 1, 'synthetic', 'map',
+                                         '0'*64, s4bytes(event), '0'*64, '2026-11-01T00:00:00+00:00'))
+                                else:
+                                    instance = 'unrelated'
+                                    if variant == 'run_scalar':
+                                        instance = victim.ids.run_id
+                                        event = {}
+                                    elif variant == 'result_scalar':
+                                        event = {'result_id': victim.conn.execute(
+                                            'SELECT source_result_id FROM workflow_seq_runs WHERE id=?',
+                                            (victim.ids.run_id,)).fetchone()[0]}
+                                    elif variant == 'base64':
+                                        event = {'command_bytes_base64': base64.b64encode(s4bytes(event)).decode()}
+                                    elif variant == 'hex':
+                                        event = {'snapshot_bytes_hex': s4bytes(event).hex()}
+                                    elif variant == 'native_integer':
+                                        result = victim.conn.execute('SELECT source_result_id FROM workflow_seq_runs WHERE id=?',
+                                            (victim.ids.run_id,)).fetchone()[0]
+                                        event = {'columns': [dict(name='id', storage_class='integer', value=result)]}
+                                    elif variant == 'native_cell':
+                                        event = {'columns': [dict(name='id', storage_class='text',
+                                            value=base64.b64encode(target.encode()).decode())]}
+                                    raw = b'not-json' if variant == 'unknown' else s4bytes(event)
+                                    if variant == 'duplicate_json':
+                                        raw = ('{"task_id":"' + target + '","task_id":"unrelated"}').encode()
+                                    if variant == 'escaped_json':
+                                        raw = ('{"task_id":"' + ''.join('\\u%04x' % ord(c) for c in target) + '"}').encode()
+                                    if case == 'mixed_candidate_fallback':
+                                        result = victim.conn.execute('SELECT source_result_id FROM workflow_seq_runs WHERE id=?',
+                                            (victim.ids.run_id,)).fetchone()[0]
+                                        if variant == 'disconnected_duplicate':
+                                            raw = b'{"ordinary":1,"ordinary":2}'
+                                        elif variant == 'escaped_duplicate':
+                                            raw = b'{"ordinary":1,"\\u006frdinary":2}'
+                                        elif variant == 'opaque_utf8':
+                                            raw = b'{"ordinary":"\xff"}'
+                                        elif variant == 'encoded_unknown':
+                                            raw = b'{"snapshot_bytes_base64":"bad$"}'
+                                        elif variant == 'typed_unknown':
+                                            raw = s4bytes(dict(name='id', storage_class='blob', value='ordinary'))
+                                        elif variant == 'deep_unknown':
+                                            raw = b'{"x":' * 25 + b'{}' + b'}' * 25
+                                        elif variant == 'nonfinite':
+                                            raw = b'{"ordinary":1e999}'
+                                        elif variant == 'integer_overflow':
+                                            raw = b'{"ordinary":' + b'1' * 5000 + b'}'
+                                        elif variant == 'scalar_json':
+                                            raw = b'17'
+                                        elif variant == 'nested_json':
+                                            raw = s4bytes(dict(payload=json.dumps(dict(task_id=target))))
+                                        elif variant == 'array_result':
+                                            raw = s4bytes(dict(result_ids=[result]))
+                                        elif variant == 'string_result':
+                                            raw = s4bytes(dict(result_id=str(result)))
+                                        elif variant == 'key_reference':
+                                            raw = s4bytes({target: 'ordinary'})
+                                    damage(victim, 'workflow_coding_events',
+                                        'INSERT INTO workflow_coding_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                        ('unrelated-event', instance, 1, None, 'scratch', 'synthetic', variant,
+                                         '0'*64, 'run_started', None, raw, '0'*64, '2026-11-01T00:00:00+00:00'))
+                                before = s4snap(victim)
+                                expected = outcome(lambda: complete_mixed(victim))
+                                assert (expected[0] == 'accepted') == (variant == 'revisit'), (variant, expected[0])
+                                supplied = sequential_history._ReadBudget()
+                                retained = _Budget()
+                                actual = outcome(lambda: mixed(victim, budget=supplied, retained=retained))
+                                if case == 'mixed_candidate_fallback' and actual != expected:
+                                    candidate_mismatches.append(variant)
+                                    print('B1 candidate fallback mismatch', variant, expected[0], actual[0], flush=True)
+                                    continue
+                                assert actual == expected, (variant, 'fallback outcome differs', expected, actual)
+                                assert s4snap(victim) == before
+                                assert supplied.consumed > 0 and supplied.traversed > 0
+                                print('PASS S7a', case, variant, actual[:2] if actual[0] != 'accepted' else ('accepted',), flush=True)
+                        assert not candidate_mismatches, ('B1 candidate fallback lost original outcome', candidate_mismatches)
+                    elif case == 'mixed_unrelated':
+                        old = s7legacy(f)
+                        damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                            ('0'*64, old.run_id))
+                        # Disconnected, malformed-digest retained Coding/document rows.
+                        damage(f, 'workflow_coding_events',
+                            'INSERT INTO workflow_coding_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                            ('unrelated-event', 'unrelated-instance', 1, None, 'scratch', 'synthetic', 'unrelated',
+                             '0'*64, 'run_started', None, s4bytes({'task_id': 'unrelated-task'}), '0'*64,
+                             '2026-11-01T00:00:00+00:00'))
+                        damage(f, 'workflow_events', 'INSERT INTO workflow_events VALUES (?,?,?,?,?,?,?)',
+                            ('unrelated-document', 'unrelated-instance', 1, 'submitted',
+                             s4bytes({'task_id': 'unrelated-document-task'}), '0'*64, '2026-11-01T00:00:00+00:00'))
+                        # More ordinary native rows than the acquired-row cap:
+                        # their negative SQL probes cannot spend retained row/byte credit.
+                        f.db.insert_task(TaskRecord(id='unrelated-native', assigned_agent='s3_manager',
+                            team='engineering', brief='Private ordinary native history'))
+                        f.conn.executemany('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) '
+                            'VALUES (?,?,?,?,?)', [('unrelated-native', 'synthetic', 'ordinary_observation',
+                            '{"rationale":"ordinary"}', '2026-11-01T00:00:00+00:00')] * 8300)
+                        f.conn.executemany('INSERT INTO task_results(task_id,agent,session_id,status,output_summary,created_at) '
+                            'VALUES (?,?,?,?,?,?)', [('unrelated-native', 'synthetic', 'sid', 'completed',
+                            'ordinary payload', '2026-11-01T00:00:00+00:00')] * 8300)
+                        f.conn.commit()
+                        before = s4snap(f)
+                        selected = mixed(f)
+                        assert selected.run_ids == (f.ids.run_id,)
+                        assert not selected.retained[1].queued.cancellation_dependencies
+                        try:
+                            complete_mixed(f)
+                        except ValueError as exc:
+                            assert 'digest_invalid' in str(exc), str(exc)
+                        else:
+                            raise AssertionError('complete default accepted unrelated corruption')
+                        assert s4snap(f) == before
+                        print('PASS S7a mixed_unrelated: disconnected Coding/document/sequential damage excluded', flush=True)
+                    elif case == 'mixed_budget':
+                        from runtime.workflows._read_exhaustion import exhausted
+                        for kind, kwargs, legacy_kwargs in (
+                                ('deadline', {'deadline': time.monotonic()-1}, {}),
+                                ('bytes', {'consumed': 64*1048576}, {}),
+                                ('rows', {'accepted_rows': 8192}, {}),
+                                ('work', {'traversed': 65536}, {}),
+                                ('sql', {'sql_steps': 2000000}, {}),
+                                ('retained_bytes', {}, {'consumed': 16*1048576}),
+                                ('retained_work', {}, {'traversed': 32768})):
+                            supplied, retained = sequential_history._ReadBudget(**kwargs), _Budget(**legacy_kwargs)
+                            before = s4snap(f)
+                            try:
+                                mixed(f, budget=supplied, retained=retained)
+                            except (ValueError, RuntimeError, sqlite3.Error) as exc:
+                                assert exhausted(exc), (kind, type(exc).__name__, str(exc))
+                            else:
+                                raise AssertionError('mixed entry replenished ' + kind)
+                            assert s4snap(f) == before
+                            print('PASS S7a mixed_budget', kind, flush=True)
+                elif case == 'task_scoped_data':
                     # Real route + schema + replay + current authority. Only
                     # the forbidden org-wide data reader is intercepted.
                     with patch.object(sequential_views, 'read_sequential_history',
@@ -8116,6 +9364,22 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         body = asyncio.run(s7read(f, task_path))
                     assert [row['id'] for row in body['runs']] == [f.ids.run_id]
                     assert body['runs'][0]['tasks'][2]['task_id'] == f.ids.visit_task_id
+                    old = s7legacy(f)
+                    for ids in (f.ids, old):
+                        selected = scoped(f, run_ids=frozenset((ids.run_id,)))
+                        assert selected.history.run_ids == (ids.run_id,), 'selected @1/@2 IDs changed'
+                        assert selected.data['workflow_seq_visits'][0]['id'] == ids.visit_id
+                        expected_definition = 's3-definition' if ids == f.ids else 's7-definition'
+                        assert expected_definition in selected.history.definition_ids, 'selected definition was not replayed'
+                        assert selected.budget.consumed > 0 and selected.history.retained is None
+                    by_source = scoped(f, source_ids=frozenset((f.source.id,)))
+                    assert by_source.history.run_ids == (f.ids.run_id,)
+                    # Missing explicit roots are never an empty success.
+                    scoped_refuses(f, 'orphan_history', run_ids=frozenset(('missing-run',)))
+                    from runtime.workflows.coding_authority_history import _Budget
+                    retained = _Budget(consumed=1024)
+                    scoped(f, run_ids=frozenset((f.ids.run_id,)), retained_budget=retained)
+                    assert retained.consumed > 1024, 'caller retained ledger was replaced'
                 elif case == 'task_empty':
                     f.db.insert_task(TaskRecord(id='ordinary-task', assigned_agent='s3_manager',
                         team='engineering', brief='No workflows'))
@@ -8144,27 +9408,357 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         "UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?", ('0'*64, old.run_id))
                     body = asyncio.run(s7read(f, task_path))
                     assert [row['id'] for row in body['runs']] == [f.ids.run_id], 'unrelated corruption hid real data'
-                    # Same corruption STILL refuses full v2 list/detail and the
-                    # actual cancel and new-start admission paths.
+                    selected = scoped(f, run_ids=frozenset((f.ids.run_id,)))
+                    assert selected.history.run_ids == (f.ids.run_id,), 'disconnected corrupt run entered write scope'
+                    scoped_refuses(f, 'digest', run_ids=frozenset((old.run_id,)))
+                    # Scoped writers exclude this different source; full views
+                    # and the unspecialized validator retain complete history.
+                    admitted = f.admit(dict(f.command, operation_key='task-unrelated-start'), task_suffix='unrelated')
+                    assert s4row(f, 'workflow_seq_runs', admitted.run_id)['source_task_id'] == f.source.id
                     for url in (path, path + '/' + f.ids.run_id):
                         refused = asyncio.run(s7read(f, url, expected=409))
                         assert refused['detail']['code'] == 'history_unverified'
-                    for operation in (
-                            lambda: f.admit(dict(f.command, operation_key='task-unrelated-start'), task_suffix='unrelated'),
-                            lambda: s4apply(f, s4command(f, 'cancel')),
-                            lambda: validate_control_write(f.conn, org_slug='scratch', deadline=time.monotonic()+5)):
+                    receipt = s4apply(f, s4command(f, 'cancel'))
+                    assert json.loads(receipt)['run_id'] == f.ids.run_id
+                    assert s4row(f, 'workflow_seq_runs', f.ids.run_id)['terminal_outcome'] == 'cancelled'
+                    for operation in (lambda: validate_control_write(f.conn, org_slug='scratch', deadline=time.monotonic()+5),):
                         try:
                             operation()
                         except (ValueError, RuntimeError) as exc:
                             assert 'digest' in str(exc), ('wrong full-reader refusal', str(exc))
                         else:
-                            raise AssertionError('write/admission accepted unrelated corrupt history')
+                            raise AssertionError('complete default accepted unrelated corrupt history')
                 else:
                     # Each independent fixture below avoids one defect masking
                     # another and observes a route error, never empty success.
                     pass
+            if case in ('start_callback_scope', 'mixed_native'):
+                observed = asyncio.run(start2_public('scope', scope_case=case))
+                if case == 'mixed_native':
+                    assert observed == 'mixed-native-observed', 'mixed native case missed the genuine callback'
+            if case in ('control_scope', 'cancel_fence_scope', 'cancel_finish_scope'):
+                from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+                for action in (('cancel', 'retry', 'rebrief', 'reassign') if case == 'control_scope' else
+                               ('cancel', 'launched') if case == 'cancel_fence_scope' else ('cancel',)):
+                    for defect in ('unrelated', 'valid', 'selected_event', 'sibling_event'):
+                        with s5fixture(recoveries=2) as f:
+                            s5release(f)
+                            f.source = s6sid(f, f.source.current_session_id)
+                            f.actor = RetryClaim.from_task(f.source, result_row_id=f.actor.result_row_id)
+                            if case == 'control_scope' and action != 'cancel':
+                                s5hold(f)
+                            elif case == 'cancel_fence_scope' and action == 'launched':
+                                s4closed(f, f.ids.visit_id, positive=False)
+                            elif case == 'cancel_finish_scope':
+                                s4closed(f, f.ids.visit_id, positive=False)
+                                s4apply(f, s4command(f, 'cancel'))
+                                # Missing positive outer closure cannot finish.
+                                s4refuses(f, lambda: s4finish(f), 'business_hold_proof_invalid')
+                                s4outer(f, f.ids.visit_id)
+                            if defect == 'unrelated':
+                                old = s7legacy(f)
+                                damaged = old.run_id
+                            else:
+                                damaged = f.batch_ids[1].run_id if defect == 'sibling_event' else f.ids.run_id
+                            if defect != 'valid':
+                                damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                                    ('0'*64, damaged))
+                            before = s5snap(f)
+                            source = f.db.get_task(f.source.id)
+                            sibling = s4row(f, 'workflow_seq_runs', f.batch_ids[1].run_id)
+                            value = s4command(f, 'cancel' if action == 'launched' else action)
+                            def act():
+                                if case == 'control_scope':
+                                    return s4apply(f, value)
+                                if case == 'cancel_finish_scope':
+                                    from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
+                                    capture = f.org.workflow_authority.capture_admission()
+                                    run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                                    with f.org.workflow_authority.admission_writer(capture) as conn:
+                                        return finish_cancel_and_wake_uncommitted(conn, f.db, org_slug='scratch',
+                                            run=run, compiled=f.compiled, authority=f.org.workflow_authority, capture=capture)
+                                capture = f.org.workflow_authority.capture_admission()
+                                with f.org.workflow_authority.admission_writer(capture) as conn:
+                                    return native_cancel_fence_uncommitted(conn, f.db, org_slug='scratch',
+                                        run_id=f.ids.run_id, compiled=f.compiled, authority=f.org.workflow_authority,
+                                        capture=capture, origin='founder_cancel', deadline=time.monotonic()+5)
+                            try:
+                                receipt = act()
+                            except (ValueError, RuntimeError) as exc:
+                                assert defect in ('selected_event', 'sibling_event') and 'digest' in str(exc), (case, action, defect, str(exc))
+                                assert s5snap(f) == before, (case, 'refusal leaked rows')
+                            else:
+                                assert defect in ('valid', 'unrelated'), (case, 'accepted selected damage')
+                                run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                                assert run['cas'] == value['expected_cas']+1
+                                assert run['state'] == ('running' if action != 'cancel' else 'finished')
+                                if action == 'launched':
+                                    assert run['progress'] == 'cancelling'
+                                    saved = s5snap(f)
+                                    assert act() is None and s5snap(f) == saved, 'native fence replay changed rows'
+                                assert f.db.get_task(f.source.id) == source
+                                assert s4row(f, 'workflow_seq_runs', f.batch_ids[1].run_id) == sibling
+                                if case == 'control_scope':
+                                    saved = s5snap(f)
+                                    assert act() == receipt and s5snap(f) == saved, 'control replay changed original rows/bytes'
+                                    s4refuses(f, lambda: s4apply(f, dict(value, reason='changed body')), 'control_operation_conflict')
+                                    # Original key replay must authenticate historical affected data too.
+                                    damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE id=?',
+                                        ('0'*64, f.ids.event_id))
+                                    s4refuses(f, act, 'digest_invalid')
+                            print('PASS S7a', case, action, defect, flush=True)
+            if case == 'initiator_scope':
+                from runtime.workflows.sequential_initiator import observe_dependencies
+                for stage in ('dependencies', 'delivery', 'consumption'):
+                    for defect in ('valid', 'unrelated', 'sibling_event', 'receipt'):
+                        with s5fixture() as f:
+                            s5release(f)
+                            s5hold(f)
+                            # Seed an original receipt, then use another genuine
+                            # SID to ensure selected replay includes older receipts.
+                            sid = 'g3-original-receipt'
+                            s5newsession(f, sid)
+                            s5page(f, sid, write=True)
+                            s5consume(f, sid, dict(action='workflow_wait', consume_notifications=[]), lambda: dict(wait=True))
+                            sid = 'g3-selected-'+stage
+                            s5newsession(f, sid)
+                            page = s5page(f, sid, write=True) if stage == 'consumption' else None
+                            if defect == 'unrelated':
+                                old = s7legacy(f)
+                                damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                                    ('0'*64, old.run_id))
+                            elif defect == 'sibling_event':
+                                damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                                    ('0'*64, f.batch_ids[1].run_id))
+                            elif defect == 'receipt':
+                                damage(f, 'workflow_seq_consumption_receipts',
+                                    'UPDATE workflow_seq_consumption_receipts SET receipt_digest=?', ('0'*64,))
+                            before = s5snap(f)
+                            try:
+                                if stage == 'dependencies':
+                                    with s5reopen(f) as conn:
+                                        state = observe_dependencies(conn, f.db, f.source.id)
+                                    assert set(state['run_ids']) == {ids.run_id for ids in f.batch_ids}
+                                    assert state['pending'] and len(state['unfinished_runs']) == 2
+                                elif stage == 'delivery':
+                                    page = s5page(f, sid, write=True)
+                                    assert len(page['notifications']) == 1
+                                else:
+                                    result, raw = s5consume(f, sid, dict(action='workflow_wait'), lambda: dict(wait=True))
+                                    receipt = json.loads(raw)
+                                    assert receipt['result_id'] == result
+                                    assert receipt['consume_notifications'] == [page['notifications'][0]['notification_id']]
+                                    # Exact immutable result receipt returns without effects.
+                                    saved = s5snap(f)
+                                    with f.org.workflow_authority.admission_writer(f.org.workflow_authority.capture_admission()) as conn:
+                                        replay = consume_decision_uncommitted(conn, initiator_task_id=f.source.id,
+                                            principal=f.source.assigned_agent, session_id=sid, result_id=result,
+                                            decision=s4bytes(dict(action='workflow_wait')),
+                                            apply=lambda: (_ for _ in ()).throw(AssertionError('receipt replay reapplied')))
+                                    assert replay == raw and s5snap(f) == saved
+                            except (ValueError, RuntimeError) as exc:
+                                assert defect in ('sibling_event', 'receipt') and 'digest' in str(exc), (stage, defect, str(exc))
+                                assert s5snap(f) == before, (stage, defect, 'refusal leaked rows')
+                            else:
+                                assert defect in ('valid', 'unrelated'), (stage, defect, 'affected corruption accepted')
+                            print('PASS S7a initiator_scope', stage, defect, flush=True)
+            if case in ('dispatch_scope', 'hold_scope'):
+                for defect in ('valid', 'unrelated', 'sibling_event'):
+                    with s5fixture() as f:
+                        s5release(f)
+                        s4closed(f, f.ids.visit_id, summary=s4bsummary('finish') if case == 'dispatch_scope' else 'malformed', terminal='success')
+                        if defect == 'unrelated':
+                            old = s7legacy(f)
+                            damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                                ('0'*64, old.run_id))
+                        elif defect == 'sibling_event':
+                            damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                                ('0'*64, f.batch_ids[1].run_id))
+                        f.conn.execute('UPDATE task_results SET confidence_score=80 WHERE confidence_score IS NULL')
+                        f.conn.commit()
+                        before = s5snap(f)
+                        source, parent = f.db.get_task(f.source.id), f.db.get_task('s5-parent')
+                        sibling = s4row(f, 'workflow_seq_runs', f.batch_ids[1].run_id)
+                        def act():
+                            if case == 'dispatch_scope':
+                                return s4baccept(f)
+                            capture = f.org.workflow_authority.capture_admission()
+                            run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                            with f.org.workflow_authority.admission_writer(capture) as conn:
+                                return hold_and_wake_uncommitted(conn, f.db, org_slug='scratch', run_id=f.ids.run_id,
+                                    visit_id=f.ids.visit_id, expected_cas=run['cas'], compiled=f.compiled,
+                                    authority=f.org.workflow_authority, capture=capture)
+                        try:
+                            act()
+                        except (ValueError, RuntimeError) as exc:
+                            assert defect == 'sibling_event' and 'digest' in str(exc), (case, defect, str(exc))
+                            assert s5snap(f) == before, (case, 'refusal leaked transition/wake')
+                        else:
+                            assert defect != 'sibling_event', (case, 'ignored affected sibling corruption')
+                            run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                            assert run['state'] == ('finished' if case == 'dispatch_scope' else 'held')
+                            wake = json.loads(f.conn.execute('SELECT notification_bytes FROM workflow_seq_inbox').fetchone()[0])
+                            assert wake['run_id'] == f.ids.run_id and wake['kind'] == ('returned' if case == 'dispatch_scope' else 'held')
+                            assert f.db.get_task(f.source.id) == source and f.db.get_task('s5-parent') == parent
+                            assert s4row(f, 'workflow_seq_runs', f.batch_ids[1].run_id) == sibling
+                            if case == 'dispatch_scope':
+                                saved = s5snap(f)
+                                assert act() is None and s5snap(f) == saved, 'scoped dispatch replay wrote'
+                        print('PASS S7a', case, defect, flush=True)
+            if case == 'start_admission':
+                with s3_fixture() as f:
+                    old = s7legacy(f)
+                    damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                        ('0'*64, old.run_id))
+                    ids = f.admit(f.command)
+                    assert s4row(f, 'workflow_seq_runs', ids.run_id)['source_task_id'] == f.source.id
+                    assert s4row(f, 'workflow_seq_visits', ids.visit_id)['task_id'] == ids.visit_task_id
+                    assert f.db.get_task(ids.carrier_task_id).parent_task_id == f.source.id
+                    assert s4row(f, 'workflow_seq_outbox', ids.outbox_id)['event_id'] == ids.event_id
+                    before = s5snap(f)
+                    assert f.admit(f.command) == ids and s5snap(f) == before, 'scoped exact replay changed IDs/rows'
+                    try:
+                        f.admit(dict(f.command, request='changed original body'))
+                    except ValueError as exc:
+                        assert 'operation_conflict' in str(exc), str(exc)
+                    else:
+                        raise AssertionError('scoped admission replay accepted changed bytes')
+                    assert s5snap(f) == before
+                    # Damage an earlier run on this SAME source, then attempt a
+                    # new key: old affected history must veto and roll back SQL.
+                    damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                        ('0'*64, ids.run_id))
+                    before = s5snap(f)
+                    try:
+                        f.admit(dict(f.command, operation_key='affected-new-key'), task_suffix='affected')
+                    except ValueError as exc:
+                        assert 'digest' in str(exc), str(exc)
+                    else:
+                        raise AssertionError('fresh admission ignored corrupt affected old run')
+                    assert s5snap(f) == before, 'affected admission refusal leaked allocations'
+                print('PASS S7a start_admission unrelated/same-source history, persisted graph and original replay', flush=True)
+            if case == 'start_legacy':
+                with s4fixture() as f:
+                    from runtime.workflows.sequential_definition import compile_definition
+                    from runtime.workflows.sequential_contracts import Limits
+                    old = s7legacy(f)
+                    row = s4row(f, 'workflow_seq_runs', old.run_id)
+                    definition = s4row(f, 'workflow_seq_definitions', row['definition_id'])
+                    compiled = compile_definition(definition['definition_bytes'], source_digest=definition['source_digest'])
+                    setting = s4row(f, 'workflow_seq_settings', row['settings_id'])
+                    command = json.loads(row['start_bytes'])
+                    source = RetryClaim.from_task(f.db.get_task(row['source_task_id']), result_row_id=row['source_result_id'])
+                    capture = f.org.workflow_authority.capture_admission()
+                    def legacy(value, actor=source):
+                        with f.org.workflow_authority.admission_writer(capture) as writer:
+                            return admit_uncommitted(writer, f.db, org_slug='scratch', compiled=compiled, settings_row=setting,
+                                start=s4bytes(value), source=actor, original_limits=Limits.model_validate_json(row['original_limits_bytes']),
+                                carrier_task=TaskRecord(id='g2-legacy-carrier', parent_task_id=source.task_id,
+                                    assigned_agent=source.assigned_agent, team=source.team, task_type='subtask', brief='Prospective carrier'),
+                                visit_task=TaskRecord(id='g2-legacy-visit', parent_task_id='g2-legacy-carrier',
+                                    assigned_agent='s3_author', team=source.team, task_type='subtask', brief='Prospective visit'),
+                                authority=f.org.workflow_authority, capture=capture)
+                    damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                        ('0'*64, f.ids.run_id))
+                    before = s5snap(f)
+                    assert legacy(command) == old and s5snap(f) == before, 'original @1 replay lost IDs/rows'
+                    from dataclasses import replace
+                    for value, actor, token in ((dict(command, request='changed'), source, 'start_operation_conflict'),
+                            (dict(command, operation_key='second-source-run'), source, 'source_not_legacy'),
+                            (command, replace(source, result_row_id=source.result_row_id+1000), 'start_operation_conflict'),
+                            (command, replace(source, current_session_id='wrong-original-sid'), 'start_operation_conflict'),
+                            (command, replace(source, assigned_agent='s3_alt'), 'native_result_conflict')):
+                        try:
+                            legacy(value, actor)
+                        except ValueError as exc:
+                            assert token in str(exc), ('wrong original replay/source refusal', token, str(exc))
+                        else:
+                            raise AssertionError('@1 duplicate source/key or original result/principal/SID was accepted')
+                        assert s5snap(f) == before, '@1 refusal changed native/workflow rows'
+                print('PASS S7a start_legacy original replay and duplicate/source/result/principal/SID refusals', flush=True)
+            if case == 'start_preflight':
+                from runtime.orchestrator.workflow_continuation import _start_capture
+                from runtime.workflows import sequential_history as owner
+                for defect in ('valid', 'unrelated', 'affected_hash', 'affected_pin', 'capacity', 'other_source'):
+                    with s5fixture() as f:
+                        old = s7legacy(f) if defect == 'unrelated' else None
+                        if defect == 'other_source':
+                            # A third unfinished @2 run on a DIFFERENT source
+                            # must still count before this source's new member.
+                            other = TaskRecord(id='g2-other-source', assigned_agent='s3_manager', team='engineering',
+                                task_type='task', status='in_progress', current_session_id='g2-other-sid', brief='Other source')
+                            f.db.insert_task(other)
+                            result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,created_at) VALUES (?,?,?,?,?)',
+                                (other.id, other.assigned_agent, other.current_session_id, 'completed', '2026-11-20T00:00:00+00:00')).lastrowid
+                            f.conn.commit()
+                            actor = RetryClaim.from_task(other, result_row_id=result)
+                            raw = s4bytes(dict(f.command, operation_key='g2-other-start'))
+                            capture = prepare_generic_start(f.org, start=raw, source=actor)
+                            with f.org.workflow_authority.admission_writer(capture.authority) as writer:
+                                admit_uncommitted(writer, f.db, org_slug='scratch', compiled=f.compiled,
+                                    settings_row=s4row(f, 'workflow_seq_settings', 's3-settings'), start=raw, source=actor,
+                                    carrier_task=TaskRecord(id='g2-other-carrier', parent_task_id=other.id, assigned_agent=other.assigned_agent,
+                                        team='engineering', task_type='subtask', brief='Other carrier'),
+                                    visit_task=TaskRecord(id='g2-other-visit', parent_task_id='g2-other-carrier', assigned_agent='s3_author',
+                                        team='engineering', task_type='subtask', brief='Other visit'),
+                                    original_limits=f.compiled.definition.limits, authority=f.org.workflow_authority, capture=capture)
+                        s6sid(f, 'g2-next-source-sid')
+                        f.source = f.db.get_task(f.source.id)
+                        commands = [dict(f.command, operation_key='g2-next-'+str(i))
+                            for i in range(2 if defect == 'capacity' else 1)]
+                        f.value = dict(action='workflow_start', workflows=commands)
+                        f.decision = s4bytes(f.value)
+                        f.actor = RetryClaim.from_task(f.source)
+                        f.captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
+                        if defect in ('unrelated', 'affected_hash'):
+                            damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                                ('0'*64, old.run_id if old else f.batch_ids[0].run_id))
+                        elif defect == 'affected_pin':
+                            damage(f, 'workflow_seq_runs', 'UPDATE workflow_seq_runs SET settings_id=? WHERE id=?',
+                                ('missing-settings', f.batch_ids[0].run_id))
+                        calls = []
+                        reserve = owner._reserve_generic_cancellation
+                        def observed(data, ledger):
+                            calls.append((len(data['workflow_seq_runs']), ledger))
+                            return reserve(data, ledger)
+                        before = s5snap(f)
+                        token = _start_capture.set((f.captures, 0))
+                        try:
+                            with f.org.workflow_authority.admission_writer(f.captures[0].authority):
+                                with patch.object(owner, '_reserve_generic_cancellation', observed):
+                                    f.db._workflow_continuation.preflight_start_uncommitted(f.source.id)
+                        except ValueError as exc:
+                            expected = dict(affected_hash='digest', affected_pin='foreign_key', capacity='read_bytes_exhausted', other_source='read_bytes_exhausted')
+                            assert defect in expected and expected[defect] in str(exc), (defect, str(exc))
+                        else:
+                            assert defect in ('valid', 'unrelated'), 'preflight accepted ' + defect
+                        finally:
+                            _start_capture.reset(token)
+                        assert s5snap(f) == before, 'preflight changed native/workflow rows'
+                        if defect in ('valid', 'unrelated', 'capacity', 'other_source'):
+                            assert len(calls) == 1 and calls[0][0] == (4 if defect in ('capacity', 'other_source') else 3), 'preflight H lost existing/hypothetical runs'
+                        result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) VALUES (?,?,?,?,?,?)',
+                            (f.source.id, f.source.assigned_agent, f.source.current_session_id, 'completed', f.decision.decode(),
+                             '2026-11-20T00:00:00+00:00')).lastrowid
+                        f.conn.commit()
+                        f.actor = RetryClaim.from_task(f.source, result_row_id=result)
+                        before = s5snap(f)
+                        try:
+                            ids = f.batch()
+                        except ValueError as exc:
+                            expected = dict(affected_hash='digest', affected_pin='foreign_key', capacity='read_bytes_exhausted', other_source='read_bytes_exhausted')
+                            assert defect in expected and expected[defect] in str(exc), ('batch', defect, str(exc))
+                            assert s5snap(f) == before, 'affected/capacity batch refusal leaked allocations'
+                        else:
+                            assert defect in ('valid', 'unrelated'), 'batch admitted ' + defect
+                            assert len(ids) == 1 and len(f.conn.execute('SELECT 1 FROM workflow_seq_source_memberships WHERE source_task_id=?',
+                                (f.source.id,)).fetchall()) == 3, 'three-run admission lost source memberships'
+                            assert s4row(f, 'workflow_seq_runs', ids[0].run_id)['source_result_id'] == result
+                            before = s5snap(f)
+                            assert f.batch() == ids and s5snap(f) == before, 'three-run exact batch replay mutated IDs/rows'
+                        print('PASS S7a start_preflight', defect, 'real preflight and direct batch writer; initiator tail group3', flush=True)
             if case == 'task_corruption':
-                for defect in ('hash', 'orphan_visit', 'pin', 'ownership', 'native_metadata', 'pending_callback'):
+                for defect in ('hash', 'orphan_visit', 'pin', 'ownership', 'reverse_ownership', 'native_metadata', 'pending_callback'):
                     with s4fixture() as f:
                         if defect == 'hash':
                             damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
@@ -8175,6 +9769,12 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         elif defect == 'pin':
                             damage(f, 'workflow_seq_runs', 'UPDATE workflow_seq_runs SET settings_id=? WHERE id=?',
                                 ('missing-settings', f.ids.run_id))
+                        elif defect == 'reverse_ownership':
+                            f.db.insert_task(TaskRecord(id='reverse-extra', assigned_agent='s3_manager',
+                                team='engineering', brief='Extra reverse ownership'))
+                            damage(f, 'workflow_task_ownership',
+                                "UPDATE workflow_task_ownership SET version=2,kind='seq_visit',owner_id=? WHERE task_id=?",
+                                (f.ids.visit_id, 'reverse-extra'))
                         elif defect == 'native_metadata':
                             damage(f, 'task_results', 'UPDATE task_results SET decision_json=? WHERE id=?',
                                 ('{"action":"workflow_start","workflow":{"identity":"release/happyranch/coding"}}', f.actor.result_row_id))
@@ -8194,13 +9794,245 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 ('missing-owner', f.ids.visit_task_id))
                         body = asyncio.run(s7read(f, '/tasks/' + f.ids.visit_task_id + '/sequential-workflows', expected=409))
                         assert body['detail']['code'] == 'history_unverified' and 'runs' not in body['detail'], defect
+                        scoped_refuses(f, dict(hash='digest', orphan_visit='foreign_key', pin='foreign_key',
+                            ownership='ownership', reverse_ownership='ownership', native_metadata='coding',
+                            pending_callback='coding')[defect], run_ids=frozenset((f.ids.run_id,)))
                         print('PASS S7a task_corruption', defect, flush=True)
+                for missing in ('all', 'sibling'):
+                    with s5fixture() as f:
+                        damage(f, 'workflow_seq_source_memberships',
+                            ('DELETE FROM workflow_seq_source_memberships WHERE source_task_id=?' if missing == 'all' else
+                             'DELETE FROM workflow_seq_source_memberships WHERE run_id=?'),
+                            (f.source.id if missing == 'all' else f.batch_ids[1].run_id,))
+                        body = asyncio.run(s7read(f, '/tasks/' + f.source.id + '/sequential-workflows', expected=409))
+                        assert body['detail']['code'] == 'history_unverified' and 'runs' not in body['detail']
+                        scoped_refuses(f, 'generic_source_conflict', run_ids=frozenset((f.batch_ids[0].run_id,)))
+                        print('PASS S7a task_corruption wait_membership', missing, flush=True)
+            if case in ('settings_scope', 'settings_corruption'):
+                def setting_command(f, key, generation):
+                    return dict(format='workflow-sequential-settings-put@2', operation_key=key,
+                        expected_generation=generation, definition=f.compiled.pin.model_dump(mode='json'),
+                        bindings=[dict(role=role, principal=requirement.default_agent)
+                            for role, requirement in f.compiled.definition.roles],
+                        limits=f.compiled.definition.limits.model_dump(mode='json', exclude_unset=True))
+
+                if case == 'settings_scope':
+                    with s4fixture() as f:
+                        pins = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                        damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                            ('0'*64, f.ids.run_id))
+                        work = setup_no_work(f)
+                        command = setting_command(f, 'scoped-save', 1)
+                        counts = lambda: tuple(f.conn.execute('SELECT count(*) FROM '+table).fetchone()[0]
+                            for table in ('workflow_seq_settings', 'workflow_seq_settings_operations'))
+                        initial = counts()
+                        saved = asyncio.run(setup_put(f, command)).json()
+                        assert counts() == tuple(value+1 for value in initial), 'Save must append exactly settings+operation'
+                        assert saved['original']['generation'] == 2 and saved['original']['snapshot']['admission'] == 'Allowed'
+                        disabled = setup_admission(command, 'scoped-disable', 2, 'Disabled')
+                        initial = counts()
+                        receipt = asyncio.run(setup_put(f, disabled)).json()
+                        assert counts() == tuple(value+1 for value in initial) and receipt['original']['generation'] == 3
+                        assert receipt['original']['snapshot']['admission'] == 'Disabled'
+                        before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
+                        with patch('runtime.workflows.sequential_settings.native_writer', side_effect=AssertionError('replay acquired writer')):
+                            assert asyncio.run(setup_put(f, command)).json() == saved
+                            assert asyncio.run(setup_put(f, disabled)).json() == receipt
+                            assert asyncio.run(setup_request(f, 'GET', '/workflows/sequential/settings/v2/operations?operation_key=scoped-save')).json() == saved
+                            asyncio.run(setup_request(f, 'GET', '/workflows/sequential/settings/v2/operations?operation_key=absent',
+                                expected=404, code='sequential_settings_operation_not_found'))
+                        assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes
+                        assert setup_no_work(f) == work and s4row(f, 'workflow_seq_runs', f.ids.run_id) == pins, 'settings rewrote admitted pins/work'
+                else:
+                    for defect, token in (('definition', 'digest_invalid'), ('current', 'digest_invalid'),
+                            ('earlier', 'digest_invalid'), ('generation', 'settings_generation_gap'),
+                            ('operation', 'settings_operation_missing'), ('receipt', 'digest_invalid')):
+                        with s4fixture() as f:
+                            command = setting_command(f, 'chain-save', 1)
+                            saved = asyncio.run(setup_put(f, command)).json()
+                            if defect == 'definition':
+                                damage(f, 'workflow_seq_definitions', 'UPDATE workflow_seq_definitions SET definition_digest=? WHERE id=?', ('0'*64, 's3-definition'))
+                            elif defect == 'generation':
+                                damage(f, 'workflow_seq_settings', 'UPDATE workflow_seq_settings SET generation=4 WHERE id=?', ('s3-settings',))
+                            elif defect == 'operation':
+                                damage(f, 'workflow_seq_settings_operations', 'DELETE FROM workflow_seq_settings_operations WHERE settings_id=?', ('s3-settings',))
+                            elif defect == 'receipt':
+                                damage(f, 'workflow_seq_settings_operations', 'UPDATE workflow_seq_settings_operations SET receipt_digest=? WHERE settings_id=?', ('0'*64, 's3-settings'))
+                            else:
+                                damage(f, 'workflow_seq_settings', 'UPDATE workflow_seq_settings SET snapshot_digest=? WHERE id=?',
+                                    ('0'*64, saved['original']['id'] if defect == 'current' else 's3-settings'))
+                            before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
+                            scoped_refuses(f, token, definition_ids=frozenset(('s3-definition',)))
+                            asyncio.run(setup_put(f, setting_command(f, 'refuse-'+defect, 2), expected=409, code='sequential_history_unverified'))
+                            asyncio.run(setup_request(f, 'GET', '/workflows/sequential/settings/v2/operations?operation_key=chain-save',
+                                expected=409, code='sequential_history_unverified'))
+                            assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes
+                            print('PASS S7a settings_corruption', defect, flush=True)
+            if case == 'builtin_scope':
+                from runtime.workflows.sequential_builtin import SequentialBuiltinStore
+                for defect in ('unrelated', 'missing', 'selected', 'pointer'):
+                    with s4fixture() as f:
+                        if defect in ('selected', 'missing'):
+                            command = setup_command(f, 'builtin-save')
+                            saved = asyncio.run(setup_put(f, command)).json()
+                            if defect == 'selected':
+                                damage(f, 'workflow_seq_settings', 'UPDATE workflow_seq_settings SET snapshot_digest=? WHERE id=?',
+                                    ('0'*64, saved['original']['id']))
+                        elif defect == 'unrelated':
+                            damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                                ('0'*64, f.ids.run_id))
+                        damage(f, 'workflow_seq_definitions', 'DELETE FROM workflow_seq_definitions WHERE identity=?' +
+                            ('' if defect == 'missing' else ' AND version=2'), ('release/happyranch/coding',))
+                        tables = [r[0] for r in f.conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+                        def inventory():
+                            return {table: tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in tables}
+                        before, changes = inventory(), f.conn.total_changes
+                        authority = f.org.workflow_authority
+                        pointer = authority._pointer
+                        def drift(*args):
+                            result = pointer(*args)
+                            reserved = any(writer['publisher'] == 'builtin_sequential_registration'
+                                for writer in producer_move.owner_for(f.db).writers.values())
+                            return ('synthetic-pointer-drift',) if reserved else result
+                        with patch.object(authority, '_pointer', drift if defect == 'pointer' else pointer):
+                            try:
+                                SequentialBuiltinStore(f.org).ensure_registered()
+                            except ValueError as exc:
+                                assert defect != 'unrelated', ('unrelated run vetoed catalog', str(exc))
+                                assert dict(selected='digest_invalid', missing='foreign_key', pointer='sequential_builtin_authority_changed')[defect] in str(exc), str(exc)
+                            else:
+                                assert defect == 'unrelated', 'catalog ignored selected corruption or pointer drift'
+                        after = inventory()
+                        if defect == 'unrelated':
+                            assert f.conn.total_changes-changes == 1, 'catalog INSERT delta changed'
+                            assert all(after[t] == before[t] for t in tables if t != 'workflow_seq_definitions')
+                            assert len(after['workflow_seq_definitions']) == len(before['workflow_seq_definitions'])+1
+                            exact, count = inventory(), f.conn.total_changes
+                            SequentialBuiltinStore(f.org).ensure_registered()
+                            assert inventory() == exact and f.conn.total_changes == count, 'existing catalog wrote rows'
+                        else:
+                            assert after == before and f.conn.total_changes == changes, 'refused catalog mutated rows'
+                        print('PASS S7a builtin_scope', defect, flush=True)
+            if case == 'write_settings_chain':
+                for defect in ('valid', 'gap', 'receipt'):
+                    with s4fixture() as f:
+                        original = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+                        setting = s4row(f, 'workflow_seq_settings', original['settings_id'])
+                        # An unpinned earlier/newer generation is deliberately
+                        # outside the task GET but inside a write's B chain.
+                        generation = 3 if defect == 'gap' else 2
+                        sid, oid = 'write-chain-settings', 'write-chain-operation'
+                        if defect == 'valid':
+                            # A later definition version shares the identity's
+                            # generation chain; the admitted run keeps old pins.
+                            previous_id = setting['definition_id']
+                            definition = json.loads(s4row(f, 'workflow_seq_definitions', previous_id)['definition_bytes'])
+                            definition['version'] += 1
+                            raw = s4bytes(definition)
+                            compiled = compile_generic_definition(raw, source_digest=hashlib.sha256(raw).hexdigest())
+                            pin = compiled.pin
+                            f.conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
+                                ('write-chain-definition',pin.identity,pin.version,raw,pin.definition_digest,pin.source_digest,
+                                 pin.compiler,pin.validator,pin.interpreter,pin.capabilities))
+                            snapshot = json.loads(setting['snapshot_bytes'])
+                            snapshot['definition'] = pin.model_dump(mode='json')
+                            saved = s4bytes(snapshot)
+                            setting = dict(setting, definition_id='write-chain-definition', snapshot_bytes=saved,
+                                snapshot_digest=hashlib.sha256(saved).hexdigest())
+                        request = s4bytes(dict(format='workflow-sequential-settings-operation-storage@1',
+                            operation_key=oid, principal='founder', settings_id=sid,
+                            expected_generation=generation-1, snapshot_digest=setting['snapshot_digest']))
+                        receipt = s4bytes(dict(format='workflow-sequential-settings-receipt-storage@1',
+                            operation_id=oid, settings_id=sid, generation=generation,
+                            snapshot_digest='0'*64 if defect == 'receipt' else setting['snapshot_digest']))
+                        f.conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
+                            (sid,'scratch',setting['definition_id'],setting['definition_identity'],generation,
+                             setting['snapshot_bytes'],setting['snapshot_digest']))
+                        f.conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
+                            (oid,'scratch','founder',oid,request,hashlib.sha256(request).hexdigest(),sid,
+                             receipt,hashlib.sha256(receipt).hexdigest()))
+                        f.conn.commit()
+                        task = asyncio.run(s7read(f, '/tasks/' + f.source.id + '/sequential-workflows'))
+                        assert [row['id'] for row in task['runs']] == [f.ids.run_id], 'task settings contract expanded'
+                        for roots in (dict(run_ids=frozenset((f.ids.run_id,))),
+                                      dict(definition_ids=frozenset((setting['definition_id'],))),
+                                      dict(settings_ids=frozenset((sid,)))):
+                            if defect == 'valid':
+                                result = scoped(f, **roots)
+                                assert len(result.data['workflow_seq_settings']) == 2
+                                assert set(result.history.definition_ids) == {previous_id, setting['definition_id']}
+                                assert all(row['settings_id'] == original['settings_id'] for row in result.data['workflow_seq_runs'])
+                            else:
+                                scoped_refuses(f, 'settings_generation_gap' if defect == 'gap' else 'settings_receipt_conflict', **roots)
+                        print('PASS S7a write_settings_chain', defect, flush=True)
+                with s4fixture() as f:
+                    setting = s4row(f, 'workflow_seq_runs', f.ids.run_id)['settings_id']
+                    result = scoped(f, settings_ids=frozenset((setting,)))
+                    assert result.history.run_ids == () and [row['id'] for row in result.data['workflow_seq_settings']] == [setting]
+                    scoped_refuses(f, 'selected_pin_missing', settings_ids=frozenset(('missing-settings',)))
+            if case == 'write_headroom':
+                from runtime.workflows.sequential_history import _ReadBudget, _read_layout, _reserve_generic_cancellation
                 with s5fixture() as f:
-                    damage(f, 'workflow_seq_source_memberships',
-                        'DELETE FROM workflow_seq_source_memberships WHERE source_task_id=?', (f.source.id,))
-                    body = asyncio.run(s7read(f, '/tasks/' + f.source.id + '/sequential-workflows', expected=409))
-                    assert body['detail']['code'] == 'history_unverified' and 'runs' not in body['detail']
-                    print('PASS S7a task_corruption wait_membership', flush=True)
+                    s5release(f)
+                    s6badditional(f)
+                    s5hold(f, 0)
+                    with s5reopen(f) as conn:
+                        selected = read_write_history(conn, expected_org_slug='scratch',
+                            deadline=time.monotonic()+5, run_ids=frozenset((f.ids.run_id,)))
+                        scalar = read_cancellation_headroom(conn, expected_org_slug='scratch',
+                            metadata=selected.metadata, budget=selected.budget)
+                        assert {row['id'] for row in scalar['workflow_seq_runs']} == {ids.run_id for ids in f.batch_ids}
+                        assert any(row['state'] == 'held' for row in scalar['workflow_seq_runs']), 'Held H omitted'
+                        assert all('start_bytes' not in row and 'assignment_snapshot_bytes' not in row
+                            for row in scalar['workflow_seq_runs']), 'H acquired unrelated payloads'
+                        consumed_before = selected.budget.consumed
+                        _reserve_generic_cancellation(scalar, selected.budget)
+                        assert selected.budget.consumed > consumed_before + 48*1048576, 'H replaced charged C ledger'
+                        # Hypothetical additions use the original reservation
+                        # seam, exactly as continuation preflight does today.
+                        for count, consumed, long_identity, refuses in (
+                                (3,0,False,False), (4,0,False,True),
+                                (3,16*1048576,False,True), (3,0,True,True)):
+                            rows = deepcopy(scalar)
+                            rows['workflow_seq_runs'] = [dict(rows['workflow_seq_runs'][0], id='future-'+str(i)) for i in range(count)]
+                            if long_identity:
+                                for row in rows['workflow_seq_runs']:
+                                    row['source_session_id'] = 's'*65536
+                            ledger = _ReadBudget(deadline=time.monotonic()+5, consumed=consumed)
+                            try:
+                                _reserve_generic_cancellation(rows, ledger)
+                            except ValueError as exc:
+                                assert refuses and str(exc) == 'workflow_seq_read_bytes_exhausted', (count, consumed, long_identity, str(exc))
+                            else:
+                                assert not refuses, ('H accepted exhausted headroom', count, consumed, long_identity)
+                                assert ledger.accepted_rows == 32*count and ledger.sql_steps == 65536*count
+                            print('PASS S7a write_headroom boundary', count, consumed, long_identity, flush=True)
+                # Real cancellation fence remains in the scalar domain. Its
+                # original result actor stays live in the single-run fixture.
+                with s4fixture() as f:
+                    s4closed(f, f.ids.visit_id, positive=False)
+                    s4apply(f, s4command(f, 'cancel'))
+                    with s5reopen(f) as conn:
+                        ledger = _ReadBudget(deadline=time.monotonic()+5)
+                        _, metadata = _read_layout(conn, _ReadBudget(deadline=ledger.deadline),
+                            _ReadBudget(deadline=ledger.deadline), ledger)
+                        scalar = read_cancellation_headroom(conn, expected_org_slug='scratch',
+                            metadata=metadata, budget=ledger)
+                        assert [row['id'] for row in scalar['workflow_seq_runs']] == [f.ids.run_id], 'cancelling member lost its reservation'
+                        before = ledger.consumed
+                        _reserve_generic_cancellation(scalar, ledger)
+                        assert ledger.consumed > before + 16*1048576
+                    damage(f, 'workflow_seq_visits', 'UPDATE workflow_seq_visits SET selected=0 WHERE id=?', (f.ids.visit_id,))
+                    with s5reopen(f) as conn:
+                        ledger = _ReadBudget(deadline=time.monotonic()+5)
+                        _, metadata = _read_layout(conn, _ReadBudget(deadline=ledger.deadline),
+                            _ReadBudget(deadline=ledger.deadline), ledger)
+                        try:
+                            read_cancellation_headroom(conn, expected_org_slug='scratch', metadata=metadata, budget=ledger)
+                        except ValueError as exc:
+                            assert str(exc) == 'workflow_seq_headroom_visit_conflict', str(exc)
+                        else:
+                            raise AssertionError('H accepted an unselected active visit')
             print('PASS S7a', case, flush=True)
             continue
         if case == 'plural_links':
@@ -8382,6 +10214,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 f.conn.execute('PRAGMA foreign_keys=ON')
                 value = asyncio.run(s7read(f, path))
                 assert value['storage'] == 'absent' and value['runs'] == [], 'unavailable: genuine absence misclassified'
+                before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
+                asyncio.run(setup_put(f, setup_command(f, 'absent-storage'), expected=409, code='sequential_storage_unavailable'))
+                assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes, 'unavailable settings mutated legacy storage'
         print('PASS S7a', case, 'served route/private fixtures; SELECT-only inventory + SQL evidence', flush=True)
 
     def s8b_selection(workspace, *, digest='1'*64):
@@ -10054,6 +11889,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 elif case == 'C34':
                     from scripts.workflow_cancel_close_cases import run_cases
                     asyncio.run(run_cases(dr_fixture, dr_start, dr_inventory))
+                elif case == 'C35':
+                    from scripts.workflow_cancel_close_cases import run_scope_cases
+                    asyncio.run(run_scope_cases(dr_fixture, dr_start, dr_inventory, s7legacy))
                 elif case == 'C33':
                     asyncio.run(dr_refused_launches())
                 elif case == 'C32':
@@ -10075,830 +11913,6 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case:
         raise SystemExit(0)
 
-# A4-M drives the real daemon build before any listener, using only private orgs.
-if sys.argv[1:] in ([], ['--bootstrap-startup']):
-    import asyncio
-    import signal
-    from runtime.daemon import __main__ as entry
-    from runtime.daemon.routes.orgs import _seed_skeleton
-    from runtime.runtime import RuntimeDir
-    from runtime.platform.passthrough_backend import PassthroughBackend
-    from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
-    from runtime.daemon.workflow_setup_status import read_setup_status
-    from runtime.infrastructure import workflow_sequential_bootstrap as bootstrap
-    from runtime.infrastructure import workflow_schema as schema
-    from runtime.infrastructure.org_access_fence import OrgAccessFence
-    from runtime.models import TaskStatus
-
-    if bootstrap_startup_case in (None, 'evidence_custody'):
-        import ast
-        source = ast.parse(Path(bootstrap.__file__).read_text())
-        attempt_names = {'_attempt_record'} | {
-            alias.asname for node in ast.walk(source) if isinstance(node, ast.ImportFrom)
-            for alias in node.names if alias.name == '_attempt_record' and alias.asname}
-        evidence_calls = [node for node in ast.walk(source) if isinstance(node, ast.Call)
-                          and (isinstance(node.func, ast.Name) and node.func.id in attempt_names
-                               or isinstance(node.func, ast.Attribute) and node.func.attr == '_attempt_record')]
-        assert evidence_calls, 'A4-M missing startup evidence reader'
-        assert all(any(keyword.arg == 'directory_reader' and isinstance(keyword.value, (ast.Name, ast.Attribute))
-                       for keyword in node.keywords)
-                   for node in evidence_calls), 'A4-M startup evidence call omits custodied reader'
-        assert len(evidence_calls) == 2, 'A4-M startup selection/hold evidence reads bypass retained custody'
-        print('PASS A4-M mechanical startup evidence custody', flush=True)
-
-    # Mounted keepers for discovery count and pre/post-worker close faults.
-    # The 1,024 missing-DB roots reproduce normal local refusals independently
-    # of the overflow org, whose real DB must never even be selected or opened.
-    for fault in ('discovery_cap', 'discovery_close', 'discovery_fence_close', 'discovery_descriptor_close', 'discovery_evidence_close', 'discovery_registered_close'):
-        if bootstrap_startup_case is not None and bootstrap_startup_case != fault:
-            continue
-        with tempfile.TemporaryDirectory(prefix='a4-mounted-discovery-') as scratch, ExitStack() as stack:
-            import httpx
-            from runtime.daemon.app import create_app
-            home = Path(scratch).resolve()
-            runtime = RuntimeDir.init(home/'runtime')
-            (home/'runtimes.yaml').write_text(json.dumps(dict(active=str(runtime.root), registered=[str(runtime.root)])))
-            stack.enter_context(patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}))
-            stack.enter_context(patch('runtime.platform.backend_factory.select_session_backend', return_value=PassthroughBackend()))
-            if fault == 'discovery_cap':
-                for n in range(1025):
-                    root = runtime.orgs_dir/f'org-{n:04}'
-                    (root/'org').mkdir(parents=True)
-                    (root/'org/teams.yaml').write_text('teams: {}\n')
-            else:
-                root = runtime.orgs_dir/'scratch'
-                _seed_skeleton(root, from_example=None)
-            path = root/'happyranch.db'
-            if fault in ('discovery_fence_close', 'discovery_registered_close'):
-                db = Database(path)
-                schema.initialize_complete_org_schema(db, expected_org_slug=root.name, layout='J')
-                if fault == 'discovery_registered_close':
-                    install_pause_schema(db, org_slug=root.name)
-                    install_task_ownership(db, org_slug=root.name)
-                    initialize_fresh_reviewer_agents(OrgPaths(root), db)
-                db.close()
-                if fault == 'discovery_registered_close':
-                    org = OrgState.load(slug=root.name, root=root, settings=Settings())
-                    org.close()
-            else:
-                schema.initialize_fresh_org_database(path, expected_org_slug=root.name).close()
-            if fault == 'discovery_evidence_close':
-                # Use the real durable publisher, not a hand-built reader fixture.
-                seed = bootstrap.BootstrapStartup(home=home, runtime_root=runtime.root)
-                seed._hold(root.name, 'install_incomplete', 'unknown')
-                for record in reversed(seed.hold_descriptors):
-                    if not record['attempted']:
-                        bootstrap._close_descriptor(record)
-            original_bytes = path.read_bytes()
-            namespace = home/'backups/workflow-sequential'/hashlib.sha256(str(runtime.root).encode()).hexdigest()/root.name
-            native_connect, native_fence_close, native_descriptor_close = sqlite3.connect, OrgAccessFence.close, os.close
-            first = OSError('synthetic FIRST original discovery close failure')
-            calls, connections, failed_descriptors, opened, evidence_children = [], [], [], [], []
-            evidence_child_records = []
-            committed = {}
-            class CloseFault(sqlite3.Connection):
-                def close(self):
-                    calls.append(self)
-                    raise first
-            def connect(*args, **kwargs):
-                if args[0] == path.as_uri()+'?mode=ro':
-                    opened.append(args[0])
-                    if fault == 'discovery_close':
-                        kwargs['factory'] = CloseFault
-                conn = native_connect(*args, **kwargs)
-                if isinstance(conn, CloseFault):
-                    connections.append(conn)
-                return conn
-            def fence_close(fence):
-                if fault == 'discovery_fence_close' and fence.root == root:
-                    calls.append(fence)
-                    raise first
-                return native_fence_close(fence)
-            def descriptor_close(record):
-                if fault == 'discovery_descriptor_close' and not failed_descriptors:
-                    # Real native close denial, before _directory can retire its
-                    # preceding original. Subsequent closes remain native.
-                    failed_descriptors.append(record)
-                    def deny(fd):
-                        assert fd == record['fd']
-                        calls.append(fd)
-                        raise first
-                    with patch.object(bootstrap.os, 'close', side_effect=deny):
-                        return original_close_descriptor(record)
-                return original_close_descriptor(record)
-            def evidence_close(fd):
-                # Fault the actual startup evidence traversal, including the old
-                # shared opener on RED; earlier discovery traversal stays native.
-                from runtime.daemon import workflow_setup_status as status, _disk_sweep_fs as fs
-                frame = sys._getframe(1)
-                traversal = None
-                in_evidence = False
-                while frame is not None:
-                    if frame.f_code in (bootstrap._directory.__code__, fs.directory.__wrapped__.__code__):
-                        traversal = frame
-                    if frame.f_code is status._attempt_record.__code__:
-                        in_evidence = True
-                    frame = frame.f_back
-                if in_evidence and traversal is not None and not failed_descriptors:
-                    local = traversal.f_locals
-                    child = local['child']
-                    evidence_children.append(child['fd'] if isinstance(child, dict) else child)
-                    evidence_child_records.append(child if isinstance(child, dict) else None)
-                    failed_descriptors.append(dict(fd=fd))
-                    if fault == 'discovery_registered_close':
-                        # Snapshot at the actual post-worker native fault. No
-                        # fixture substitutes for the helper's committed result.
-                        committed.update(database=path.read_bytes(), evidence={
-                            p: p.read_bytes() for p in namespace.rglob('*') if p.is_file()})
-                if failed_descriptors and fd == failed_descriptors[0]['fd']:
-                    calls.append(fd)
-                    raise first
-                return native_descriptor_close(fd)
-            original_close_descriptor = bootstrap._close_descriptor
-            stack.enter_context(patch.object(bootstrap.sqlite3, 'connect', side_effect=connect))
-            stack.enter_context(patch.object(OrgAccessFence, 'close', fence_close))
-            stack.enter_context(patch.object(bootstrap, '_close_descriptor', descriptor_close))
-            if fault in ('discovery_evidence_close', 'discovery_registered_close'):
-                stack.enter_context(patch.object(os, 'close', evidence_close))
-            state = None
-            try:
-                try:
-                    state = entry._build_state(Settings())
-                except bootstrap.BootstrapEvidenceError as exc:
-                    state = exc._attachment_owner['candidate']
-                    raise AssertionError('A4-M discovery cap escaped the per-org HOLD and aborted build') from exc
-                owner = state._workflow_bootstrap
-                if fault == 'discovery_registered_close':
-                    assert len(owner.workers) == 1, 'A4-M registered read did not follow exactly one real installer'
-                    worker = owner.workers[0]
-                    assert worker.result['state'] == 'verified' and worker.closed and worker.reaped and worker.permit_sent, 'A4-M helper did not commit/register/close/reap'
-                    assert committed and committed['database'] != original_bytes, 'A4-M registered read fault missed committed install'
-                    assert path.read_bytes() == committed['database'], 'A4-M registered read fault changed committed DB'
-                    assert {p: p.read_bytes() for p in namespace.rglob('*') if p.is_file()} == committed['evidence'], 'A4-M registered read fault changed committed evidence/backup'
-                    events = [json.loads(raw) for p, raw in committed['evidence'].items() if p.suffix == '.json']
-                    assert sorted(event['phase'] for event in events) == sorted(('intent', 'backup_verified', 'pre_commit', 'committed', 'verified', 'registered')), 'A4-M missing committed registration phases'
-                    assert read_setup_status(home, runtime.root, root.name).state == 'installed_verified', 'A4-M committed registration was undone'
-                else:
-                    assert not owner.workers, 'A4-M pre-worker failure spawned an installer'
-                    assert path.read_bytes() == original_bytes, 'A4-M discovery refusal changed original DB'
-                if fault == 'discovery_cap':
-                    assert len(tuple(runtime.iter_org_roots())) == 1025
-                    assert len(owner.discoveries) == 1024 and root not in owner.discoveries, 'A4-M discovery cap removed or overflow acquired'
-                    assert owner.holds[root.name] == state.broken_orgs[root.name] == 'startup_upgrade_budget_unavailable', 'A4-M missing visible overflow HOLD'
-                    assert len(state.workflow_setup_roots) == 1025 and len(state.broken_orgs) == 1025, 'A4-M remaining org startup loop aborted'
-                    assert not opened, 'A4-M overflow org DB was opened'
-                    assert not (home/'backups/workflow-sequential'/hashlib.sha256(str(runtime.root).encode()).hexdigest()/root.name).exists(), 'A4-M overflow allocated filesystem custody'
-                    assert all(r['closed'] for r in owner.hold_descriptors), 'A4-M count refusal leaked descriptors'
-                else:
-                    route = owner.discoveries[root]
-                    selected = route.selections[-1] if fault == 'discovery_registered_close' else route.selections[0]
-                    if fault == 'discovery_registered_close':
-                        print('A4-M post-registration close observation', json.dumps(dict(
-                            native_close_attempts=len(calls), child_retained=any(
-                                r is evidence_child_records[0] for r in selected.descriptors) if evidence_children else False,
-                            discovery_closed=route.closed, fence_closed=route.fence._closed,
-                            first_error=route.close_error is first, held=state.broken_orgs,
-                            worker_result=worker.result)), flush=True)
-                    assert calls and len(calls) == 1, 'A4-M original close failure not reached exactly once'
-                    assert route.close_error is not None and not route.closed and not route.fence._closed
-                    if fault in ('discovery_evidence_close', 'discovery_registered_close'):
-                        assert owner.holds[root.name] == state.broken_orgs[root.name] == 'install_incomplete', 'A4-M prior evidence lacks visible HOLD'
-                        failed = [r for r in selected.descriptors if r['fd'] == failed_descriptors[0]['fd'] and r.get('error') is first]
-                        assert len(failed) == 1 and failed[0]['attempted'] and not failed[0]['closed'], 'A4-M prior evidence lost original descriptor custody'
-                        assert any(r['fd'] == evidence_children[0] for r in selected.descriptors[selected.descriptors.index(failed[0])+1:]), 'A4-M prior evidence lost newly opened child custody'
-                        assert selected.close_error is first, 'A4-M prior evidence lost FIRST native close cause'
-                        os.fstat(failed[0]['fd'])
-                        if fault == 'discovery_registered_close':
-                            assert route.fence.exclusive, 'A4-M registered read lost original EX'
-                            assert any(r is evidence_child_records[0] for r in selected.descriptors), 'A4-M registered read lost exact child record'
-                    primary, close_error, selected_error = route.primary, route.close_error, selected.close_error
-                    for _ in range(2):
-                        try:
-                            asyncio.run(state.close_all())
-                        except bootstrap.BootstrapEvidenceError as exc:
-                            assert exc.__cause__ is close_error, 'A4-M shutdown lost FIRST discovery close failure'
-                        else:
-                            raise AssertionError('A4-M shutdown accepted unresolved original discovery custody')
-                        assert not state._shutdown_complete, 'A4-M unresolved discovery claimed successful shutdown'
-                        assert route.primary is primary and route.close_error is close_error and selected.close_error is selected_error, 'A4-M FIRST close cause replaced'
-                        assert len(calls) == 1, 'A4-M retried failed native close'
-                        if fault == 'discovery_registered_close':
-                            assert path.read_bytes() == committed['database'] and len(owner.workers) == 1, 'A4-M shutdown reran/undid installation'
-                            assert {p: p.read_bytes() for p in namespace.rglob('*') if p.is_file()} == committed['evidence'], 'A4-M shutdown rewrote committed evidence/backup'
-                            assert not route.fence._closed, 'A4-M refused shutdown released original EX'
-                    assert close_error is first, 'A4-M FIRST native discovery close cause replaced'
-                    if fault == 'discovery_close':
-                        assert selected.close_error is first, 'A4-M FIRST native selection close cause replaced'
-                        assert connections[0].execute('SELECT 1').fetchone()[0] == 1, 'A4-M original SQLite custody lost'
-                    if fault == 'discovery_descriptor_close':
-                        assert selected.close_error is first and not failed_descriptors[0]['closed']
-                        os.fstat(failed_descriptors[0]['fd'])
-                async def health():
-                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state)), base_url='http://private') as client:
-                        assert (await client.get('/api/v1/health')).status_code == 200, 'A4-M discovery refusal prevented serving'
-                asyncio.run(health())
-                if fault == 'discovery_cap':
-                    asyncio.run(state.close_all())
-                    assert state._shutdown_complete, 'A4-M resolved discovery prevented shutdown'
-                print('PASS A4-M mounted discovery build/health/shutdown:', fault, flush=True)
-            finally:
-                # Dispose only exact private originals after the custody assertions;
-                # production never retries them or changes their failure records.
-                for conn in connections:
-                    sqlite3.Connection.close(conn)
-                for record in failed_descriptors:
-                    native_descriptor_close(record['fd'])
-                for fd in evidence_children:
-                    if state is None or not any(r['fd'] == fd for route in state._workflow_bootstrap.discoveries.values() for selected in route.selections for r in selected.descriptors):
-                        native_descriptor_close(fd)
-                if state is not None:
-                    for route in state._workflow_bootstrap.discoveries.values():
-                        for record in route.fences:
-                            if not record['closed'] and not record['transferred']:
-                                native_fence_close(record['fence'])
-                    if fault == 'discovery_cap' and not state._shutdown_complete:
-                        asyncio.run(state.close_all())
-                    state.metrics_store.close()
-
-    mounted_cases = ('success', 'integrity', 'backup', 'ex', 'history', 'history_precommit', 'commit_uncertain', 'kill', 'close', 'late_spawn')
-    for fault in mounted_cases:
-        if bootstrap_startup_case is not None and bootstrap_startup_case != fault:
-            continue
-        with tempfile.TemporaryDirectory(prefix='a4-mounted-') as scratch:
-            home = Path(scratch).resolve()
-            runtime = RuntimeDir.init(home/'runtime')
-            (home/'runtimes.yaml').write_text(json.dumps(dict(active=str(runtime.root), registered=[str(runtime.root)])))
-            with ExitStack() as stack:
-                stack.enter_context(patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}))
-                stack.enter_context(patch('runtime.platform.backend_factory.select_session_backend', return_value=PassthroughBackend()))
-                slugs = ('happyranch', 'danze', 'family') if fault == 'success' else ('happyranch', 'family')
-                for slug in slugs:
-                    root = runtime.orgs_dir/slug
-                    _seed_skeleton(root, from_example=None)
-                    db = Database(root/'happyranch.db')
-                    try:
-                        schema.initialize_complete_org_schema(db, expected_org_slug=slug, layout='J')
-                        install_pause_schema(db, org_slug=slug)
-                        install_task_ownership(db, org_slug=slug)
-                        initialize_fresh_reviewer_agents(OrgPaths(root), db)
-                        db.insert_task(TaskRecord(id='TASK-mounted', brief='synthetic retained task', status=TaskStatus.COMPLETED))
-                        db._conn.execute('CREATE TABLE a4_mount_sentinel(id INTEGER PRIMARY KEY,v BLOB)')
-                        db._conn.execute('INSERT INTO a4_mount_sentinel VALUES(37,?)', (b'original\0typed',))
-                        db._conn.commit()
-                    finally:
-                        db.close()
-                    # Normalize ordinary startup before observing the upgrade.
-                    org = OrgState.load(slug=slug, root=root, settings=Settings())
-                    org.close()
-                path = runtime.orgs_dir/'happyranch/happyranch.db'
-                if fault == 'history':
-                    with closing(sqlite3.connect(path)) as conn:
-                        conn.execute('INSERT INTO workflow_profile_leases VALUES (?,?,?)',
-                            ('synthetic-unused-profile', 'synthetic-owner', 2147483647))
-                        conn.commit()
-                if fault == 'integrity':
-                    # A genuine stale index, independently reported non-ok by SQLite.
-                    with closing(sqlite3.connect(path)) as conn:
-                        conn.execute('CREATE INDEX a4_stale ON a4_mount_sentinel(v)')
-                        row = tuple(conn.execute("SELECT rowid,type,name,tbl_name,rootpage,sql FROM sqlite_schema WHERE name='a4_stale'").fetchone())
-                        cookie = conn.execute('PRAGMA schema_version').fetchone()[0]
-                        conn.execute('PRAGMA writable_schema=ON')
-                        conn.execute('DELETE FROM sqlite_schema WHERE rowid=?', (row[0],))
-                        conn.execute('PRAGMA schema_version='+str(cookie+1))
-                        conn.execute('PRAGMA writable_schema=RESET')
-                        conn.execute("UPDATE a4_mount_sentinel SET v=x'0102'")
-                        conn.execute('PRAGMA writable_schema=ON')
-                        conn.execute('INSERT INTO sqlite_schema(rowid,type,name,tbl_name,rootpage,sql) VALUES(?,?,?,?,?,?)', row)
-                        conn.execute('PRAGMA schema_version='+str(cookie+2))
-                        conn.execute('PRAGMA writable_schema=RESET')
-                        conn.commit()
-                        assert conn.execute('PRAGMA integrity_check').fetchone()[0] != 'ok', 'A4-M corrupt fixture remained healthy'
-                    actual_startup_run = bootstrap.BootstrapStartup.run
-                    hold = home/'backups/workflow-sequential'/hashlib.sha256(str(runtime.root).encode()).hexdigest()/'happyranch/hold.json'
-                    def unchanged_integrity_setup(owner, roots, settings):
-                        # Observe automatic setup before ordinary startup's native
-                        # publication writes, on both first and latched next boot.
-                        source_bytes = path.read_bytes()
-                        latch_bytes = hold.read_bytes() if hold.exists() else None
-                        actual_startup_run(owner, roots, settings)
-                        assert path.read_bytes() == source_bytes, 'A4-M integrity setup changed source DB'
-                        assert sorted(p.name for p in hold.parent.iterdir()) == ['hold.json'], 'A4-M integrity setup created an attempt or backup'
-                        if latch_bytes is not None:
-                            assert hold.read_bytes() == latch_bytes, 'A4-M integrity setup rewrote retained latch'
-                    stack.enter_context(patch.object(bootstrap.BootstrapStartup, 'run', unchanged_integrity_setup))
-                blocker = OrgAccessFence.acquire(path.parent) if fault == 'ex' else None
-                native_spawn = asyncio.create_subprocess_exec
-                runner = home/'fault-helper.py'
-                injected = {
-                    'backup': """
-original_hash = bootstrap.BootstrapSource._hash
-def wrong_second_hash(self, fd):
-    value = original_hash(self, fd)
-    self.test_hash_calls = getattr(self, 'test_hash_calls', 0)+1
-    return '0'*64 if self.test_hash_calls == 2 and self.path.parent == Path(SOURCE_ROOT) else value
-bootstrap.BootstrapSource._hash = wrong_second_hash
-""",
-                    'history_precommit': """
-original_history = bootstrap.require_bootstrap_idle_history
-def late_history(source, *, writer=None):
-    if writer is not None and source.path.parent == Path(SOURCE_ROOT):
-        writer.execute('INSERT INTO workflow_profile_leases VALUES (?,?,?)',
-            ('synthetic-unused-profile', 'synthetic-owner', 2147483647))
-    return original_history(source, writer=writer)
-bootstrap.require_bootstrap_idle_history = late_history
-""",
-                    'commit_uncertain': """
-original_connection = bootstrap.BootstrapSource._connection
-def deny_commit(self, path, *, readonly):
-    conn = original_connection(self, path, readonly=readonly)
-    if not readonly and path == self.path and path.parent == Path(SOURCE_ROOT):
-        conn.set_authorizer(lambda action, one, two, db, trigger: sqlite3.SQLITE_DENY
-            if action == sqlite3.SQLITE_TRANSACTION and one == 'COMMIT' else sqlite3.SQLITE_OK)
-    return conn
-bootstrap.BootstrapSource._connection = deny_commit
-""",
-                    'close': """
-from runtime.daemon.org_state import OrgState
-original_close = OrgState.close
-def uncertain_close(self):
-    if self.root == Path(SOURCE_ROOT):
-        raise OSError('synthetic original close uncertainty')
-    return original_close(self)
-OrgState.close = uncertain_close
-""",
-                }.get(fault)
-                if injected:
-                    runner.write_text('import sys, sqlite3\nfrom pathlib import Path\nfrom runtime.infrastructure import workflow_sequential_bootstrap as bootstrap\nSOURCE_ROOT = '+repr(str(path.parent))+'\n'+injected+'\nraise SystemExit(bootstrap.bootstrap_helper_main(sys.argv[1:]))\n')
-                    async def fault_spawn(*args, **kwargs):
-                        if '--workflow-sequential-bootstrap-helper' in args:
-                            offset = args.index('--workflow-sequential-bootstrap-helper')
-                            args = (args[0], str(runner), *args[offset+1:])
-                        return await native_spawn(*args, **kwargs)
-                    stack.enter_context(patch.object(asyncio, 'create_subprocess_exec', fault_spawn))
-                if fault == 'kill':
-                    actual_run = bootstrap.BootstrapSupervisor.run
-                    async def killed_run(worker, qualify):
-                        calls = 0
-                        async def original_qualification(identity, digest):
-                            nonlocal calls
-                            allowed = await qualify(identity, digest)
-                            calls += 1
-                            if calls == 2 and worker.discovery.root == path.parent:
-                                os.killpg(worker.process.pid, signal.SIGKILL)
-                                await worker.process.wait()
-                            return allowed
-                        return await actual_run(worker, original_qualification)
-                    stack.enter_context(patch.object(bootstrap.BootstrapSupervisor, 'run', killed_run))
-                if fault == 'history_precommit':
-                    # Retain a real committed WAL without checkpointing it. A
-                    # failed late gate must not move those bytes into the DB.
-                    keeper = stack.enter_context(closing(sqlite3.connect(path)))
-                    keeper.execute('PRAGMA journal_mode=WAL')
-                    keeper.execute('PRAGMA wal_autocheckpoint=0')
-                    keeper.execute("INSERT INTO a4_mount_sentinel VALUES(38,x'03')")
-                    keeper.commit()
-                    assert path.with_name(path.name+'-wal').stat().st_size > 0
-                release_spawn = None
-                if fault == 'late_spawn':
-                    import threading
-                    release_spawn = threading.Event()
-                    actual_supervisor_init = bootstrap.BootstrapSupervisor.__init__
-                    def delayed_owner(worker, discovery, settings):
-                        actual_supervisor_init(worker, discovery, settings)
-                        discovery.deadline = min(discovery.deadline, time.monotonic()+20.1)
-                    async def delayed_native_spawn(*args, **kwargs):
-                        if '--workflow-sequential-bootstrap-helper' in args:
-                            await asyncio.get_running_loop().run_in_executor(None, release_spawn.wait)
-                        return await native_spawn(*args, **kwargs)
-                    stack.enter_context(patch.object(bootstrap.BootstrapSupervisor, '__init__', delayed_owner))
-                    stack.enter_context(patch.object(asyncio, 'create_subprocess_exec', delayed_native_spawn))
-                original_bytes = path.read_bytes()
-                first_backup = None
-                for start in ('first', 'next'):
-                    before = {slug: (root/'happyranch.db').read_bytes() for slug, root in runtime.iter_org_roots()}
-                    def durable_inventory(root):
-                        with closing(sqlite3.connect((root/'happyranch.db').as_uri()+'?mode=ro', uri=True)) as conn:
-                            conn.execute('PRAGMA query_only=ON')
-                            conn.execute('BEGIN')
-                            return schema.sequential_storage_inventory(conn)
-                    inventories = None
-                    if start == 'next':
-                        inventories = {slug: durable_inventory(root) for slug, root in runtime.iter_org_roots()}
-                        # Byte-zero belongs to automatic setup. Ordinary startup
-                        # retains its existing transient publication-lease writes.
-                        probe = bootstrap.BootstrapStartup(home=home, runtime_root=runtime.root)
-                        probe.run(tuple(runtime.iter_org_roots()), Settings())
-                        assert not probe.workers, 'A4-M second setup spawned an installer'
-                        for route in probe.discoveries.values():
-                            route.close()
-                        assert all((root/'happyranch.db').read_bytes() == before[slug] for slug, root in runtime.iter_org_roots()), 'A4-M second automatic setup wrote org DB'
-                    state = entry._build_state(Settings())
-                    try:
-                        fallback = fault in ('integrity', 'ex', 'history') or start == 'first' and fault == 'backup'
-                        expected = set(slugs) if fault == 'success' or fallback else set() if fault == 'late_spawn' else {'family'}
-                        assert set(state._all_orgs_snapshot()) == expected, ('A4-M startup lost attachment isolation or bypassed hold', fault, state.broken_orgs)
-                        # Existing profile policy may hold other consumers when a
-                        # root is unavailable; A4 does not waive that global veto.
-                        if fault == 'late_spawn':
-                            owner = state._workflow_bootstrap
-                            worker = owner.workers[0]
-                            assert owner.thread is not None and owner.thread.is_alive() and not owner.loop.is_closed(), 'A4-M lost original pending loop'
-                            assert not worker.spawn.done() and not worker.reaped and not worker.discovery.fence._closed, 'A4-M replaced unresolved original spawn'
-                            try:
-                                asyncio.run(state.close_all())
-                            except bootstrap.BootstrapEvidenceError:
-                                pass
-                            else:
-                                raise AssertionError('A4-M shutdown accepted pending original')
-                            release_spawn.set()
-                            end = time.monotonic()+5
-                            while not worker.reaped and time.monotonic() < end:
-                                time.sleep(.01)
-                            assert worker.reaped and worker.process.returncode == -signal.SIGKILL, 'A4-M lost actual late child kill/reap'
-                            assert worker.expired and not worker.closed and not worker.permit_sent, 'A4-M accepted late result or invented closure'
-                            assert path.read_bytes() == original_bytes, 'A4-M late child changed source'
-                            assert not worker.discovery.fence._closed, 'A4-M late reap released unknown original EX'
-                            worker.discovery.fence.close()  # exact synthetic original, after assertions
-                            owner.loop.call_soon_threadsafe(owner.loop.stop)
-                            owner.thread.join(timeout=2)
-                            assert not owner.thread.is_alive(), 'A4-M fixture failed to join original loop'
-                            owner.loop.close()
-                            unlaunched = [route for route in owner.discoveries.values() if route is not worker.discovery]
-                            assert len(owner.workers) == 1 and len(unlaunched) == 1, 'A4-M launched another worker while original pending'
-                            other = unlaunched[0]
-                            print('A4-M unlaunched discovery closure', json.dumps(dict(org=other.root.name,
-                                closed=other.closed, fences=[dict(attempted=r['attempted'], closed=r['closed'],
-                                    native_closed=r['fence']._closed) for r in other.fences])), flush=True)
-                            assert other.closed and all(r['closed'] and r['fence']._closed for r in other.fences), 'A4-M refused unlaunched worker leaked discovery custody'
-                            assert all(r['closed'] for selected in other.selections for r in (*selected.connections, *selected.descriptors)), 'A4-M unlaunched discovery lost selector custody'
-                            assert set(owner.holds) == set(slugs), 'A4-M unlaunched cleanup erased visible HOLD'
-                            assert all((root/'happyranch.db').read_bytes() == before[slug] for slug, root in runtime.iter_org_roots()), 'A4-M unlaunched cleanup changed source DB'
-                            print('PASS A4-M actual mounted startup: late_spawn original retained/late child killed/reaped', flush=True)
-                            break
-                        if fault != 'success':
-                            assert ('happyranch' in state.broken_orgs) != fallback, 'A4-M wrong no-effect/unknown attachment'
-                            if fallback:
-                                assert state._workflow_bootstrap.hold_states['happyranch'] == 'not_installed'
-                                assert not state.orgs['happyranch'].db._conn.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'workflow_seq_*'").fetchone()
-                                assert not state.orgs['happyranch'].db._org_access_fence.exclusive
-                            status = read_setup_status(home, runtime.root, 'happyranch')
-                            expected_status = ('unknown', 'commit_uncertain') if fault in ('commit_uncertain', 'kill') else ('installed_unverified', 'installation_unverified') if fault == 'close' else None
-                            if expected_status:
-                                assert (status.state, status.reason) == expected_status, ('A4-M wrong retained uncertainty', fault, status)
-                            if fault in ('integrity', 'ex', 'history'):
-                                reason = dict(integrity='integrity_check_failed', ex='writer_exclusion_unproven', history='history_check_failed')[fault]
-                                assert (status.state, status.reason) == ('not_installed', reason), ('A4-M wrong pre-intent hold', fault, status)
-                                assert status.backup_path is None, 'A4-M pre-intent hold fabricated backup'
-                            if fault != 'close' and not fallback:
-                                assert path.read_bytes() == (original_bytes if start == 'first' else before['happyranch']), ('A4-M failed check changed source DB', fault)
-                            if start == 'next':
-                                assert not state._workflow_bootstrap.workers, 'A4-M replayed a failed or uncertain attempt'
-                            elif fault == 'integrity':
-                                worker = next(worker for worker in state._workflow_bootstrap.workers if worker.discovery.root == path.parent)
-                                assert worker.reaped and worker.closed and not worker.permit_sent, 'A4-M integrity refusal lost original no-effect custody'
-                                assert (worker.result['state'], worker.result['attempt_id']) == ('not_started', None), 'A4-M integrity refusal allocated an attempt'
-                            elif fault in ('backup', 'history_precommit', 'commit_uncertain', 'kill', 'close', 'late_spawn'):
-                                worker = next(worker for worker in state._workflow_bootstrap.workers if worker.discovery.root == path.parent)
-                                assert worker.reaped, 'A4-M lost original child reap'
-                                assert worker.permit_sent == (fault in ('commit_uncertain', 'close')), 'A4-M wrong original COMMIT boundary'
-                                if fault in ('kill', 'close'):
-                                    assert not worker.closed and not worker.discovery.fence._closed, 'A4-M fabricated closure or released unknown EX'
-                                    try:
-                                        asyncio.run(state.close_all())
-                                    except bootstrap.BootstrapEvidenceError as exc:
-                                        assert str(exc) == 'workflow_setup_original_worker_in_flight' and not state._shutdown_complete, 'A4-M wrong unresolved shutdown custody'
-                                    else:
-                                        raise AssertionError('A4-M shutdown claimed unresolved original closed')
-                                if fault == 'backup':
-                                    assert worker.result['reason'] == 'backup_verification_failed', 'A4-M backup verification not reached'
-                                if fault == 'history_precommit':
-                                    assert worker.result['reason'] == 'history_check_failed', 'A4-M final durable history check not reached'
-                                # All native handles are synthetic. Release this exact
-                                # retained parent only AFTER asserting unknown custody;
-                                # the actual private child has been reaped, no descendants.
-                                if not worker.discovery.fence._closed:
-                                    worker.discovery.fence.close()
-                        for slug, org in state._all_orgs_snapshot().items():
-                            if slug == 'happyranch' and fallback:
-                                assert not org.db._conn.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'workflow_seq_*'").fetchone(), 'A4-M fallback installed sequential storage'
-                                retained = b'\x01\x02' if fault == 'integrity' else b'original\0typed'
-                                assert tuple(org.db._conn.execute('SELECT id,v FROM a4_mount_sentinel WHERE id=37').fetchone()) == (37, retained), 'A4-M fallback changed retained typed cells'
-                                task_status = 'completed'
-                                assert [tuple(row) for row in org.db._conn.execute('SELECT id,status FROM tasks')] == [('TASK-mounted',task_status)], 'A4-M fallback changed native tasks'
-                                continue
-                            assert org.db._conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_schema_versions'").fetchone(), 'A4-M daemon startup did not install sequential storage'
-                            assert tuple(org.db._conn.execute('SELECT id,v FROM a4_mount_sentinel').fetchone()) == (37, b'original\0typed'), 'A4-M changed retained typed cells'
-                            assert tuple(tuple(row) for row in org.db._conn.execute(
-                                'SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions ORDER BY identity,version'
-                            )) == EXPECTED_REGISTERED_DEFINITIONS, 'A4-M missed qualified catalog registration'
-                            assert org.db._conn.execute('SELECT count(*) FROM workflow_seq_settings').fetchone()[0] == 0, 'A4-M setup allocated settings or Allow'
-                            assert org.db._conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 0, 'A4-M setup allocated a workflow run'
-                            assert [tuple(row) for row in org.db._conn.execute('SELECT id,status FROM tasks')] == [('TASK-mounted','completed')], 'A4-M setup changed native tasks'
-                            status = read_setup_status(home, runtime.root, slug)
-                            assert (status.state, status.reason) == ('installed_verified', 'registered'), ('A4-M missing registered evidence', status)
-                            backup = Path(status.backup_path)
-                            assert backup.is_file(), 'A4-M missing retained backup'
-                            record = json.loads((backup.parent/'01.json').read_text())
-                            assert hashlib.sha256(backup.read_bytes()).hexdigest() == record['backup_sha256'], 'A4-M backup hash not verified'
-                            assert sorted(x.name for x in backup.parent.iterdir()) == ['00.json','01.json','02.json','03.json','04.json','05.json','before.db'], 'A4-M incomplete registered phase chain'
-                            if slug == 'happyranch':
-                                if start == 'first':
-                                    first_backup = backup
-                                else:
-                                    assert backup == first_backup, 'A4-M second startup created another backup'
-                        audit_path = home/'runtime-audit.db'
-                        with closing(sqlite3.connect(audit_path.as_uri()+'?mode=ro', uri=True)) as conn:
-                            audits = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM audit_log WHERE task_id='' AND agent='daemon' AND action='workflow_setup_registered'")]
-                        installed = expected - {'happyranch'} if fallback else expected
-                        assert {row['org_slug'] for row in audits} == installed and len(audits) == len(installed), 'A4-M missing, duplicate or premature runtime registration audit'
-                    finally:
-                        if release_spawn is not None:
-                            release_spawn.set()
-                        asyncio.run(state.close_all())
-                        state.metrics_store.close()
-                    if start == 'next':
-                        assert all(durable_inventory(root) == inventories[slug] for slug, root in runtime.iter_org_roots()), 'A4-M second full startup changed durable SQL/typed rows/rowids'
-                    if blocker is not None:
-                        blocker.close()
-                        blocker = None
-                    assert not (home/'daemon.pid').exists() and not (home/'daemon.port').exists(), 'A4-M build served a listener'
-                    print('PASS A4-M actual mounted startup:', fault, start, flush=True)
-    if sys.argv[1:] == ['--bootstrap-startup']:
-        raise SystemExit(0)
-
-# A4-H exercises the actual private helper and original parent socket/EX custody.
-# Its source owners are known because this test creates and positively closes
-# every synthetic native handle. No production validator returns fake success.
-if sys.argv[1:] in ([], ['--bootstrap-worker']):
-    import asyncio
-    import signal
-    import socket
-    from runtime.infrastructure import workflow_sequential_bootstrap as bootstrap
-    from runtime.infrastructure import workflow_schema as schema
-    from runtime.infrastructure.org_access_fence import OrgAccessFence, OrgAccessHeld
-    from runtime.daemon.routes.orgs import _seed_skeleton
-    from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
-
-    worker_cases = ('success', 'refuse_source', 'refuse_commit', 'cancel', 'kill',
-                    'reserve', 'late_spawn', 'source_error', 'source_eof', 'attempt_eof', 'unsolicited',
-                    'foreign_permit', 'duplicate_permit', 'qualification_false', 'late_spawn_after_timeout')
-    for fault in worker_cases:
-        if worker_case is not None and worker_case != fault:
-            continue
-        with tempfile.TemporaryDirectory(prefix='a4-worker-') as scratch:
-            private = Path(scratch).resolve()
-            home, runtime = private/'home', private/'runtime'
-            home.mkdir(mode=0o700)
-            root = runtime/'orgs/scratch'
-            _seed_skeleton(root, from_example=None)
-            path = root/'happyranch.db'
-            db = Database(path)
-            try:
-                schema.initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
-                install_pause_schema(db, org_slug='scratch')
-                initialize_fresh_reviewer_agents(OrgPaths(root), db)
-                install_task_ownership(db, org_slug='scratch')
-                db._conn.execute('CREATE TABLE a4_helper_sentinel(id INTEGER PRIMARY KEY,v BLOB)')
-                db._conn.execute('INSERT INTO a4_helper_sentinel VALUES (37,?)', (b'original\0typed',))
-                db._conn.commit()
-                if fault == 'source_error':
-                    db.insert_task(TaskRecord(id='TASK-active', brief='synthetic pending owner'))
-                    # Pending tasks carry forward; a live workflow lease still
-                    # refuses source qualification before intent or backup.
-                    db._conn.execute('INSERT INTO workflow_profile_leases VALUES (?,?,?)',
-                        ('synthetic-unused-profile', 'synthetic-owner', 2147483647))
-                    db._conn.commit()
-            finally:
-                db.close()
-
-            def inventory():
-                with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=0)) as conn:
-                    conn.execute('PRAGMA query_only=ON')
-                    conn.execute('BEGIN')
-                    return schema.sequential_storage_inventory(conn)
-            original, before = inventory(), path.read_bytes()
-            with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
-                startup = bootstrap.BootstrapStartup(home=home, runtime_root=runtime)
-                route = startup.discover(root)
-                assert route.read() == 'absent', 'A4-H fixture did not select original EX'
-                namespace = home/'backups/workflow-sequential'/hashlib.sha256(str(runtime).encode()).hexdigest()/'scratch'
-                if fault in ('source_eof', 'attempt_eof', 'unsolicited'):
-                    left, right = socket.socketpair()
-                    control = bootstrap.BootstrapControl(right, route.deadline)
-                    source = bootstrap.BootstrapSource(fence=route.fence, deadline=route.deadline,
-                        control=control if fault == 'source_eof' else None)
-                    attempt = None
-                    try:
-                        if fault != 'source_eof':
-                            source.open()
-                            attempt = bootstrap.BootstrapAttempt(home=home, runtime_root=runtime, slug='scratch',
-                                fence=route.fence, source_identity=source.source_identity,
-                                source_inventory_digest=source.inventory_digest, deadline=route.deadline, control=control)
-                        if fault == 'unsolicited':
-                            left.sendall(b'{"command":"commit"}\n')
-                        else:
-                            left.shutdown(socket.SHUT_WR)
-                        started = time.monotonic()
-                        try:
-                            source.open() if attempt is None else attempt.begin()
-                        except bootstrap.BootstrapEvidenceError:
-                            pass
-                        else:
-                            raise AssertionError('A4-H source/phase effects after parent EOF or unsolicited permission')
-                        assert time.monotonic()-started < .2 and control.failed, 'A4-H parent check blocked or lost permanent revocation'
-                        assert not namespace.exists(), 'A4-H revoked parent allocated intent'
-                        if attempt is None:
-                            assert not source.connections, 'A4-H revoked source opened SQLite'
-                    finally:
-                        source.close()
-                        if attempt is not None:
-                            attempt.close()
-                        left.close()
-                        right.close()
-                        route.close()
-                    assert inventory() == original and path.read_bytes() == before, 'A4-H revoked owner changed original'
-                    print('PASS A4-H original worker/permit/cancellation:', fault, flush=True)
-                    continue
-
-                async def run_worker():
-                    worker = bootstrap.BootstrapSupervisor(route, Settings())
-                    loop = asyncio.get_running_loop()
-                    calls, source_proofs, spawned = [], [], []
-                    offset = [0.0]
-                    clock = SimpleNamespace(monotonic=lambda: time.monotonic()+offset[0])
-                    actual_spawn = asyncio.create_subprocess_exec
-                    actual_send = loop.sock_sendall
-                    release = asyncio.Event()
-                    outer = asyncio.current_task()
-
-                    async def transport_fault(channel, raw):
-                        message = json.loads(raw)
-                        if message.get('command') == 'commit':
-                            if fault == 'foreign_permit':
-                                message['attempt_id'] = '0'*32
-                                raw = json.dumps(message, separators=(',', ':')).encode()+b'\n'
-                            elif fault == 'duplicate_permit':
-                                raw += raw
-                        return await actual_send(channel, raw)
-
-                    async def delayed_spawn(*args, **kwargs):
-                        process = await actual_spawn(*args, **kwargs)
-                        spawned.append(process)
-                        offset[0] = route.deadline-time.monotonic()+(1 if fault == 'late_spawn_after_timeout' else -19)
-                        await release.wait()
-                        return process
-
-                    async def qualify(identity, digest):
-                        calls.append((identity, digest))
-                        # Independent original persisted source, still legacy at
-                        # BOTH permission boundaries, with exact original cells.
-                        assert identity[:3] == (str(path), *route.fence.database_identity), 'A4-H wrong source binding'
-                        assert digest == hashlib.sha256(json.dumps(original, sort_keys=True,
-                            separators=(',', ':'), ensure_ascii=False).encode()).hexdigest(), 'A4-H wrong source inventory binding'
-                        source_proofs.append(inventory() == original)
-                        assert source_proofs[-1], 'A4-H rehearsal/permit after source COMMIT'
-                        if len(calls) == 1:
-                            assert not namespace.exists(), 'A4-H intent before parent qualification'
-                            if fault == 'refuse_source':
-                                raise ValueError('synthetic original qualification refusal')
-                            if fault == 'qualification_false':
-                                return False
-                        else:
-                            attempts = list(namespace.iterdir())
-                            assert len(attempts) == 1, 'A4-H allocated multiple attempts'
-                            record = json.loads((attempts[0]/'02.json').read_bytes())
-                            assert record['phase'] == 'pre_commit' and not (attempts[0]/'03.json').exists(), 'A4-H permit before durable pre_commit or after COMMIT'
-                            if fault == 'refuse_commit':
-                                raise ValueError('synthetic final original qualification refusal')
-                            if fault == 'cancel':
-                                outer.cancel()
-                                until = time.monotonic()+2
-                                while not worker.expired and time.monotonic() < until:
-                                    await asyncio.sleep(.001)
-                            if fault == 'kill':
-                                os.killpg(worker.process.pid, signal.SIGKILL)
-                                await asyncio.shield(worker.reap_task)
-                            if fault == 'reserve':
-                                offset[0] = route.deadline-time.monotonic()-19
-                        return True
-
-                    async def late_release():
-                        while not worker.expired:
-                            await asyncio.sleep(.001)
-                        # The actual returned child is still owned by the pending
-                        # spawn; positive closure must not be invented meanwhile.
-                        assert worker.spawn is not None and not worker.spawn.done(), 'A4-H lost pending original spawn'
-                        assert not worker.reaped and not worker.closed, 'A4-H invented delayed-spawn closure'
-                        prior_offset, offset[0] = offset[0], 0
-                        second = bootstrap.BootstrapSupervisor(route, Settings())
-                        second_task = asyncio.create_task(second.run(qualify))
-                        await asyncio.sleep(.01)
-                        if not second_task.done():
-                            release.set()
-                            second_task.cancel()
-                            await asyncio.gather(second_task, return_exceptions=True)
-                            raise AssertionError('A4-H admitted replacement behind unresolved original spawn')
-                        try:
-                            await second_task
-                        except bootstrap.BootstrapEvidenceError as exc:
-                            assert str(exc) == 'workflow_setup_original_worker_in_flight', 'A4-H wrong original-worker refusal'
-                        else:
-                            raise AssertionError('A4-H admitted replacement behind unresolved original spawn')
-                        assert second.spawn is None, 'A4-H replacement spawned before original closure'
-                        offset[0] = prior_offset
-                        release.set()
-
-                    error, value, releaser = None, None, None
-                    with ExitStack() as stack:
-                        stack.enter_context(patch.object(bootstrap, 'time', clock))
-                        if fault in ('foreign_permit', 'duplicate_permit'):
-                            stack.enter_context(patch.object(loop, 'sock_sendall', side_effect=transport_fault))
-                        if fault in ('late_spawn', 'late_spawn_after_timeout'):
-                            stack.enter_context(patch.object(asyncio, 'create_subprocess_exec', side_effect=delayed_spawn))
-                            if fault == 'late_spawn':
-                                releaser = asyncio.create_task(late_release())
-                        try:
-                            value = await worker.run(qualify)
-                        except BaseException as exc:
-                            error = exc
-                        if releaser is not None:
-                            await releaser
-                        if fault == 'late_spawn_after_timeout':
-                            assert not worker.spawn.done() and worker.process is None and not worker.reaped and not worker.closed, 'A4-H dropped unresolved original after deadline'
-                            try:
-                                route.close()
-                            except bootstrap.BootstrapEvidenceError as exc:
-                                assert str(exc) == 'workflow_setup_original_worker_in_flight', 'A4-H wrong original discovery close refusal'
-                            else:
-                                release.set()
-                                process = await worker.spawn
-                                if process.returncode is None:
-                                    os.killpg(process.pid, signal.SIGKILL)
-                                await process.wait()
-                                raise AssertionError('A4-H released original discovery behind unresolved spawn')
-                            release.set()
-                        if worker.spawn is not None:
-                            process = await worker.spawn
-                            await process.wait()
-                            if fault == 'late_spawn_after_timeout':
-                                assert process.returncode == -signal.SIGKILL, 'A4-H lost late original child kill'
-                    if fault == 'success':
-                        assert error is None and value['state'] == 'verified' and value['reason'] == 'storage_verified', ('A4-H actual helper failed', error, worker.result)
-                        assert worker.reaped and worker.closed and worker.permit_sent and len(calls) == 2, 'A4-H lost exact parent/child closure or repeated permit'
-                    else:
-                        assert error is not None, ('A4-H refused worker succeeded', fault)
-                        assert not worker.result or worker.result['state'] != 'verified', 'A4-H late success after refusal/cancellation'
-                        assert worker.expired and (not worker.permit_sent or fault in ('foreign_permit', 'duplicate_permit')), 'A4-H granted COMMIT after stop/reserve/refusal'
-                        if fault == 'source_error':
-                            assert (worker.result['state'], worker.result['reason'], worker.result['attempt_id']) == ('not_started', 'history_check_failed', None), 'A4-H live lease missed pre-intent source refusal'
-                        if fault == 'kill':
-                            assert worker.process.returncode == -signal.SIGKILL, 'A4-H lost original pre-COMMIT kill observation'
-                        assert isinstance(error, asyncio.CancelledError) == (fault == 'cancel'), 'A4-H swallowed process cancellation'
-                        assert len(calls) == (0 if fault in ('source_error', 'late_spawn', 'late_spawn_after_timeout') else 1 if fault in ('refuse_source', 'qualification_false') else 2), 'A4-H intended permission boundary not reached'
-                    assert worker.process is not None and worker.process.returncode is not None, 'A4-H original process not reaped'
-                    # Even a positively closed child must not drop the parent's
-                    # ORIGINAL EX before final registration/status/attachment.
-                    route.fence.assert_held()
-                    try:
-                        other = OrgAccessFence.acquire(root, exclusive=True)
-                    except OrgAccessHeld:
-                        pass
-                    else:
-                        other.close()
-                        raise AssertionError('A4-H released original parent EX')
-                    original_spawn, original_process = worker.spawn, worker.process
-                    try:
-                        await worker.run(qualify)
-                    except bootstrap.BootstrapEvidenceError:
-                        pass
-                    else:
-                        raise AssertionError('A4-H replayed original worker')
-                    assert worker.spawn is original_spawn and worker.process is original_process, 'A4-H replayed original worker'
-                    return worker
-
-                worker = asyncio.run(run_worker())
-                route.close()
-                if fault == 'success':
-                    attempts = list(namespace.iterdir())
-                    assert len(attempts) == 1 and sorted(p.name for p in attempts[0].iterdir()) == [
-                        '00.json', '01.json', '02.json', '03.json', '04.json', '05.json', 'before.db'], 'A4-H missing registered phase'
-                    with closing(sqlite3.connect(path)) as conn:
-                        assert conn.execute('SELECT * FROM a4_helper_sentinel').fetchall() == [(37, b'original\0typed')], 'A4-H changed retained typed/rowid cells'
-                        assert tuple(tuple(row) for row in conn.execute(
-                            'SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions ORDER BY identity,version'
-                        )) == EXPECTED_REGISTERED_DEFINITIONS, 'A4-H missing actual qualified source registration'
-                else:
-                    assert inventory() == original and path.read_bytes() == before, 'A4-H failed worker changed original source'
-                    if fault in ('refuse_commit', 'cancel', 'kill', 'reserve', 'foreign_permit', 'duplicate_permit'):
-                        attempts = list(namespace.iterdir())
-                        assert len(attempts) == 1 and (attempts[0]/'02.json').exists() and not (attempts[0]/'03.json').exists(), 'A4-H lost no-replay pre_commit uncertainty'
-                        assert (attempts[0]/'before.db').exists(), 'A4-H discarded verified backup'
-                    else:
-                        assert not namespace.exists(), 'A4-H refused source allocated attempt'
-                assert not (home/'daemon.pid').exists() and not (home/'daemon.port').exists(), 'A4-H helper started daemon/listener'
-                print('PASS A4-H original worker/permit/cancellation:', fault, flush=True)
-    if sys.argv[1:]:
-        raise SystemExit(0)
 
 # A4 connection custody and per-org isolation use this existing shell venue.
 # Faults/observers are local to each temporary fixture; no production test hook.
@@ -11256,7 +12270,8 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
             before = file_state(path)
             with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
                 (home / 'runtimes.yaml').write_text('active: ' + str(runtime.root) + '\nregistered:\n- ' + str(runtime.root) + '\n')
-                state = SimpleNamespace(runtime=runtime, orgs={}, settings=Settings(), is_idle=False)
+                state = SimpleNamespace(runtime=runtime, orgs={}, settings=Settings(), is_idle=False,
+                                        orgs_snapshot=lambda: dict(state.orgs))
                 def setup_attempt(module, method, args):
                     clean = {key: value for key, value in os.environ.items() if key not in module._MARKERS}
                     with patch.dict(os.environ, clean, clear=True):
@@ -11913,304 +12928,6 @@ def inline_sql_observation(case, *, collected_failures=None):
            if reads else 'physical=0; no sequential complete reader in this case'), flush=True)
 
 
-# S2b extends the A4 private startup venue, using its real coordinator/helper,
-# installer, complete readers and registrar; no listener or executor starts.
-if sys.argv[1:] in ([], ['--automatic-schema2']):
-    from runtime.daemon.routes.orgs import _seed_skeleton
-    from runtime.daemon.workflow_setup_status import read_setup_status
-    from runtime.infrastructure import workflow_sequential_bootstrap as bootstrap
-    from runtime.infrastructure import workflow_schema as schema
-    from runtime.infrastructure.workflow_sequential_schema import SEQUENTIAL_RETAINED_TABLES
-    from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
-
-    def automatic_inventory(path):
-        with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as conn:
-            conn.execute('BEGIN')
-            return schema.sequential_storage_inventory(conn, allowance=schema.SequentialInstallAllowance(deadline=time.monotonic()+5))
-
-    def historical_setup_evidence(home, runtime, root):
-        # Historical @1 journal fixture. These literal records are input to the
-        # production reader, never a substitute for installation or qualification.
-        key = hashlib.sha256(str(runtime).encode()).hexdigest()
-        attempt = home/'backups/workflow-sequential'/key/root.name/'schema1-original'
-        attempt.mkdir(parents=True, mode=0o700)
-        for parent in (attempt.parent, attempt.parent.parent, attempt.parent.parent.parent, attempt.parent.parent.parent.parent):
-            parent.chmod(0o700)
-        path, backup = root/'happyranch.db', attempt/'before.db'
-        with closing(sqlite3.connect(path)) as conn, closing(sqlite3.connect(backup)) as copy:
-            conn.backup(copy)
-        backup.chmod(0o600)
-        info, previous = path.stat(), None
-        for sequence, phase in enumerate(('intent', 'backup_verified', 'pre_commit', 'committed', 'verified', 'registered')):
-            state, reason = bootstrap._STATES[phase]
-            value = dict(format='workflow-setup-event@1', runtime_key=key, org_slug=root.name,
-                attempt_id=attempt.name, sequence=sequence, previous_digest=previous,
-                phase=phase, state=state, reason=reason, attempt_time='2026-11-19T00:00:00+00:00',
-                backup_path=str(backup), db_identity=dict(path=str(path), device=info.st_dev, inode=info.st_ino),
-                source_inventory_digest='a'*64, backup_sha256=None if sequence == 0 else hashlib.sha256(backup.read_bytes()).hexdigest(),
-                target_version=1)
-            raw = json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
-            record = attempt/f'{sequence:02}.json'
-            record.write_bytes(raw)
-            record.chmod(0o600)
-            previous = hashlib.sha256(raw).hexdigest()
-        return {file: file.read_bytes() for file in attempt.iterdir()}
-
-    scenarios = [(case, prior) for case in AUTOMATIC_SCHEMA2_CASES
-                 for prior in ((True, False) if case in ('installed_empty', 'installed_history', 'qualification_failure') else (case != 'unknown_close_unregistered',))]
-    for case, with_prior in scenarios:
-        unknown_close = case in ('unknown_close_registered', 'unknown_close_unregistered')
-        if automatic_schema2_case not in (None, 'all', case):
-            continue
-        with tempfile.TemporaryDirectory(prefix='s2b-automatic-') as scratch, ExitStack() as stack:
-            home = Path(scratch).resolve()
-            runtime = home/'runtime'
-            stack.enter_context(patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}))
-            if case == 'startup_budget':
-                from runtime.daemon import __main__ as entry
-                from runtime.runtime import RuntimeDir
-                from runtime.platform.passthrough_backend import PassthroughBackend
-                RuntimeDir.init(runtime)
-                (home/'runtimes.yaml').write_text(json.dumps(dict(active=str(runtime), registered=[str(runtime)])))
-                stack.enter_context(patch('runtime.platform.backend_factory.select_session_backend', return_value=PassthroughBackend()))
-            roots, retained_evidence = [], {}
-            slugs = ('happyranch', 'danze', 'family') if case == 'startup_budget' else ('scratch',)
-            for slug in slugs:
-                root = runtime/'orgs'/slug
-                _seed_skeleton(root, from_example=None)
-                db = Database(root/'happyranch.db')
-                schema.initialize_complete_org_schema(db, expected_org_slug=slug, layout='J')
-                install_pause_schema(db, org_slug=slug)
-                install_task_ownership(db, org_slug=slug)
-                initialize_fresh_reviewer_agents(OrgPaths(root), db)
-                db.close()
-                org = OrgState.load(slug=slug, root=root, settings=Settings())
-                org.close()
-                path = root/'happyranch.db'
-                if case != 'absent_schema2':
-                    conn = sqlite3.connect(path)
-                    conn.row_factory = sqlite3.Row
-                    conn.execute('PRAGMA foreign_keys=ON')
-                    with schema._schema_snapshot(conn):
-                        identity = schema._coding_org_identity(conn, expected_org_slug=slug, expected_path=str(path))
-                        inventory = schema.sequential_storage_inventory(conn)
-                    assert schema.install_sequential_schema(conn, expected_org_slug=slug, expected_path=str(path),
-                        source_identity=identity, source_inventory=inventory, offline_check=lambda: None) == 'installed'
-                    conn.close()
-                    org = OrgState.load(slug=slug, root=root, settings=Settings())
-                    try:
-                        if case in ('installed_empty', 'qualification_failure'):
-                            # Reuse the nearest valid settings/original-save fixture,
-                            # stopping before its first run rather than reproducing it.
-                            org.db._conn.set_authorizer(lambda action, table, *_: sqlite3.SQLITE_DENY
-                                if action == sqlite3.SQLITE_INSERT and table == 'workflow_seq_runs' else sqlite3.SQLITE_OK)
-                            try:
-                                populate_sequential(org.db)
-                            except sqlite3.DatabaseError as exc:
-                                assert str(exc) == 'not authorized', exc
-                            else:
-                                raise AssertionError('S2b empty fixture created a run')
-                            finally:
-                                org.db._conn.set_authorizer(None)
-                            org.db._conn.commit()
-                        elif case == 'installed_history' or unknown_close:
-                            populate_returned(org.db)
-                        elif case == 'startup_budget':
-                            # Production-shaped retained native payload/ownership:
-                            # three orgs, each 2048 ended tasks and >8MiB briefs.
-                            for n in range(2048):
-                                org.db.insert_task(TaskRecord(id=f'TASK-sized-{n}', brief='x'*4096, status='completed'))
-                    finally:
-                        org.close()
-                    if with_prior:
-                        retained_evidence.update(historical_setup_evidence(home, runtime, root))
-                roots.append((slug, root))
-            original = {slug: automatic_inventory(root/'happyranch.db') for slug, root in roots}
-            original_bytes = {slug: (root/'happyranch.db').read_bytes() for slug, root in roots}
-            runner = home/'qualification-fault.py'
-            if case == 'qualification_failure' or unknown_close:
-                # Existing test-side private-helper technique; no production seam.
-                if unknown_close:
-                    # Refuse real @1 history before attempt allocation, then
-                    # lose positive original source-close proof as in F1.
-                    runner.write_text("import sys\nfrom runtime.infrastructure import workflow_sequential_bootstrap as b\n"
-                        "original_close = b.BootstrapSource.close\ndef unknown_close(self):\n"
-                        "    original_close(self)\n    raise OSError('synthetic source native close uncertainty')\n"
-                        "b.BootstrapSource.close = unknown_close\nraise SystemExit(b.bootstrap_helper_main(sys.argv[1:]))\n")
-                else:
-                    # Refuse the actual default target reader inside the writer
-                    # transaction before durable pre_commit/parent permit/COMMIT.
-                    runner.write_text("import sys\nfrom runtime.infrastructure import workflow_sequential_bootstrap as b\n"
-                        "def refuse(self, conn):\n    assert conn.in_transaction\n    raise b.BootstrapEvidenceError('workflow_setup_history_synthetic_target')\n"
-                        "b.BootstrapInstall._default_target = refuse\nraise SystemExit(b.bootstrap_helper_main(sys.argv[1:]))\n")
-                import asyncio
-                actual_spawn = asyncio.create_subprocess_exec
-                async def fault_spawn(*args, **kwargs):
-                    if '--workflow-sequential-bootstrap-helper' in args:
-                        offset = args.index('--workflow-sequential-bootstrap-helper')
-                        args = (args[0], str(runner), *args[offset+1:])
-                    return await actual_spawn(*args, **kwargs)
-                stack.enter_context(patch.object(asyncio, 'create_subprocess_exec', fault_spawn))
-            setup = bootstrap.BootstrapStartup(home=home, runtime_root=runtime)
-            setup.run(tuple(roots), Settings())
-            for discovery in setup.discoveries.values():
-                discovery.close()
-            setup.require_closed()
-            if unknown_close:
-                slug, root = roots[0]
-                worker = setup.workers[0]
-                assert worker.result['state'] == 'unknown' and not worker.closed and worker.reaped, worker.result
-                assert worker.result['attempt_id'] is None and not worker.permit_sent, worker.result
-                assert worker.result['reason'] == 'history_check_failed', worker.result
-                assert setup.hold_states[slug] == 'unknown', f'F1 {case}: lost original close uncertainty'
-                key = hashlib.sha256(str(runtime).encode()).hexdigest()
-                hold = json.loads((home/'backups/workflow-sequential'/key/slug/'hold.json').read_text())
-                assert (hold['format'], hold['state']) == ('workflow-setup-hold@2', 'unknown'), f'F1 {case}: durable unknown hold became fallbackable: {hold}'
-                assert (hold['predecessor'] is not None) == with_prior
-                status = read_setup_status(home, runtime, slug)
-                assert (status.state, status.reason) == ('unknown', 'history_check_failed'), f'F1 {case}: served unknown hold lost its state/cause: {status}'
-                assert automatic_inventory(root/'happyranch.db') == original[slug]
-                assert (root/'happyranch.db').read_bytes() == original_bytes[slug]
-                assert all(file.read_bytes() == raw for file, raw in retained_evidence.items())
-                latched = {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()}
-                # A later startup has positively closed discovery and no worker.
-                # It must still refuse the durable unknown before ordinary SH.
-                next_setup = bootstrap.BootstrapStartup(home=home, runtime_root=runtime)
-                next_setup.run(tuple(roots), Settings())
-                for discovery in next_setup.discoveries.values():
-                    discovery.close()
-                next_setup.require_closed()
-                assert not next_setup.workers and next_setup.hold_states.get(slug) == 'unknown', f'F1 {case}: later startup permitted fallback'
-                discovery = next_setup.discoveries[root]
-                assert discovery.failed and discovery.result is None, f'F1 {case}: selector accepted unknown as held'
-                assert str(discovery.primary) == 'workflow_setup_attempt_latched', discovery.primary
-                try:
-                    next_setup.take_shared(root)
-                except bootstrap.BootstrapEvidenceError as exc:
-                    assert str(exc) == 'workflow_setup_discovery_transfer_refused', exc
-                else:
-                    raise AssertionError(f'F1 {case}: uncertain original attached under fresh SH')
-                assert {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()} == latched
-                assert (root/'happyranch.db').read_bytes() == original_bytes[slug]
-                status = read_setup_status(home, runtime, slug)
-                assert (status.state, status.reason) == ('unknown', 'history_check_failed'), status
-                print('PASS S2b F1', case, 'durable=unknown status=unknown later_fallback=refused', 'prior_schema1_journal='+str(with_prior), flush=True)
-                continue
-            for slug, root in roots:
-                path = root/'happyranch.db'
-                after = automatic_inventory(path)
-                status = read_setup_status(home, runtime, slug)
-                if case in ('installed_history', 'qualification_failure'):
-                    assert slug in setup.holds, f'S2b {case}: missing visible refusal'
-                    assert after == original[slug] and path.read_bytes() == original_bytes[slug], f'S2b {case}: changed source on refusal'
-                    assert status.state == 'installed_unverified', f'S2b {case}: schema1 falsely reported schema2 verified: {status}'
-                    if case == 'qualification_failure':
-                        worker = setup.workers[0]
-                        assert not worker.permit_sent and worker.closed and worker.reaped
-                        assert worker.result['reason'] == 'history_check_failed', worker.result
-                        assert status.backup_path and Path(status.backup_path).is_file(), 'S2b qualification_failure: original backup omitted'
-                        backup = Path(status.backup_path)
-                        assert automatic_inventory(backup) == original[slug], 'S2b qualification_failure: backup not original'
-                        assert not (backup.parent/'02.json').exists() or json.loads((backup.parent/'02.json').read_text())['phase'] == 'not_upgraded'
-                    else:
-                        assert status.reason == 'history_check_failed', status
-                else:
-                    assert not setup.holds, f'S2b {case}: upgrade refused: {setup.holds}'
-                    with closing(sqlite3.connect(path)) as conn:
-                        assert conn.execute('SELECT version FROM workflow_seq_schema_versions').fetchone() == (2,), f'S2b {case}: automatic target is not schema2'
-                        assert conn.execute('PRAGMA foreign_key_check').fetchone() is None
-                    assert (status.state, status.reason) == ('installed_verified', 'registered'), status
-                    backup = Path(status.backup_path)
-                    assert automatic_inventory(backup) == original[slug], f'S2b {case}: backup not original'
-                    event = json.loads((backup.parent/'01.json').read_text())
-                    assert event['target_version'] == 2 and hashlib.sha256(backup.read_bytes()).hexdigest() == event['backup_sha256']
-                    assert all(stat.S_IMODE(parent.stat().st_mode) == 0o700 for parent in
-                        (backup.parent, backup.parent.parent, backup.parent.parent.parent, backup.parent.parent.parent.parent, backup.parent.parent.parent.parent.parent))
-                    for table, rows in original[slug][1].items():
-                        if not table.startswith('workflow_seq_') or table in SEQUENTIAL_RETAINED_TABLES:
-                            assert after[1][table] == rows, f'S2b {case}: changed retained {table}'
-                    assert json.loads((backup.parent/'02.json').read_text())['phase'] == 'pre_commit'
-            assert all(file.read_bytes() == raw for file, raw in retained_evidence.items()), 'S2b rewrote historical setup evidence/backup'
-            if case == 'startup_budget':
-                started = time.monotonic()
-                with inline_sql_observation('S2b startup_budget first'):
-                    state = entry._build_state(Settings())
-                    try:
-                        assert set(state._all_orgs_snapshot()) == set(slugs) and not state.broken_orgs
-                        assert not state._workflow_bootstrap.workers, 'S2b first load repeated installation'
-                    finally:
-                        import asyncio
-                        asyncio.run(state.close_all())
-                        state.metrics_store.close()
-                first_seconds = time.monotonic()-started
-                assert first_seconds <= 10, f'S2b startup_budget: first all-org load exceeded 10s: {first_seconds}'
-                print(f'S2b startup_budget first_all_org_seconds={first_seconds:.3f} orgs={len(roots)} rows_per_org=2048 brief_bytes_per_org=8388608', flush=True)
-            if case in ('installed_history', 'qualification_failure'):
-                latched = {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()}
-                next_setup = bootstrap.BootstrapStartup(home=home, runtime_root=runtime)
-                next_setup.run(tuple(roots), Settings())
-                for discovery in next_setup.discoveries.values():
-                    discovery.close()
-                next_setup.require_closed()
-                assert not next_setup.workers and set(next_setup.holds) == set(slugs), 'S2b refusal replayed installer'
-                assert {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()} == latched, 'S2b refusal rewrote or added latch/backup'
-                assert all((root/'happyranch.db').read_bytes() == original_bytes[slug] for slug, root in roots), 'S2b refusal next load changed original'
-            if case in ('next_load', 'startup_budget'):
-                before = {slug: automatic_inventory(root/'happyranch.db') for slug, root in roots}
-                images = {slug: (root/'happyranch.db').read_bytes() for slug, root in roots}
-                setup_files = {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()}
-                audit_bytes = (home/'runtime-audit.db').read_bytes()
-                next_setup = bootstrap.BootstrapStartup(home=home, runtime_root=runtime)
-                started = time.monotonic()
-                next_setup.run(tuple(roots), Settings())
-                for discovery in next_setup.discoveries.values():
-                    discovery.close()
-                assert not next_setup.workers and not next_setup.holds, 'S2b next_load: reinstalled or held schema2'
-                assert {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()} == setup_files, 'S2b next_load: setup journal/backup writes'
-                assert (home/'runtime-audit.db').read_bytes() == audit_bytes, 'S2b next_load: setup audit writes'
-                assert all((root/'happyranch.db').read_bytes() == images[slug] for slug, root in roots), 'S2b next_load: automatic setup wrote'
-                with inline_sql_observation('S2b '+case+' next'):
-                    if case == 'startup_budget':
-                        state = entry._build_state(Settings())
-                        try:
-                            assert set(state._all_orgs_snapshot()) == set(slugs) and not state.broken_orgs
-                            assert not state._workflow_bootstrap.workers, 'S2b next load repeated installation'
-                        finally:
-                            asyncio.run(state.close_all())
-                            state.metrics_store.close()
-                    else:
-                        for slug, root in roots:
-                            org = OrgState.load(slug=slug, root=root, settings=Settings())
-                            org.close()
-                    for slug, root in roots:
-                        assert automatic_inventory(root/'happyranch.db') == before[slug], 'S2b next_load: durable rows changed'
-                seconds = time.monotonic()-started
-                assert seconds <= 10, f'S2b startup_budget: all-org next load exceeded 10s: {seconds}'
-                print(f'S2b {case} ordinary_all_org_seconds={seconds:.3f} orgs={len(roots)}', flush=True)
-            if case == 'installed_empty' and with_prior:
-                # A syntactically valid complete chain cannot repoint the old
-                # backup/attempt. Rehashing is test input corruption only.
-                backup = Path(read_setup_status(home, runtime, 'scratch').backup_path)
-                records = {file: file.read_bytes() for file in backup.parent.glob('*.json')}
-                previous = None
-                for file in sorted(records):
-                    value = json.loads(records[file])
-                    value['predecessor']['digest'] = '0'*64
-                    value['previous_digest'] = previous
-                    raw = json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
-                    file.write_bytes(raw)
-                    previous = hashlib.sha256(raw).hexdigest()
-                try:
-                    status = read_setup_status(home, runtime, 'scratch')
-                    assert status.state == 'unknown' and status.backup_path is None, 'S2b installed_empty: accepted repointed predecessor'
-                finally:
-                    for file, raw in records.items():
-                        file.write_bytes(raw)
-                        assert file.read_bytes() == raw
-                assert read_setup_status(home, runtime, 'scratch').state == 'installed_verified'
-            print('PASS S2b', case, 'prior_schema1_journal='+str(with_prior), flush=True)
-    if sys.argv[1:] == ['--automatic-schema2']:
-        raise SystemExit(0)
 
 if sys.argv[1:] in ([], ['--fresh-catalog']):
     import asyncio
@@ -12288,6 +13005,30 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                 finally:
                     db.close()
 
+        # A valid but nonempty workflow table cannot certify a fresh target.
+        # The old complete reader accepted this unused reviewed definition.
+        from runtime.infrastructure import workflow_task_ownership as fresh_owner
+        original_fresh_owner = fresh_owner.initialize_fresh_sequential_ownership
+        def nonpristine(conn):
+            original_fresh_owner(conn)
+            compiled = read_coding_release()
+            pin = compiled.pin
+            conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
+                ('unexpected-definition', pin.identity, pin.version, compiled.raw, pin.definition_digest,
+                 pin.source_digest, pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
+        with tempfile.TemporaryDirectory(prefix='a2-nonpristine-') as scratch:
+            path = Path(scratch)/'new.db'
+            with patch.object(fresh_owner, 'initialize_fresh_sequential_ownership', nonpristine):
+                try:
+                    initialize_fresh_org_database(path, expected_org_slug='scratch')
+                except ValueError as exc:
+                    assert str(exc) == 'workflow_fresh_creation_requires_empty_workflow_layout', str(exc)
+                else:
+                    raise AssertionError('fresh initializer accepted nonpristine workflow data')
+            with sqlite3.connect(path) as conn:
+                assert not conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_definitions'").fetchone(), 'nonpristine creation left partial sequential schema'
+            print('PASS A2-J nonpristine owned workflow data refuses and rolls back', flush=True)
+
         with tempfile.TemporaryDirectory(prefix='a2-historical-') as scratch:
             # Historical constructor defaults are observed independently of the
             # new owner and the literal combined target.
@@ -12326,8 +13067,8 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                         org = state.orgs['scratch']
                         db, conn = org.db, org.db._conn
                         history = read_sequential_history(conn, expected_org_slug='scratch')
-                        assert history.layout.document == 'J' and history.layout.sequential and history.layout.ownership == 2, 'A2 route must initialize fresh combined J+Coding+sequential+ownership2'
-                        assert _layout(conn) == _canonical_sequential_layout('J', coding_extension=True, owner_indexed=True, ownership=2), 'A2 route differs from independent combined reference'
+                        assert history.layout.document == 'J' and history.layout.sequential and history.layout.ownership == 2 and history.layout.schema_version == 2, 'A2 route must initialize fresh combined J+Coding+sequential+ownership2'
+                        assert _layout(conn) == _canonical_sequential_layout('J', coding_extension=True, owner_indexed=True, ownership=2, schema_version=2), 'A2 route differs from independent combined reference'
                         assert list(org.teams.teams()) == ['default']
                         manager = org.teams.manager_for_team('default')
                         assert manager.kind == 'human' and manager.principal == 'founder' and manager.workers == ()
@@ -12337,6 +13078,23 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                         assert resolve_reviewer_configuration(db, known_agents=set()).state == 'none'
                         for table in ('workflow_seq_settings', 'workflow_seq_settings_operations', 'workflow_seq_runs', 'workflow_seq_visits', 'tasks', 'workflow_coding_mappings'):
                             assert conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] == 0, 'A2 fresh route allocated ' + table
+                        expected_pins = [
+                            ('release/happyranch/coding', 2,
+                             '5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065',
+                             'a3b012d117c5905a1bac3c67a3158a8b1afa5a571acdba73c876ac7de24f790c',
+                             'workflow-sequential-compiler@1', 'workflow-sequential-validator@1',
+                             'workflow-sequential-interpreter@1', 'workflow-sequential-capabilities@1'),
+                            ('release/happyranch/coding', 3,
+                             'ee1e8f6d3d8117c8c0f9b1b551c166e58944ae3ef137e89b68b30f6fd08f7c36',
+                             '65b1045adf4f204f918a70a281b5a3c8cae7eaa7d9b603a3e7f3bd6242581dae',
+                             'workflow-sequential-compiler@2', 'workflow-sequential-validator@2',
+                             'workflow-sequential-interpreter@2', 'workflow-sequential-capabilities@2'),
+                            ('release/happyranch/draft-review', 1,
+                             '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
+                             'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65',
+                             'workflow-sequential-compiler@2', 'workflow-sequential-validator@2',
+                             'workflow-sequential-interpreter@2', 'workflow-sequential-capabilities@2')]
+                        assert [tuple(row) for row in conn.execute('SELECT identity,version,source_digest,definition_digest,compiler_pin,validator_pin,interpreter_pin,capability_pin FROM workflow_seq_definitions ORDER BY identity,version')] == expected_pins
                         compiled = read_coding_release()
                         expected_catalog = (('release/happyranch/coding', 2,
                             '5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065',
@@ -12461,17 +13219,28 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                     finally:
                         startup.close()
                     print('PASS A2-C ordinary qualified FIRST/NEXT registration; saved state exact; genuine native UNKNOWN refuses zero writes', flush=True)
-                # Real default startup on a previously created skeleton WITHOUT a
-                # DB must retain the historical initializer, never the fresh owner.
+                # An absent DB permits generic Database initialization, but gives
+                # existing-org startup no workflow upgrade or freshness authority.
                 if a2_case in (None, 'route'):
                     root = runtime.orgs_dir / 'historical'
                     _seed_skeleton(root, from_example=None)
-                    historical = OrgState.load(slug='historical', root=root, settings=Settings())
+                    path = root / 'happyranch.db'
+                    assert not path.exists(), 'A2 historical fixture must start without a DB'
                     try:
-                        assert not read_sequential_history(historical.db._conn, expected_org_slug='historical').layout.sequential, 'A2 absent DB was treated as positive freshness on startup'
-                    finally:
+                        historical = OrgState.load(slug='historical', root=root, settings=Settings())
+                    except ValueError as exc:
+                        assert str(exc) == 'workflow_schema_object_set_mismatch', str(exc)
+                    else:
                         historical.close()
-                    print('PASS A2-R absent-DB startup remains historical; no fresh inference', flush=True)
+                        raise AssertionError('A2 absent-DB startup attached without workflow storage')
+                    assert path.is_file(), 'A2 expected existing generic Database initialization'
+                    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as historical_conn:
+                        assert historical_conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tasks'").fetchone(), 'A2 generic Database initialization missing'
+                        assert not historical_conn.execute("SELECT type,name,tbl_name FROM sqlite_schema WHERE name GLOB 'workflow_*' OR tbl_name GLOB 'workflow_*'").fetchall(), 'A2 absent DB inferred workflow/sequential storage or positive freshness'
+                    assert not (home / 'backups/workflow-sequential').exists(), 'A2 startup wrote upgrade backup/journal artifacts'
+                    assert not list(home.rglob('hold.json')) and not list(home.rglob('hold.pending')), 'A2 startup wrote an upgrade hold'
+                    assert not list(home.rglob('[0-9][0-9].json')), 'A2 startup wrote an upgrade phase journal'
+                    print('PASS A2-R absent-DB startup refuses workflow_schema_object_set_mismatch; generic DB init allowed; no workflow objects, positive freshness or upgrade backup/hold/journal', flush=True)
 
     if a2_case in (None, 'registration'):
         from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
@@ -12799,6 +13568,12 @@ if sys.argv[1:] in ([], ['--setup-status']):
         sequential_storage_inventory, _coding_org_identity, _schema_snapshot,
     )
 
+    from runtime.daemon.workflow_setup_status import _attempt_record, WorkflowSetupStatus
+
+    def attempt_status(home, runtime, slug):
+        record = _attempt_record(home, runtime, monitor.runtime_key(runtime), slug, time.monotonic()+1)
+        return {field: record[field] for field in ('state', 'reason', 'attempt_time', 'backup_path')}
+
     async def setup_route_cases():
         with tempfile.TemporaryDirectory(prefix='workflow-setup-routes-') as scratch:
             home = Path(scratch)
@@ -12920,6 +13695,7 @@ if sys.argv[1:] in ([], ['--setup-status']):
                         prior = hashlib.sha256(raw).hexdigest()
                     status = await client.get(path + 'scratch', headers=auth)
                     assert (status.json()['state'], status.json()['reason']) == ('installed_unverified', 'installation_unverified'), status.text
+                    assert attempt_status(home, runtime.root, 'scratch')['state'] == 'installed_verified'
                     print('PASS A3 complete schema1 chain: preserved evidence, schema2 unverified', flush=True)
                     original_records = {item.name: item.read_bytes() for item in attempt.glob('*.json')}
                     for length in (1, 2, 3):
@@ -12930,13 +13706,15 @@ if sys.argv[1:] in ([], ['--setup-status']):
                                 target = attempt / filename
                                 target.write_bytes(body); target.chmod(0o600)
                         prefix_status = (await client.get(path + 'scratch', headers=auth)).json()
-                        assert prefix_status['state'] == 'unknown', prefix_status
+                        assert prefix_status['state'] == 'installed_unverified', prefix_status
+                        assert attempt_status(home, runtime.root, 'scratch')['state'] == 'unknown'
                         terminal = dict(json.loads(original_records['00.json']), sequence=length,
                             previous_digest=hashlib.sha256(original_records[f'{length-1:02}.json']).hexdigest(),
                             phase='not_installed', state='not_installed', reason='not_installed')
                         target = attempt / f'{length:02}.json'
                         target.write_text(json.dumps(terminal)); target.chmod(0o600)
-                        assert (await client.get(path + 'scratch', headers=auth)).json()['state'] == 'not_installed'
+                        assert attempt_status(home, runtime.root, 'scratch')['state'] == 'not_installed'
+                        assert (await client.get(path + 'scratch', headers=auth)).json()['state'] == 'installed_unverified'
                         print('PASS A3 recorded pre-COMMIT refusal:', states[length-1][0], 'positive terminal only', flush=True)
                     for item in attempt.glob('*.json'):
                         item.unlink()
@@ -12952,12 +13730,184 @@ if sys.argv[1:] in ([], ['--setup-status']):
                         ('raw reason', json.dumps(dict(parsed_event, reason='PRIVATE RAW ERROR')).encode()),
                         ('record cap', b'x'*65537)):
                         record.write_bytes(damaged)
+                        try:
+                            attempt_status(home, runtime.root, 'scratch')
+                        except (OSError, ValueError):
+                            pass
+                        else:
+                            raise AssertionError('A3 retained parser accepted ' + case)
                         value = (await client.get(path + 'scratch', headers=auth)).json()
-                        assert value['state'] == 'unknown' and value['backup_path'] is None and 'PRIVATE' not in json.dumps(value), (case, value)
+                        assert value['state'] == 'installed_unverified' and value['backup_path'] is None and 'PRIVATE' not in json.dumps(value), (case, value)
                         record.write_bytes(saved_event)
                         assert record.read_bytes() == saved_event
-                        print('PASS A3 attempt refusal:', case, 'unknown; exact fixture restore', flush=True)
+                        print('PASS A3 retained attempt refusal:', case, 'current schema1 unverified; exact fixture restore', flush=True)
                     assert (await client.get(path + 'scratch', headers=auth)).json()['state'] == 'installed_unverified'
+                    # Real direct-v2 route, no settings row and no upgrade proof.
+                    response = await client.post('/api/v1/orgs', headers=auth, json={'slug': 'current'})
+                    assert response.status_code == 200, response.text
+                    current = state.orgs['current']
+                    c = current.db._conn
+                    from runtime.workflows.sequential_history import _ReadBudget, _sql_budget, read_sequential_layout
+                    from runtime.daemon import workflow_setup_status as status_module
+                    from runtime.infrastructure.org_access_fence import OrgAccessFence
+                    current_path = path + 'current'
+                    def inventory():
+                        return tuple(c.iterdump())
+                    async def current_status(expected):
+                        before, changes = inventory(), c.total_changes
+                        value = (await client.get(current_path, headers=auth)).json()
+                        assert value['state'] == expected, value
+                        assert value['attempt_time'] is None and value['backup_path'] is None
+                        assert c.total_changes == changes and inventory() == before, 'P01 status wrote DB'
+                        return value
+                    assert c.execute('SELECT count(*) FROM workflow_seq_settings').fetchone()[0] == 0
+                    original_connect = sqlite3.connect
+                    read_connections = []
+                    class StatusReader(sqlite3.Connection):
+                        def close(self):
+                            assert self.total_changes == 0, 'P01 status connection wrote'
+                            assert self.execute('PRAGMA query_only').fetchone() == (1,)
+                            super().close()
+                    def observe_status_connect(filename, *args, **kwargs):
+                        if str(filename).endswith('?mode=ro'):
+                            read_connections.append(str(filename))
+                            kwargs['factory'] = StatusReader
+                        return original_connect(filename, *args, **kwargs)
+                    with patch.object(sqlite3, 'connect', observe_status_connect):
+                        await current_status('installed_verified')
+                    assert read_connections == [current.db.db_path.as_uri()+'?mode=ro']
+                    old_dir = home / 'backups/workflow-sequential' / key / 'current'
+                    old_dir.mkdir(parents=True)
+                    old_record = old_dir / 'malformed'
+                    old_record.write_text('PRIVATE OLD EVIDENCE')
+                    old_bytes = old_record.read_bytes()
+                    await current_status('installed_verified')
+                    assert old_record.read_bytes() == old_bytes
+                    print('PASS P01 final schema2/preset readiness without settings or upgrade evidence; malformed old evidence untouched; zero writes', flush=True)
+                    # Valid live F+coding variants, with separate owned canonical
+                    # structures rather than a mocked layout success.
+                    from runtime.infrastructure.workflow_schema import _install_foundation, _execute_ddl
+                    from runtime.infrastructure.workflow_coding_schema import CANONICAL_WORKFLOW_CODING_DDL
+                    from runtime.infrastructure.workflow_sequential_schema import sequential_ddl
+                    from runtime.infrastructure.workflow_sequential_ownership import sequential_ownership_ddl, sequential_binding_view_ddl
+                    for slug in ('live-happyranch', 'live-danze', 'live-family'):
+                        variant = runtime.orgs_dir / slug
+                        _seed_skeleton(variant, from_example=None)
+                        variant_db = Database(variant / 'happyranch.db')
+                        with variant_db.workflow_schema_transaction() as vc:
+                            _install_foundation(vc, expected_org_slug=slug)
+                            _execute_ddl(vc, CANONICAL_WORKFLOW_CODING_DDL)
+                            _execute_ddl(vc, sequential_ddl(2))
+                            vc.execute('INSERT INTO workflow_seq_schema_versions VALUES (2)')
+                            vc.execute(sequential_ownership_ddl(2))
+                            vc.execute(sequential_binding_view_ddl('F', coding_extension=True, schema_version=2))
+                            columns = ','.join(row[1] for row in c.execute('PRAGMA table_info(workflow_seq_definitions)'))
+                            for row in c.execute('SELECT * FROM workflow_seq_definitions'):
+                                vc.execute('INSERT INTO workflow_seq_definitions ('+columns+') VALUES ('+','.join('?' for _ in row)+')', tuple(row))
+                        variant_before = tuple(variant_db._conn.iterdump())
+                        response = await client.get(path + slug, headers=auth)
+                        assert response.json()['state'] == 'installed_verified', response.text
+                        assert tuple(variant_db._conn.iterdump()) == variant_before
+                        variant_db.close()
+                    print('PASS P01 three sanitized live F+coding/schema2 variants; zero writes', flush=True)
+                    with sequential_fixture(schema_version=2) as (history_db, history_root, _):
+                        populate_returned(history_db)
+                        retained = read_sequential_history(history_db._conn, expected_org_slug='scratch')
+                        assert retained.run_ids
+                        hc = history_db._conn
+                        columns = ','.join(row[1] for row in c.execute('PRAGMA table_info(workflow_seq_definitions)'))
+                        for row in c.execute('SELECT * FROM workflow_seq_definitions'):
+                            hc.execute('INSERT INTO workflow_seq_definitions ('+columns+') VALUES ('+','.join('?' for _ in row)+')', tuple(row))
+                        hc.commit()
+                        before = tuple(hc.iterdump())
+                        value = status_module.read_setup_status(home, history_root.parents[1], 'scratch')
+                        assert value.state == 'installed_verified', value
+                        assert tuple(hc.iterdump()) == before
+                    print('PASS P01 current readiness preserves real populated @1 history in schema2', flush=True)
+                    # Bad marker/pins refuse without repair; remove and restore
+                    # triggers only to construct corrupt private inputs.
+                    triggers = list(c.execute("SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='workflow_seq_definitions'"))
+                    for name, _ in triggers:
+                        c.execute('DROP TRIGGER "'+name+'"')
+                    c.execute("UPDATE workflow_seq_definitions SET compiler_pin='bad' WHERE version=3")
+                    for _, ddl in triggers:
+                        c.execute(ddl)
+                    c.commit()
+                    await current_status('unknown')
+                    for name, _ in triggers:
+                        c.execute('DROP TRIGGER "'+name+'"')
+                    c.execute("UPDATE workflow_seq_definitions SET compiler_pin='workflow-sequential-compiler@2' WHERE version=3")
+                    for _, ddl in triggers:
+                        c.execute(ddl)
+                    c.commit()
+                    definition = tuple(c.execute("SELECT * FROM workflow_seq_definitions WHERE identity='release/happyranch/draft-review'").fetchone())
+                    for name, _ in triggers:
+                        c.execute('DROP TRIGGER "'+name+'"')
+                    c.execute("DELETE FROM workflow_seq_definitions WHERE identity='release/happyranch/draft-review'")
+                    for _, ddl in triggers:
+                        c.execute(ddl)
+                    c.commit()
+                    await current_status('installed_unverified')
+                    c.execute('INSERT INTO workflow_seq_definitions VALUES ('+','.join('?' for _ in definition)+')', definition)
+                    c.commit()
+                    c.execute('DELETE FROM workflow_seq_schema_versions'); c.commit()
+                    await current_status('unknown')
+                    c.execute('INSERT INTO workflow_seq_schema_versions VALUES (2)'); c.commit()
+                    await current_status('installed_verified')
+                    print('PASS P01 current bad marker/pin fail closed; exact current restore; zero status writes', flush=True)
+                    # The route's original deadline must reach reference and
+                    # preset work. Each injection delays actual work, never
+                    # supplies successful layout/catalog output.
+                    import runtime.workflows.sequential_history as history_module
+                    import runtime.workflows.sequential_builtin as builtin_module
+                    real_canonical, real_catalog = history_module._canonical_connection, builtin_module.preset_catalog
+                    @contextmanager
+                    def expired_reference(*args, **kwargs):
+                        time.sleep(1.02)
+                        with real_canonical(*args, **kwargs) as reference:
+                            yield reference
+                    def expired_catalog():
+                        time.sleep(1.02)
+                        return real_catalog()
+                    for module, symbol, delayed in ((history_module, '_canonical_connection', expired_reference), (builtin_module, 'preset_catalog', expired_catalog)):
+                        with patch.object(module, symbol, delayed):
+                            await current_status('unknown')
+                    # Nested layout scope restores the original meter and never
+                    # extends its deadline; ordinary defaults retain 5 seconds.
+                    budget = _ReadBudget(deadline=time.monotonic()+.5)
+                    with _sql_budget(c, budget):
+                        assert read_sequential_layout(c).schema_version == 2
+                        try:
+                            c.execute('WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<99999999) SELECT sum(x) FROM n').fetchone()
+                        except sqlite3.OperationalError:
+                            assert budget._sql_exhaustion is not None
+                        else:
+                            raise AssertionError('P01 nested layout erased original SQL hook')
+                    normal = _ReadBudget()
+                    assert 4 < normal.deadline-time.monotonic() <= 5 and normal.traversal_limit == 65536
+                    print('PASS P01 route original deadline through real reference/preset work; nested hook restored; normal default allowance unchanged', flush=True)
+                    from runtime.daemon import org_integrity_monitor
+                    identity_reader = org_integrity_monitor._db_identity
+                    observations = []
+                    def identity_drift(*args):
+                        value = identity_reader(*args)
+                        observations.append(value)
+                        return value if len(observations) == 1 else ('changed',)
+                    with patch.object(org_integrity_monitor, '_db_identity', identity_drift):
+                        await current_status('unknown')
+                    assert len(observations) == 2
+                    # An actual exclusive SQLite writer exhausts the same route
+                    # deadline; no initializer or repair follows.
+                    locker = sqlite3.connect(runtime.orgs_dir / 'live-family' / 'happyranch.db')
+                    locker.execute('PRAGMA journal_mode=DELETE')
+                    locker.execute('BEGIN EXCLUSIVE')
+                    started = time.monotonic()
+                    response = await client.get(path + 'live-family', headers=auth)
+                    elapsed = time.monotonic()-started
+                    assert response.json()['state'] == 'unknown' and elapsed < 1.5, (response.text, elapsed)
+                    locker.rollback(); locker.close()
+                    await current_status('installed_verified')
+                    print('PASS P01 identity drift and real busy snapshot refuse; deadline bounded; restored verified; zero writes', flush=True)
                     # Native corrupt history, not a mocked reader or setup permission.
                     org.db._conn.execute('DELETE FROM workflow_task_ownership WHERE task_id=?', ('TASK-A3',))
                     org.db._conn.commit()
@@ -14128,7 +15078,7 @@ if sys.argv[1:] in ([], ['--bootstrap-selection']):
                     assert all(timeout == 0 for timeout in timeouts), 'A4-S nonzero busy timeout'
                     if fault == 'registered':
                         try:
-                            public = setup_status.read_setup_status(home, runtime, 'scratch').model_dump(mode='json')
+                            public = retained_attempt_status(home, runtime, 'scratch').model_dump(mode='json')
                         except Exception as exc:
                             raise AssertionError('A4-S independent status projection changed') from exc
                         assert set(public) == {'format', 'org_slug', 'state', 'reason', 'attempt_time', 'backup_path',
@@ -15010,7 +15960,7 @@ if sys.argv[1:] in ([], ['--install-integrity'], ['--bootstrap-backup'], ['--boo
                             raise AssertionError('A4-B backup durability order missing') from exc
                         assert events[-1] == 'backup-directory-fsync', 'A4-B backup_verified directory not fsynced'
                         assert (attempt.root/'01.json').is_file(), 'A4-B verified phase missing'
-                        status = read_setup_status(daemon_home(), path.parents[2], 'scratch')
+                        status = retained_attempt_status(daemon_home(), path.parents[2], 'scratch')
                         assert status.state == 'unknown' and status.reason == 'install_incomplete', 'A4-B backup claimed installation'
                     else:
                         if fault in ('shared_space', 'shared_minimum', 'database_space', 'temp_space',
@@ -15226,7 +16176,7 @@ if sys.argv[1:] in ([], ['--install-integrity'], ['--bootstrap-backup'], ['--boo
                                     assert value['sequence'] == seq and value['previous_digest'] == previous
                                     assert value['phase'] == phase and value['source_inventory_digest'] == owner.source_inventory_digest
                                     previous = hashlib.sha256(raw).hexdigest()
-                                status = read_setup_status(daemon_home(), path.parents[2], 'scratch')
+                                status = retained_attempt_status(daemon_home(), path.parents[2], 'scratch')
                                 assert (status.state, status.reason, status.backup_path) == ('installed_verified', 'registered', str(owner.backup_path)), status
                                 assert {p.name for p in owner.root.iterdir()} == {'before.db', *(f'{seq:02}.json' for seq in range(6))}
                         if owner.failed:
@@ -19278,8 +20228,8 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     raise AssertionError('replaced attachment validated old open descriptor')
             print('PASS A0b sequential attachment: replaced file refuses old descriptor')
 
-    # Actual installed OrgState calls all ten discriminators. Observe the real
-    # owner and native checks without replacing a validator or fabricating epoch.
+    # Installed OrgState retains nine source/target discriminators after A4's
+    # installer read retires. Each retained reader must still check whole FKs.
     from runtime.daemon import org_state as org_state_module
     with sequential_fixture() as (db, root, sql):
         reconcile_namespace(SimpleNamespace(root=root, db=db, slug='scratch'), Namespace((), ()), install=True)
@@ -19303,17 +20253,50 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
             state = OrgState.load(slug='scratch', root=root, settings=Settings())
             state.close()
             control_sql = []
+            control_fk_sites = []
+            expected_fk_sites = (
+                ('org_workflow_schema', 'source'), ('org_team_move_schema', 'source'),
+                ('org_cutover_recovery', 'source'), ('org_cutover_recovery', 'target'),
+                ('org_workflow_revalidation', 'source'), ('org_task_ownership', 'source'),
+                ('org_task_ownership', 'target'), ('org_naming', 'source'), ('org_naming', 'target'),
+            )
+            from runtime.daemon import __main__ as entry_module
+            real_span = entry_module._startup_span
+            active_span = [None]
+            @contextmanager
+            def observe_span(name, **kwargs):
+                previous, active_span[0] = active_span[0], name
+                try:
+                    with real_span(name, **kwargs):
+                        yield
+                finally:
+                    active_span[0] = previous
+            def observe_control(statement):
+                control_sql.append(statement)
+                if statement == 'PRAGMA foreign_key_check':
+                    frame = sys._getframe(1)
+                    reader = None
+                    while frame is not None:
+                        if frame.f_code.co_name in ('read_workflow_schema_for_org_load', 'read_installed_for_org_load'):
+                            reader = 'source'
+                            break
+                        if frame.f_code.co_name == 'read_workflow_schema_target_for_org_load':
+                            reader = 'target'
+                            break
+                        frame = frame.f_back
+                    control_fk_sites.append((active_span[0], reader))
             @contextmanager
             def uncached_load(database, **kwargs):
-                with database.observe_trace(control_sql.append):
+                with database.observe_trace(observe_control):
                     yield
-            with patch.object(org_state_module, 'org_load_validation', uncached_load):
+            with patch.object(org_state_module, 'org_load_validation', uncached_load), patch.object(entry_module, '_startup_span', observe_span):
                 state = OrgState.load(slug='scratch', root=root, settings=Settings())
                 assert state.naming_readiness == 'ready'
                 state.close()
             assert not any('integrity_check' in sql.lower() or 'quick_check' in sql.lower() for sql in control_sql), 'I2-load uncached physical SQL'
-            assert control_sql.count('PRAGMA foreign_key_check') == 10, 'uncached whole-load control omitted FK checks'
-            print('PASS A0b actual sequential OrgState.load: uncached control ten whole-FK/domain reads')
+            assert control_sql.count('PRAGMA foreign_key_check') == len(expected_fk_sites), 'uncached whole-load control omitted FK checks'
+            assert tuple(control_fk_sites) == expected_fk_sites, 'uncached retained reader whole-FK coverage: ' + repr(control_fk_sites)
+            print('PASS A0b actual sequential OrgState.load: uncached control nine whole-FK/domain reads across every retained reader', control_fk_sites)
             store = TaskPauseStore(db, 'scratch')
             fingerprint = dict(status='pending', block_kind=None, count=0,
                 session_id=None, agent=None, fanout=None, jobs=None, parent=None, brief_digest='0' * 64)
@@ -19335,7 +20318,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         dict(entry, phase='unknown', context={'execution_unknown': True})
                     ], phase + ' did not retain the actual Pause restoration'
                     full, hits, physical = observed_loads[-1]
-                    assert full + hits == 10, phase + ' did not exercise all ten sequential discriminators: ' + str(observed_loads[-1])
+                    assert full + hits == len(expected_fk_sites), phase + ' did not exercise all nine retained sequential discriminators: ' + str(observed_loads[-1])
                     assert full == (2 if phase == 'first' else 1), phase + ' lost write-sensitive whole-load validation count: ' + str(observed_loads[-1])
                     assert physical == full, phase + ' lost full FK checks on misses'
                     print('PASS A0b actual sequential OrgState.load:', phase, 'full', full, 'hits', hits)
@@ -19649,7 +20632,7 @@ for table, columns, literals, _ in ownership_tables:
             print('PASS A0b whole-table prerequisite:', table, 'bad-first', bad_first)
         conn.close()
 
-if sys.argv[1:] == ['--bounded-acquisition']:
+if sys.argv[1:] == ['--bounded-acquisition'] and not startup_tail:
     raise SystemExit(0)
 
 startup_failures = []
@@ -19722,6 +20705,9 @@ def literal_reviewer_fixture(*, raw='[]', marker=None, sentinel=False, config=''
             (root / '.org_settings_seeded').write_text('')
         paths = OrgPaths(root)
         db = Database(paths.db_path)
+        # Install private workflow storage before literal reviewer history;
+        # the production loader validates existing storage without A4 setup.
+        initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
         if raw is not None:
             db._conn.execute('INSERT INTO org_settings VALUES (?,?,?,?)',
                              ('reviewer_agents', raw, *metadata))
@@ -20084,7 +21070,10 @@ with tempfile.TemporaryDirectory(prefix='org-load-timing-') as scratch:
     try:
         with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': scratch}):
             settings = Settings()
-            # Warm installation, then measure a genuine reopen of the same fixture.
+            db = Database(OrgPaths(root).db_path)
+            initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
+            db.close()
+            # Warm retained owners, then measure a genuine installed reopen.
             state = OrgState.load(slug='scratch', root=root, settings=settings)
             state.close()
             messages.clear()
@@ -20111,6 +21100,9 @@ for scenario in ('would-write', 'unreadable', 'failed-read', 'failed-commit', 'f
         (root / 'org' / 'teams.yaml').write_text('teams: {}\n')
         with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': scratch}):
             settings = Settings()
+            db = Database(OrgPaths(root).db_path)
+            initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
+            db.close()
             state = OrgState.load(slug='scratch', root=root, settings=settings)
             state.close()
             if scenario == 'would-write':

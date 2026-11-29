@@ -281,6 +281,8 @@ export const COVERAGE_MANIFEST: readonly NamespaceCoverage[] = [
       'organization',
       'executors',
       'preferences',
+      // Org secrets v1 Slice C: Settings → Secrets.
+      'secrets',
       // THR-390 PR6: list, editor, detail and archive (flag task_attributes_ui).
       'task-attributes',
     ],
@@ -297,6 +299,7 @@ export const COVERAGE_MANIFEST: readonly NamespaceCoverage[] = [
       'DefinitionEditorDialog',
       'DefinitionDetailDialog',
       'ArchiveDefinitionDialog',
+      'SecretsSection',
     ],
   },
   {

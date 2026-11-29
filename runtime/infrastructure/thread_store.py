@@ -8,6 +8,9 @@ from pathlib import Path
 
 import yaml
 
+from runtime.org_secrets.matching import Snapshot
+from runtime.org_secrets.output import current_snapshot, mask, mask_rendered
+
 
 class ThreadStore:
     def __init__(self, root: Path) -> None:
@@ -29,7 +32,13 @@ class ThreadStore:
         forwarded_from_id: str | None,
         summary: str,
         rendered_transcript: str,
+        messages: list | None = None,
+        guest_labels: dict[str, str] | None = None,
     ) -> Path:
+        snapshot = current_snapshot(self._root.parent)
+        subject, summary = mask(subject, snapshot), mask(summary, snapshot)
+        transcript_parts = (_transcript_parts(messages, guest_labels=guest_labels, snapshot=snapshot)
+                            if messages is not None else [(mask(rendered_transcript, snapshot), False)])
         frontmatter = {
             "thread_id": thread_id,
             "subject": subject,
@@ -39,15 +48,15 @@ class ThreadStore:
             "forwarded_from_id": forwarded_from_id,
             "turns_used": turns_used,
         }
-        fm_text = yaml.safe_dump(frontmatter, sort_keys=False).strip()
-        body = (
-            "---\n"
-            f"{fm_text}\n"
-            "---\n\n"
-            "# Summary\n\n"
-            f"{summary}\n\n"
-            f"{rendered_transcript}\n"
-        )
+        # Serialize subject separately so its rendering remains prose while
+        # every native frontmatter value retains its original exact bytes.
+        parts = [("---\n", False)]
+        for key, value in frontmatter.items():
+            parts.append((yaml.safe_dump({key: value}, sort_keys=False), key != 'subject'))
+        parts.append((f"---\n\n# Summary\n\n{summary}\n\n", False))
+        parts.extend(transcript_parts)
+        parts.append(("\n", False))
+        body = mask_rendered(parts, snapshot)
         target = self.path_for(thread_id)
         fd, tmp_name = tempfile.mkstemp(dir=self._root, prefix=f".{thread_id}.", suffix=".md.tmp")
         try:
@@ -65,106 +74,97 @@ def _inline_code(text: str) -> str:
     return f"`{text.replace('`', "'")}`"
 
 
-def _render_attachments_for_transcript(m) -> list[str]:
-    attachments = getattr(m, "attachments", []) or []
-    if not attachments:
-        return []
-    lines = ["Attachments:"]
-    for attachment in attachments:
-        size = (
-            f" ({attachment.size_bytes} bytes)"
-            if attachment.size_bytes is not None
-            else ""
-        )
-        lines.append(
-            f"- {_inline_code(attachment.display_name)} "
-            f"(`artifact:{attachment.artifact_name}`){size}"
-        )
-    return lines
+def _transcript_parts(messages: list, *, guest_labels: dict[str, str] | None,
+                      snapshot: Snapshot | None) -> list[tuple[str, bool]]:
+    parts: list[tuple[str, bool]] = [("# Transcript\n", False)]
 
+    def prose(text: str) -> str:
+        return mask(text, snapshot) if snapshot is not None else text
 
-def render_transcript_body(messages: list, *, guest_labels: dict[str, str] | None = None) -> str:
-    """Render a chronological list of ThreadMessage into markdown."""
-    lines: list[str] = ["# Transcript", ""]
     for m in messages:
-        speaker = (guest_labels or {}).get(m.speaker, m.speaker)
+        guest = m.speaker in (guest_labels or {})
+        speaker = prose(guest_labels[m.speaker]) if guest else m.speaker
         ts = m.created_at.isoformat() if hasattr(m.created_at, "isoformat") else str(m.created_at)
         kind_name = m.kind.value if hasattr(m.kind, "value") else str(m.kind)
+        if kind_name not in {"message", "decline", "system"}:
+            continue
+        parts.extend([("\n## Message ", False), (str(m.seq), True), (" — ", False),
+                      (speaker, not guest), (" · ", False), (ts, True), ("\n", False)])
         if kind_name == "message":
-            header = f"## Message {m.seq} — {speaker} · {ts}"
-            lines.append(header)
-            lines.append(m.body_markdown or "")
-            lines.extend(_render_attachments_for_transcript(m))
-            lines.append("")
+            parts.append((prose(m.body_markdown or ""), False))
+            attachments = getattr(m, "attachments", []) or []
+            if attachments:
+                parts.append(("\nAttachments:", False))
+            for attachment in attachments:
+                parts.extend([(f"\n- {_inline_code(prose(attachment.display_name))} (`artifact:", False),
+                              (attachment.artifact_name, True), ("`)", False)])
+                if attachment.size_bytes is not None:
+                    parts.extend([(" (", False), (str(attachment.size_bytes), True), (" bytes)", False)])
         elif kind_name == "decline":
-            lines.append(f"## Message {m.seq} — {speaker} · {ts}")
-            lines.append(f"> 👁 declined: {m.decline_reason or ''}")
-            lines.append("")
-        elif kind_name == "system":
+            parts.append((f"> 👁 declined: {prose(m.decline_reason or '')}", False))
+        else:
             payload = m.system_payload or {}
             tag = payload.get("kind_tag", "system")
-            if tag == "participant_added":
-                rendered = f"founder added {payload.get('agent_name')} to the thread"
-            elif tag == "participant_removed":
-                rendered = f"founder removed {payload.get('agent_name')} from the thread"
+            parts.append(("> ", False))
+            if tag in {"participant_added", "participant_removed"}:
+                action = "added" if tag == "participant_added" else "removed"
+                direction = "to" if tag == "participant_added" else "from"
+                parts.extend([(f"founder {action} ", False), (str(payload.get('agent_name')), True),
+                              (f" {direction} the thread", False)])
             elif tag == "task_dispatched":
-                tgt = payload.get("target_agent")
-                tid = payload.get("task_id")
-                brief = payload.get("brief_preview", "")
-                rendered = f"system: dispatched {tid} to {tgt}" + (
-                    f" — {brief}" if brief else ""
-                )
-            elif tag == "task_completed":
-                tid = payload.get("task_id")
-                orig = payload.get("original_task_id")
-                rendered = f"**Task {tid} completed**" + (
-                    f" (chain root {orig})" if orig and orig != tid else ""
-                )
-                summary = (payload.get("final_output_summary") or "").strip()
-                if summary:
-                    rendered += f" · {summary[:240]}"
-                output = payload.get("final_output_dir")
-                if output:
-                    rendered += f" · `{output}`"
-            elif tag == "task_failed":
-                tid = payload.get("task_id")
-                orig = payload.get("original_task_id")
-                rendered = f"**Task {tid} failed**" + (
-                    f" (chain root {orig})" if orig and orig != tid else ""
-                )
-                annotations: list[str] = []
-                if payload.get("cancelled"):
-                    annotations.append("founder-cancelled")
-                revisit_task_id = payload.get("revisit_task_id")
-                if revisit_task_id:
-                    annotations.append(f"revisiting as {revisit_task_id}")
+                parts.extend([("system: dispatched ", False), (str(payload.get('task_id')), True),
+                              (" to ", False), (str(payload.get('target_agent')), True)])
+                brief = prose(payload.get("brief_preview", ""))
+                if brief:
+                    parts.append((f" — {brief}", False))
+            elif tag in {"task_completed", "task_failed", "task_escalated"}:
+                tid, orig = payload.get("task_id"), payload.get("original_task_id")
+                action = tag.removeprefix('task_')
+                parts.extend([("**Task ", False), (str(tid), True), (f" {action}**", False)])
+                if orig and orig != tid:
+                    parts.extend([(" (chain root ", False), (str(orig), True), (")", False)])
+                if tag == "task_completed":
+                    summary = prose(payload.get("final_output_summary") or "").strip()
+                    if summary:
+                        parts.append((f" · {summary[:240]}", False))
+                    output = payload.get("final_output_dir")
+                    if output:
+                        parts.append((f" · `{prose(output)}`", False))
+                elif tag == "task_escalated":
+                    reason = prose(payload.get("reason") or "").strip()
+                    if reason:
+                        parts.append((f" · {reason[:240]}", False))
                 else:
-                    chain_len = payload.get("revisit_chain_length", 1)
-                    if chain_len and chain_len > 1:
-                        annotations.append("no further revisits")
-                if annotations:
-                    rendered += " · " + "; ".join(annotations)
-            elif tag == "task_escalated":
-                tid = payload.get("task_id")
-                orig = payload.get("original_task_id")
-                rendered = f"**Task {tid} escalated**" + (
-                    f" (chain root {orig})" if orig and orig != tid else ""
-                )
-                reason = (payload.get("reason") or "").strip()
-                if reason:
-                    rendered += f" · {reason[:240]}"
+                    annotations: list[tuple[str, bool]] = []
+                    if payload.get("cancelled"):
+                        annotations.append(("founder-cancelled", False))
+                    revisit = payload.get("revisit_task_id")
+                    if revisit:
+                        if annotations:
+                            annotations.append(("; ", False))
+                        annotations.extend([("revisiting as ", False), (str(revisit), True)])
+                    elif payload.get("revisit_chain_length", 1) and payload.get("revisit_chain_length", 1) > 1:
+                        if annotations:
+                            annotations.append(("; ", False))
+                        annotations.append(("no further revisits", False))
+                    if annotations:
+                        parts.append((" · ", False))
+                        parts.extend(annotations)
             elif tag == "turn_cap_extended":
-                rendered = (
-                    f"system: turn cap extended from {payload.get('prior_cap')} "
-                    f"to {payload.get('new_cap')}"
-                )
+                parts.extend([("system: turn cap extended from ", False), (str(payload.get('prior_cap')), True),
+                              (" to ", False), (str(payload.get('new_cap')), True)])
             elif tag == "archived":
-                rendered = "system: thread archived"
+                parts.append(("system: thread archived", False))
             elif tag in ("thread_guest_invited", "thread_guest_ended"):
-                rendered = m.body_markdown or f"system: {tag}"
+                parts.append((prose(m.body_markdown or f"system: {tag}"), False))
             else:
-                rendered = f"system: {tag}"
-            lines.append(f"## Message {m.seq} — {speaker} · {ts}")
-            lines.append(f"> {rendered}")
-            lines.append("")
-    return "\n".join(lines)
+                parts.append((f"system: {prose(tag)}", False))
+        parts.append(("\n", False))
+    return parts
+
+
+def render_transcript_body(messages: list, *, guest_labels: dict[str, str] | None = None,
+                           snapshot: Snapshot | None = None) -> str:
+    """Render a chronological list of ThreadMessage into markdown."""
+    parts = _transcript_parts(messages, guest_labels=guest_labels, snapshot=snapshot)
+    return mask_rendered(parts, snapshot) if snapshot is not None else ''.join(text for text, _ in parts)

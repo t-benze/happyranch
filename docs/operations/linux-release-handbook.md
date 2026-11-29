@@ -13,8 +13,8 @@ consent, invite display and credential dialogs remain in `client_ui.py` and
 
 The GUI uses the in-process RemoteDaemon adapter and opens no RuntimeProxy
 listener. If Main is absent or closed, a remote open reports runtime unavailable
-and cleans up its candidate. Foreground CLI use still owns its RuntimeProxy and
-prints `Runtime reachable: <url>` on its controlling terminal.
+and cleans up its candidate. Foreground CLI use checks authenticated native health and observes access;
+it creates no RuntimeProxy and prints no client runtime port/URL.
 
 If WebKit or the packaged bridge fails, retain the honest load error. Use the
 installed CLI in a terminal: `happyranch connection host --help` or
@@ -671,11 +671,11 @@ the [Mac foreground client CLI](../../app/mac/README.md#thr-379-slice-5c-foregro
 
 ### Linux foreground client CLI fallback (slice 5b)
 
-The payload ships `client_cli.py` beside the existing ClientSession, RuntimeProxy,
+The payload ships `client_cli.py` beside the existing ClientSession,
 ClientModel projection and login-only SecretStore owners. Fixed system Python
 `/usr/bin/python3 -I` needs neither WebKit nor a healthy local daemon. No new IPC,
 control socket, daemon route, service, dependency or credential path is added;
-the existing per-session runtime proxy is unchanged.
+the foreground CLI does not call `open_runtime` or create a RuntimeProxy.
 
 ```sh
 happyranch connection client --help
@@ -715,9 +715,13 @@ C19 acceptance belongs to slice 7 and is **NOT RUN**.
 
 Connections live only in this foreground invocation. Authenticated native health
 yields `runtimeReachable`, never `Connected`: CLI cannot observe the GUI's loaded
-RELEASE UI. Open the loopback URL printed only on the terminal and keep CLI
-running. The Linux foreground owner continues authenticated health reads at
-one-second intervals. A later explicit revocation reply reports `revoked`;
+RELEASE UI. The CLI calls `ClientSession.health` internally and creates, prints,
+saves and retains no client runtime port/URL. It does not open a browser runtime.
+The terminal says “Runtime reachable.” / “运行时可连接。” and “Observing access;
+Ctrl-C disconnects.” / “正在检查访问权限；按 Ctrl-C 断开连接。”, using the existing
+native language preference and bilingual copy convention. Keep the CLI running
+for access observation. The Linux foreground owner continues authenticated health
+reads at one-second intervals. A later explicit revocation reply reports `revoked`;
 generic access denial reports `accessUnavailable`. Both terminate through
 bounded cleanup without deleting saved access or retrying transport.
 Ctrl-C/SIGTERM cancels/disconnects this owner with bounded cleanup.
@@ -751,10 +755,9 @@ Retry save remains available in the Connection dialog.
 No plaintext, file or substitute credential store is used. One unreadable saved
 item does not hide readable peers. Remove is local-only and never claims Host
 revocation. Cancel during saving waits for write/readback before teardown, while
-fencing later connection/load callbacks. The foreground CLI runtime proxy answers bootstrap with an unrelated session
-token, strips browser authority headers, and injects the device bearer only
-on the private helper hop. Session stop seals admission and closes owned streams
-before bounded helper terminate/kill/reap; forced kill reports cleanup incomplete
+fencing later connection/load callbacks. The foreground CLI uses native
+authenticated health without opening a runtime proxy. Session stop seals admission
+and closes owned streams before bounded helper terminate/kill/reap; forced kill reports cleanup incomplete
 because helper scratch removal cannot be confirmed.
 
 ```sh
@@ -1382,14 +1385,17 @@ the value is false. Repeated ON/repair preserves an existing true undo obligatio
 The replacement uses a same-directory temporary file, file fsync and rename.
 Missing, malformed, invalid-UTF-8 or non-Boolean ownership data means the app did
 not enable linger. If recording the ON change fails, newly enabled linger and
-unit enablement are rolled back; a failed linger rollback retains undo provenance
-where the file can be written.
+attributable link changes are rolled back; a newly observed graphical link has
+unproven creation custody and is preserved with an unconfirmed outcome. A failed
+linger rollback retains undo provenance where the file can be written.
 
 Turning OFF runs `systemctl --user disable happyranch-daemon` and disables linger
 only when that provenance is true. Existing external linger is preserved. The
 daemon keeps running while the window stays open. State is derived from fresh
 `UnitFileState=enabled` and `loginctl show-user <own uid> -p Linger --value`
-observations, never from the JSON flag. Both must be on for ON. A mismatch shows
+observations, never from the JSON flag. ON also requires only the recognized
+persistent graphical-session wants link, a matching loaded graph, and no pending
+daemon reload. A mismatch or recognized old default-target link shows
 **Partly on** with **Repair** and **Turn off** actions. Turn off uses a
 Cancel-default native confirmation explaining that background running turns off
 but HappyRanch does not stop now. Controls read fresh state after actions;
@@ -1398,6 +1404,54 @@ Only a fully attached, freshly ON service is left running when the window closes
 the window exits and releases its lock. Startup/restart proof failures retain the
 existing shutdown obligation even when keep-running had been ON. Failed state
 reads or stops keep window/worker/lock custody for a subsequent close retry.
+
+The packaged daemon is enabled under `graphical-session.target.wants`, with no
+`PartOf`, `BindsTo`, reverse graphical dependency or logout stop coupling.
+Linger starts the user manager at boot and retains it after logout; it does not
+start this daemon before desktop login. GNOME activates the graphical target;
+desktops that never activate it and SSH-only logins do not auto-start the daemon.
+The existing local app launch/Start path can still start it explicitly, even
+with keep-running Off. Foreground child mode remains unsupported for keep-running.
+After reboot, the daemon and daemon-dependent remote runtime are unavailable
+until desktop login (or explicit Start). A later login starts an already-running
+service idempotently. Manual Stop is not continuously undone by a Wants link.
+
+**Upgrade migration requires explicit Repair.** Package installation and status
+reads never rewrite user enablement. An old
+`~/.config/systemd/user/default.target.wants/happyranch-daemon.service` link
+keeps its boot behavior until repaired. It now reports Partly on, including when
+both old and new links exist with linger enabled. The existing Cancel-default
+ON/Repair consent enables the graphical link, removes only the exact revalidated
+old packaged-unit symlink, reloads the manager and freshly checks the result.
+It never starts/stops/restarts the daemon. Blanket `reenable` is avoided because
+systemd implements it as disable+enable and also removes custom links.
+Failures restore only attributable link changes, preserve a pre-existing
+graphical link and external linger, and never overwrite a concurrent replacement.
+Absence before and presence after enable do not attribute creation: a newly
+observed graphical link is also preserved, including one created by another
+actor before the post-enable snapshot.
+Unconfirmed rollback retains the existing unknown-effect recovery path.
+An orderly window close in Partly on stops the attached daemon; Unknown retains
+window/worker/lock custody. This is distinct from systemd's logout transaction.
+
+Inspection checks the manager's effective UnitPath, installation links and loaded
+incoming dependencies, including direct target text. Custom, global/runtime,
+aliased, masked, foreign/dangling, unsafe, inconsistent or exhausted topology
+requires operator review and is never normalized. Nonstandard XDG lookup paths
+without the recognized persistent path are refused. Status does not reload;
+explicit Repair can reload stale manager state. No policy or consent flag is added.
+
+Remote helper/policy services and timers are system units. Generated remote user
+units still use default.target and have no dependency that starts this daemon.
+The fixed managed connector waits for daemon readiness before READY; legacy
+rate-limited profiles can fail before login and may need an explicit connector
+restart afterwards. No remote unit generator change is included. Real desktop
+login/logout, GNOME's D-Bus restart, keyring custody and remote-network acceptance
+remain separate from offline installation and synthetic lifecycle checks.
+
+Systemd references: [graphical-session.target](https://www.freedesktop.org/software/systemd/man/259/systemd.special.html#graphical-session.target),
+[Wants and StopWhenUnneeded](https://www.freedesktop.org/software/systemd/man/259/systemd.unit.html),
+[GNOME session targets](https://gnome.pages.gitlab.gnome.org/gnome-session/re01.html).
 
 ### Update installed while running
 

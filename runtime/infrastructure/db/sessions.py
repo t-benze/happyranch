@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from runtime.infrastructure.db._shared import _synchronized
 from runtime.models import TaskStatus, TokenUsage
+from runtime.org_secrets.output import db_snapshot, mask_db_text, mask_usage
 
 
 if TYPE_CHECKING:
@@ -43,7 +44,7 @@ class SessionsMixin:
                 task_id, agent, session_id, executor, token_usage.model,
                 token_usage.input_tokens, token_usage.output_tokens,
                 token_usage.cache_read_tokens, token_usage.cache_creation_tokens,
-                token_usage.reasoning_tokens, token_usage.usage_raw_json,
+                token_usage.reasoning_tokens, mask_usage(token_usage.usage_raw_json, db_snapshot(self)),
                 scope_type, scope_id, thread_id, invocation_purpose,
                 datetime.now(timezone.utc).isoformat(),
             ),
@@ -556,7 +557,7 @@ class SessionsMixin:
         payload = {
             "executor": executor,
             "stale_session_id": stale_session_id,
-            "error": (error or "")[:500],
+            "error": mask_db_text(self, error or "")[:500],
         }
         now = datetime.now(timezone.utc).isoformat()
         try:

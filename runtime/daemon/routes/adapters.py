@@ -48,6 +48,8 @@ changes, or auth/bearer-flow changes.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit_attached, adapter_fields
+
 import json
 import os
 from contextlib import nullcontext
@@ -733,6 +735,7 @@ def register_adapter(
     """
     try:
         daemon = getattr(request.app.state, "daemon", None)
+        admit_attached(daemon, *adapter_fields(body))
         coordinator = getattr(daemon, "profile_coordinator", None)
         kwargs = dict(
             executable=body.executable,
@@ -837,6 +840,7 @@ def approve_registered_adapter(
     )
     selected_profile_names = (profile_name,) if profile_name is not None else ()
     daemon = getattr(request.app.state, "daemon", None)
+    admit_attached(daemon, *adapter_fields(entry))
     coordinator = getattr(daemon, "profile_coordinator", None)
     span = (
         coordinator.operation(
@@ -1062,6 +1066,7 @@ def submit_adapter(
             },
         )
 
+    admit_attached(request.app.state.daemon, *adapter_fields(body), intended_profile)
     # 6. Validate body.executable matches the server-owned canonical path
     #    (THR-107 seq339/340).  The scoped adapter wrapper MUST be at the
     #    exact daemon-managed location — no foreign paths, no traversal
@@ -1630,6 +1635,7 @@ def bind_adapter_profile(
     """
     profile_name = body.profile_name.strip()
     daemon = getattr(request.app.state, "daemon", None)
+    admit_attached(daemon, body.profile_name, profile_name)
     coordinator = getattr(daemon, "profile_coordinator", None)
     span = (
         coordinator.operation(
@@ -2038,6 +2044,7 @@ def remove_adapter_entry(
     # removal profile-neutral.  Still route the writer through the coordinator
     # entry point so a later relaxation cannot silently bypass U2B.
     daemon = getattr(request.app.state, "daemon", None)
+    admit_attached(daemon, *adapter_fields(get_adapter(adapter_id)))
     coordinator = getattr(daemon, "profile_coordinator", None)
     span = (
         coordinator.operation(
@@ -2243,6 +2250,7 @@ def _audit_adapter_reject(
     dependencies=[require_token()],
 )
 def reject_pending_adapter(
+    request: Request,
     adapter_id: str,
     body: AdapterRejectRequest,
 ) -> dict:
@@ -2287,6 +2295,7 @@ def reject_pending_adapter(
             ),
         )
 
+    admit_attached(request.app.state.daemon, *adapter_fields(entry))
     # 3. Exact-snapshot match against all material identity facts.
     #    Includes dependency manifest facts (THR-107 seq244 fix-forward).
     _req_deps = body.dependencies or []

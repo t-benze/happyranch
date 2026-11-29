@@ -10,6 +10,8 @@ the SAME lock instance before touching the connection.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.output import mask_db_text
+
 from runtime.infrastructure.producer_admission import native_owner_uncommitted
 
 import json
@@ -99,8 +101,8 @@ class WorkHoursStore:
                     record.ended_at.isoformat() if record.ended_at else None,
                     record.status.value, record.routine_count, record.dropped_count,
                     json.dumps(record.spawned_task_ids), record.spawned_task_count,
-                    record.summary, record.transcript_path, record.session_id,
-                    record.error, record.created_at.isoformat(),
+                    mask_db_text(self._db, record.summary), record.transcript_path, record.session_id,
+                    mask_db_text(self._db, record.error), record.created_at.isoformat(),
                 ),
             )
             self._conn.commit()
@@ -165,6 +167,8 @@ class WorkHoursStore:
         assignments = []
         values: list[object] = []
         for key, value in fields.items():
+            if key in {'summary', 'error'} and isinstance(value, str):
+                value = mask_db_text(self._db, value)
             assignments.append(f"{key} = ?")
             if key == "spawned_task_ids":
                 value = json.dumps(value)

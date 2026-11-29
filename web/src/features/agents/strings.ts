@@ -12,10 +12,12 @@
  * submitted `name` / `newTeam` / `team` as params via `renderAgentError`.
  */
 import type { MessageKey, MessageParams } from '@/lib/i18n';
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 export type Translate = (key: MessageKey, params?: MessageParams) => string;
 
 const AGENT_ERROR_KEYS: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
   identity_name_unavailable: 'agents.error.nameUnavailable',
   identity_name_reserved: 'agents.error.nameReserved',
   invalid_identity_label: 'agents.error.invalidName',
@@ -65,6 +67,7 @@ export function renderAgentError(view: AgentErrorView, t: Translate, params?: Me
 /** Prompt failures keep neutral state and require a fresh inspection before another PUT. */
 export function classifySystemPromptError(err: unknown): MessageKey {
   const code = (err as { code?: string } | null)?.code;
+  if (code === ORG_SECRET_CONTENT_REFUSED) return ORG_SECRET_CONTENT_REFUSED_KEY;
   if (code === 'stale_agent_revision') return 'agents.prompt.conflict';
   if (code === 'agent_not_found') return 'agents.prompt.disappeared';
   if (code === 'expected_revision_required') return 'agents.prompt.unavailable';

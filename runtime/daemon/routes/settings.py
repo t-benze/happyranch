@@ -8,6 +8,8 @@ Spec: artifacts/TASK-349/settings-gui-design-spec-v2.md
 """
 from __future__ import annotations
 
+from runtime.org_secrets.content import admit, admit_async, fields
+
 from runtime.orchestrator.producer_move import native_writer
 
 from typing import Any, Literal
@@ -125,6 +127,7 @@ def put_daemon_capacity(
 ) -> dict:
     from runtime.daemon.capacity_config import CapacityConfigError, save
 
+    admit(org.root, body.rationale)
     correlation_id = str(uuid4())
 
     def audit(action: str, payload: dict) -> None:
@@ -835,12 +838,15 @@ def put_org_settings(slug: str, org: OrgDep, patch: OrgSettingsPatch) -> Setting
     Returns the updated settings snapshot so the client can invalidate
     and re-render in a single round-trip.
     """
+    patch_raw = _patch_to_raw_dict(patch)
+    admit(org.root, patch_raw)
     with native_writer(org.db, publisher='org_settings') as writer:
         with writer.validation():
             paths = OrgPaths(root=org.root)
 
             # Pre-flight: validate agent names if dreaming agents are being patched
             patch_raw = _patch_to_raw_dict(patch)
+            admit(org.root, patch_raw)
             if "dreaming" in patch_raw:
                 dreaming_block = patch_raw["dreaming"]
                 if "agents" in dreaming_block:
@@ -1068,6 +1074,8 @@ async def put_teams(slug: str, org: OrgDep, patch: TeamsPatch) -> dict:
     if preflight_errors:
         raise HTTPException(status_code=422, detail={"errors": preflight_errors})
 
+    await admit_async(org.root, {key: value for key, value in teams._metadata.items()
+                                if key not in {'default_team', 'task_default_team'}})
     # Remember original state for rollback
     m = teams.manager_for_team(patch.team)
     original_workers = m.workers

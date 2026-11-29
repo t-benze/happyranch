@@ -322,7 +322,7 @@ def expected_builtin_argv(cli, stub, model, effort, resume, settings, paths, wor
     else:
         if resume:
             expected += ['-s', resume]
-        expected += ['--dir', str(workspace), '--format', 'json']
+        expected += ['--standalone', '--format', 'json']
     return expected
 
 

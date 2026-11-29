@@ -6,8 +6,10 @@
  * switch while an unmapped daemon code stays byte-for-byte verbatim.
  */
 import type { MessageKey } from '@/lib/i18n';
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 const TASKS_ERROR_KEYS: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
   control_generation_conflict: 'tasks.pause.error.conflict',
   root_task_required: 'tasks.pause.error.rootRequired',
   task_not_in_progress: 'tasks.pause.error.notInProgress',

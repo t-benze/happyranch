@@ -12,6 +12,9 @@ from runtime.daemon.direct_connect_binding import bind_direct_connect_adapter
 from runtime.daemon.direct_connect_store import DirectConnectAuthorityStore, DirectConnectReceiptArtifacts
 from runtime.daemon.routes.direct_connect import _artifact_facts
 from runtime.orchestrator.runtime_executor_store import load_runtime_profiles
+from runtime.org_secrets.content import retained_adapter_content, probe_content
+from runtime.org_secrets.matching import Snapshot
+from runtime.org_secrets.names import SecretError
 
 _CONCURRENT_RETRY_POLL_INTERVAL_SECONDS = 0.02
 # The concurrent caller waits for the winner's REAL terminal outcome instead
@@ -119,9 +122,14 @@ def retry_validate(
     *,
     now: float | None = None,
     profile_coordinator=None,
+    content_snapshot: Snapshot,
 ) -> RetryValidationOutcome:
     """Probe and bind only a terminal-failed receipt's exact stored snapshot."""
     from runtime.orchestrator import custom_adapter_registry
+
+    retained = store.get_receipt_artifacts(operation_id)
+    if retained is not None:
+        retained_adapter_content(content_snapshot, retained)
 
     attempt, claimed = store.claim_retry_attempt(operation_id, now=now)
     if not claimed:
@@ -147,10 +155,13 @@ def retry_validate(
         probe_output = custom_adapter_registry.run_conformance_probe(
             str(artifacts.wrapper_path), adapter_id, require_prompt_delivery=True,
         )
-    except Exception:
-        store.finish_retry_attempt(attempt.attempt_id, state="failed", reason="conformance_probe_failed", now=now)
+        probe_output = probe_content(content_snapshot, probe_output)
+    except Exception as exc:
+        reason = ("org_secret_content_refused" if isinstance(exc, SecretError)
+                  else "conformance_probe_failed")
+        store.finish_retry_attempt(attempt.attempt_id, state="failed", reason=reason, now=now)
         return RetryValidationOutcome(
-            state="failed", adapter_id=None, profile_name=None, reason="conformance_probe_failed",
+            state="failed", adapter_id=None, profile_name=None, reason=reason,
         )
     profile_span = (
         profile_coordinator.operation(

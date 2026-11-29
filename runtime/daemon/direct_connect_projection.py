@@ -24,6 +24,9 @@ from typing import Literal
 from runtime.daemon.direct_connect_binding import bind_direct_connect_adapter
 from runtime.daemon.direct_connect_store import DirectConnectAuthorityStore
 from runtime.orchestrator.runtime_executor_store import load_runtime_profiles
+from runtime.org_secrets.content import retained_adapter_content, probe_content
+from runtime.org_secrets.matching import Snapshot
+from runtime.org_secrets.names import SecretError
 
 
 _ACTIVE_PROJECTIONS: set[tuple[int, str]] = set()
@@ -73,6 +76,7 @@ def project(
     *,
     now: float | None = None,
     profile_coordinator=None,
+    content_snapshot: Snapshot,
 ) -> ProjectionOutcome:
     """Serialize same-process owners while durable planned rows stay retryable."""
     claim = (id(store), operation_id)
@@ -86,6 +90,7 @@ def project(
             operation_id,
             now=now,
             profile_coordinator=profile_coordinator,
+            content_snapshot=content_snapshot,
         )
     finally:
         with _ACTIVE_PROJECTIONS_LOCK:
@@ -98,6 +103,7 @@ def _project_once(
     *,
     now: float | None = None,
     profile_coordinator=None,
+    content_snapshot: Snapshot,
 ) -> ProjectionOutcome:
     """Drive one direct-connect receipt to COMMITTED, or fail closed.
 
@@ -141,6 +147,8 @@ def _project_once(
             return _await_concurrent_outcome(store, active_other)
         return ProjectionOutcome(state="planned", adapter_id=None, profile_name=None, reason=None)
 
+    retained_adapter_content(content_snapshot, artifacts)
+
     if existing is None and not store.plan_projection(operation_id, now=now):
         # Another caller won the plan race between our read of `existing`
         # and now. Terminalize from its durable result when possible. A
@@ -162,10 +170,12 @@ def _project_once(
         probe_output = custom_adapter_registry.run_conformance_probe(
             str(artifacts.wrapper_path), adapter_id, require_prompt_delivery=True,
         )
-    except Exception:
+        probe_output = probe_content(content_snapshot, probe_output)
+    except Exception as exc:
         # The direct gate deliberately persists a category rather than any
         # candidate-controlled output, diagnostics, or per-probe canary.
-        reason = "direct conformance probe failed"
+        reason = ("org_secret_content_refused" if isinstance(exc, SecretError)
+                  else "direct conformance probe failed")
         store.mark_failed(operation_id, f"conformance_probe_failed: {reason}", now=now)
         return ProjectionOutcome(state="failed", adapter_id=None, profile_name=None, reason=reason)
 

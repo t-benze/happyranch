@@ -6,6 +6,7 @@ consumed (via reply/decline callback) → exit. No NextStep loop.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import threading
@@ -84,6 +85,7 @@ THREAD_PROMPT_MAX_BYTES = 512 * 1024
 def _bound_thread_prompt(
     prompt: str, *, messages: list[ThreadMessage], mandatory_from_seq: int,
     rebuild: Callable[[list[ThreadMessage]], str] | None,
+    preamble: str = _SESSION_LIFETIME_PREAMBLE,
 ) -> tuple[str, list[int]] | None:
     """Keep the newest optional prefix history that fits, never a partial message.
 
@@ -94,7 +96,7 @@ def _bound_thread_prompt(
     # Every built-in executor adds this same preamble on direct and supervised
     # launches (including phase reentry). Bound the final payload, not just the
     # runner-built portion; retain one provider-independent admission limit.
-    available = THREAD_PROMPT_MAX_BYTES - len(_SESSION_LIFETIME_PREAMBLE.encode("utf-8"))
+    available = THREAD_PROMPT_MAX_BYTES - len(preamble.encode("utf-8"))
     if len(prompt.encode("utf-8")) <= available:
         return prompt, [m.seq for m in messages]
     if rebuild is None:
@@ -725,26 +727,38 @@ _OPENCODE_EVICTION_SIGNATURE = "Error: Session not found"
 
 
 def _is_opencode_session_evicted(result, attempted_session_id: str) -> bool:
-    """opencode 1.18.25 proven contract (TASK-6080 live audit, no API
-    traffic beyond minimal free-model probes): rc=1, stdout EMPTY, stderr
-    containing a complete physical line exactly ``Error: Session not found``
-    after ANSI-SGR stripping. The attempted id is NOT echoed by opencode, so
-    the signature is an exact per-line literal; unrelated physical lines may
-    coexist, but LF/CRLF split forms, same-line prefix/suffix text, stdout JSON
-    error events (invalid-model/unknown-server errors), wrong rc,
-    cross-provider signatures, and empty attempted id never match. stdout must
-    be EMPTY because a run that performed any work would have emitted NDJSON
-    step events; a genuine eviction fails at session lookup before any model
-    step. ``-s ""`` silently starts fresh (rc=0) — never classified, and the
-    runner only ever wires a stored non-empty id. A global auth/quota/transport
-    token veto is deliberately NOT applied: the complete-line anchor makes
-    embedding impossible, and an unrelated warning line containing a token
-    would falsely veto a genuine eviction."""
+    """Recognize only the observed lookup failures, with rc=1 and a stored id.
+
+    v2.0.12 emits one JSON stdout error with empty sessionID and stderr.
+    The retained v1.18.25 form has empty stdout and a complete ANSI-stripped
+    stderr line exactly ``Error: Session not found``. Neither echoes the
+    attempted id. Other errors, mixed event output and near-matches must not
+    trigger invalidation/replay. See TASK-19821 and TASK-6080 native evidence.
+    """
     if not attempted_session_id:
         return False
     if getattr(result, "returncode", None) != 1:
         return False
-    if getattr(result, "stdout_tail", None) != "":
+    stdout = getattr(result, "stdout_tail", None)
+    if stdout:
+        # 2.0.12 --format json reports lookup failure as a sole stdout event,
+        # before a session id or model step exists. Require the entire observed
+        # envelope; a marker in provider/auth/tool text must never cause replay.
+        if getattr(result, "stderr_tail", None) != "":
+            return False
+        try:
+            event = json.loads(stdout)
+        except (ValueError, TypeError):
+            return False
+        return (
+            isinstance(event, dict)
+            and set(event) == {"type", "timestamp", "sessionID", "error"}
+            and event.get("type") == "error"
+            and type(event.get("timestamp")) is int
+            and event.get("sessionID") == ""
+            and event.get("error") == {"type": "unknown", "message": "Session not found"}
+        )
+    if stdout != "":
         return False
     stderr = _ANSI_SGR_RE.sub("", getattr(result, "stderr_tail", None) or "")
     # Split only on the proven LF/CRLF physical-line forms. In particular,
@@ -763,7 +777,7 @@ def _classify_session_evicted(
     that ran, bound to the exact attempted session id. Only the proven
     executor/rc/stderr/signature contract may trigger the transactional
     invalidation + one fresh full-transcript retry. Wrong executor, wrong
-    rc, stdout-only text, wrong/missing id, prefix/suffix near-matches,
+    rc, unrecognized stdout text, wrong/missing id, prefix/suffix near-matches,
     generic legacy substrings, a marker embedded in auth/quota/transport
     output, malformed output, and ambiguous failures all return False — the
     invocation is a plain failure and no resume state is invalidated."""
@@ -782,9 +796,9 @@ def _classify_session_evicted(
 # installed CLI (TASK-5977 audit): claude (2.1.241, production since THR-200),
 # codex (0.148.0: `exec resume <thread_id> --json -`, same thread_id
 # re-emitted), pi (0.84.2: `-p --session <id> --mode json`, same session.id
-# re-emitted), opencode (1.18.25, TASK-6080 audit: `run -s <id> --dir <ws>
-# --format json` with the prompt on stdin, same sessionID re-emitted; resume
-# REQUIRES the identical project directory). Registered custom-adapter profiles
+# re-emitted), opencode (2.0.12, TASK-19821 audit: `run -s <id> --standalone
+# --format json` with stdin prompt and workspace cwd/PWD, same sessionID
+# re-emitted; resume REQUIRES the identical project directory). Custom profiles
 # stay fresh (full prompt every turn).
 _RESUME_CAPABLE_EXECUTORS = frozenset({"claude", "codex", "pi", "opencode"})
 
@@ -1252,6 +1266,9 @@ async def run_invocation(
         try:
             if cancellation is not None:
                 raise cancellation
+            from runtime.org_secrets.store import store_for
+            if not store_for(org_state.root).ready():
+                raise DeferredTeamMove('org_secrets_locked')
             with bind_thread_preparation(owner):
                 owner.before_fifo()
                 await _run_invocation_owned(org_state=org_state, invocation_token=invocation_token,
@@ -1722,27 +1739,44 @@ async def _run_invocation_owned(
             rebuild: Callable[[list[ThreadMessage]], str] | None = None,
         ) -> _InvokeResult:
             nonlocal shown_seqs
-            bounded = _bound_thread_prompt(
-                run_prompt, messages=run_messages or [], rebuild=rebuild,
-                mandatory_from_seq=claim.running_from_seq if claim else inv.triggering_seq,
-            )
-            if bounded is None:
-                # This result never enters the executor/throttle/supervisor or
-                # a native launch attempt. Do not classify it as no-callback.
+            from runtime.orchestrator.executors import _session_preamble, PromptTransportTooLargeError
+            source_prompt = run_prompt
+            move_owner.secret_snapshot = None
+
+            def admitted_prompt() -> str:
+                nonlocal shown_seqs
+                bounded = _bound_thread_prompt(
+                    source_prompt, messages=run_messages or [], rebuild=rebuild,
+                    mandatory_from_seq=claim.running_from_seq if claim else inv.triggering_seq,
+                    preamble=_session_preamble(org_state.slug, Path(workspace)),
+                )
+                if bounded is None:
+                    raise PromptTransportTooLargeError(
+                        f"prompt_too_large: exceeds {THREAD_PROMPT_MAX_BYTES} UTF-8 bytes with mandatory context")
+                prompt, selected_seqs = bounded
+                if run_messages is not None:
+                    shown_seqs = selected_seqs
+                return prompt
+
+            move_owner.prompt_reader = admitted_prompt
+            try:
+                run_prompt = admitted_prompt()
+            except PromptTransportTooLargeError as exc:
                 return _InvokeResult(result=ExecutorResult(
                     success=False, duration_seconds=0, session_id=session_id,
-                    error=f"prompt_too_large: exceeds {THREAD_PROMPT_MAX_BYTES} UTF-8 bytes with mandatory context",
-                    failure_category="prompt_too_large", provider_launched=False,
+                    error=str(exc), failure_category="prompt_too_large", provider_launched=False,
                 ))
-            run_prompt, selected_seqs = bounded
-            if run_messages is not None:
-                shown_seqs = selected_seqs
             control = move_owner.abort_control
             with control.lock:
                 control.mode, control.launched, control.worker_running = None, False, True
             with bind_thread_preparation(move_owner):
                 try:
                     return _invoke_bound(run_prompt, resume)
+                except PromptTransportTooLargeError as exc:
+                    return _InvokeResult(result=ExecutorResult(
+                        success=False, duration_seconds=0, session_id=session_id,
+                        error=str(exc), failure_category="prompt_too_large", provider_launched=False,
+                    ))
                 finally:
                     # Audit failure must not abandon an already-launched direct
                     # child before its original executor communicate/timeout.
@@ -1861,7 +1895,7 @@ async def _run_invocation_owned(
                     if not contained:
                         move_owner.abort_control.launched = False
                 run_kwargs = dict(
-                    workspace=Path(workspace), prompt=run_prompt,
+                    workspace=Path(workspace), prompt=move_owner.prompt_reader(),
                     session_id=session_id, timeout_seconds=timeout,
                     on_throttle_event=_on_throttle_event,
                     pre_launch_validator=_pre_launch_validator if not contained else None,

@@ -8,6 +8,8 @@ THR-105 Phase 1 — inert additive store; no scheduler/runner/wiring yet.
 """
 from __future__ import annotations
 
+from runtime.org_secrets.output import mask_db_text
+
 from runtime.infrastructure.producer_admission import native_owner_uncommitted
 
 import json
@@ -149,7 +151,7 @@ class ScheduleStore:
                     record.fire_count,
                     record.end_reason,
                     record.session_id,
-                    record.error,
+                    mask_db_text(self._db, record.error),
                     record.transcript_path,
                     record.created_at.isoformat(),
                     record.updated_at.isoformat(),
@@ -275,6 +277,8 @@ class ScheduleStore:
     # ------------------------------------------------------------------- update
 
     def update(self, schedule_id: str, **fields: object) -> None:
+        if isinstance(fields.get('error'), str):
+            fields['error'] = mask_db_text(self._db, fields['error'])
         bad = set(fields) - _UPDATABLE
         if bad:
             raise ValueError(f"unsupported schedule fields: {sorted(bad)}")
@@ -313,6 +317,8 @@ class ScheduleStore:
     ) -> bool:
         """Update only the status/occurrence observed by a management caller."""
         expected_fields = expected_fields or {}
+        if isinstance(fields.get('error'), str):
+            fields['error'] = mask_db_text(self._db, fields['error'])
         bad = (set(fields) | set(expected_fields)) - _UPDATABLE
         if bad:
             raise ValueError(f"unsupported schedule fields: {sorted(bad)}")

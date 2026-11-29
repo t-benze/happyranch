@@ -49,6 +49,8 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from runtime.daemon.auth import require_token
+from runtime.org_secrets.content import admit_attached
+from runtime.org_secrets.names import SecretError
 from runtime.daemon.direct_connect_projection import project
 from runtime.daemon.direct_connect_retry import retry_validate
 from runtime.daemon.direct_connect_store import (
@@ -112,10 +114,13 @@ async def commit(operation_id: str, request: Request) -> dict[str, str | None]:
             authority_store,
             operation_id,
             profile_coordinator=daemon.profile_coordinator,
+            content_snapshot=admit_attached(daemon),
         )
     except Exception as exc:
         from runtime.workflows.profile_coordinator import ProfileCoordinatorError
 
+        if isinstance(exc, SecretError):
+            raise
         if isinstance(exc, ProfileCoordinatorError):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -158,6 +163,7 @@ async def retry(operation_id: str, request: Request) -> dict[str, str]:
             authority_store,
             operation_id,
             profile_coordinator=daemon.profile_coordinator,
+            content_snapshot=admit_attached(daemon),
         )
     except DirectConnectRetryStaleCandidateError:
         raise HTTPException(
@@ -167,6 +173,8 @@ async def retry(operation_id: str, request: Request) -> dict[str, str]:
     except Exception as exc:
         from runtime.workflows.profile_coordinator import ProfileCoordinatorError
 
+        if isinstance(exc, SecretError):
+            raise
         if isinstance(exc, ProfileCoordinatorError):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

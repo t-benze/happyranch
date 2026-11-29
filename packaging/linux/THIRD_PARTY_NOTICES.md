@@ -12,6 +12,11 @@ Installed Python distributions retain their original license files in
 `python/lib/python3.12/site-packages`; `python-distributions.json` names those
 locations relative to site-packages. `uv.lock` records the resolved graph.
 The bundled interpreter's original stdlib and native libraries remain intact.
+Org-secret dependencies are cryptography, cffi, pycparser, SecretStorage and
+Jeepney at the actual locked/installed versions. Their complete wheel originals,
+including cryptography's native bundled terms, remain under those inventory
+paths. Collection refuses missing or empty originals for these distributions;
+this paragraph does not replace them. No Linux keyring distribution is required.
 
 `npm/` retains installed package original notices, including build tools;
 `npm-package-lock.json` retains package identities and license declarations.
