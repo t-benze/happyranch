@@ -382,6 +382,38 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
         await _pump_stream(source, 'stdout', str(path), lambda event: None, [], [False], [0])
         self.assertTrue(path.read_bytes() == marker + b'!' + marker + b'!clean', 'store revision stream disclosure')
 
+    async def test_daemon_startup_first_record_is_closed(self) -> None:
+        import io
+        import logging
+        from runtime.daemon import __main__ as daemon
+        from runtime.org_secrets import output
+
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        startup_logger = logging.Logger('startup', logging.INFO)
+        startup_logger.addHandler(handler)
+        value = self.sentinels[0]
+
+        class StartupStopped(Exception):
+            pass
+
+        def parse_args(argv: list[str] | None) -> None:
+            # Observe output at the first bootstrap operation after logging
+            # configuration, before org discovery or key/snapshot publication.
+            startup_logger.info('startup %s', value)
+            raise StartupStopped()
+
+        with patch.object(logging.Handler, 'format', logging.Handler.format), \
+             patch.object(logging.root, 'handlers', [handler]), \
+             patch.object(output, '_PUBLISHED', {}), \
+             patch.object(output, '_ORG_ROOTS', None), \
+             patch.object(daemon, '_build_parser', return_value=SimpleNamespace(parse_args=parse_args)):
+            with self.assertRaises(StartupStopped):
+                daemon.main([])
+        self.assertTrue(stream.getvalue().strip() == 'org_secret_diagnostic_unavailable',
+                        'first startup record was not closed before org/key work')
+        self.assertFalse(value in stream.getvalue(), 'startup diagnostic disclosure')
+
     async def test_saved_formatter_closed_and_later_access_exception_handlers(self) -> None:
         import io
         import logging
