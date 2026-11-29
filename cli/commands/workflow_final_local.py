@@ -39,7 +39,7 @@ def _write(path: Path, value: dict) -> None:
 def _run(argv: list[str], *, cwd: Path | None = None) -> str:
     result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=30)
     if result.returncode != 0:
-        raise ValueError(f'command exit={result.returncode}: {result.stderr}')
+        raise ValueError('local_command_failed')
     _check(len(result.stdout.encode('utf8')) <= 1048576)
     return result.stdout
 
@@ -139,7 +139,7 @@ def run_guarded_action(*, repo: str, number: int, head: str, ci: str, directory:
     A failed/lost command keeps its disposition even after a later MERGED read.
     Existing historical receipt shape and error interpretation are preserved.
     """
-    # Keep exact original command/diagnostic in a separate receipt even on failure.
+    # Keep original command facts and initially closed diagnostics together.
     def perform(method: str) -> pr_ci_merge.MergeResult:
         _check(method == 'merge')
         revalidate()
@@ -156,10 +156,11 @@ def run_guarded_action(*, repo: str, number: int, head: str, ci: str, directory:
             receipt.update(exit_code=0, succeeded=True)
             return remote
         except Exception as exc:
-            # Original adapter diagnostic retains failed command vs possible effect.
-            receipt['diagnostic'] = str(exc)
+            # Classify the original error before closing its saved diagnostic.
             match = re.search(r'gh pr merge failed \(exit (-?[0-9]+)\)', str(exc))
             receipt['exit_code'] = int(match[1]) if match else (0 if 'gh pr merge succeeded but remote confirmation failed;' in str(exc) else None)
+            receipt['diagnostic'] = ('local_command_failed' if match else
+                'local_confirmation_failed' if receipt['exit_code'] == 0 else 'local_command_uncertain')
             raise
         finally:
             receipt['finished_at'] = _now()
@@ -171,7 +172,7 @@ def run_guarded_action(*, repo: str, number: int, head: str, ci: str, directory:
         fetch_qa_verdict=fetch_qa_verdict, perform_merge=perform)
     evidence['guard_verdict'] = guard.verdict
     if guard.error_detail:
-        evidence['observation_diagnostic'] = guard.error_detail
+        evidence['observation_diagnostic'] = 'local_guard_refused'
     # Failed action remains uncertain even when this separate read finds an effect.
     if evidence['command'] is not None and not evidence['command']['succeeded']:
         try:
@@ -179,6 +180,6 @@ def run_guarded_action(*, repo: str, number: int, head: str, ci: str, directory:
             evidence['remote'] = dict(repository=repo, number=number, url=f'https://github.com/{repo}/pull/{number}',
                 head=head, state='MERGED', merge_commit=remote.merged_sha,
                 merged_at=remote.merged_at, observed_at=_now(), source='separate_read')
-        except Exception as exc:
-            evidence['observation_diagnostic'] = str(exc)
+        except Exception:
+            evidence['observation_diagnostic'] = 'local_observation_unavailable'
     return guard

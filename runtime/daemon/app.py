@@ -514,6 +514,16 @@ async def metrics_timing_middleware(request: Request, call_next):
 
 def create_app(state: DaemonState) -> FastAPI:
     app = FastAPI(title="HappyRanch Daemon", version="0.2.0", lifespan=_lifespan)
+    from runtime.org_secrets.output import SecretAccessScope, set_logging_orgs
+    def output_org_roots() -> tuple:
+        # Formatting must never acquire the native org-map lock while holding
+        # a handler lock. These immutable membership copies are diagnostic-only;
+        # missing/unusable snapshots close the formatter, never grant authority.
+        if state._attachment_swap_failed:
+            raise ValueError('org_secret_diagnostic_unavailable')
+        members, retiring = state.orgs.copy(), state._retiring_orgs.copy()
+        return tuple(org.root for org in members.values() if id(org) not in retiring)
+    set_logging_orgs(output_org_roots)
     app.state.daemon = state
     from runtime.orchestrator.team_move import DeferredTeamMove
     from runtime.infrastructure.team_move_store import TeamMoveError
@@ -606,4 +616,7 @@ def create_app(state: DaemonState) -> FastAPI:
     install_content_boundaries(app)
     from runtime.daemon.routes import web_static
     web_static.register(app, settings=state.settings)
+    # Outermost user middleware: Uvicorn's response-start logging must retain
+    # this scope even when inner BaseHTTPMiddleware runs the route in a task.
+    app.add_middleware(SecretAccessScope)
     return app

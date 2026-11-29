@@ -3511,6 +3511,13 @@ unsuccessful. [Current contract](../specs/2026-05-26-jobs-design.md).
 
 Per-org jobs use a SQLite table and files at `<runtime>/orgs/<slug>/jobs/JOB-NNN.{out,err,script}`. Spec: `docs/specs/2026-05-26-jobs-design.md`.
 
+Current org-secret values are masked before `.out`/`.err` append, head retention
+or event publication, including chunk boundaries and EOF/cap/cancel flushes.
+Counters and cap causes still describe raw source bytes; sanitized files may
+expand. Newline-free events use at most 256KiB UTF-8 fragments with awaited
+publication. Native guardian sidecars and process facts remain exact. See
+[saved-output coverage and exclusions](org-secrets.md#saved-output-masking-d2).
+
 Implementation: `runtime/daemon/routes/jobs.py`, `runtime/daemon/jobs_runner.py`, `runtime/infrastructure/database.py`, and `runtime/infrastructure/audit_logger.py`.
 
 Routes under `/api/v1/orgs/{slug}/jobs/`: `POST /submit`, `GET /`, `GET /{id}`, `POST /{id}/run`, `POST /{id}/reject`, `GET /{id}/output`, and `GET /{id}/events`.

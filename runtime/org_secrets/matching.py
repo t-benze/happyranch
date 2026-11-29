@@ -61,41 +61,97 @@ def text_leaves(value: object) -> Iterator[str | bytes]:
             pending.append(iter(item))
 
 
-def replace_spans(text: str, snapshot: Snapshot) -> str:
-    """Replace unions of original matching spans, including overlaps.
-
-    Probe metadata is bounded by its existing schema. The heap holds one next
-    hit per value, never a list of all occurrences. Replacement bytes are never
-    searched. D2 can reuse this helper for bounded diagnostic projections.
-    """
-    raw = text.encode('utf-8')
+def covered_spans(raw: bytes, values: tuple[bytes, ...]) -> Iterator[tuple[int, int]]:
+    """Ordered unions, one heap candidate per value, including overlaps."""
     heap = []
-    for index, value in enumerate(snapshot.values):
+    for index, value in enumerate(values):
         start = raw.find(value)
         if start >= 0:
             heapq.heappush(heap, (start, index))
-    if not heap:
-        return text
-    output = bytearray()
-    copied = 0
     left = right = -1
     while heap:
         start, index = heapq.heappop(heap)
-        value = snapshot.values[index]
+        value = values[index]
         end = start + len(value)
         if left < 0:
             left, right = start, end
         elif start < right:
             right = max(right, end)
         else:
-            output.extend(raw[copied:left])
-            output.extend(MARKER.encode())
-            copied = right
+            yield left, right
             left, right = start, end
         following = raw.find(value, start + 1)
         if following >= 0:
             heapq.heappush(heap, (following, index))
-    output.extend(raw[copied:left])
-    output.extend(MARKER.encode())
-    output.extend(raw[right:])
-    return output.decode('utf-8')
+    if left >= 0:
+        yield left, right
+
+
+class StreamingMasker:
+    """Mask original offsets, retaining at most L-1 raw bytes between writes.
+
+    An emitted union keeps only its end coordinate, including through an
+    arbitrarily long chain of overlaps. Replacement bytes are never searched.
+    Exhaust each iterator before feeding another block (sink backpressure).
+    """
+
+    def __init__(self, snapshot: Snapshot, *, marker: str = MARKER) -> None:
+        self.snapshot = snapshot
+        self.marker = marker.encode('utf-8')
+        self.pending = b''
+        self._offset = 0
+        self._covered_until = 0
+
+    def feed(self, chunk: bytes, snapshot: Snapshot | None = None, *, eof: bool = False) -> Iterator[bytes]:
+        latest = snapshot if snapshot is not None else self.snapshot
+        if latest.availability == 'store_unavailable':
+            suppressed = bool(chunk or self.pending)
+            self.pending = b''
+            self.snapshot = latest
+            self._offset = self._covered_until = 0
+            if suppressed:
+                yield b'org_secret_diagnostic_unavailable'
+            return
+        # Only the pending revision window sees old+latest. No value history.
+        values = tuple(dict.fromkeys(self.snapshot.values + latest.values))
+        self.snapshot = latest
+        overlap = max(map(len, values), default=1) - 1
+        for offset in range(0, max(1, len(chunk)), BLOCK_BYTES):
+            window = self.pending + chunk[offset:offset + BLOCK_BYTES]
+            final = eof and offset + BLOCK_BYTES >= len(chunk)
+            watermark = len(window) if final else max(0, len(window) - overlap)
+            cursor = min(len(window), max(0, self._covered_until - self._offset))
+            output = bytearray()
+            for left, right in covered_spans(window, values):
+                if right <= cursor:
+                    continue
+                if left >= watermark:
+                    break
+                if left >= cursor:
+                    output.extend(window[cursor:left])
+                    output.extend(self.marker)
+                cursor = max(cursor, right)
+                self._covered_until = self._offset + cursor
+                if len(output) >= BLOCK_BYTES:
+                    yield bytes(output)
+                    output.clear()
+            if cursor < watermark:
+                output.extend(window[cursor:watermark])
+            if output:
+                yield bytes(output)
+            self.pending = window[watermark:]
+            self._offset += watermark
+            values = latest.values
+            overlap = max(map(len, values), default=1) - 1
+
+
+def replace_spans(text: str, snapshot: Snapshot, *, marker: str = MARKER) -> str:
+    """Replace original span unions with bounded incremental UTF-8 encoding."""
+    masker = StreamingMasker(snapshot, marker=marker)
+    result = bytearray()
+    for chunk in utf8_chunks(text):
+        for part in masker.feed(chunk):
+            result.extend(part)
+    for part in masker.feed(b'', eof=True):
+        result.extend(part)
+    return result.decode('utf-8')

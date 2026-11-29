@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from runtime.config import Settings
 from runtime.models import TokenUsage
-from runtime.org_secrets.diagnostics import SessionEnvironment, activate_environment, mask_text, session_diagnostics
+from runtime.org_secrets.diagnostics import SessionEnvironment, activate_environment, mask_text, session_diagnostics, usage_projection
 from runtime.platform.session_backend import PrelaunchRefused
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.task_scratch import apply_task_scratch_environment
@@ -478,7 +478,8 @@ def _callee_env(
     if session_id is not None:
         env["HAPPYRANCH_RUNTIME_SESSION_ID"] = session_id
     check_environment_budget(env)
-    result = SessionEnvironment(env, values.values())
+    result = SessionEnvironment(env, values.values(), org_root=workspace.parent.parent
+                                if workspace is not None and org_slug is not None else None)
     activate_environment(result)
     return result
 
@@ -536,12 +537,12 @@ def _parse_claude_usage(stdout: str) -> TokenUsage | None:
         obj = json.loads(stdout.strip())
     except json.JSONDecodeError:
         logger.warning("claude usage parser: stdout is not valid JSON")
-        return TokenUsage(usage_raw_json=stdout[:_TAIL_BYTES])
+        return TokenUsage(usage_raw_json=usage_projection(stdout)[:_TAIL_BYTES])
     usage = obj.get("usage") if isinstance(obj, dict) else None
     if not isinstance(usage, dict):
         return TokenUsage(
             model=_claude_canonical_model(obj) if isinstance(obj, dict) else None,
-            usage_raw_json=stdout[:_TAIL_BYTES],
+            usage_raw_json=usage_projection(stdout)[:_TAIL_BYTES],
         )
     return TokenUsage(
         input_tokens=usage.get("input_tokens"),
@@ -851,7 +852,7 @@ def _parse_codex_usage(stdout: str) -> TokenUsage | None:
         if isinstance(event, dict) and event.get("type") == "turn.completed":
             last_complete = event
     if last_complete is None:
-        return TokenUsage(usage_raw_json=stdout[:_TAIL_BYTES])
+        return TokenUsage(usage_raw_json=usage_projection(stdout)[:_TAIL_BYTES])
     usage = last_complete.get("usage")
     if not isinstance(usage, dict):
         usage = {}
@@ -982,9 +983,9 @@ def _parse_opencode_usage(stdout: str) -> TokenUsage | None:
             cache_creation_tokens=_sum_field("cache_write_tokens"),
             reasoning_tokens=_sum_field("reasoning_tokens"),
             model=last_model,
-            usage_raw_json=stdout[:_TAIL_BYTES],
+            usage_raw_json=usage_projection(stdout)[:_TAIL_BYTES],
         )
-    return TokenUsage(usage_raw_json=stdout[:_TAIL_BYTES])
+    return TokenUsage(usage_raw_json=usage_projection(stdout)[:_TAIL_BYTES])
 
 
 def _parse_pi_usage(stdout: str) -> TokenUsage | None:
@@ -1031,7 +1032,7 @@ def _parse_pi_usage(stdout: str) -> TokenUsage | None:
             usage_raw_json=json.dumps(last_usage),
         )
     # Preserve final diagnostics when no terminal usage event is parseable.
-    return TokenUsage(usage_raw_json=stdout[-_TAIL_BYTES:])
+    return TokenUsage(usage_raw_json=usage_projection(stdout)[-_TAIL_BYTES:])
 
 def is_rate_limit_signature(text: str) -> bool:
     """True when ``text`` matches a known provider rate-limit signature.

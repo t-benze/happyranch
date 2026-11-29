@@ -5041,7 +5041,7 @@ fixtures; no mock inventory or production test seam is added. Prior group-1–7R
 keepers and exact clean-head local CI/OpenAPI remain required maker evidence;
 final serial-head full schema suites remain a separate root-owned gate.
 
-## Org secrets Slice A focused checks
+## Org secrets focused checks
 
 Run the standalone unittest script with a task-private frozen runtime environment
 (no pytest or retired-suite import):
@@ -5065,3 +5065,13 @@ Mac login-Keychain acceptance requires a disposable Mac account. Packaged Python
 imports must be checked independently of the ambient development interpreter.
 F01 uses the existing pinned TLC venue with the org-secrets configs, outside CI.
 General integration stays SKIPPED under THR-243 seq42; no ad hoc Product E2E.
+
+The same keeper includes D2 saved stream/transcript/usage/projection/formatter
+and initial CLI diagnostic cases. Its existing C20 benchmark is extended with
+separate matcher/masker time, peak allocations, output bytes, pending carry and
+offloaded event-loop ticks for clean 16MiB, dense, overlap, 65536-byte and mixed
+org inputs; the pump case also measures a yielding slow sink. These are observed
+numbers, not a latency promise. Full keeper/local CI/OpenAPI checks run through
+an owned persistent job at the committed head. B owns initial logging wiring,
+C41 cold-start and native/service qualification; direct helper tests do not
+qualify startup.

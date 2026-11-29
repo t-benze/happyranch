@@ -107,12 +107,12 @@ def execute_selected_final(*, selection: FinalSelectionReader, task_id: str, pri
     attempt = reserve_attempt(selected, reselect=reselect)
     try:
         checks = observe_lints(selected, attempt.directory)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         # Raw/partial observations and the sole reservation remain for the
         # genuine manager's causal BLOCK; no intent or action on failed lints.
-        local._write(attempt.directory / 'lint-refusal.json', dict(diagnostic=str(exc)))
+        local._write(attempt.directory / 'lint-refusal.json', dict(diagnostic='local_lint_unavailable'))
         _sync_directory(attempt.directory)
-        return LocalFinalObservation('held', str(exc), attempt.directory)
+        return LocalFinalObservation('held', 'local_lint_unavailable', attempt.directory)
     intent = attempt.persist_intent(operation_key=operation_key, checks=checks, created_at=local._now(), reselect=reselect)
     evidence = dict(revalidated_at=None, guard_verdict='', command=None, remote=None, observation_diagnostic='')
     def revalidate() -> None:
@@ -128,14 +128,14 @@ def execute_selected_final(*, selection: FinalSelectionReader, task_id: str, pri
         ci='ci_pass', directory=attempt.directory, evidence=evidence, revalidate=revalidate,
         fetch_pr_state=lambda: _pr(selected), fetch_review_verdict=lambda: 'APPROVE', fetch_qa_verdict=lambda: 'PASS')
     if evidence['command'] is None:
-        local._write(attempt.directory / 'guard-refusal.json', dict(verdict=guard.verdict, diagnostic=guard.error_detail))
+        local._write(attempt.directory / 'guard-refusal.json', dict(verdict=guard.verdict, diagnostic='local_guard_refused'))
         _sync_directory(attempt.directory)
-        return LocalFinalObservation('held', guard.error_detail or guard.verdict, attempt.directory, intent)
+        return LocalFinalObservation('held', 'local_guard_refused', attempt.directory, intent)
     original = evidence['command']
     # A failed/partial receipt write cannot become local success. Keep the
     # original reservation and native error; this adapter never reissues.
     if original['succeeded'] and guard.verdict != 'merged':
-        return LocalFinalObservation('uncertain', guard.error_detail or guard.verdict, attempt.directory, intent)
+        return LocalFinalObservation('uncertain', 'local_recording_uncertain', attempt.directory, intent)
     with (attempt.directory / 'action-finished.json').open('rb') as stream:
         _check(local._remote_json(stream.read(1048577), 1048576) == original)
     _sync_directory(attempt.directory)
@@ -155,9 +155,9 @@ def execute_selected_final(*, selection: FinalSelectionReader, task_id: str, pri
             remote = dict(repository=subject[0], number=subject[1], url=selected.change.pr.url,
                 head=selected.change.head, state='MERGED', merge_commit=observed.merged_sha,
                 merged_at=observed.merged_at, observed_at=local._now(), source='separate_read')
-        except Exception as exc:
+        except Exception:
             remote = None
-            evidence['observation_diagnostic'] = str(exc)
+            evidence['observation_diagnostic'] = 'local_observation_unavailable'
     observation = None
     if remote is not None:
         observation = CodingFinalRemoteObservation(format='workflow-sequential-coding-final-remote-observation@1',
