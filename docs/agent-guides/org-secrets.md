@@ -317,7 +317,7 @@ rewrite of previously saved content.
 | Session/executor/cleanup and producer error diagnostics | Mask saved diagnostic text, preserving original outcome/classification and delivered values. Org DB diagnostics use published immutable snapshots without acquiring a store lock under the DB writer. |
 | `usage_raw_json` and session-end usage audit projection | Mask decoded text leaves (and textual keys) of valid usage JSON; mask the complete raw fallback before its existing truncation. Counters and model classification come from original input. |
 | Local Final initial action/command/observation diagnostics and sequential callback findings | Construct closed diagnostic categories before any receipt write. Preserve exit, success, effect uncertainty, selection, reservation, timestamps and consistent new proof/digest bytes. No CLI key read or historical receipt rewrite. |
-| Python/Uvicorn formatted logs | D2 supplies `install_closed_secret_logging()`. It closes output before a usable published snapshot, without key/store I/O in formatting; access output contains method, route template and status, never literal target/query. Slice B must install and qualify it from the first captured startup record. |
+| Python/Uvicorn formatted logs | Daemon `main()` installs `install_closed_secret_logging()` immediately after initial `logging.basicConfig`, before the first startup record or org/key work on native, frozen and service launches. It closes output before a usable published snapshot, without key/store I/O in formatting; later Uvicorn handlers remain covered and access output contains method, route template and status, never literal target/query. |
 
 The streaming masker keeps at most `L-1` raw boundary bytes, one next-hit heap
 candidate per value, and coordinates for an open overlap union. An arbitrarily
@@ -346,12 +346,15 @@ columns are not generically masked. Native decisions consume original facts.
 
 Explicitly **not covered**: provider-managed transcripts (including Claude JSONL
 and other local/remote provider homes); arbitrary tool-created workspace, repo
-or task-output files; native/service logs until Slice B qualifies them; older
+or task-output files; native writes outside Python logging handlers; older
 saved content; transformed/encoded/partial values outside documented schema
 decoding; and truly locked/unreadable values. OS dumps/swap and external proxy or
 network logs remain outside these runtime-owned sinks. Runtime log formatting is
-not interception of arbitrary same-user tools. Initial B wiring and C41 cold-start
-qualification are separate from direct testing of D2's helper.
+not interception of arbitrary same-user tools. Native `python -m runtime.daemon`,
+the PyInstaller daemon, the systemd service and Mac app launches share the guarded
+`main()` startup. C41 cold-start proof captures Python/Uvicorn output from its
+first startup record; outer launcher diagnostics and helper-owned native streams
+remain separate from that coverage.
 
 ## Session coverage and holds
 

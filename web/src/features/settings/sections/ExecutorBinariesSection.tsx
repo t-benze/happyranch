@@ -34,6 +34,7 @@ import {
 } from '@/hooks/executor-binaries';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n';
+import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 /** A failure message held in state: a raw daemon/API diagnostic shown
  *  byte-for-byte, or a product-owned fallback held as a catalog key and
@@ -44,6 +45,7 @@ type HeldError = { raw: string } | { key: MessageKey };
  *  any thrown Error; a thrown value that carries none falls back to the
  *  product-owned `fallback` key. */
 function errMessage(err: unknown, fallback: MessageKey): HeldError {
+  if (isOrgSecretContentRefused(err)) return { key: ORG_SECRET_CONTENT_REFUSED_KEY };
   if (err instanceof ApiError) {
     if (typeof err.detail === 'string') return { raw: err.detail };
     if (err.detail && typeof err.detail === 'object' && 'msg' in err.detail) {

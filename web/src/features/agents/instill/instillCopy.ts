@@ -4,9 +4,11 @@
  * code is never hidden or reworded into a claim the server did not make.
  */
 import type { MessageKey } from '@/lib/i18n';
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 /** Confirmation/retry refusal codes (HTTP 404/409/422 `detail.code`). */
 export const REFUSAL: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
   knowledge_import_busy_finish_wait_then_retry: 'knowledge.instill.refusal.busy',
   knowledge_import_recipient_ineligible: 'knowledge.instill.refusal.recipient',
   knowledge_import_recipient_not_active_authorized: 'knowledge.instill.refusal.recipient',

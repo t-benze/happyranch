@@ -19,6 +19,7 @@ import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey, MessageParams } from '@/lib/i18n';
 import { formatDateShapeFor } from '@/lib/i18n/format';
 import { classifyAgentError, renderAgentError, type Translate } from './strings';
+import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 /** A locale-neutral status message, rendered through `t` on every render. */
 interface PolicyMessage {
@@ -171,7 +172,11 @@ export function TeamEscalationPolicyCard({
       });
     } catch (error) {
       const api = error instanceof ApiError ? error : null;
-      if (api?.status === 409) {
+      if (isOrgSecretContentRefused(api)) {
+        // Nothing was written: keep the editor, show the fixed copy, no replay.
+        setRetryRequest(null);
+        setMessage({ key: ORG_SECRET_CONTENT_REFUSED_KEY });
+      } else if (api?.status === 409) {
         setRetryRequest(null);
         setConflict(true);
         setMessage({ key: 'agents.policy.msg.conflict' });

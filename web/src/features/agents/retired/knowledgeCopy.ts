@@ -4,6 +4,7 @@
  * into a claim the server did not make.
  */
 import type { MessageKey } from '@/lib/i18n';
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 export const COVERAGE_LABEL: Record<string, MessageKey> = {
   runtime_memory: 'knowledge.coverage.runtime',
@@ -123,6 +124,7 @@ export const SOURCE_ERROR: Record<string, MessageKey> = {
 };
 
 export const SUBMIT_ERROR: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
   knowledge_source_inflight_reopen_operation: 'knowledge.submitError.inflight',
   knowledge_submission_conflict: 'knowledge.submitError.conflict',
   // Local ledger refusals (DistillLedgerError codes).

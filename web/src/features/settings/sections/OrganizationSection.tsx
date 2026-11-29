@@ -42,7 +42,7 @@ import {
 import { Button } from '@/design-system/primitives/Button';
 import { EligibilityEditorDialog } from '@/shared/work-hours/EligibilityEditorDialog';
 import { SavedBanner } from '@/shared/work-hours/SavedBanner';
-import { extractServerErrors } from '@/shared/work-hours/extractServerErrors';
+import { extractServerErrors, renderServerError } from '@/shared/work-hours/extractServerErrors';
 import type { OrgSettings, OrgSettingsPatch } from '@/lib/api/types';
 import { useReadOrgSettingsNow, useUpdateOrgSettings } from '@/hooks/settings';
 import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
@@ -60,6 +60,7 @@ import { RecipientsInput } from '@/design-system/patterns/RecipientsInput';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/i18n';
 import { features } from '@/config/features';
+import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 interface FieldState {
   timeout: string;
@@ -77,7 +78,7 @@ type SaveState =
   | { phase: 'idle' }
   | { phase: 'saving' }
   | { phase: 'saved' }
-  | { phase: 'error'; message: string };
+  | { phase: 'error'; message: string; refused?: boolean };
 
 function buildFieldState(org: OrgSettings): FieldState {
   return {
@@ -350,6 +351,8 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       const msg = err instanceof Error ? err.message : String(err);
       const naming = namingAddressError(err);
       if (naming) { setIdentityError(naming); setSaveState({ phase: 'idle' }); }
+      // Org-secret refusal: render the fixed catalog copy, never the error text.
+      else if (isOrgSecretContentRefused(err)) setSaveState({ phase: 'error', message: '', refused: true });
       else setSaveState({ phase: 'error', message: isRemoteReadOnlyError(err) ? '' : msg });
     } finally { savingLatch.current = false; }
   }, [buildPatch, mutation, orgSlug, identityPreflight, fields, agentsList, owner, readOnlyHost]);
@@ -370,7 +373,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       <div className="mb-4"><AddressableNameEditor kind="founder" canonicalId="founder" /></div>
       {identityError && <p role="alert" className="text-feedback-danger mb-4 text-sm">{renderThreadErrorDetail(identityError, t)}</p>}
       {/* C3 failed / unknown + Check result / pending (S6-W2a). */}
-      <OwnerSaveNotice owner={owner} detail={saveState.phase === 'error' ? saveState.message : null} />
+      <OwnerSaveNotice owner={owner} detail={saveState.phase === 'error' ? (saveState.refused ? t(ORG_SECRET_CONTENT_REFUSED_KEY) : saveState.message) : null} />
       {saveState.phase === 'saved' && (
         <div className="border-tier-green bg-feedback-success/10 text-tier-green mb-4 rounded-sm border p-3 text-sm">
           {t('settings.organization.saved')}
@@ -502,7 +505,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
               role="alert"
               className="border-tier-red bg-feedback-danger/10 text-tier-red mb-4 rounded-sm border p-3 text-sm"
             >
-              {whError}
+              {renderServerError(whError, t)}
             </div>
           )}
 

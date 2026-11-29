@@ -7,8 +7,10 @@
  * a locale switch while daemon diagnostics stay byte-for-byte verbatim.
  */
 import type { MessageKey } from '@/lib/i18n';
+import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 
 const JOBS_ERROR_KEYS: Record<string, MessageKey> = {
+  [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
   unknown_job: 'jobs.error.unknownJob',
   job_runner_pending: 'jobs.error.runnerPending',
   job_runner_finalizing: 'jobs.error.runnerFinalizing',

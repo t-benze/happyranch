@@ -95,6 +95,7 @@ import {
   type ThreadErrorView,
 } from '@/lib/threadErrors';
 import { reorderOpenThreads } from '@/design-system/providers/_real-threads';
+import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
 /* ------------------------------------------------------------------ */
 /*  helpers                                                            */
 /* ------------------------------------------------------------------ */
@@ -724,9 +725,9 @@ export function ThreadsPage(): JSX.Element {
     try {
       await renameMutation.mutateAsync({ subject: renameDraft });
       setRenaming(false);
-    } catch {
+    } catch (err) {
       // On failure retain the typed value and show the inline error (retry).
-      setRenameError('threads.page.renameFailed');
+      setRenameError(isOrgSecretContentRefused(err) ? ORG_SECRET_CONTENT_REFUSED_KEY : 'threads.page.renameFailed');
     }
   };
   const cancelRename = () => {

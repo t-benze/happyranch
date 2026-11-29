@@ -183,14 +183,10 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--returned-storage='):
     returned_case = sys.argv[1].split('=', 1)[1]
     sys.argv[1:] = ['--returned-storage']
 
-automatic_schema2_case = None
-AUTOMATIC_SCHEMA2_CASES = ('absent_schema2', 'installed_empty', 'installed_history',
-    'qualification_failure', 'next_load', 'startup_budget',
-    'unknown_close_registered', 'unknown_close_unregistered')
-if len(sys.argv) == 2 and sys.argv[1].startswith('--automatic-schema2='):
-    automatic_schema2_case = sys.argv[1].split('=', 1)[1]
-    assert automatic_schema2_case in ('all', *AUTOMATIC_SCHEMA2_CASES)
-    sys.argv[1:] = ['--automatic-schema2']
+# Run the unchanged default startup/reopen tail with its acquisition prelude.
+startup_tail = sys.argv[1:] == ['--startup-tail']
+if startup_tail:
+    sys.argv[1:] = ['--bounded-acquisition']
 
 schema2_case = None
 SCHEMA2_CASES = ('two_runs_one_result', 'schema1_preserved', 'empty_upgrade', 'nonempty_upgrade_refused', 'rollback', 'one_outstanding')
@@ -234,14 +230,6 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--fresh-catalog='):
     a2_case = sys.argv[1].split('=', 1)[1]
     assert a2_case in ('route', 'historical', 'registration')
     sys.argv[1:] = ['--fresh-catalog']
-
-bootstrap_startup_case = None
-if len(sys.argv) == 2 and sys.argv[1].startswith('--bootstrap-startup='):
-    bootstrap_startup_case = sys.argv[1].split('=', 1)[1]
-    assert bootstrap_startup_case in ('success', 'integrity', 'backup', 'ex', 'history', 'history_precommit', 'commit_uncertain', 'kill', 'close', 'late_spawn',
-                                     'discovery_cap', 'discovery_close', 'discovery_fence_close', 'discovery_descriptor_close', 'discovery_evidence_close',
-                                     'discovery_registered_close', 'evidence_custody')
-    sys.argv[1:] = ['--bootstrap-startup']
 
 owners_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--bootstrap-owners='):
@@ -312,7 +300,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--retained-corruption-phase=')
         uncommitted='between uncommitted')[sys.argv[1].split('=', 1)[1]]
     sys.argv[1:] = ['--retained-corruption']
 
-assert sys.argv[1:] in ([], ['--s8a'], ['--assignments'], ['--automatic-schema2'], ['--schema2'], ['--generic-abi'], ['--start-compose'], ['--start-context'], ['--bundled-catalog'], ['--returned-storage'], ['--bootstrap-startup'], ['--bootstrap-owners'], ['--bootstrap-discovery'], ['--bootstrap-selection'], ['--bootstrap-install'], ['--bootstrap-rehearsal'], ['--bootstrap-backup'], ['--bootstrap-journal'], ['--bootstrap-precommit'], ['--startup-isolation'], ['--fresh-catalog'], ['--org-access-fence'], ['--org-access-openers'], ['--org-access-native'], ['--org-access-guardian'], ['--org-access-profile'], ['--setup-status'], ['--daily-integrity'], ['--install-integrity'], ['--bounded-acquisition'], ['--trace-custody'], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted'], ['--i2-cutover'], ['--i2-native']), 'unknown schema-load selection'
+assert sys.argv[1:] in ([], ['--s8a'], ['--assignments'], ['--schema2'], ['--generic-abi'], ['--start-compose'], ['--start-context'], ['--bundled-catalog'], ['--returned-storage'], ['--bootstrap-owners'], ['--bootstrap-discovery'], ['--bootstrap-selection'], ['--bootstrap-install'], ['--bootstrap-rehearsal'], ['--bootstrap-backup'], ['--bootstrap-journal'], ['--bootstrap-precommit'], ['--startup-isolation'], ['--fresh-catalog'], ['--org-access-fence'], ['--org-access-openers'], ['--org-access-native'], ['--org-access-guardian'], ['--org-access-profile'], ['--setup-status'], ['--daily-integrity'], ['--install-integrity'], ['--bounded-acquisition'], ['--trace-custody'], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted'], ['--i2-cutover'], ['--i2-native']), 'unknown schema-load selection'
 
 
 def retained_attempt_status(home, runtime, slug):
@@ -11925,556 +11913,6 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case:
         raise SystemExit(0)
 
-# A4-M drives the real daemon build before any listener, using only private orgs.
-if sys.argv[1:] in ([], ['--bootstrap-startup']):
-    import asyncio
-    import signal
-    from runtime.daemon import __main__ as entry
-    from runtime.daemon.routes.orgs import _seed_skeleton
-    from runtime.runtime import RuntimeDir
-    from runtime.platform.passthrough_backend import PassthroughBackend
-    from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
-    from runtime.daemon.workflow_setup_status import read_setup_status
-    from runtime.infrastructure import workflow_sequential_bootstrap as bootstrap
-    from runtime.infrastructure import workflow_schema as schema
-    from runtime.infrastructure.org_access_fence import OrgAccessFence
-    from runtime.models import TaskStatus
-
-    if bootstrap_startup_case in (None, 'evidence_custody'):
-        import ast
-        source = ast.parse(Path(bootstrap.__file__).read_text())
-        attempt_names = {'_attempt_record'} | {
-            alias.asname for node in ast.walk(source) if isinstance(node, ast.ImportFrom)
-            for alias in node.names if alias.name == '_attempt_record' and alias.asname}
-        evidence_calls = [node for node in ast.walk(source) if isinstance(node, ast.Call)
-                          and (isinstance(node.func, ast.Name) and node.func.id in attempt_names
-                               or isinstance(node.func, ast.Attribute) and node.func.attr == '_attempt_record')]
-        assert evidence_calls, 'A4-M missing startup evidence reader'
-        assert all(any(keyword.arg == 'directory_reader' and isinstance(keyword.value, (ast.Name, ast.Attribute))
-                       for keyword in node.keywords)
-                   for node in evidence_calls), 'A4-M startup evidence call omits custodied reader'
-        assert len(evidence_calls) == 2, 'A4-M startup selection/hold evidence reads bypass retained custody'
-        print('PASS A4-M mechanical startup evidence custody', flush=True)
-
-    # Mounted keepers for discovery count and pre/post-worker close faults.
-    # The 1,024 missing-DB roots reproduce normal local refusals independently
-    # of the overflow org, whose real DB must never even be selected or opened.
-    for fault in ('discovery_cap', 'discovery_close', 'discovery_fence_close', 'discovery_descriptor_close', 'discovery_evidence_close', 'discovery_registered_close'):
-        if bootstrap_startup_case is not None and bootstrap_startup_case != fault:
-            continue
-        with tempfile.TemporaryDirectory(prefix='a4-mounted-discovery-') as scratch, ExitStack() as stack:
-            import httpx
-            from runtime.daemon.app import create_app
-            home = Path(scratch).resolve()
-            runtime = RuntimeDir.init(home/'runtime')
-            (home/'runtimes.yaml').write_text(json.dumps(dict(active=str(runtime.root), registered=[str(runtime.root)])))
-            stack.enter_context(patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}))
-            stack.enter_context(patch('runtime.platform.backend_factory.select_session_backend', return_value=PassthroughBackend()))
-            if fault == 'discovery_cap':
-                for n in range(1025):
-                    root = runtime.orgs_dir/f'org-{n:04}'
-                    (root/'org').mkdir(parents=True)
-                    (root/'org/teams.yaml').write_text('teams: {}\n')
-            else:
-                root = runtime.orgs_dir/'scratch'
-                _seed_skeleton(root, from_example=None)
-            path = root/'happyranch.db'
-            if fault in ('discovery_fence_close', 'discovery_registered_close'):
-                db = Database(path)
-                schema.initialize_complete_org_schema(db, expected_org_slug=root.name, layout='J')
-                if fault == 'discovery_registered_close':
-                    install_pause_schema(db, org_slug=root.name)
-                    install_task_ownership(db, org_slug=root.name)
-                    initialize_fresh_reviewer_agents(OrgPaths(root), db)
-                db.close()
-                if fault == 'discovery_registered_close':
-                    org = OrgState.load(slug=root.name, root=root, settings=Settings())
-                    org.close()
-            else:
-                schema.initialize_fresh_org_database(path, expected_org_slug=root.name).close()
-            if fault == 'discovery_evidence_close':
-                # Use the real durable publisher, not a hand-built reader fixture.
-                seed = bootstrap.BootstrapStartup(home=home, runtime_root=runtime.root)
-                seed._hold(root.name, 'install_incomplete', 'unknown')
-                for record in reversed(seed.hold_descriptors):
-                    if not record['attempted']:
-                        bootstrap._close_descriptor(record)
-            original_bytes = path.read_bytes()
-            namespace = home/'backups/workflow-sequential'/hashlib.sha256(str(runtime.root).encode()).hexdigest()/root.name
-            native_connect, native_fence_close, native_descriptor_close = sqlite3.connect, OrgAccessFence.close, os.close
-            first = OSError('synthetic FIRST original discovery close failure')
-            calls, connections, failed_descriptors, opened, evidence_children = [], [], [], [], []
-            evidence_child_records = []
-            committed = {}
-            class CloseFault(sqlite3.Connection):
-                def close(self):
-                    calls.append(self)
-                    raise first
-            def connect(*args, **kwargs):
-                if args[0] == path.as_uri()+'?mode=ro':
-                    opened.append(args[0])
-                    if fault == 'discovery_close':
-                        kwargs['factory'] = CloseFault
-                conn = native_connect(*args, **kwargs)
-                if isinstance(conn, CloseFault):
-                    connections.append(conn)
-                return conn
-            def fence_close(fence):
-                if fault == 'discovery_fence_close' and fence.root == root:
-                    calls.append(fence)
-                    raise first
-                return native_fence_close(fence)
-            def descriptor_close(record):
-                if fault == 'discovery_descriptor_close' and not failed_descriptors:
-                    # Real native close denial, before _directory can retire its
-                    # preceding original. Subsequent closes remain native.
-                    failed_descriptors.append(record)
-                    def deny(fd):
-                        assert fd == record['fd']
-                        calls.append(fd)
-                        raise first
-                    with patch.object(bootstrap.os, 'close', side_effect=deny):
-                        return original_close_descriptor(record)
-                return original_close_descriptor(record)
-            def evidence_close(fd):
-                # Fault the actual startup evidence traversal, including the old
-                # shared opener on RED; earlier discovery traversal stays native.
-                from runtime.daemon import workflow_setup_status as status, _disk_sweep_fs as fs
-                frame = sys._getframe(1)
-                traversal = None
-                in_evidence = False
-                while frame is not None:
-                    if frame.f_code in (bootstrap._directory.__code__, fs.directory.__wrapped__.__code__):
-                        traversal = frame
-                    if frame.f_code is status._attempt_record.__code__:
-                        in_evidence = True
-                    frame = frame.f_back
-                if in_evidence and traversal is not None and not failed_descriptors:
-                    local = traversal.f_locals
-                    child = local['child']
-                    evidence_children.append(child['fd'] if isinstance(child, dict) else child)
-                    evidence_child_records.append(child if isinstance(child, dict) else None)
-                    failed_descriptors.append(dict(fd=fd))
-                    if fault == 'discovery_registered_close':
-                        # Snapshot at the actual post-worker native fault. No
-                        # fixture substitutes for the helper's committed result.
-                        committed.update(database=path.read_bytes(), evidence={
-                            p: p.read_bytes() for p in namespace.rglob('*') if p.is_file()})
-                if failed_descriptors and fd == failed_descriptors[0]['fd']:
-                    calls.append(fd)
-                    raise first
-                return native_descriptor_close(fd)
-            original_close_descriptor = bootstrap._close_descriptor
-            stack.enter_context(patch.object(bootstrap.sqlite3, 'connect', side_effect=connect))
-            stack.enter_context(patch.object(OrgAccessFence, 'close', fence_close))
-            stack.enter_context(patch.object(bootstrap, '_close_descriptor', descriptor_close))
-            if fault in ('discovery_evidence_close', 'discovery_registered_close'):
-                stack.enter_context(patch.object(os, 'close', evidence_close))
-            state = None
-            try:
-                try:
-                    state = entry._build_state(Settings())
-                except bootstrap.BootstrapEvidenceError as exc:
-                    state = exc._attachment_owner['candidate']
-                    raise AssertionError('A4-M discovery cap escaped the per-org HOLD and aborted build') from exc
-                owner = state._workflow_bootstrap
-                if fault == 'discovery_registered_close':
-                    assert len(owner.workers) == 1, 'A4-M registered read did not follow exactly one real installer'
-                    worker = owner.workers[0]
-                    assert worker.result['state'] == 'verified' and worker.closed and worker.reaped and worker.permit_sent, 'A4-M helper did not commit/register/close/reap'
-                    assert committed and committed['database'] != original_bytes, 'A4-M registered read fault missed committed install'
-                    assert path.read_bytes() == committed['database'], 'A4-M registered read fault changed committed DB'
-                    assert {p: p.read_bytes() for p in namespace.rglob('*') if p.is_file()} == committed['evidence'], 'A4-M registered read fault changed committed evidence/backup'
-                    events = [json.loads(raw) for p, raw in committed['evidence'].items() if p.suffix == '.json']
-                    assert sorted(event['phase'] for event in events) == sorted(('intent', 'backup_verified', 'pre_commit', 'committed', 'verified', 'registered')), 'A4-M missing committed registration phases'
-                    assert retained_attempt_status(home, runtime.root, root.name).state == 'installed_verified', 'A4-M committed registration was undone'
-                else:
-                    assert not owner.workers, 'A4-M pre-worker failure spawned an installer'
-                    assert path.read_bytes() == original_bytes, 'A4-M discovery refusal changed original DB'
-                if fault == 'discovery_cap':
-                    assert len(tuple(runtime.iter_org_roots())) == 1025
-                    assert len(owner.discoveries) == 1024 and root not in owner.discoveries, 'A4-M discovery cap removed or overflow acquired'
-                    assert owner.holds[root.name] == state.broken_orgs[root.name] == 'startup_upgrade_budget_unavailable', 'A4-M missing visible overflow HOLD'
-                    assert len(state.workflow_setup_roots) == 1025 and len(state.broken_orgs) == 1025, 'A4-M remaining org startup loop aborted'
-                    assert not opened, 'A4-M overflow org DB was opened'
-                    assert not (home/'backups/workflow-sequential'/hashlib.sha256(str(runtime.root).encode()).hexdigest()/root.name).exists(), 'A4-M overflow allocated filesystem custody'
-                    assert all(r['closed'] for r in owner.hold_descriptors), 'A4-M count refusal leaked descriptors'
-                else:
-                    route = owner.discoveries[root]
-                    selected = route.selections[-1] if fault == 'discovery_registered_close' else route.selections[0]
-                    if fault == 'discovery_registered_close':
-                        print('A4-M post-registration close observation', json.dumps(dict(
-                            native_close_attempts=len(calls), child_retained=any(
-                                r is evidence_child_records[0] for r in selected.descriptors) if evidence_children else False,
-                            discovery_closed=route.closed, fence_closed=route.fence._closed,
-                            first_error=route.close_error is first, held=state.broken_orgs,
-                            worker_result=worker.result)), flush=True)
-                    assert calls and len(calls) == 1, 'A4-M original close failure not reached exactly once'
-                    assert route.close_error is not None and not route.closed and not route.fence._closed
-                    if fault in ('discovery_evidence_close', 'discovery_registered_close'):
-                        assert owner.holds[root.name] == state.broken_orgs[root.name] == 'install_incomplete', 'A4-M prior evidence lacks visible HOLD'
-                        failed = [r for r in selected.descriptors if r['fd'] == failed_descriptors[0]['fd'] and r.get('error') is first]
-                        assert len(failed) == 1 and failed[0]['attempted'] and not failed[0]['closed'], 'A4-M prior evidence lost original descriptor custody'
-                        assert any(r['fd'] == evidence_children[0] for r in selected.descriptors[selected.descriptors.index(failed[0])+1:]), 'A4-M prior evidence lost newly opened child custody'
-                        assert selected.close_error is first, 'A4-M prior evidence lost FIRST native close cause'
-                        os.fstat(failed[0]['fd'])
-                        if fault == 'discovery_registered_close':
-                            assert route.fence.exclusive, 'A4-M registered read lost original EX'
-                            assert any(r is evidence_child_records[0] for r in selected.descriptors), 'A4-M registered read lost exact child record'
-                    primary, close_error, selected_error = route.primary, route.close_error, selected.close_error
-                    for _ in range(2):
-                        try:
-                            asyncio.run(state.close_all())
-                        except bootstrap.BootstrapEvidenceError as exc:
-                            assert exc.__cause__ is close_error, 'A4-M shutdown lost FIRST discovery close failure'
-                        else:
-                            raise AssertionError('A4-M shutdown accepted unresolved original discovery custody')
-                        assert not state._shutdown_complete, 'A4-M unresolved discovery claimed successful shutdown'
-                        assert route.primary is primary and route.close_error is close_error and selected.close_error is selected_error, 'A4-M FIRST close cause replaced'
-                        assert len(calls) == 1, 'A4-M retried failed native close'
-                        if fault == 'discovery_registered_close':
-                            assert path.read_bytes() == committed['database'] and len(owner.workers) == 1, 'A4-M shutdown reran/undid installation'
-                            assert {p: p.read_bytes() for p in namespace.rglob('*') if p.is_file()} == committed['evidence'], 'A4-M shutdown rewrote committed evidence/backup'
-                            assert not route.fence._closed, 'A4-M refused shutdown released original EX'
-                    assert close_error is first, 'A4-M FIRST native discovery close cause replaced'
-                    if fault == 'discovery_close':
-                        assert selected.close_error is first, 'A4-M FIRST native selection close cause replaced'
-                        assert connections[0].execute('SELECT 1').fetchone()[0] == 1, 'A4-M original SQLite custody lost'
-                    if fault == 'discovery_descriptor_close':
-                        assert selected.close_error is first and not failed_descriptors[0]['closed']
-                        os.fstat(failed_descriptors[0]['fd'])
-                async def health():
-                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state)), base_url='http://private') as client:
-                        assert (await client.get('/api/v1/health')).status_code == 200, 'A4-M discovery refusal prevented serving'
-                asyncio.run(health())
-                if fault == 'discovery_cap':
-                    asyncio.run(state.close_all())
-                    assert state._shutdown_complete, 'A4-M resolved discovery prevented shutdown'
-                print('PASS A4-M mounted discovery build/health/shutdown:', fault, flush=True)
-            finally:
-                # Dispose only exact private originals after the custody assertions;
-                # production never retries them or changes their failure records.
-                for conn in connections:
-                    sqlite3.Connection.close(conn)
-                for record in failed_descriptors:
-                    native_descriptor_close(record['fd'])
-                for fd in evidence_children:
-                    if state is None or not any(r['fd'] == fd for route in state._workflow_bootstrap.discoveries.values() for selected in route.selections for r in selected.descriptors):
-                        native_descriptor_close(fd)
-                if state is not None:
-                    for route in state._workflow_bootstrap.discoveries.values():
-                        for record in route.fences:
-                            if not record['closed'] and not record['transferred']:
-                                native_fence_close(record['fence'])
-                    if fault == 'discovery_cap' and not state._shutdown_complete:
-                        asyncio.run(state.close_all())
-                    state.metrics_store.close()
-
-    mounted_cases = ('success', 'integrity', 'backup', 'ex', 'history', 'history_precommit', 'commit_uncertain', 'kill', 'close', 'late_spawn')
-    for fault in mounted_cases:
-        if bootstrap_startup_case is not None and bootstrap_startup_case != fault:
-            continue
-        with tempfile.TemporaryDirectory(prefix='a4-mounted-') as scratch:
-            home = Path(scratch).resolve()
-            runtime = RuntimeDir.init(home/'runtime')
-            (home/'runtimes.yaml').write_text(json.dumps(dict(active=str(runtime.root), registered=[str(runtime.root)])))
-            with ExitStack() as stack:
-                stack.enter_context(patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}))
-                stack.enter_context(patch('runtime.platform.backend_factory.select_session_backend', return_value=PassthroughBackend()))
-                slugs = ('happyranch', 'danze', 'family') if fault == 'success' else ('happyranch', 'family')
-                for slug in slugs:
-                    root = runtime.orgs_dir/slug
-                    _seed_skeleton(root, from_example=None)
-                    db = Database(root/'happyranch.db')
-                    try:
-                        schema.initialize_complete_org_schema(db, expected_org_slug=slug, layout='J')
-                        install_pause_schema(db, org_slug=slug)
-                        install_task_ownership(db, org_slug=slug)
-                        initialize_fresh_reviewer_agents(OrgPaths(root), db)
-                        db.insert_task(TaskRecord(id='TASK-mounted', brief='synthetic retained task', status=TaskStatus.COMPLETED))
-                        db._conn.execute('CREATE TABLE a4_mount_sentinel(id INTEGER PRIMARY KEY,v BLOB)')
-                        db._conn.execute('INSERT INTO a4_mount_sentinel VALUES(37,?)', (b'original\0typed',))
-                        db._conn.commit()
-                    finally:
-                        db.close()
-                    # Normalize ordinary startup before observing the upgrade.
-                    org = OrgState.load(slug=slug, root=root, settings=Settings())
-                    org.close()
-                path = runtime.orgs_dir/'happyranch/happyranch.db'
-                if fault == 'history':
-                    with closing(sqlite3.connect(path)) as conn:
-                        conn.execute('INSERT INTO workflow_profile_leases VALUES (?,?,?)',
-                            ('synthetic-unused-profile', 'synthetic-owner', 2147483647))
-                        conn.commit()
-                if fault == 'integrity':
-                    # A genuine stale index, independently reported non-ok by SQLite.
-                    with closing(sqlite3.connect(path)) as conn:
-                        conn.execute('CREATE INDEX a4_stale ON a4_mount_sentinel(v)')
-                        row = tuple(conn.execute("SELECT rowid,type,name,tbl_name,rootpage,sql FROM sqlite_schema WHERE name='a4_stale'").fetchone())
-                        cookie = conn.execute('PRAGMA schema_version').fetchone()[0]
-                        conn.execute('PRAGMA writable_schema=ON')
-                        conn.execute('DELETE FROM sqlite_schema WHERE rowid=?', (row[0],))
-                        conn.execute('PRAGMA schema_version='+str(cookie+1))
-                        conn.execute('PRAGMA writable_schema=RESET')
-                        conn.execute("UPDATE a4_mount_sentinel SET v=x'0102'")
-                        conn.execute('PRAGMA writable_schema=ON')
-                        conn.execute('INSERT INTO sqlite_schema(rowid,type,name,tbl_name,rootpage,sql) VALUES(?,?,?,?,?,?)', row)
-                        conn.execute('PRAGMA schema_version='+str(cookie+2))
-                        conn.execute('PRAGMA writable_schema=RESET')
-                        conn.commit()
-                        assert conn.execute('PRAGMA integrity_check').fetchone()[0] != 'ok', 'A4-M corrupt fixture remained healthy'
-                    actual_startup_run = bootstrap.BootstrapStartup.run
-                    hold = home/'backups/workflow-sequential'/hashlib.sha256(str(runtime.root).encode()).hexdigest()/'happyranch/hold.json'
-                    def unchanged_integrity_setup(owner, roots, settings):
-                        # Observe automatic setup before ordinary startup's native
-                        # publication writes, on both first and latched next boot.
-                        source_bytes = path.read_bytes()
-                        latch_bytes = hold.read_bytes() if hold.exists() else None
-                        actual_startup_run(owner, roots, settings)
-                        assert path.read_bytes() == source_bytes, 'A4-M integrity setup changed source DB'
-                        assert sorted(p.name for p in hold.parent.iterdir()) == ['hold.json'], 'A4-M integrity setup created an attempt or backup'
-                        if latch_bytes is not None:
-                            assert hold.read_bytes() == latch_bytes, 'A4-M integrity setup rewrote retained latch'
-                    stack.enter_context(patch.object(bootstrap.BootstrapStartup, 'run', unchanged_integrity_setup))
-                blocker = OrgAccessFence.acquire(path.parent) if fault == 'ex' else None
-                native_spawn = asyncio.create_subprocess_exec
-                runner = home/'fault-helper.py'
-                injected = {
-                    'backup': """
-original_hash = bootstrap.BootstrapSource._hash
-def wrong_second_hash(self, fd):
-    value = original_hash(self, fd)
-    self.test_hash_calls = getattr(self, 'test_hash_calls', 0)+1
-    return '0'*64 if self.test_hash_calls == 2 and self.path.parent == Path(SOURCE_ROOT) else value
-bootstrap.BootstrapSource._hash = wrong_second_hash
-""",
-                    'history_precommit': """
-original_history = bootstrap.require_bootstrap_idle_history
-def late_history(source, *, writer=None):
-    if writer is not None and source.path.parent == Path(SOURCE_ROOT):
-        writer.execute('INSERT INTO workflow_profile_leases VALUES (?,?,?)',
-            ('synthetic-unused-profile', 'synthetic-owner', 2147483647))
-    return original_history(source, writer=writer)
-bootstrap.require_bootstrap_idle_history = late_history
-""",
-                    'commit_uncertain': """
-original_connection = bootstrap.BootstrapSource._connection
-def deny_commit(self, path, *, readonly):
-    conn = original_connection(self, path, readonly=readonly)
-    if not readonly and path == self.path and path.parent == Path(SOURCE_ROOT):
-        conn.set_authorizer(lambda action, one, two, db, trigger: sqlite3.SQLITE_DENY
-            if action == sqlite3.SQLITE_TRANSACTION and one == 'COMMIT' else sqlite3.SQLITE_OK)
-    return conn
-bootstrap.BootstrapSource._connection = deny_commit
-""",
-                    'close': """
-from runtime.daemon.org_state import OrgState
-original_close = OrgState.close
-def uncertain_close(self):
-    if self.root == Path(SOURCE_ROOT):
-        raise OSError('synthetic original close uncertainty')
-    return original_close(self)
-OrgState.close = uncertain_close
-""",
-                }.get(fault)
-                if injected:
-                    runner.write_text('import sys, sqlite3\nfrom pathlib import Path\nfrom runtime.infrastructure import workflow_sequential_bootstrap as bootstrap\nSOURCE_ROOT = '+repr(str(path.parent))+'\n'+injected+'\nraise SystemExit(bootstrap.bootstrap_helper_main(sys.argv[1:]))\n')
-                    async def fault_spawn(*args, **kwargs):
-                        if '--workflow-sequential-bootstrap-helper' in args:
-                            offset = args.index('--workflow-sequential-bootstrap-helper')
-                            args = (args[0], str(runner), *args[offset+1:])
-                        return await native_spawn(*args, **kwargs)
-                    stack.enter_context(patch.object(asyncio, 'create_subprocess_exec', fault_spawn))
-                if fault == 'kill':
-                    actual_run = bootstrap.BootstrapSupervisor.run
-                    async def killed_run(worker, qualify):
-                        calls = 0
-                        async def original_qualification(identity, digest):
-                            nonlocal calls
-                            allowed = await qualify(identity, digest)
-                            calls += 1
-                            if calls == 2 and worker.discovery.root == path.parent:
-                                os.killpg(worker.process.pid, signal.SIGKILL)
-                                await worker.process.wait()
-                            return allowed
-                        return await actual_run(worker, original_qualification)
-                    stack.enter_context(patch.object(bootstrap.BootstrapSupervisor, 'run', killed_run))
-                if fault == 'history_precommit':
-                    # Retain a real committed WAL without checkpointing it. A
-                    # failed late gate must not move those bytes into the DB.
-                    keeper = stack.enter_context(closing(sqlite3.connect(path)))
-                    keeper.execute('PRAGMA journal_mode=WAL')
-                    keeper.execute('PRAGMA wal_autocheckpoint=0')
-                    keeper.execute("INSERT INTO a4_mount_sentinel VALUES(38,x'03')")
-                    keeper.commit()
-                    assert path.with_name(path.name+'-wal').stat().st_size > 0
-                release_spawn = None
-                if fault == 'late_spawn':
-                    import threading
-                    release_spawn = threading.Event()
-                    actual_supervisor_init = bootstrap.BootstrapSupervisor.__init__
-                    def delayed_owner(worker, discovery, settings):
-                        actual_supervisor_init(worker, discovery, settings)
-                        discovery.deadline = min(discovery.deadline, time.monotonic()+20.1)
-                    async def delayed_native_spawn(*args, **kwargs):
-                        if '--workflow-sequential-bootstrap-helper' in args:
-                            await asyncio.get_running_loop().run_in_executor(None, release_spawn.wait)
-                        return await native_spawn(*args, **kwargs)
-                    stack.enter_context(patch.object(bootstrap.BootstrapSupervisor, '__init__', delayed_owner))
-                    stack.enter_context(patch.object(asyncio, 'create_subprocess_exec', delayed_native_spawn))
-                original_bytes = path.read_bytes()
-                first_backup = None
-                for start in ('first', 'next'):
-                    before = {slug: (root/'happyranch.db').read_bytes() for slug, root in runtime.iter_org_roots()}
-                    def durable_inventory(root):
-                        with closing(sqlite3.connect((root/'happyranch.db').as_uri()+'?mode=ro', uri=True)) as conn:
-                            conn.execute('PRAGMA query_only=ON')
-                            conn.execute('BEGIN')
-                            return schema.sequential_storage_inventory(conn)
-                    inventories = None
-                    if start == 'next':
-                        inventories = {slug: durable_inventory(root) for slug, root in runtime.iter_org_roots()}
-                        # Byte-zero belongs to automatic setup. Ordinary startup
-                        # retains its existing transient publication-lease writes.
-                        probe = bootstrap.BootstrapStartup(home=home, runtime_root=runtime.root)
-                        probe.run(tuple(runtime.iter_org_roots()), Settings())
-                        assert not probe.workers, 'A4-M second setup spawned an installer'
-                        for route in probe.discoveries.values():
-                            route.close()
-                        assert all((root/'happyranch.db').read_bytes() == before[slug] for slug, root in runtime.iter_org_roots()), 'A4-M second automatic setup wrote org DB'
-                    state = entry._build_state(Settings())
-                    try:
-                        fallback = fault in ('integrity', 'ex', 'history') or start == 'first' and fault == 'backup'
-                        expected = set(slugs) if fault == 'success' or fallback else set() if fault == 'late_spawn' else {'family'}
-                        assert set(state._all_orgs_snapshot()) == expected, ('A4-M startup lost attachment isolation or bypassed hold', fault, state.broken_orgs)
-                        # Existing profile policy may hold other consumers when a
-                        # root is unavailable; A4 does not waive that global veto.
-                        if fault == 'late_spawn':
-                            owner = state._workflow_bootstrap
-                            worker = owner.workers[0]
-                            assert owner.thread is not None and owner.thread.is_alive() and not owner.loop.is_closed(), 'A4-M lost original pending loop'
-                            assert not worker.spawn.done() and not worker.reaped and not worker.discovery.fence._closed, 'A4-M replaced unresolved original spawn'
-                            try:
-                                asyncio.run(state.close_all())
-                            except bootstrap.BootstrapEvidenceError:
-                                pass
-                            else:
-                                raise AssertionError('A4-M shutdown accepted pending original')
-                            release_spawn.set()
-                            end = time.monotonic()+5
-                            while not worker.reaped and time.monotonic() < end:
-                                time.sleep(.01)
-                            assert worker.reaped and worker.process.returncode == -signal.SIGKILL, 'A4-M lost actual late child kill/reap'
-                            assert worker.expired and not worker.closed and not worker.permit_sent, 'A4-M accepted late result or invented closure'
-                            assert path.read_bytes() == original_bytes, 'A4-M late child changed source'
-                            assert not worker.discovery.fence._closed, 'A4-M late reap released unknown original EX'
-                            worker.discovery.fence.close()  # exact synthetic original, after assertions
-                            owner.loop.call_soon_threadsafe(owner.loop.stop)
-                            owner.thread.join(timeout=2)
-                            assert not owner.thread.is_alive(), 'A4-M fixture failed to join original loop'
-                            owner.loop.close()
-                            unlaunched = [route for route in owner.discoveries.values() if route is not worker.discovery]
-                            assert len(owner.workers) == 1 and len(unlaunched) == 1, 'A4-M launched another worker while original pending'
-                            other = unlaunched[0]
-                            print('A4-M unlaunched discovery closure', json.dumps(dict(org=other.root.name,
-                                closed=other.closed, fences=[dict(attempted=r['attempted'], closed=r['closed'],
-                                    native_closed=r['fence']._closed) for r in other.fences])), flush=True)
-                            assert other.closed and all(r['closed'] and r['fence']._closed for r in other.fences), 'A4-M refused unlaunched worker leaked discovery custody'
-                            assert all(r['closed'] for selected in other.selections for r in (*selected.connections, *selected.descriptors)), 'A4-M unlaunched discovery lost selector custody'
-                            assert set(owner.holds) == set(slugs), 'A4-M unlaunched cleanup erased visible HOLD'
-                            assert all((root/'happyranch.db').read_bytes() == before[slug] for slug, root in runtime.iter_org_roots()), 'A4-M unlaunched cleanup changed source DB'
-                            print('PASS A4-M actual mounted startup: late_spawn original retained/late child killed/reaped', flush=True)
-                            break
-                        if fault != 'success':
-                            assert ('happyranch' in state.broken_orgs) != fallback, 'A4-M wrong no-effect/unknown attachment'
-                            if fallback:
-                                assert state._workflow_bootstrap.hold_states['happyranch'] == 'not_installed'
-                                assert not state.orgs['happyranch'].db._conn.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'workflow_seq_*'").fetchone()
-                                assert not state.orgs['happyranch'].db._org_access_fence.exclusive
-                            status = retained_attempt_status(home, runtime.root, 'happyranch')
-                            expected_status = ('unknown', 'commit_uncertain') if fault in ('commit_uncertain', 'kill') else ('installed_unverified', 'installation_unverified') if fault == 'close' else None
-                            if expected_status:
-                                assert (status.state, status.reason) == expected_status, ('A4-M wrong retained uncertainty', fault, status)
-                            if fault in ('integrity', 'ex', 'history'):
-                                reason = dict(integrity='integrity_check_failed', ex='writer_exclusion_unproven', history='history_check_failed')[fault]
-                                assert (status.state, status.reason) == ('not_installed', reason), ('A4-M wrong pre-intent hold', fault, status)
-                                assert status.backup_path is None, 'A4-M pre-intent hold fabricated backup'
-                            if fault != 'close' and not fallback:
-                                assert path.read_bytes() == (original_bytes if start == 'first' else before['happyranch']), ('A4-M failed check changed source DB', fault)
-                            if start == 'next':
-                                assert not state._workflow_bootstrap.workers, 'A4-M replayed a failed or uncertain attempt'
-                            elif fault == 'integrity':
-                                worker = next(worker for worker in state._workflow_bootstrap.workers if worker.discovery.root == path.parent)
-                                assert worker.reaped and worker.closed and not worker.permit_sent, 'A4-M integrity refusal lost original no-effect custody'
-                                assert (worker.result['state'], worker.result['attempt_id']) == ('not_started', None), 'A4-M integrity refusal allocated an attempt'
-                            elif fault in ('backup', 'history_precommit', 'commit_uncertain', 'kill', 'close', 'late_spawn'):
-                                worker = next(worker for worker in state._workflow_bootstrap.workers if worker.discovery.root == path.parent)
-                                assert worker.reaped, 'A4-M lost original child reap'
-                                assert worker.permit_sent == (fault in ('commit_uncertain', 'close')), 'A4-M wrong original COMMIT boundary'
-                                if fault in ('kill', 'close'):
-                                    assert not worker.closed and not worker.discovery.fence._closed, 'A4-M fabricated closure or released unknown EX'
-                                    try:
-                                        asyncio.run(state.close_all())
-                                    except bootstrap.BootstrapEvidenceError as exc:
-                                        assert str(exc) == 'workflow_setup_original_worker_in_flight' and not state._shutdown_complete, 'A4-M wrong unresolved shutdown custody'
-                                    else:
-                                        raise AssertionError('A4-M shutdown claimed unresolved original closed')
-                                if fault == 'backup':
-                                    assert worker.result['reason'] == 'backup_verification_failed', 'A4-M backup verification not reached'
-                                if fault == 'history_precommit':
-                                    assert worker.result['reason'] == 'history_check_failed', 'A4-M final durable history check not reached'
-                                # All native handles are synthetic. Release this exact
-                                # retained parent only AFTER asserting unknown custody;
-                                # the actual private child has been reaped, no descendants.
-                                if not worker.discovery.fence._closed:
-                                    worker.discovery.fence.close()
-                        for slug, org in state._all_orgs_snapshot().items():
-                            if slug == 'happyranch' and fallback:
-                                assert not org.db._conn.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'workflow_seq_*'").fetchone(), 'A4-M fallback installed sequential storage'
-                                retained = b'\x01\x02' if fault == 'integrity' else b'original\0typed'
-                                assert tuple(org.db._conn.execute('SELECT id,v FROM a4_mount_sentinel WHERE id=37').fetchone()) == (37, retained), 'A4-M fallback changed retained typed cells'
-                                task_status = 'completed'
-                                assert [tuple(row) for row in org.db._conn.execute('SELECT id,status FROM tasks')] == [('TASK-mounted',task_status)], 'A4-M fallback changed native tasks'
-                                continue
-                            assert org.db._conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_schema_versions'").fetchone(), 'A4-M daemon startup did not install sequential storage'
-                            assert tuple(org.db._conn.execute('SELECT id,v FROM a4_mount_sentinel').fetchone()) == (37, b'original\0typed'), 'A4-M changed retained typed cells'
-                            assert tuple(tuple(row) for row in org.db._conn.execute(
-                                'SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions ORDER BY identity,version'
-                            )) == EXPECTED_REGISTERED_DEFINITIONS, 'A4-M missed qualified catalog registration'
-                            assert org.db._conn.execute('SELECT count(*) FROM workflow_seq_settings').fetchone()[0] == 0, 'A4-M setup allocated settings or Allow'
-                            assert org.db._conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 0, 'A4-M setup allocated a workflow run'
-                            assert [tuple(row) for row in org.db._conn.execute('SELECT id,status FROM tasks')] == [('TASK-mounted','completed')], 'A4-M setup changed native tasks'
-                            status = retained_attempt_status(home, runtime.root, slug)
-                            assert (status.state, status.reason) == ('installed_verified', 'registered'), ('A4-M missing registered evidence', status)
-                            backup = Path(status.backup_path)
-                            assert backup.is_file(), 'A4-M missing retained backup'
-                            record = json.loads((backup.parent/'01.json').read_text())
-                            assert hashlib.sha256(backup.read_bytes()).hexdigest() == record['backup_sha256'], 'A4-M backup hash not verified'
-                            assert sorted(x.name for x in backup.parent.iterdir()) == ['00.json','01.json','02.json','03.json','04.json','05.json','before.db'], 'A4-M incomplete registered phase chain'
-                            if slug == 'happyranch':
-                                if start == 'first':
-                                    first_backup = backup
-                                else:
-                                    assert backup == first_backup, 'A4-M second startup created another backup'
-                        audit_path = home/'runtime-audit.db'
-                        with closing(sqlite3.connect(audit_path.as_uri()+'?mode=ro', uri=True)) as conn:
-                            audits = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM audit_log WHERE task_id='' AND agent='daemon' AND action='workflow_setup_registered'")]
-                        installed = expected - {'happyranch'} if fallback else expected
-                        assert {row['org_slug'] for row in audits} == installed and len(audits) == len(installed), 'A4-M missing, duplicate or premature runtime registration audit'
-                    finally:
-                        if release_spawn is not None:
-                            release_spawn.set()
-                        asyncio.run(state.close_all())
-                        state.metrics_store.close()
-                    if start == 'next':
-                        assert all(durable_inventory(root) == inventories[slug] for slug, root in runtime.iter_org_roots()), 'A4-M second full startup changed durable SQL/typed rows/rowids'
-                    if blocker is not None:
-                        blocker.close()
-                        blocker = None
-                    assert not (home/'daemon.pid').exists() and not (home/'daemon.port').exists(), 'A4-M build served a listener'
-                    print('PASS A4-M actual mounted startup:', fault, start, flush=True)
-    if sys.argv[1:] == ['--bootstrap-startup']:
-        raise SystemExit(0)
 
 # A4 connection custody and per-org isolation use this existing shell venue.
 # Faults/observers are local to each temporary fixture; no production test hook.
@@ -12832,7 +12270,8 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
             before = file_state(path)
             with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
                 (home / 'runtimes.yaml').write_text('active: ' + str(runtime.root) + '\nregistered:\n- ' + str(runtime.root) + '\n')
-                state = SimpleNamespace(runtime=runtime, orgs={}, settings=Settings(), is_idle=False)
+                state = SimpleNamespace(runtime=runtime, orgs={}, settings=Settings(), is_idle=False,
+                                        orgs_snapshot=lambda: dict(state.orgs))
                 def setup_attempt(module, method, args):
                     clean = {key: value for key, value in os.environ.items() if key not in module._MARKERS}
                     with patch.dict(os.environ, clean, clear=True):
@@ -13489,309 +12928,6 @@ def inline_sql_observation(case, *, collected_failures=None):
            if reads else 'physical=0; no sequential complete reader in this case'), flush=True)
 
 
-# S2b extends the A4 private startup venue, using its real coordinator/helper,
-# installer, complete readers and registrar; no listener or executor starts.
-if sys.argv[1:] in ([], ['--automatic-schema2']):
-    from runtime.daemon.routes.orgs import _seed_skeleton
-    from runtime.daemon.workflow_setup_status import read_setup_status
-    from runtime.infrastructure import workflow_sequential_bootstrap as bootstrap
-    from runtime.infrastructure import workflow_schema as schema
-    from runtime.infrastructure.workflow_sequential_schema import SEQUENTIAL_RETAINED_TABLES
-    from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
-
-    def automatic_inventory(path):
-        with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as conn:
-            conn.execute('BEGIN')
-            return schema.sequential_storage_inventory(conn, allowance=schema.SequentialInstallAllowance(deadline=time.monotonic()+5))
-
-    def historical_setup_evidence(home, runtime, root):
-        # Historical @1 journal fixture. These literal records are input to the
-        # production reader, never a substitute for installation or qualification.
-        key = hashlib.sha256(str(runtime).encode()).hexdigest()
-        attempt = home/'backups/workflow-sequential'/key/root.name/'schema1-original'
-        attempt.mkdir(parents=True, mode=0o700)
-        for parent in (attempt.parent, attempt.parent.parent, attempt.parent.parent.parent, attempt.parent.parent.parent.parent):
-            parent.chmod(0o700)
-        path, backup = root/'happyranch.db', attempt/'before.db'
-        with closing(sqlite3.connect(path)) as conn, closing(sqlite3.connect(backup)) as copy:
-            conn.backup(copy)
-        backup.chmod(0o600)
-        info, previous = path.stat(), None
-        for sequence, phase in enumerate(('intent', 'backup_verified', 'pre_commit', 'committed', 'verified', 'registered')):
-            state, reason = bootstrap._STATES[phase]
-            value = dict(format='workflow-setup-event@1', runtime_key=key, org_slug=root.name,
-                attempt_id=attempt.name, sequence=sequence, previous_digest=previous,
-                phase=phase, state=state, reason=reason, attempt_time='2026-11-19T00:00:00+00:00',
-                backup_path=str(backup), db_identity=dict(path=str(path), device=info.st_dev, inode=info.st_ino),
-                source_inventory_digest='a'*64, backup_sha256=None if sequence == 0 else hashlib.sha256(backup.read_bytes()).hexdigest(),
-                target_version=1)
-            raw = json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
-            record = attempt/f'{sequence:02}.json'
-            record.write_bytes(raw)
-            record.chmod(0o600)
-            previous = hashlib.sha256(raw).hexdigest()
-        return {file: file.read_bytes() for file in attempt.iterdir()}
-
-    scenarios = [(case, prior) for case in AUTOMATIC_SCHEMA2_CASES
-                 for prior in ((True, False) if case in ('installed_empty', 'installed_history', 'qualification_failure') else (case != 'unknown_close_unregistered',))]
-    for case, with_prior in scenarios:
-        unknown_close = case in ('unknown_close_registered', 'unknown_close_unregistered')
-        if automatic_schema2_case not in (None, 'all', case):
-            continue
-        with tempfile.TemporaryDirectory(prefix='s2b-automatic-') as scratch, ExitStack() as stack:
-            home = Path(scratch).resolve()
-            runtime = home/'runtime'
-            stack.enter_context(patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}))
-            if case == 'startup_budget':
-                from runtime.daemon import __main__ as entry
-                from runtime.runtime import RuntimeDir
-                from runtime.platform.passthrough_backend import PassthroughBackend
-                RuntimeDir.init(runtime)
-                (home/'runtimes.yaml').write_text(json.dumps(dict(active=str(runtime), registered=[str(runtime)])))
-                stack.enter_context(patch('runtime.platform.backend_factory.select_session_backend', return_value=PassthroughBackend()))
-            roots, retained_evidence = [], {}
-            slugs = ('happyranch', 'danze', 'family') if case == 'startup_budget' else ('scratch',)
-            for slug in slugs:
-                root = runtime/'orgs'/slug
-                _seed_skeleton(root, from_example=None)
-                db = Database(root/'happyranch.db')
-                schema.initialize_complete_org_schema(db, expected_org_slug=slug, layout='J')
-                install_pause_schema(db, org_slug=slug)
-                install_task_ownership(db, org_slug=slug)
-                initialize_fresh_reviewer_agents(OrgPaths(root), db)
-                db.close()
-                org = OrgState.load(slug=slug, root=root, settings=Settings())
-                org.close()
-                path = root/'happyranch.db'
-                if case != 'absent_schema2':
-                    conn = sqlite3.connect(path)
-                    conn.row_factory = sqlite3.Row
-                    conn.execute('PRAGMA foreign_keys=ON')
-                    with schema._schema_snapshot(conn):
-                        identity = schema._coding_org_identity(conn, expected_org_slug=slug, expected_path=str(path))
-                        inventory = schema.sequential_storage_inventory(conn)
-                    assert schema.install_sequential_schema(conn, expected_org_slug=slug, expected_path=str(path),
-                        source_identity=identity, source_inventory=inventory, offline_check=lambda: None) == 'installed'
-                    conn.close()
-                    org = OrgState.load(slug=slug, root=root, settings=Settings())
-                    try:
-                        if case in ('installed_empty', 'qualification_failure'):
-                            # Reuse the nearest valid settings/original-save fixture,
-                            # stopping before its first run rather than reproducing it.
-                            org.db._conn.set_authorizer(lambda action, table, *_: sqlite3.SQLITE_DENY
-                                if action == sqlite3.SQLITE_INSERT and table == 'workflow_seq_runs' else sqlite3.SQLITE_OK)
-                            try:
-                                populate_sequential(org.db)
-                            except sqlite3.DatabaseError as exc:
-                                assert str(exc) == 'not authorized', exc
-                            else:
-                                raise AssertionError('S2b empty fixture created a run')
-                            finally:
-                                org.db._conn.set_authorizer(None)
-                            org.db._conn.commit()
-                        elif case == 'installed_history' or unknown_close:
-                            populate_returned(org.db)
-                        elif case == 'startup_budget':
-                            # Production-shaped retained native payload/ownership:
-                            # three orgs, each 2048 ended tasks and >8MiB briefs.
-                            for n in range(2048):
-                                org.db.insert_task(TaskRecord(id=f'TASK-sized-{n}', brief='x'*4096, status='completed'))
-                    finally:
-                        org.close()
-                    if with_prior:
-                        retained_evidence.update(historical_setup_evidence(home, runtime, root))
-                roots.append((slug, root))
-            original = {slug: automatic_inventory(root/'happyranch.db') for slug, root in roots}
-            original_bytes = {slug: (root/'happyranch.db').read_bytes() for slug, root in roots}
-            runner = home/'qualification-fault.py'
-            if case == 'qualification_failure' or unknown_close:
-                # Existing test-side private-helper technique; no production seam.
-                if unknown_close:
-                    # Refuse real @1 history before attempt allocation, then
-                    # lose positive original source-close proof as in F1.
-                    runner.write_text("import sys\nfrom runtime.infrastructure import workflow_sequential_bootstrap as b\n"
-                        "original_close = b.BootstrapSource.close\ndef unknown_close(self):\n"
-                        "    original_close(self)\n    raise OSError('synthetic source native close uncertainty')\n"
-                        "b.BootstrapSource.close = unknown_close\nraise SystemExit(b.bootstrap_helper_main(sys.argv[1:]))\n")
-                else:
-                    # Refuse the actual default target reader inside the writer
-                    # transaction before durable pre_commit/parent permit/COMMIT.
-                    runner.write_text("import sys\nfrom runtime.infrastructure import workflow_sequential_bootstrap as b\n"
-                        "def refuse(self, conn):\n    assert conn.in_transaction\n    raise b.BootstrapEvidenceError('workflow_setup_history_synthetic_target')\n"
-                        "b.BootstrapInstall._default_target = refuse\nraise SystemExit(b.bootstrap_helper_main(sys.argv[1:]))\n")
-                import asyncio
-                actual_spawn = asyncio.create_subprocess_exec
-                async def fault_spawn(*args, **kwargs):
-                    if '--workflow-sequential-bootstrap-helper' in args:
-                        offset = args.index('--workflow-sequential-bootstrap-helper')
-                        args = (args[0], str(runner), *args[offset+1:])
-                    return await actual_spawn(*args, **kwargs)
-                stack.enter_context(patch.object(asyncio, 'create_subprocess_exec', fault_spawn))
-            setup = bootstrap.BootstrapStartup(home=home, runtime_root=runtime)
-            setup.run(tuple(roots), Settings())
-            for discovery in setup.discoveries.values():
-                discovery.close()
-            setup.require_closed()
-            if unknown_close:
-                slug, root = roots[0]
-                worker = setup.workers[0]
-                assert worker.result['state'] == 'unknown' and not worker.closed and worker.reaped, worker.result
-                assert worker.result['attempt_id'] is None and not worker.permit_sent, worker.result
-                assert worker.result['reason'] == 'history_check_failed', worker.result
-                assert setup.hold_states[slug] == 'unknown', f'F1 {case}: lost original close uncertainty'
-                key = hashlib.sha256(str(runtime).encode()).hexdigest()
-                hold = json.loads((home/'backups/workflow-sequential'/key/slug/'hold.json').read_text())
-                assert (hold['format'], hold['state']) == ('workflow-setup-hold@2', 'unknown'), f'F1 {case}: durable unknown hold became fallbackable: {hold}'
-                assert (hold['predecessor'] is not None) == with_prior
-                status = retained_attempt_status(home, runtime, slug)
-                assert (status.state, status.reason) == ('unknown', 'history_check_failed'), f'F1 {case}: served unknown hold lost its state/cause: {status}'
-                assert automatic_inventory(root/'happyranch.db') == original[slug]
-                assert (root/'happyranch.db').read_bytes() == original_bytes[slug]
-                assert all(file.read_bytes() == raw for file, raw in retained_evidence.items())
-                latched = {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()}
-                # A later startup has positively closed discovery and no worker.
-                # It must still refuse the durable unknown before ordinary SH.
-                next_setup = bootstrap.BootstrapStartup(home=home, runtime_root=runtime)
-                next_setup.run(tuple(roots), Settings())
-                for discovery in next_setup.discoveries.values():
-                    discovery.close()
-                next_setup.require_closed()
-                assert not next_setup.workers and next_setup.hold_states.get(slug) == 'unknown', f'F1 {case}: later startup permitted fallback'
-                discovery = next_setup.discoveries[root]
-                assert discovery.failed and discovery.result is None, f'F1 {case}: selector accepted unknown as held'
-                assert str(discovery.primary) == 'workflow_setup_attempt_latched', discovery.primary
-                try:
-                    next_setup.take_shared(root)
-                except bootstrap.BootstrapEvidenceError as exc:
-                    assert str(exc) == 'workflow_setup_discovery_transfer_refused', exc
-                else:
-                    raise AssertionError(f'F1 {case}: uncertain original attached under fresh SH')
-                assert {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()} == latched
-                assert (root/'happyranch.db').read_bytes() == original_bytes[slug]
-                status = retained_attempt_status(home, runtime, slug)
-                assert (status.state, status.reason) == ('unknown', 'history_check_failed'), status
-                print('PASS S2b F1', case, 'durable=unknown status=unknown later_fallback=refused', 'prior_schema1_journal='+str(with_prior), flush=True)
-                continue
-            for slug, root in roots:
-                path = root/'happyranch.db'
-                after = automatic_inventory(path)
-                status = retained_attempt_status(home, runtime, slug)
-                if case in ('installed_history', 'qualification_failure'):
-                    assert slug in setup.holds, f'S2b {case}: missing visible refusal'
-                    assert after == original[slug] and path.read_bytes() == original_bytes[slug], f'S2b {case}: changed source on refusal'
-                    assert read_setup_status(home, runtime, slug).state == 'installed_unverified', f'S2b {case}: schema1 falsely reported schema2 verified: {status}'
-                    if case == 'qualification_failure':
-                        worker = setup.workers[0]
-                        assert not worker.permit_sent and worker.closed and worker.reaped
-                        assert worker.result['reason'] == 'history_check_failed', worker.result
-                        assert status.backup_path and Path(status.backup_path).is_file(), 'S2b qualification_failure: original backup omitted'
-                        backup = Path(status.backup_path)
-                        assert automatic_inventory(backup) == original[slug], 'S2b qualification_failure: backup not original'
-                        assert not (backup.parent/'02.json').exists() or json.loads((backup.parent/'02.json').read_text())['phase'] == 'not_upgraded'
-                    else:
-                        assert status.reason == 'history_check_failed', status
-                else:
-                    assert not setup.holds, f'S2b {case}: upgrade refused: {setup.holds}'
-                    with closing(sqlite3.connect(path)) as conn:
-                        assert conn.execute('SELECT version FROM workflow_seq_schema_versions').fetchone() == (2,), f'S2b {case}: automatic target is not schema2'
-                        assert conn.execute('PRAGMA foreign_key_check').fetchone() is None
-                    assert (status.state, status.reason) == ('installed_verified', 'registered'), status
-                    backup = Path(status.backup_path)
-                    assert automatic_inventory(backup) == original[slug], f'S2b {case}: backup not original'
-                    event = json.loads((backup.parent/'01.json').read_text())
-                    assert event['target_version'] == 2 and hashlib.sha256(backup.read_bytes()).hexdigest() == event['backup_sha256']
-                    assert all(stat.S_IMODE(parent.stat().st_mode) == 0o700 for parent in
-                        (backup.parent, backup.parent.parent, backup.parent.parent.parent, backup.parent.parent.parent.parent, backup.parent.parent.parent.parent.parent))
-                    for table, rows in original[slug][1].items():
-                        if not table.startswith('workflow_seq_') or table in SEQUENTIAL_RETAINED_TABLES:
-                            assert after[1][table] == rows, f'S2b {case}: changed retained {table}'
-                    assert json.loads((backup.parent/'02.json').read_text())['phase'] == 'pre_commit'
-            assert all(file.read_bytes() == raw for file, raw in retained_evidence.items()), 'S2b rewrote historical setup evidence/backup'
-            if case == 'startup_budget':
-                started = time.monotonic()
-                with inline_sql_observation('S2b startup_budget first'):
-                    state = entry._build_state(Settings())
-                    try:
-                        assert set(state._all_orgs_snapshot()) == set(slugs) and not state.broken_orgs
-                        assert not state._workflow_bootstrap.workers, 'S2b first load repeated installation'
-                    finally:
-                        import asyncio
-                        asyncio.run(state.close_all())
-                        state.metrics_store.close()
-                first_seconds = time.monotonic()-started
-                assert first_seconds <= 10, f'S2b startup_budget: first all-org load exceeded 10s: {first_seconds}'
-                print(f'S2b startup_budget first_all_org_seconds={first_seconds:.3f} orgs={len(roots)} rows_per_org=2048 brief_bytes_per_org=8388608', flush=True)
-            if case in ('installed_history', 'qualification_failure'):
-                latched = {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()}
-                next_setup = bootstrap.BootstrapStartup(home=home, runtime_root=runtime)
-                next_setup.run(tuple(roots), Settings())
-                for discovery in next_setup.discoveries.values():
-                    discovery.close()
-                next_setup.require_closed()
-                assert not next_setup.workers and set(next_setup.holds) == set(slugs), 'S2b refusal replayed installer'
-                assert {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()} == latched, 'S2b refusal rewrote or added latch/backup'
-                assert all((root/'happyranch.db').read_bytes() == original_bytes[slug] for slug, root in roots), 'S2b refusal next load changed original'
-            if case in ('next_load', 'startup_budget'):
-                before = {slug: automatic_inventory(root/'happyranch.db') for slug, root in roots}
-                images = {slug: (root/'happyranch.db').read_bytes() for slug, root in roots}
-                setup_files = {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()}
-                audit_bytes = (home/'runtime-audit.db').read_bytes()
-                next_setup = bootstrap.BootstrapStartup(home=home, runtime_root=runtime)
-                started = time.monotonic()
-                next_setup.run(tuple(roots), Settings())
-                for discovery in next_setup.discoveries.values():
-                    discovery.close()
-                assert not next_setup.workers and not next_setup.holds, 'S2b next_load: reinstalled or held schema2'
-                assert {file: file.read_bytes() for file in (home/'backups').rglob('*') if file.is_file()} == setup_files, 'S2b next_load: setup journal/backup writes'
-                assert (home/'runtime-audit.db').read_bytes() == audit_bytes, 'S2b next_load: setup audit writes'
-                assert all((root/'happyranch.db').read_bytes() == images[slug] for slug, root in roots), 'S2b next_load: automatic setup wrote'
-                with inline_sql_observation('S2b '+case+' next'):
-                    if case == 'startup_budget':
-                        state = entry._build_state(Settings())
-                        try:
-                            assert set(state._all_orgs_snapshot()) == set(slugs) and not state.broken_orgs
-                            assert not state._workflow_bootstrap.workers, 'S2b next load repeated installation'
-                        finally:
-                            asyncio.run(state.close_all())
-                            state.metrics_store.close()
-                    else:
-                        for slug, root in roots:
-                            org = OrgState.load(slug=slug, root=root, settings=Settings())
-                            org.close()
-                    for slug, root in roots:
-                        assert automatic_inventory(root/'happyranch.db') == before[slug], 'S2b next_load: durable rows changed'
-                seconds = time.monotonic()-started
-                assert seconds <= 10, f'S2b startup_budget: all-org next load exceeded 10s: {seconds}'
-                print(f'S2b {case} ordinary_all_org_seconds={seconds:.3f} orgs={len(roots)}', flush=True)
-            if case == 'installed_empty' and with_prior:
-                # A syntactically valid complete chain cannot repoint the old
-                # backup/attempt. Rehashing is test input corruption only.
-                backup = Path(retained_attempt_status(home, runtime, 'scratch').backup_path)
-                records = {file: file.read_bytes() for file in backup.parent.glob('*.json')}
-                previous = None
-                for file in sorted(records):
-                    value = json.loads(records[file])
-                    value['predecessor']['digest'] = '0'*64
-                    value['previous_digest'] = previous
-                    raw = json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
-                    file.write_bytes(raw)
-                    previous = hashlib.sha256(raw).hexdigest()
-                try:
-                    try:
-                        retained_attempt_status(home, runtime, 'scratch')
-                    except ValueError:
-                        pass
-                    else:
-                        raise AssertionError('S2b installed_empty: accepted repointed predecessor')
-                    assert read_setup_status(home, runtime, 'scratch').state == 'installed_verified'
-                finally:
-                    for file, raw in records.items():
-                        file.write_bytes(raw)
-                        assert file.read_bytes() == raw
-                assert retained_attempt_status(home, runtime, 'scratch').state == 'installed_verified'
-            print('PASS S2b', case, 'prior_schema1_journal='+str(with_prior), flush=True)
-    if sys.argv[1:] == ['--automatic-schema2']:
-        raise SystemExit(0)
 
 if sys.argv[1:] in ([], ['--fresh-catalog']):
     import asyncio
@@ -14083,17 +13219,28 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                     finally:
                         startup.close()
                     print('PASS A2-C ordinary qualified FIRST/NEXT registration; saved state exact; genuine native UNKNOWN refuses zero writes', flush=True)
-                # Real default startup on a previously created skeleton WITHOUT a
-                # DB must retain the historical initializer, never the fresh owner.
+                # An absent DB permits generic Database initialization, but gives
+                # existing-org startup no workflow upgrade or freshness authority.
                 if a2_case in (None, 'route'):
                     root = runtime.orgs_dir / 'historical'
                     _seed_skeleton(root, from_example=None)
-                    historical = OrgState.load(slug='historical', root=root, settings=Settings())
+                    path = root / 'happyranch.db'
+                    assert not path.exists(), 'A2 historical fixture must start without a DB'
                     try:
-                        assert not read_sequential_history(historical.db._conn, expected_org_slug='historical').layout.sequential, 'A2 absent DB was treated as positive freshness on startup'
-                    finally:
+                        historical = OrgState.load(slug='historical', root=root, settings=Settings())
+                    except ValueError as exc:
+                        assert str(exc) == 'workflow_schema_object_set_mismatch', str(exc)
+                    else:
                         historical.close()
-                    print('PASS A2-R absent-DB startup remains historical; no fresh inference', flush=True)
+                        raise AssertionError('A2 absent-DB startup attached without workflow storage')
+                    assert path.is_file(), 'A2 expected existing generic Database initialization'
+                    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as historical_conn:
+                        assert historical_conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tasks'").fetchone(), 'A2 generic Database initialization missing'
+                        assert not historical_conn.execute("SELECT type,name,tbl_name FROM sqlite_schema WHERE name GLOB 'workflow_*' OR tbl_name GLOB 'workflow_*'").fetchall(), 'A2 absent DB inferred workflow/sequential storage or positive freshness'
+                    assert not (home / 'backups/workflow-sequential').exists(), 'A2 startup wrote upgrade backup/journal artifacts'
+                    assert not list(home.rglob('hold.json')) and not list(home.rglob('hold.pending')), 'A2 startup wrote an upgrade hold'
+                    assert not list(home.rglob('[0-9][0-9].json')), 'A2 startup wrote an upgrade phase journal'
+                    print('PASS A2-R absent-DB startup refuses workflow_schema_object_set_mismatch; generic DB init allowed; no workflow objects, positive freshness or upgrade backup/hold/journal', flush=True)
 
     if a2_case in (None, 'registration'):
         from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
@@ -21081,8 +20228,8 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     raise AssertionError('replaced attachment validated old open descriptor')
             print('PASS A0b sequential attachment: replaced file refuses old descriptor')
 
-    # Actual installed OrgState calls all ten discriminators. Observe the real
-    # owner and native checks without replacing a validator or fabricating epoch.
+    # Installed OrgState retains nine source/target discriminators after A4's
+    # installer read retires. Each retained reader must still check whole FKs.
     from runtime.daemon import org_state as org_state_module
     with sequential_fixture() as (db, root, sql):
         reconcile_namespace(SimpleNamespace(root=root, db=db, slug='scratch'), Namespace((), ()), install=True)
@@ -21106,17 +20253,50 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
             state = OrgState.load(slug='scratch', root=root, settings=Settings())
             state.close()
             control_sql = []
+            control_fk_sites = []
+            expected_fk_sites = (
+                ('org_workflow_schema', 'source'), ('org_team_move_schema', 'source'),
+                ('org_cutover_recovery', 'source'), ('org_cutover_recovery', 'target'),
+                ('org_workflow_revalidation', 'source'), ('org_task_ownership', 'source'),
+                ('org_task_ownership', 'target'), ('org_naming', 'source'), ('org_naming', 'target'),
+            )
+            from runtime.daemon import __main__ as entry_module
+            real_span = entry_module._startup_span
+            active_span = [None]
+            @contextmanager
+            def observe_span(name, **kwargs):
+                previous, active_span[0] = active_span[0], name
+                try:
+                    with real_span(name, **kwargs):
+                        yield
+                finally:
+                    active_span[0] = previous
+            def observe_control(statement):
+                control_sql.append(statement)
+                if statement == 'PRAGMA foreign_key_check':
+                    frame = sys._getframe(1)
+                    reader = None
+                    while frame is not None:
+                        if frame.f_code.co_name in ('read_workflow_schema_for_org_load', 'read_installed_for_org_load'):
+                            reader = 'source'
+                            break
+                        if frame.f_code.co_name == 'read_workflow_schema_target_for_org_load':
+                            reader = 'target'
+                            break
+                        frame = frame.f_back
+                    control_fk_sites.append((active_span[0], reader))
             @contextmanager
             def uncached_load(database, **kwargs):
-                with database.observe_trace(control_sql.append):
+                with database.observe_trace(observe_control):
                     yield
-            with patch.object(org_state_module, 'org_load_validation', uncached_load):
+            with patch.object(org_state_module, 'org_load_validation', uncached_load), patch.object(entry_module, '_startup_span', observe_span):
                 state = OrgState.load(slug='scratch', root=root, settings=Settings())
                 assert state.naming_readiness == 'ready'
                 state.close()
             assert not any('integrity_check' in sql.lower() or 'quick_check' in sql.lower() for sql in control_sql), 'I2-load uncached physical SQL'
-            assert control_sql.count('PRAGMA foreign_key_check') == 10, 'uncached whole-load control omitted FK checks'
-            print('PASS A0b actual sequential OrgState.load: uncached control ten whole-FK/domain reads')
+            assert control_sql.count('PRAGMA foreign_key_check') == len(expected_fk_sites), 'uncached whole-load control omitted FK checks'
+            assert tuple(control_fk_sites) == expected_fk_sites, 'uncached retained reader whole-FK coverage: ' + repr(control_fk_sites)
+            print('PASS A0b actual sequential OrgState.load: uncached control nine whole-FK/domain reads across every retained reader', control_fk_sites)
             store = TaskPauseStore(db, 'scratch')
             fingerprint = dict(status='pending', block_kind=None, count=0,
                 session_id=None, agent=None, fanout=None, jobs=None, parent=None, brief_digest='0' * 64)
@@ -21138,7 +20318,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         dict(entry, phase='unknown', context={'execution_unknown': True})
                     ], phase + ' did not retain the actual Pause restoration'
                     full, hits, physical = observed_loads[-1]
-                    assert full + hits == 10, phase + ' did not exercise all ten sequential discriminators: ' + str(observed_loads[-1])
+                    assert full + hits == len(expected_fk_sites), phase + ' did not exercise all nine retained sequential discriminators: ' + str(observed_loads[-1])
                     assert full == (2 if phase == 'first' else 1), phase + ' lost write-sensitive whole-load validation count: ' + str(observed_loads[-1])
                     assert physical == full, phase + ' lost full FK checks on misses'
                     print('PASS A0b actual sequential OrgState.load:', phase, 'full', full, 'hits', hits)
@@ -21452,7 +20632,7 @@ for table, columns, literals, _ in ownership_tables:
             print('PASS A0b whole-table prerequisite:', table, 'bad-first', bad_first)
         conn.close()
 
-if sys.argv[1:] == ['--bounded-acquisition']:
+if sys.argv[1:] == ['--bounded-acquisition'] and not startup_tail:
     raise SystemExit(0)
 
 startup_failures = []
@@ -21525,6 +20705,9 @@ def literal_reviewer_fixture(*, raw='[]', marker=None, sentinel=False, config=''
             (root / '.org_settings_seeded').write_text('')
         paths = OrgPaths(root)
         db = Database(paths.db_path)
+        # Install private workflow storage before literal reviewer history;
+        # the production loader validates existing storage without A4 setup.
+        initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
         if raw is not None:
             db._conn.execute('INSERT INTO org_settings VALUES (?,?,?,?)',
                              ('reviewer_agents', raw, *metadata))
@@ -21887,7 +21070,10 @@ with tempfile.TemporaryDirectory(prefix='org-load-timing-') as scratch:
     try:
         with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': scratch}):
             settings = Settings()
-            # Warm installation, then measure a genuine reopen of the same fixture.
+            db = Database(OrgPaths(root).db_path)
+            initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
+            db.close()
+            # Warm retained owners, then measure a genuine installed reopen.
             state = OrgState.load(slug='scratch', root=root, settings=settings)
             state.close()
             messages.clear()
@@ -21914,6 +21100,9 @@ for scenario in ('would-write', 'unreadable', 'failed-read', 'failed-commit', 'f
         (root / 'org' / 'teams.yaml').write_text('teams: {}\n')
         with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': scratch}):
             settings = Settings()
+            db = Database(OrgPaths(root).db_path)
+            initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
+            db.close()
             state = OrgState.load(slug='scratch', root=root, settings=settings)
             state.close()
             if scenario == 'would-write':

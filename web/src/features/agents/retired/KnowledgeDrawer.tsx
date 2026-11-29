@@ -14,6 +14,7 @@ import { useAgentsList } from '@/hooks/agents';
 import { useIdentityPresentation } from '@/hooks/identities';
 import { useTranslation } from '@/hooks/i18n';
 import { ApiError } from '@/lib/api';
+import { ORG_SECRET_CONTENT_REFUSED } from '@/lib/orgSecretRefusal';
 import {
   DistillLedgerError, useDistillOperation, useKnowledgeArchive, useRetiredKnowledgeReference,
   type RetiredKnowledgeSource, type KnowledgeArchiveSelection, type CuratedKnowledgeItem, type KnowledgeArchive,
@@ -156,6 +157,9 @@ function ConfirmView({ source, start, canStart, onClose, top }: DrawerProps & { 
   const operationId = start.error instanceof DistillLedgerError ? start.error.operationId : null;
   // A refused recovery names the daemon's own code, not the local wrapper code.
   const shownCode = start.error instanceof DistillLedgerError && start.error.refusal ? start.error.refusal : code;
+  // A recovery refused for org-secret content shows the fixed refusal copy
+  // (selected from the nested daemon code); the recorded submission is kept.
+  const copyCode = start.error instanceof DistillLedgerError && start.error.refusal === ORG_SECRET_CONTENT_REFUSED ? ORG_SECRET_CONTENT_REFUSED : code;
   // Curator: an existing ACTIVE agent chosen here and sent as processor_id.
   // The recorded former manager is pre-selected only when it is recorded, is
   // not the Founder and is still active; today's manager of a historical team
@@ -175,7 +179,7 @@ function ConfirmView({ source, start, canStart, onClose, top }: DrawerProps & { 
   if (code) {
     message = (
       <p role="alert" className="text-status-escalated">
-        {SUBMIT_ERROR[code] ? t(SUBMIT_ERROR[code], { code: shownCode ?? code, operation: operationId ?? '—' })
+        {copyCode && SUBMIT_ERROR[copyCode] ? t(SUBMIT_ERROR[copyCode], { code: shownCode ?? code, operation: operationId ?? '—' })
           : code === 'unknown' ? t('knowledge.submitError.unknown')
             : t('knowledge.submitError.refused', { code })}
       </p>

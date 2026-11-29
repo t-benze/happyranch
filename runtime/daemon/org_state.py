@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import sqlite3
 import uuid
 from collections.abc import Iterator
@@ -32,10 +31,6 @@ from runtime.daemon.sessions import SessionTracker
 from runtime.daemon.thread_queue import ThreadQueue
 from runtime.infrastructure.database import Database
 from runtime.infrastructure.thread_store import ThreadStore
-from runtime.infrastructure.workflow_schema import (
-    draft_migration_guidance, install_or_recover, submission_migration_guidance,
-    author_handoff_migration_guidance,
-)
 from runtime.infrastructure.workflow_schema_load import org_load_validation, read_workflow_schema_for_org_load
 from runtime.workflows.cutover import WorkflowCutoverStore
 from runtime.models import BlockKind, TaskStatus
@@ -436,22 +431,13 @@ class OrgState:
     @_startup_load_timing()
     def load(cls, *, slug: str, root: Path, settings: Settings, attachment_owner: dict | None = None,
              access_fence: OrgAccessFence | None = None,
-             bootstrap_registration: Any = None, startup_lock_proof: Any = None) -> "OrgState":
+             startup_lock_proof: Any = None) -> "OrgState":
         from runtime.infrastructure.org_access_fence import OrgAccessFence, bind_org_fence
         owner = attachment_owner if attachment_owner is not None else {}
         owner['load_db_closed'] = True
         fence = access_fence if access_fence is not None else OrgAccessFence.acquire(root)
-        if fence.root != root or (fence.exclusive and bootstrap_registration is None):
+        if fence.root != root or fence.exclusive:
             raise ValueError('org_access_attachment_fence_mismatch')
-        if bootstrap_registration is not None:
-            from runtime.infrastructure.workflow_sequential_bootstrap import BootstrapAttempt
-            if (not isinstance(bootstrap_registration, BootstrapAttempt) or not fence.exclusive
-                    or bootstrap_registration.fence.root != root
-                    or bootstrap_registration._phase != 'verified'):
-                raise ValueError('org_access_attachment_fence_mismatch')
-            bootstrap_registration._check()
-            if os.fstat(fence.fd) != os.fstat(bootstrap_registration.fence.fd):
-                raise ValueError('org_access_attachment_fence_mismatch')
         owner['access_fence'] = fence
         try:
             fence.assert_held()
@@ -509,25 +495,14 @@ class OrgState:
         try:
             with org_load_validation(db, org_slug=slug):
                 with _startup_span("org_workflow_schema"):
-                    install_or_recover(db, expected_org_slug=slug)
                     with db._lock:
-                        layout = read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug)[0]
+                        read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug)
                 # Retain the frozen org-owned compatibility layout after complete
                 # workflow validation, before roster/publication or producer attachment.
                 # Generic Database never installs this extension.
                 with _startup_span("org_team_move_schema", org=slug):
                     from runtime.infrastructure.team_move_store import install_team_move_schema
                     install_team_move_schema(db, org_slug=slug)
-                if layout == "F":
-                    logger.warning("org %r: %s", slug, draft_migration_guidance(
-                        org_slug=slug, runtime_root=str(root.parent.parent),
-                    ))
-                if layout in ("F", "E"):
-                    logger.warning("org %r: %s", slug, submission_migration_guidance(
-                        org_slug=slug, runtime_root=str(root.parent.parent),
-                    ))
-                if layout == "G":
-                    logger.warning("org %r: %s", slug, author_handoff_migration_guidance())
                 with _startup_span("org_cutover_recovery", org=slug):
                     WorkflowCutoverStore(db, org_slug=slug).recover_authorized()
                 with _startup_span("org_pause_schema", org=slug):
