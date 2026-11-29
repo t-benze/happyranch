@@ -1,15 +1,17 @@
 """Portable census build checks, outside the retired Python unit suite."""
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts.mac_native import suite_client_census
 from scripts.mac_native.toolchain import PINS, environment, parse_pins
@@ -20,11 +22,40 @@ import client_census_sockets
 
 
 class DarwinSocketTests(unittest.TestCase):
-    def observe(self, internet: str, unix: str) -> tuple[list[dict], dict]:
-        with patch("client_census_sockets.subprocess.run", side_effect=[
+    @staticmethod
+    def kernel_socket(*, options: int = 0, state: int = 2, family: int = 1,
+                      kind: int = 3, peer: int = 0x1234AbCd, conn_so: int = 0x9876,
+                      bound: bytes = b"") -> bytes:
+        # Independent fixture of XNU's 64-bit socket_fdinfo wire layout:
+        # proc_fileinfo=24, vinfo_stat=136, socket_info.soi_proto=240.
+        data = bytearray(792)
+        struct.pack_into("<i", data, 184, family)
+        struct.pack_into("<H", data, 188, options)
+        struct.pack_into("<H", data, 192, state)
+        struct.pack_into("<i", data, 256, kind)
+        struct.pack_into("<QQ", data, 264, conn_so, peer)
+        data[280:280 + len(bound)] = bound
+        return bytes(data)
+
+    def observe(self, internet: str, unix: str, kernel: bytes | Exception | None = None,
+                *, system: str = "darwin", machine: str = "arm64") -> tuple[list[dict], dict]:
+        def query(pid: int, fd: int, flavor: int, buffer: object, size: int) -> int:
+            self.assertIn(pid, (99755, 99756))
+            self.assertTrue(isinstance(fd, int) and fd >= 0)
+            self.assertEqual((flavor, size), (3, 792))
+            if isinstance(kernel, Exception):
+                raise kernel
+            ctypes.memmove(buffer, kernel, min(len(kernel), size))
+            return len(kernel)
+
+        library = Mock()
+        library.proc_pidfdinfo.side_effect = query
+        with (patch("client_census_sockets.subprocess.run", side_effect=[
             subprocess.CompletedProcess([], 0 if internet else 1, internet, ""),
             subprocess.CompletedProcess([], 0 if unix else 1, unix, ""),
-        ]):
+        ]), patch("ctypes.CDLL", side_effect=OSError("libproc unavailable") if kernel is None else None,
+                  return_value=library),
+              patch("sys.platform", system), patch("platform.machine", return_value=machine)):
             return client_census_sockets.darwin_sockets({99755, 99756})
 
     def test_build111_oracle_and_internet_roles(self) -> None:
@@ -62,7 +93,7 @@ class DarwinSocketTests(unittest.TestCase):
         self.assertEqual(raw["commands"][1]["stdout"], unix)
 
     def test_unix_peer_roles_fail_closed(self) -> None:
-        # Supported Darwin lsof NAME shapes, supplied at the OS boundary.
+        # lsof text alone is ambiguous; supply libproc bytes at the OS boundary.
         # Only the named oracle above is a build111 runtime observation.
         cases = [
             ("connected", "n->0x1234AbCd\n", "", False),
@@ -75,12 +106,14 @@ class DarwinSocketTests(unittest.TestCase):
             ("null-peer", "n->0x0000\n", "", True),
             ("malformed-peer", "n->0xnothex\n", "", True),
             ("arrow-in-path", "n/tmp/oracle->0x1234\n", "", True),
+            ("ambiguous-relative-name", "n->0x1234\n", "", True),
             ("explicit-listen", "n->0x1234\n", "TST=LISTEN\n", True),
             ("explicit-accept", "n->0x1234\n", "TSO=ACCEPTCONN\n", True),
         ]
         for label, name, flags, listener in cases:
             with self.subTest(role=label):
-                sockets, _ = self.observe("", "p99755\nf0\ntunix\n" + name + flags)
+                kernel = self.kernel_socket() if label == "connected" else None
+                sockets, _ = self.observe("", "p99755\nf0\ntunix\n" + name + flags, kernel)
                 self.assertEqual(len(sockets), 1)
                 self.assertEqual(sockets[0]["listener"], listener)
                 observation = {"listeners": [row for row in sockets if row["listener"]], "established_tcp": []}
@@ -90,6 +123,47 @@ class DarwinSocketTests(unittest.TestCase):
                 else:
                     client_census_sockets.check_clean(observation, None)
                     self.assertEqual(sockets[0]["remote"], "0x1234AbCd")
+
+    def test_identical_unix_names_require_kernel_evidence(self) -> None:
+        # Both a bound relative filename and an unnamed socketpair can have
+        # exactly this NAME. Observe the real parser and clean guard, mocking
+        # only lsof and the libproc C call, never the role decision.
+        unix = "p99755\nf6\ntunix\nn->0x1234\n"
+        bound = b"\x0a\x01->0x1234"
+        cases = [
+            ("bound-relative-listener", self.kernel_socket(peer=0x1234, options=2, state=0, bound=bound), True),
+            ("bound-connected", self.kernel_socket(peer=0x1234, bound=bound), True),
+            ("accepting-with-peer", self.kernel_socket(peer=0x1234, options=2), True),
+            ("genuine-inherited-peer", self.kernel_socket(peer=0x1234), False),
+            ("not-connected", self.kernel_socket(peer=0x1234, state=0), True),
+            ("contradictory-state", self.kernel_socket(peer=0x1234, state=0x2002), True),
+            ("null-peer", self.kernel_socket(peer=0), True),
+            ("null-connected-socket", self.kernel_socket(peer=0x1234, conn_so=0), True),
+            ("nonzero-bound-tail", self.kernel_socket(peer=0x1234, bound=bytes(254) + b"x"), True),
+            ("changed-peer", self.kernel_socket(peer=0x5678), True),
+            ("wrong-family", self.kernel_socket(peer=0x1234, family=2), True),
+            ("wrong-kind", self.kernel_socket(peer=0x1234, kind=2), True),
+            ("query-failure", OSError("descriptor query denied"), True),
+            ("short-query", bytes(791), True),
+            ("library-unavailable", None, True),
+        ]
+        for label, kernel, listener in cases:
+            with self.subTest(role=label):
+                sockets, _ = self.observe("", unix, kernel)
+                self.assertEqual(sockets[0]["listener"], listener)
+                observation = {"listeners": [row for row in sockets if row["listener"]], "established_tcp": []}
+                if listener:
+                    with self.assertRaisesRegex(RuntimeError, "client tree owns"):
+                        client_census_sockets.check_clean(observation, None)
+                else:
+                    client_census_sockets.check_clean(observation, None)
+                    self.assertEqual(sockets[0]["remote"], "0x1234")
+        for system, machine in (("linux", "arm64"), ("darwin", "unsupported")):
+            with self.subTest(system=system, machine=machine):
+                sockets, _ = self.observe("", unix, self.kernel_socket(peer=0x1234), system=system, machine=machine)
+                self.assertTrue(sockets[0]["listener"])
+                with self.assertRaisesRegex(RuntimeError, "client tree owns"):
+                    client_census_sockets.check_clean({"listeners": sockets}, None)
 
 
 class CensusBuildTests(unittest.TestCase):

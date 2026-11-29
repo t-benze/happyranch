@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import platform
 import re
 import socket
+import struct
 import subprocess
 import sys
 
@@ -76,6 +78,44 @@ def linux_sockets(pid: int, result: list[dict]) -> None:
             result.append(row)
 
 
+def darwin_unix_info(pid: int, fd: str) -> dict:
+    """Read kernel socket roles; unsupported ABIs and failed queries stay unresolved."""
+    import ctypes
+
+    evidence = dict(source="libproc/PROC_PIDFDSOCKETINFO", resolved=False)
+    # XNU bsd/sys/proc_info.h: LP64 socket_fdinfo is 792 bytes on both
+    # supported Darwin architectures. Never load Darwin's library on Linux.
+    if (sys.platform != "darwin" or platform.machine() not in ("arm64", "x86_64")
+            or sys.byteorder != "little" or ctypes.sizeof(ctypes.c_void_p) != 8):
+        return dict(evidence, error="unsupported Darwin socket ABI")
+    if not fd.isdecimal() or not 0 <= int(fd) <= 0x7fffffff:
+        return dict(evidence, error="unresolved descriptor")
+    try:
+        library = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        query = library.proc_pidfdinfo
+        query.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        query.restype = ctypes.c_int
+        buffer = ctypes.create_string_buffer(792)
+        ctypes.set_errno(0)
+        size = query(pid, int(fd), 3, buffer, len(buffer))
+        if size != len(buffer):
+            return dict(evidence, error="incomplete socket_fdinfo", bytes_returned=size, errno=ctypes.get_errno())
+    except (OSError, AttributeError, ValueError, OverflowError) as error:
+        return dict(evidence, error=type(error).__name__)
+    # Fixed-width ABI offsets, including proc_fileinfo (24) and vinfo_stat
+    # (136). soi_proto starts at 264; un_sockinfo has two uint64 handles and
+    # two SOCK_MAXADDRLEN (255) address unions. Keep the full bound union:
+    # a pathname such as ->0x1234 must never be mistaken for no bound name.
+    data = buffer.raw
+    return dict(evidence, resolved=True, family=struct.unpack_from("<i", data, 184)[0],
+                options=struct.unpack_from("<H", data, 188)[0],
+                state=struct.unpack_from("<H", data, 192)[0],
+                kind=struct.unpack_from("<i", data, 256)[0],
+                conn_so=hex(struct.unpack_from("<Q", data, 264)[0]),
+                conn_pcb=hex(struct.unpack_from("<Q", data, 272)[0]),
+                bound_addr_hex=data[280:535].hex())
+
+
 def darwin_sockets(pids: set[int]) -> tuple[list[dict], dict]:
     # -Ts exposes TCP state; Darwin may omit all T fields for Unix sockets.
     # Retain the unabridged selected-PID lsof fields as native evidence.
@@ -111,14 +151,24 @@ def darwin_sockets(pids: set[int]) -> tuple[list[dict], dict]:
         listener = state == "LISTEN" or any("ACCEPTCONN" in flag for flag in row["flags"])
         name = row.get("n", "")
         remote = name.split("->", 1)[1] if "->" in name else ""
+        kernel = {}
         if row["t"] == "unix":
-            # Darwin lsof renders an unnamed connected Unix socket's peer PCB
-            # as ->0x... . Named/no-peer or unresolved roles fail closed. Match
-            # the whole NAME so an arrow in a filesystem path cannot hide it.
+            # NAME is ambiguous: even the whole ->0x... can be a bound path.
+            # Exclude only an independently proven unnamed connected socket.
+            kernel = darwin_unix_info(row["pid"], row["fd"])
             peer = re.fullmatch(r"->0x([0-9a-fA-F]+)", name)
-            listener = listener or not (peer and int(peer[1], 16))
+            connected = (kernel["resolved"] and kernel["family"] == 1 and kernel["kind"] == 3
+                         and not kernel["options"] & 0x0002  # Darwin SO_ACCEPTCONN
+                         and kernel["state"] & 0x0002  # SOI_S_ISCONNECTED
+                         and not kernel["state"] & 0x200c  # connecting/disconnecting/disconnected
+                         and int(kernel["conn_so"], 16) != 0
+                         and peer and int(peer[1], 16) != 0
+                         and int(kernel["conn_pcb"], 16) == int(peer[1], 16)
+                         and not any(bytes.fromhex(kernel["bound_addr_hex"])))
+            listener = listener or not connected
         result.append(dict(pid=row["pid"], fd=row["fd"], family=protocol, local=name.split("->", 1)[0],
-                           remote=remote, state=state, listener=listener, flags=row["flags"]))
+                           remote=remote, state=state, listener=listener, flags=row["flags"],
+                           **({"unix_kernel": kernel} if row["t"] == "unix" else {})))
     return result, dict(commands=commands)
 
 

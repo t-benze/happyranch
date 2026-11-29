@@ -259,13 +259,25 @@ with the shipping error type, to launch the real Darwin helper/session over
 pipes. It uses the same sibling upstream, phase checks and established-TCP
 endpoint assertion. Darwin observations retain PID/PPID/start-time trees and
 selected-PID `lsof -nP` TCP/UDP and Unix fields. Darwin can omit every Unix state
-field: only a whole Unix NAME of `->0x<nonzero hexadecimal peer PCB>` identifies
-an unnamed connected socket, including inherited socketpairs, as a non-listener.
-Explicit `LISTEN`/`ACCEPTCONN` still counts as a listener. Named/no-peer sockets
-and every unresolved Unix role count as listeners, including absent names,
-`->(none)` and null/malformed peers; an arrow inside a pathname is not peer proof.
-This assumes Darwin lsof's peer-PCB NAME format; absent peer evidence fails the
-census conservatively. TCP state classification is unchanged.
+field. Even a whole NAME of `->0x1234` can be a bound relative pathname, so
+NAME alone never proves a connection. The observer uses the existing Python's
+standard-library `ctypes` to query system `libproc` `proc_pidfdinfo` with
+`PROC_PIDFDSOCKETINFO`. Only an AF_UNIX/SOCKINFO_UN result with connected state,
+nonzero connected socket/PCB, `SO_ACCEPTCONN` clear and the entire bound-address
+union empty may exclude an inherited socketpair as a non-listener. Its peer PCB
+must also match the whole lsof NAME `->0x<nonzero hexadecimal peer PCB>`;
+explicit lsof `LISTEN`/`ACCEPTCONN` still counts as a listener.
+This assumes XNU's 792-byte LP64 `socket_fdinfo` ABI on little-endian Darwin
+arm64/x86_64 and a stable paused sample. The kernel initializes that structure
+and copies the socket role and bound sockaddr, independently of lsof's NAME
+rendering ([ABI](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info.h),
+[kernel query](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c),
+[socket snapshot](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/socket_info.c)).
+Unsupported platforms/layouts, failed or short queries, bound names, missing or
+inconsistent peers and every unresolved role count as listeners. Relevant kernel
+fields or the query failure remain in each Unix observation. Native ABI and real
+inherited-socket acceptance require native QA; portable byte fixtures do not
+establish them. TCP and Linux classification are unchanged.
 Its synthetic oracle covers TCP4/TCP6 and filesystem Unix; Linux abstract
 Unix addresses are unavailable on Darwin. Missing observations or a failed
 oracle cannot produce a zero-listener acceptance. QA can also run directly:
