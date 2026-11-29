@@ -1454,11 +1454,11 @@ full review and scoped QA precede manager guarded merge.
 
 ## S2a schema2 reference (inert)
 
-THR-336 / TASK-17139 adds a separately selected schema2 reference. The existing
-installer accepts `--schema-version 2`; omission still selects schema1 for
-compatibility. P01 fresh-org creation directly selects schema2/ownership2;
-A4/S2b startup paths remain mounted until later cleanup units. This source
-change grants no live installation, migration,
+THR-336 / TASK-17139 added a separately selected schema2 reference. The former
+standalone installer accepted `--schema-version 2`; omission selected schema1 for
+compatibility. P10 retires that CLI. P01 fresh-org creation directly selects
+schema2/ownership2; existing-org startup validates without installing or upgrading.
+This source change grants no live installation, migration,
 restart, @2 admission, controls or inbox processing.
 
 Schema2 removes singleton source-task/result uniqueness for engine version2 and
@@ -1481,15 +1481,16 @@ execution authority. S2a originally refused all populated @2 runtime history. S3
 its inert first-admission assignments, as described above; later units own the
 remaining semantic writers/readers. @1 semantics never interpret @2 rows.
 
-An absent sequential family installs schema2 directly when explicitly selected.
-An installed schema1 upgrades only with zero runs **and zero history** (visits,
-outputs, evidence, events and outbox), after the existing verified backup and
-complete source checks. Any active or finished @1 history returns
-`workflow_seq_nonempty_upgrade_refused` unchanged. Upgrade rebuilds only the
+Historical installer contract (retired by P10): an absent sequential family
+installed schema2 directly when explicitly selected. An installed schema1 upgraded
+only with zero runs **and zero history** (visits, outputs, evidence, events and
+outbox), after the existing verified backup and
+complete source checks. Any active or finished @1 history returned
+`workflow_seq_nonempty_upgrade_refused` unchanged. Upgrade rebuilt only the
 marker, runs, visits, outputs, events, outbox and ownership companion; definitions,
 settings, original-save operations, evidence, all other SQL and typed cells/rowids
-are preserved exactly. Fresh and upgraded targets match one independent complete
-reference. Full FK checks, original physical install checks, rollback/uncertainty
+were preserved exactly. Fresh and upgraded targets matched one independent
+complete reference. Full FK checks, original physical install checks, rollback/uncertainty
 handling and all existing allowances remain. There is no downgrade or restore.
 
 The original schema1 constants/readers remain available and unchanged in meaning.
@@ -1505,7 +1506,8 @@ allocator, route or startup SQL. U2b originally added only the explicit operator
 script described below; the bounded startup composition is described below.
 These source units do not close U2,
 M1, AC5, AC8 or AC12. TASK-14576 under root TASK-14563 adds the
-readers-only composition below; TASK-14597 adds U2b installer/check source.
+readers-only composition below; TASK-14597 added the now-retired U2b
+installer/check source.
 Real installation and U3 producers remain separate.
 
 `runtime/infrastructure/workflow_sequential_schema.py` owns a separate version1
@@ -1626,8 +1628,8 @@ wrong/missing/stray marks and bindings to missing tasks in the same call, with
 Cross-family conflicts still refuse, though an earlier retained family validator
 may supply the first code. A selected v1 mark still uses the existing scalar
 reader. There is no
-source adoption or native task encoding change. The explicit U2b installer below
-rebuilds this companion while preserving every v1 mark; adoption belongs to U3.
+source adoption or native task encoding change. The retired U2b installer
+rebuilt this companion while preserving every v1 mark; adoption belongs to U3.
 
 **Complete reader composition (TASK-14576):** the standalone reader first
 validates the entire sequential structure and data/ownership closure. It then
@@ -1664,50 +1666,30 @@ is UNVERIFIED. V3 and actual runs remain NOT RUN; old bytes and historical
 receipts remain unchanged. U4–U9 remain held on the separate U4.0 NO-GO.
 
 
-## U2b explicit installer/check source
+<a id="u2b-explicit-installercheck-source"></a>
+## U2b retired standalone installer/check source
 
-`scripts/install_workflow_sequential_schema.py` is the sole caller of
-`workflow_schema.install_sequential_schema`; no daemon/startup/org-init
-path calls it. Both check and install first use the existing complete scoped
-reader on an immutable RO checkpointed image. Nonempty WAL/journal files refuse;
-file bookends detect observed drift. Exit0 means compatible/installed storage,
-exit3 means install-needed, exit1 refusal, exit2 usage and exit4 uncertainty.
+P10 removes `scripts/install_workflow_sequential_schema.py`, its launcher and
+source/backup/check orchestration. There is no replacement compatibility command.
+The existing venue owner now holds the exact file/checkpoint observation helpers;
+Coding setup imports both there. Identity, hardlink/symlink, sidecar and drift
+refusals, lifecycle/database resolution, cooperative org fencing, current
+Coding@2/@3 selectors and setup publication remain unchanged.
 
-New installation requires a complete original v1 ownership companion, maintained
-cooperative offline/native-owner exclusion, registered stopped lifecycle and a
-separate checksum-verified backup matching the entire source SQL/typed-row/rowid
-inventory. One native `BEGIN IMMEDIATE` with foreign keys enabled installs the
-unchanged literal extension and marker, rebuilds only ownership table/view to v2
-and copies all original v1 values/rowids. Complete independent target/data/FK
-validation and preservation comparison precede COMMIT. No ordinary-source
-adoption, old-layout upgrade, startup initialization or guard change occurs.
-Known mismatch rolls back with error evidence; failed COMMIT stays uncertain,
-never success. Installed complete storage reruns are RO no-ops. Missing marks or
-partial extension refuses; there is no repair/backfill mode.
+Fresh POST `/orgs` creation retains direct schema2 storage and physical target
+validation. Existing-org startup only validates; setup requires already-installed
+complete storage. The underlying historical installer/schema1 providers remain
+for the separate P11 disposition, including the current venue's full
+`inspect_sequential_install` reader. Default complete-reader budgets and all
+history/org/ownership/FK checks remain unchanged.
 
-The separate preservation inventory defaults to 8192 rows/64MiB/five seconds.
-TASK-15719's explicit installer alone opts into 8,388,608 rows/16GiB encoded cells,
-32MiB raw bytes per row, 32GiB chunk-hashed backup and one original 900s deadline,
-plus 640M ownership SQL steps per complete read. Every retained row/rowid is
-preserved; file-backed SQL staging replaces the capped Python ownership list.
-TASK-15741 additionally bounds inherited complete-reader sets/dicts BEFORE every
-acquisition in the same snapshot: at most160,000 tasks AND ownership marks,
-checked with COUNT limited to160,001; over-cap refuses
-`workflow_seq_install_task_ownership_count_exhausted:TABLE` before writes.
-SQL scalar lengths also gate at most64MiB of tasks.id plus all ownership cells
-(`workflow_seq_install_ownership_bytes_exhausted`), before payload fetch.
-Every original ownership/binding predicate still runs; no shared reader changes.
-See the cutover runbook for sizing and measured Python peaks.
-Runtime/venue/startup and default callers keep their budgets; unsupported rowid/virtual/generated
-shapes refuse. Original complete-reader caps and refusals remain intact. File and
-lifecycle checks are cooperative observations, not an OS fence or native closure
-proof. Even empty installed ownership@2/storage requires compatible code;
-old-code-only downgrade is unsupported and must refuse. See the
-[runbook](../../operations/sequential-workflow-storage.md) for backup, custody and
-backout limits. Execution behavior remains **UNVERIFIED**: disposable structural
-SQLite observations do not establish real install/reopen/backout safety, V3,
-current authority, native settlement or ordinary-use acceptance. U3–U9 remain
-outside this source unit.
+Historical U2b source delivery and TASK-15719/TASK-15741 isolated-copy sizing
+receipts remain attributed in the [storage runbook](../../operations/sequential-workflow-storage.md).
+They grant no live installation, restore, retry, deployment or admission authority.
+Even empty installed ownership@2/storage requires compatible code; old-code-only
+downgrade is unsupported. Preserve original backups, settings, pins, events,
+marks and uncertain effects with their original owners. Current setup and
+backout/drain rules remain in the [cutover runbook](../../operations/sequential-coding-cutover.md).
 
 
 ## Bounded U2/U3 startup composition (F-M1-REOPEN)
@@ -1737,10 +1719,11 @@ with Coding schema only use this path. Literal I plus the extension without
 Coding refuses with `ValueError('workflow_schema_object_set_mismatch')` through
 the reopened source read, before automatic Coding DDL, conversion or binding
 refresh. The original transaction rolls back and unpublished load closes its DB.
-I is never relabeled J. Operator remediation is to restore the verified
-pre-install backup, boot normally once, stop, then use the reviewed installer
-under its original prerequisites. No new command or live operation is authorized;
-installer-side literal-I refusal remains separate follow-up F-M1-I-INSTALL.
+I is never relabeled J. The historical installer-era remediation was to restore
+the verified pre-install backup, boot normally once, stop, then use the reviewed installer
+under its original prerequisites. P10 retires that procedure; no current
+installation or recovery command is authorized here.
+The original installer-side literal-I refusal was recorded as F-M1-I-INSTALL.
 
 With no reserved sequential object, the selector ends only its own read
 snapshot before invoking the exact original expression with its original
@@ -1844,8 +1827,8 @@ The script prints `canonical_sha256` with the original storage receipt.
 Every mismatch refuses with exit 1 and zero new rows. A2: `StorageSettings`
 and `_bytes` are imported read-only from the unchanged history owner.
 
-The existing sequential storage must already be installed through the explicit
-offline installer. The publisher refuses agent task environment markers,
+The publisher requires already-installed complete sequential storage; it does
+not install or upgrade it. The publisher refuses agent task environment markers,
 live-account daemon/org paths, unlisted/aliased runtime roots, unstopped daemon
 controls, invalid definitions/bindings/independence, and incompatible storage.
 The persistent live homes retain the realpaths of `<passwd-home>/.happyranch`
@@ -3197,8 +3180,9 @@ Disabled pins still refuse. Existing limits and R-M3-2 per-read allowances remai
 
 Offline setup/admission below remains separate authority. Source delivery and
 out-of-repo SYNTHETIC diagnostics do not prove live installation, loaded identity,
-native/V3/V5/M4 or operator acceptance. TASK-15719 repairs the installer ceiling through its own finite operator allowance
-and complete preservation; copy execution is separate from live acceptance. See the
+native/V3/V5/M4 or operator acceptance. TASK-15719 historically repaired the
+retired installer's ceiling through its own finite operator allowance and complete
+preservation; copy execution is separate from live acceptance. See the
 [compatibility table/full caller inventory](../../specs/2026-11-12-sequential-coding-u9.md)
 and [operator install/backout](../../operations/sequential-coding-cutover.md).
 
@@ -3232,7 +3216,7 @@ SQL/identity, verified backup and lifecycle rereads enclose one writer/COMMIT.
 TASK-15618 sizes this operator for retained ordinary history with one original
 900-second cooperative deadline, a streamed <=32GiB backup hash in 4MiB chunks,
 and a 640M-step ownership SQL guard; default readers keep 32M. The separate
-installer now independently selects its own operator allowance. The existing
+retired installer independently selected its own operator allowance. The existing
 8192-row/64MiB workflow acquisition limits remain. An INSERT-only SQLite authorizer
 and exact expected append comparison protect all original rows and SQL. Replay/
 readback need no backup hash. See the [sizing and caller inventory](../../specs/2026-11-12-sequential-coding-u9.md#retained-history-repair-task-15618).
@@ -3240,8 +3224,8 @@ TASK-15719 sizes the installer separately without changing shared default budget
 or omitting any retained table. Exit4 retains
 COMMIT/rollback/close/delivery/post-publication uncertainty, with no automatic retry.
 It installs no schema, creates no marker/run/task or native/remote action, converts
-no old Explicit setting and runs nothing at startup. Installation remains the
-existing explicit offline schema path. See the
+no old Explicit setting and runs nothing at startup. Installation used the
+now-retired explicit offline schema path. See the
 [operator procedure](../../operations/sequential-coding-cutover.md).
 
 The original TASK-15616 setup unit was inert. TASK-15624 now supplies the paired
@@ -3299,7 +3283,10 @@ network/effect, historical evidence or live deployment change follows.
 
 ## I1a offline installation integrity
 
-The explicit sequential installer checks full native integrity on source,
+P10 retires the standalone CLI protocol described here; physical integrity
+primitives and fresh-org target validation remain. P11 owns retained providers.
+
+The former explicit sequential installer checked full native integrity on source,
 RO/query-only backup, writer source and actual writable target before any
 COMMIT. One cumulative integrity ledger is capped at 640M VM steps over the
 original offline 900s operation, separate from all logical/ownership/inventory
@@ -3307,7 +3294,7 @@ budgets. Non-ok and unavailable results refuse with sanitized stage/cause;
 owned rollback, close and independent original-inventory equality are required
 for `not_installed`, otherwise disposition is `unknown`. There is no new
 post-COMMIT physical veto or restore. I2 removes inline physical checks; the
-daily advisory report is I1b, and automatic bootstrap is A4. See the
+daily advisory report is I1b, and automatic A4 bootstrap is retired. See the
 [I1a contract](../../specs/2026-11-14-automatic-workflow-setup.md).
 
 

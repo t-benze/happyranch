@@ -189,7 +189,7 @@ if startup_tail:
     sys.argv[1:] = ['--bounded-acquisition']
 
 schema2_case = None
-SCHEMA2_CASES = ('two_runs_one_result', 'schema1_preserved', 'empty_upgrade', 'nonempty_upgrade_refused', 'rollback', 'one_outstanding')
+SCHEMA2_CASES = ('two_runs_one_result', 'schema1_preserved', 'one_outstanding')
 if len(sys.argv) == 2 and sys.argv[1].startswith('--schema2='):
     schema2_case = sys.argv[1].split('=', 1)[1]
     assert schema2_case in ('all', *SCHEMA2_CASES)
@@ -1307,69 +1307,47 @@ def returned_tail_cases(selected):
                     loop.close()
 
 
-# S2a observes the real offline installer on private checkpointed databases.
+# S2a observes real final storage on private databases.
 # Reference DML below tests persisted SQLite constraints, not engine admission.
 if sys.argv[1:] in ([], ['--schema2']):
-    from scripts import install_workflow_sequential_schema as schema2_installer
-    from runtime.infrastructure import workflow_schema as schema2_owner
-    from runtime.infrastructure.workflow_sequential_schema import (
-        SEQUENTIAL_TABLES, SEQUENTIAL_V2_TABLES, SEQUENTIAL_RETAINED_TABLES,
-    )
+    from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+    from runtime.infrastructure.workflow_sequential_schema import SEQUENTIAL_RETAINED_TABLES
 
     def schema2_inventory(path):
         with closing(sqlite3.connect(path)) as conn:
             conn.execute('BEGIN')
             return sequential_storage_inventory(conn)
 
-    def schema2_call(argv):
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with redirect_stdout(stdout), redirect_stderr(stderr):
-            result = schema2_installer.main(argv)
-        return result, stdout.getvalue() + stderr.getvalue()
-
     @contextmanager
-    def schema2_fixture(*, source=1, history=None):
-        with sequential_fixture(schema_version=source, trace=False) as (db, org, _):
-            runtime = org.parents[1]
-            (runtime / 'happyranch.yaml').write_text('schema_version: 2\ntype: multi-org-runtime\n')
-            (org / 'org/teams.yaml').write_text('teams: {}\n')
-            home = runtime / 'private-daemon-home'
-            home.mkdir()
-            (home / 'runtimes.yaml').write_text(json.dumps({'active': str(runtime), 'registered': [str(runtime)]}))
-            if source:
-                if history:
-                    (populate_returned if history == 'finished' else populate_sequential)(db)
+    def schema2_fixture():
+        with tempfile.TemporaryDirectory(prefix='schema2-final-storage-') as scratch:
+            root = Path(scratch) / 'orgs/scratch'
+            (root / 'org/agents').mkdir(parents=True)
+            db = initialize_fresh_org_database(OrgPaths(root).db_path, expected_org_slug='scratch')
+            try:
+                install_pause_schema(db, org_slug='scratch')
+                db.insert_task(TaskRecord(id='TASK-seq-load', brief='synthetic ordinary owner'))
+                # Retain the real fixture's immutable definition/settings/save,
+                # stopping DML at the first run without reproducing schema.
+                db._conn.set_authorizer(lambda op, table, *_: sqlite3.SQLITE_DENY
+                    if op == sqlite3.SQLITE_INSERT and table == 'workflow_seq_runs' else sqlite3.SQLITE_OK)
+                try:
+                    populate_sequential(db)
+                except sqlite3.DatabaseError as exc:
+                    assert str(exc) == 'not authorized', exc
                 else:
-                    # Reuse the nearest real fixture's valid immutable definition,
-                    # saved settings and original-save rows. Stop fixture DML at
-                    # the first run; no schema is reproduced on the test side.
-                    db._conn.set_authorizer(lambda op, table, *_: sqlite3.SQLITE_DENY
-                        if op == sqlite3.SQLITE_INSERT and table == 'workflow_seq_runs' else sqlite3.SQLITE_OK)
-                    try:
-                        populate_sequential(db)
-                    except sqlite3.DatabaseError as exc:
-                        assert str(exc) == 'not authorized', exc
-                    else:
-                        raise AssertionError('S2a fixture crossed run boundary')
-                    finally:
-                        db._conn.set_authorizer(None)
-                    db._conn.commit()
-                    assert read_sequential_history(db._conn, expected_org_slug='scratch').run_ids == ()
-                    assert all(db._conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] == 1
-                               for table in SEQUENTIAL_RETAINED_TABLES)
-            path = db.db_path.resolve()
-            db.close()
-            backup = runtime / 'schema2-verified-backup.db'
-            with closing(sqlite3.connect(path)) as original, closing(sqlite3.connect(backup)) as copy:
-                original.backup(copy)
-            original = schema2_inventory(path)
-            before = hashlib.sha256(path.read_bytes()).hexdigest()
-            backup_hash = hashlib.sha256(backup.read_bytes()).hexdigest()
-            argv = ['--runtime-root', str(runtime), '--org', 'scratch', '--schema-version', '2',
-                    '--confirm-cooperative-offline', '--backup', str(backup), '--backup-sha256', backup_hash]
-            with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
-                yield path, argv, original, before, backup, backup_hash
-            assert hashlib.sha256(backup.read_bytes()).hexdigest() == backup_hash, 'S2a changed verified backup'
+                    raise AssertionError('S2a fixture crossed run boundary')
+                finally:
+                    db._conn.set_authorizer(None)
+                db._conn.commit()
+                history = read_sequential_history(db._conn, expected_org_slug='scratch')
+                assert history.layout.schema_version == 2 and history.run_ids == ()
+                assert all(db._conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] == 1
+                           for table in SEQUENTIAL_RETAINED_TABLES)
+                path = db.db_path.resolve()
+            finally:
+                db.close()
+            yield path
 
     def schema2_row(conn, table, row):
         columns = ','.join(row)
@@ -1434,17 +1412,6 @@ if sys.argv[1:] in ([], ['--schema2']):
                     assert db._conn.total_changes == changes and schema2_inventory(db.db_path) == original
                     assert hashlib.sha256(db.db_path.read_bytes()).hexdigest() == before
                     assert not any('engine_version' in sql or 'progress' in sql for sql in statements), statements
-            with schema2_fixture(history='finished') as (path, argv, original, before, *_):
-                with closing(sqlite3.connect(path)) as conn:
-                    conn.row_factory = sqlite3.Row
-                    history = read_sequential_history(conn, expected_org_slug='scratch')
-                    assert history.layout.schema_version == 1 and history.run_ids == ('run',), history
-                    assert conn.execute('SELECT state FROM workflow_seq_runs').fetchone()[0] == 'completed'
-                    assert conn.execute('SELECT verified_checks_bytes FROM workflow_seq_visits').fetchone()[0] is not None
-                # Historical schema1 remains an exact compatible read/no-op.
-                old_args = argv[:4] + ['--schema-version','1']
-                assert schema2_call(old_args) == (0, 'compatible-already-installed: compatible reader required, engine unavailable\n')
-                assert schema2_inventory(path) == original and hashlib.sha256(path.read_bytes()).hexdigest() == before
             # Original @1 rows also remain readable/settleable under the new
             # reference; versions never reinterpret epoch or verified checks.
             with sequential_fixture(schema_version=2) as (db, _, _):
@@ -1456,76 +1423,8 @@ if sys.argv[1:] in ([], ['--schema2']):
                 db._conn.execute('BEGIN')
                 validate_selected_run_uncommitted(db._conn,org_slug='scratch',run_id='run',scope='return')
                 db._conn.rollback()
-        elif case == 'nonempty_upgrade_refused':
-            for state in ('active', 'finished'):
-                with schema2_fixture(history=state) as (path, argv, original, before, *_):
-                    result, message = schema2_call(argv)
-                    assert result == 1 and 'nonempty_upgrade_refused' in message, (state, result, message)
-                    assert schema2_inventory(path) == original and hashlib.sha256(path.read_bytes()).hexdigest() == before
-                    with closing(sqlite3.connect(path)) as conn:
-                        assert read_sequential_history(conn, expected_org_slug='scratch').run_ids == ('run',)
-        elif case in ('empty_upgrade', 'rollback'):
-            for source in (0, 1):
-                with schema2_fixture(source=source) as (path, argv, original, before, *_):
-                    # Wrong/missing backup and omitted offline confirmation must
-                    # preserve both fresh and legacy sources before any writer.
-                    for broken in (argv[:6], [*argv[:-1], '0'*64]):
-                        result, _ = schema2_call(broken)
-                        assert result == 1
-                        assert schema2_inventory(path) == original and hashlib.sha256(path.read_bytes()).hexdigest() == before
-                    if case == 'rollback':
-                        actual_install = schema2_owner.install_sequential_schema
-                        reached = []
-                        def faulting_install(conn, **kwargs):
-                            def fault():
-                                assert conn.in_transaction and conn.execute('SELECT version FROM workflow_seq_schema_versions').fetchone()[0] == 2
-                                reached.append('owned-pre-COMMIT')
-                                raise ValueError('S2a test-side owned pre-COMMIT fault')
-                            return actual_install(conn, **kwargs, before_commit=fault)
-                        with patch.object(schema2_installer, 'install_sequential_schema', faulting_install):
-                            result, message = schema2_call(argv)
-                        assert reached == ['owned-pre-COMMIT'] and result == 1 and 'S2a test-side owned pre-COMMIT fault' in message, (result, message, reached)
-                        assert schema2_inventory(path) == original and hashlib.sha256(path.read_bytes()).hexdigest() == before
-                    result, message = schema2_call(argv)
-                    assert result == 0 and message.startswith('upgraded:' if source else 'installed:'), (result, message)
-                    after = schema2_inventory(path)
-                    retained = set(original[1]) - (set(SEQUENTIAL_TABLES) - set(SEQUENTIAL_RETAINED_TABLES))
-                    assert all(after[1][table] == original[1][table] for table in retained), 'S2a changed retained typed rows/rowids'
-                    objects = {(row[0], row[1]): row for row in after[0]}
-                    assert all(objects[(row[0], row[1])] == row for row in original[0]
-                        if row[2] in retained and row[1] not in ('workflow_task_ownership','workflow_task_owner_bindings')), 'S2a changed retained SQL'
-                    with closing(sqlite3.connect(path)) as conn:
-                        history = read_sequential_history(conn, expected_org_slug='scratch')
-                        assert history.layout.schema_version == 2 and history.run_ids == ()
-                        assert conn.execute('PRAGMA foreign_key_check').fetchone() is None
-                        layout = seq_history.read_sequential_layout(conn)
-                        assert layout.schema_version == 2
-                    assert schema2_call(argv)[0] == 0 and schema2_inventory(path) == after, 'S2a rerun changed storage'
-                    if source == 0:
-                        fresh_schema = after[0]
-                    else:
-                        assert after[0] == fresh_schema, 'S2a fresh/upgraded references diverged'
         elif case in ('two_runs_one_result', 'one_outstanding'):
-            if case == 'two_runs_one_result':
-                # Intended prechange failure through the actual schema1 installer.
-                with schema2_fixture(history='active') as (path, *_):
-                    with closing(sqlite3.connect(path)) as conn:
-                        conn.row_factory = sqlite3.Row
-                        conn.execute('PRAGMA foreign_keys=ON')
-                        old = dict(conn.execute('SELECT * FROM workflow_seq_runs').fetchone())
-                        old.update(id='second', carrier_task_id='carrier2', start_operation_key='second', last_event_id='event2')
-                        conn.execute("INSERT INTO tasks(id,brief,parent_task_id,created_at,updated_at) VALUES ('carrier2','reference','source','2026-11-17T00:00:00+00:00','2026-11-17T00:00:00+00:00')")
-                        try:
-                            schema2_row(conn, 'workflow_seq_runs', old)
-                        except sqlite3.IntegrityError as exc:
-                            assert str(exc) == 'UNIQUE constraint failed: workflow_seq_runs.source_result_id', exc
-                            print('PASS S2a prechange intended singleton constraint failure:', exc, flush=True)
-                        else:
-                            raise AssertionError('S2a schema1 singleton constraint missing')
-                        conn.rollback()
-            with schema2_fixture() as (path, argv, *_):
-                result, message = schema2_call(argv)
-                assert result == 0, (result, message)
+            with schema2_fixture() as path:
                 with closing(sqlite3.connect(path)) as conn:
                     conn.execute('PRAGMA foreign_keys=ON')
                     conn.execute('BEGIN')
@@ -13008,9 +12907,6 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
                     module = importlib.import_module('scripts.migrate_workflow_' + name + '_schema')
                     for check in (True, False):
                         cases.append(('offline-' + name + ('-check' if check else '-write'), lambda module=module, check=check: module.main(['--org-root', str(root), '--org-slug', 'scratch'] + (['--check'] if check else []))))
-                module = importlib.import_module('scripts.install_workflow_sequential_schema')
-                for check in (True, False):
-                    cases.append(('offline-install' + ('-check' if check else '-write'), lambda check=check: module.main(['--runtime-root', str(runtime.root), '--org', 'scratch'] + (['--check'] if check else []))))
                 module_settle = importlib.import_module('scripts.settle_native_writer')
                 for apply in (False, True):
                     cases.append(('offline-settle' + ('-write' if apply else '-check'), lambda apply=apply: module_settle.main(['--runtime-root', str(runtime.root), '--org', 'scratch', '--writer-id', 'a' * 32, '--justification', 'Synthetic original owner custody observation'] + (['--apply'] if apply else []))))
@@ -15075,7 +14971,6 @@ runpy.run_module('runtime.daemon',run_name='__main__')
 
 # I1a extends this existing disposable venue, with no new execution lane.
 if sys.argv[1:] in ([], ['--install-integrity'], ['--bootstrap-precommit']):
-    from scripts import install_workflow_sequential_schema as installer
     from runtime.infrastructure import workflow_schema as schema
     from runtime.infrastructure import workflow_integrity as physical
 
@@ -15103,7 +14998,7 @@ if sys.argv[1:] in ([], ['--install-integrity'], ['--bootstrap-precommit']):
             finally:
                 db.close()
             backup = root / 'verified-backup.db'
-            # Genuine SQLite backup, checkpointed and closed before the CLI.
+            # Genuine SQLite backup, checkpointed and closed before the primitive.
             with sqlite3.connect(path) as source, sqlite3.connect(backup) as target:
                 source.backup(target)
             source.close()
@@ -15232,86 +15127,6 @@ if sys.argv[1:] in ([], ['--install-integrity'], ['--bootstrap-precommit']):
         bad.execute('PRAGMA query_only=ON')
         try:
             assert physical.check_full_integrity(bad, physical.IntegrityLedger(time.monotonic()+10)).outcome == 'failed'
-            stages = ('source', 'backup', 'writer_source', 'target')
-            # Every failure is reached at its own gate; preceding checks remain
-            # genuine. The selected gate checks the known-bad private snapshot.
-            for failed_stage, uncertainty in [(s, None) for s in stages] + [
-                    ('target', 'rollback'), ('target', 'equality'),
-                    ('target', 'sql_budget'), ('target', 'deadline'), (None, None)]:
-                with install_integrity_fixture() as fixture:
-                    path, inventory, original, before, backup, backup_hash, argv = fixture
-                    seen, statements = [], []
-                    native_connect = sqlite3.connect
-                    def connect(*args, **kwargs):
-                        conn = native_connect(*args, **kwargs)
-                        if conn.execute('PRAGMA database_list').fetchone()[2] == str(path):
-                            conn.set_trace_callback(statements.append)
-                        return conn
-                    def gate(conn, ledger, stage):
-                        assert type(conn) is sqlite3.Connection
-                        assert conn.in_transaction, stage + ' outside snapshot'
-                        assert conn.execute('PRAGMA query_only').fetchone()[0] == (stage in ('source', 'backup'))
-                        if stage == 'backup':
-                            assert Path(conn.execute('PRAGMA database_list').fetchone()[2]) == backup
-                        if stage == 'target':
-                            assert conn.execute('SELECT version FROM workflow_seq_schema_versions').fetchone()[0] == 1
-                        start = ledger.consumed
-                        if stage == failed_stage and uncertainty == 'rollback':
-                            conn.set_authorizer(lambda op, one, two, db, trigger:
-                                sqlite3.SQLITE_DENY if op == sqlite3.SQLITE_TRANSACTION and one == 'ROLLBACK'
-                                else sqlite3.SQLITE_OK)
-                        if stage == failed_stage and uncertainty == 'sql_budget':
-                            ledger.sql_limit = ledger.consumed
-                        if stage == failed_stage and uncertainty == 'deadline':
-                            ledger.deadline = time.monotonic()-1
-                        try:
-                            physical.require_install_integrity(bad if stage == failed_stage else conn, ledger, stage)
-                        finally:
-                            seen.append((stage, id(ledger), start, ledger.consumed))
-                    stdout, stderr = io.StringIO(), io.StringIO()
-                    with ExitStack() as stack:
-                        stack.enter_context(patch.object(installer.sqlite3, 'connect', connect))
-                        stack.enter_context(patch.object(installer, 'require_install_integrity', gate))
-                        stack.enter_context(patch.object(schema, 'require_install_integrity', gate))
-                        if uncertainty == 'equality':
-                            stack.enter_context(patch.object(installer, '_prove_original_inventory',
-                                side_effect=OSError(diagnostic)))
-                        stack.enter_context(redirect_stdout(stdout))
-                        stack.enter_context(redirect_stderr(stderr))
-                        result = installer.main(argv)
-                    output = stdout.getvalue() + stderr.getvalue()
-                    unknown = uncertainty in ('rollback', 'equality')
-                    expected_result = (4 if unknown else 1) if failed_stage else 0
-                    assert result == expected_result, (failed_stage, uncertainty, result, output)
-                    expected = list(stages[:stages.index(failed_stage)+1]) if failed_stage else list(stages)
-                    assert [s[0] for s in seen] == expected, (failed_stage, output, seen)
-                    assert len({s[1] for s in seen}) == 1 and all(s[3] >= s[2] for s in seen)
-                    assert all(s[3] > s[2] for s in seen if s[0] != failed_stage or uncertainty not in ('sql_budget', 'deadline'))
-                    assert all(right[2] == left[3] for left, right in zip(seen, seen[1:])), 'integrity ledger replenished'
-                    assert diagnostic not in output and 'CHECK constraint failed' not in output, 'raw diagnostic leaked'
-                    assert not any('INSERT INTO audit_log' in sql for sql in statements), 'integrity diagnostic written to audit'
-                    if failed_stage:
-                        category = 'install_integrity_unavailable' if uncertainty in ('sql_budget', 'deadline') else 'install_integrity_failed'
-                        assert category + ' stage=' + failed_stage in output, output
-                        if category == 'install_integrity_unavailable':
-                            assert 'cause=' + uncertainty in output, output
-                        assert ('unknown' if unknown else 'not_installed') in output
-                        assert inventory() == original, failed_stage + ' changed original inventory'
-                        assert hashlib.sha256(path.read_bytes()).hexdigest() == before, failed_stage + ' changed original hash'
-                        assert 'COMMIT' not in statements, failed_stage + ' attempted COMMIT'
-                        writes = [sql for sql in statements if sql.startswith(('INSERT ', 'UPDATE ', 'DELETE ', 'CREATE ', 'DROP '))]
-                        if failed_stage != 'target':
-                            assert not writes, failed_stage + ' performed install DML/DDL'
-                        else:
-                            assert any('INSERT INTO workflow_seq_schema_versions' in sql for sql in writes)
-                            if uncertainty != 'rollback':
-                                assert 'ROLLBACK' in statements, 'target failure lacked owned rollback'
-                        print('PASS I1a gate:', failed_stage, uncertainty or 'not_installed', 'original inventory/hash equal')
-                    else:
-                        assert result == 0 and stdout.getvalue().startswith('installed:'), output
-                        assert installer.main(argv[:4] + ['--check']) == 0, 'clean install did not reopen'
-                        print('PASS I1a clean install: four gates, one cumulative ledger, actual commit/reopen')
-                    assert hashlib.sha256(backup.read_bytes()).hexdigest() == backup_hash, 'backup changed'
         finally:
             bad.close()
 
