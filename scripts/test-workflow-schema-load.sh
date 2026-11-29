@@ -12270,7 +12270,8 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
             before = file_state(path)
             with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
                 (home / 'runtimes.yaml').write_text('active: ' + str(runtime.root) + '\nregistered:\n- ' + str(runtime.root) + '\n')
-                state = SimpleNamespace(runtime=runtime, orgs={}, settings=Settings(), is_idle=False)
+                state = SimpleNamespace(runtime=runtime, orgs={}, settings=Settings(), is_idle=False,
+                                        orgs_snapshot=lambda: dict(state.orgs))
                 def setup_attempt(module, method, args):
                     clean = {key: value for key, value in os.environ.items() if key not in module._MARKERS}
                     with patch.dict(os.environ, clean, clear=True):
