@@ -183,6 +183,11 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--returned-storage='):
     returned_case = sys.argv[1].split('=', 1)[1]
     sys.argv[1:] = ['--returned-storage']
 
+# Run the unchanged default startup/reopen tail with its acquisition prelude.
+startup_tail = sys.argv[1:] == ['--startup-tail']
+if startup_tail:
+    sys.argv[1:] = ['--bounded-acquisition']
+
 schema2_case = None
 SCHEMA2_CASES = ('two_runs_one_result', 'schema1_preserved', 'empty_upgrade', 'nonempty_upgrade_refused', 'rollback', 'one_outstanding')
 if len(sys.argv) == 2 and sys.argv[1].startswith('--schema2='):
@@ -20222,8 +20227,8 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     raise AssertionError('replaced attachment validated old open descriptor')
             print('PASS A0b sequential attachment: replaced file refuses old descriptor')
 
-    # Actual installed OrgState calls all ten discriminators. Observe the real
-    # owner and native checks without replacing a validator or fabricating epoch.
+    # Installed OrgState retains nine source/target discriminators after A4's
+    # installer read retires. Each retained reader must still check whole FKs.
     from runtime.daemon import org_state as org_state_module
     with sequential_fixture() as (db, root, sql):
         reconcile_namespace(SimpleNamespace(root=root, db=db, slug='scratch'), Namespace((), ()), install=True)
@@ -20247,17 +20252,50 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
             state = OrgState.load(slug='scratch', root=root, settings=Settings())
             state.close()
             control_sql = []
+            control_fk_sites = []
+            expected_fk_sites = (
+                ('org_workflow_schema', 'source'), ('org_team_move_schema', 'source'),
+                ('org_cutover_recovery', 'source'), ('org_cutover_recovery', 'target'),
+                ('org_workflow_revalidation', 'source'), ('org_task_ownership', 'source'),
+                ('org_task_ownership', 'target'), ('org_naming', 'source'), ('org_naming', 'target'),
+            )
+            from runtime.daemon import __main__ as entry_module
+            real_span = entry_module._startup_span
+            active_span = [None]
+            @contextmanager
+            def observe_span(name, **kwargs):
+                previous, active_span[0] = active_span[0], name
+                try:
+                    with real_span(name, **kwargs):
+                        yield
+                finally:
+                    active_span[0] = previous
+            def observe_control(statement):
+                control_sql.append(statement)
+                if statement == 'PRAGMA foreign_key_check':
+                    frame = sys._getframe(1)
+                    reader = None
+                    while frame is not None:
+                        if frame.f_code.co_name in ('read_workflow_schema_for_org_load', 'read_installed_for_org_load'):
+                            reader = 'source'
+                            break
+                        if frame.f_code.co_name == 'read_workflow_schema_target_for_org_load':
+                            reader = 'target'
+                            break
+                        frame = frame.f_back
+                    control_fk_sites.append((active_span[0], reader))
             @contextmanager
             def uncached_load(database, **kwargs):
-                with database.observe_trace(control_sql.append):
+                with database.observe_trace(observe_control):
                     yield
-            with patch.object(org_state_module, 'org_load_validation', uncached_load):
+            with patch.object(org_state_module, 'org_load_validation', uncached_load), patch.object(entry_module, '_startup_span', observe_span):
                 state = OrgState.load(slug='scratch', root=root, settings=Settings())
                 assert state.naming_readiness == 'ready'
                 state.close()
             assert not any('integrity_check' in sql.lower() or 'quick_check' in sql.lower() for sql in control_sql), 'I2-load uncached physical SQL'
-            assert control_sql.count('PRAGMA foreign_key_check') == 10, 'uncached whole-load control omitted FK checks'
-            print('PASS A0b actual sequential OrgState.load: uncached control ten whole-FK/domain reads')
+            assert control_sql.count('PRAGMA foreign_key_check') == len(expected_fk_sites), 'uncached whole-load control omitted FK checks'
+            assert tuple(control_fk_sites) == expected_fk_sites, 'uncached retained reader whole-FK coverage: ' + repr(control_fk_sites)
+            print('PASS A0b actual sequential OrgState.load: uncached control nine whole-FK/domain reads across every retained reader', control_fk_sites)
             store = TaskPauseStore(db, 'scratch')
             fingerprint = dict(status='pending', block_kind=None, count=0,
                 session_id=None, agent=None, fanout=None, jobs=None, parent=None, brief_digest='0' * 64)
@@ -20279,7 +20317,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         dict(entry, phase='unknown', context={'execution_unknown': True})
                     ], phase + ' did not retain the actual Pause restoration'
                     full, hits, physical = observed_loads[-1]
-                    assert full + hits == 10, phase + ' did not exercise all ten sequential discriminators: ' + str(observed_loads[-1])
+                    assert full + hits == len(expected_fk_sites), phase + ' did not exercise all nine retained sequential discriminators: ' + str(observed_loads[-1])
                     assert full == (2 if phase == 'first' else 1), phase + ' lost write-sensitive whole-load validation count: ' + str(observed_loads[-1])
                     assert physical == full, phase + ' lost full FK checks on misses'
                     print('PASS A0b actual sequential OrgState.load:', phase, 'full', full, 'hits', hits)
@@ -20593,7 +20631,7 @@ for table, columns, literals, _ in ownership_tables:
             print('PASS A0b whole-table prerequisite:', table, 'bad-first', bad_first)
         conn.close()
 
-if sys.argv[1:] == ['--bounded-acquisition']:
+if sys.argv[1:] == ['--bounded-acquisition'] and not startup_tail:
     raise SystemExit(0)
 
 startup_failures = []
@@ -20666,6 +20704,9 @@ def literal_reviewer_fixture(*, raw='[]', marker=None, sentinel=False, config=''
             (root / '.org_settings_seeded').write_text('')
         paths = OrgPaths(root)
         db = Database(paths.db_path)
+        # Install private workflow storage before literal reviewer history;
+        # the production loader validates existing storage without A4 setup.
+        initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
         if raw is not None:
             db._conn.execute('INSERT INTO org_settings VALUES (?,?,?,?)',
                              ('reviewer_agents', raw, *metadata))
@@ -21028,7 +21069,10 @@ with tempfile.TemporaryDirectory(prefix='org-load-timing-') as scratch:
     try:
         with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': scratch}):
             settings = Settings()
-            # Warm installation, then measure a genuine reopen of the same fixture.
+            db = Database(OrgPaths(root).db_path)
+            initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
+            db.close()
+            # Warm retained owners, then measure a genuine installed reopen.
             state = OrgState.load(slug='scratch', root=root, settings=settings)
             state.close()
             messages.clear()
@@ -21055,6 +21099,9 @@ for scenario in ('would-write', 'unreadable', 'failed-read', 'failed-commit', 'f
         (root / 'org' / 'teams.yaml').write_text('teams: {}\n')
         with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': scratch}):
             settings = Settings()
+            db = Database(OrgPaths(root).db_path)
+            initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J')
+            db.close()
             state = OrgState.load(slug='scratch', root=root, settings=settings)
             state.close()
             if scenario == 'would-write':
