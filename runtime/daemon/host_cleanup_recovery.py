@@ -33,10 +33,12 @@ class HostCleanupRecovery:
         self.accountant = supervisor._residue
         # Slice 3 installs the exact-final-row + original-producer closure owner.
         self.publish_evidence = publish_evidence
+        self._evidence_retired: Callable[[HostCleanupRecord], None] | None = None
         self.monotonic = monotonic
         self._lock = threading.RLock()
         self._io = threading.Lock()
         self._live: dict[str, HostCleanupRecord] = {}
+        self._producers: dict[str, Any] = {}
         self._records: dict[str, HostCleanupRecord] = {}
         self._schedule: deque[str] = deque()
         self._due: dict[str, float] = {}
@@ -52,6 +54,81 @@ class HostCleanupRecovery:
         self._discovery_generation = self.accountant.note_measurement_failure(
             "cleanup_discovery", cause_id="cleanup_discovery")
         supervisor._cleanup_recovery = self
+
+    def bind_orgs(self, state: Any, lock_proof: Any) -> None:
+        """Install the org publisher before current-boot admission.
+
+        Only this pre-admission population can use prior-daemon exclusion.
+        Dynamic attachments and missing/corrupt/oversized histories gain none.
+        """
+        from runtime.daemon.lifetime_lock import LockProof
+        from runtime.infrastructure.thread_admission import CLOSURE_ACTION, ThreadProducerClosure, PreviousDaemonProof
+        exclusion = (PreviousDaemonProof(proven=True, transition_boot=lock_proof.transition_boot,
+            reason=lock_proof.reason, previous_pid=lock_proof.previous_pid)
+            if type(lock_proof) is LockProof and lock_proof.proven is True else None)
+        previous = {}
+        for org in state.orgs_snapshot().values():
+            admission = org.db._team_move_coordinator.threads
+            admission.cleanup_runtime = self.store.runtime
+            admission.cleanup_database = str(Path(org.db.db_path).resolve(strict=True))
+            if type(lock_proof) is not LockProof or lock_proof.proven is not True:
+                continue
+            try:
+                captured, size = {}, 0
+                with org.db._lock:
+                    rows = org.db._conn.execute("SELECT id,agent,task_id,CASE WHEN typeof(payload)='text' AND "
+                        "length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
+                        "WHERE action=? ORDER BY id LIMIT 4097", (CLOSURE_ACTION,))
+                    for row in rows:
+                        raw = row["payload"]
+                        if type(raw) is not str or len(raw.encode()) > 16384 or len(captured) >= 4096:
+                            raise ValueError("closure population bound")
+                        size += len(raw.encode())
+                        if size > 2 * 1024 * 1024:
+                            raise ValueError("closure population bytes")
+                        fact = ThreadProducerClosure.model_validate_json(raw, strict=True)
+                        if (fact.org_slug, fact.thread_id, fact.agent_id) != (org.slug, row["task_id"], row["agent"]):
+                            raise ValueError("closure population owner")
+                        captured[row["id"]] = fact
+                previous[(org.slug, str(Path(org.db.db_path).resolve(strict=True)))] = captured
+            except Exception:
+                logger.warning("Cleanup previous-producer population unavailable")
+
+        def publish(record: HostCleanupRecord, observation: CleanupObservation) -> bool:
+            owner = record.owner
+            if (owner.runtime != self.store.runtime or owner.thread_id is None
+                    or record.latest_observation != observation or not observation.quiescent
+                    or record.phase not in ("publish_pending", "retiring")
+                    or self.store.read(record.record_id) != record):
+                return False
+            org = state.orgs_snapshot().get(owner.org)
+            if org is None or str(Path(org.db.db_path).resolve(strict=True)) != owner.database:
+                return False
+            admission = org.db._team_move_coordinator.threads
+            admission.cleanup_runtime = self.store.runtime
+            admission.cleanup_database = owner.database
+            return admission.publish_cleanup_evidence(record, observation,
+                previous=previous.get((owner.org, owner.database), {}), exclusion=exclusion)
+
+        self.publish_evidence = publish
+
+        def retired(record: HostCleanupRecord) -> None:
+            # Keep current-original acknowledgement custody until every related
+            # outstanding record is gone, including an earlier failed unlink.
+            owner = record.owner
+            related = (*self._records.values(), *self._live.values(), *self._pending.values(),
+                       *(value[0] for value in self._unpublished.values()))
+            if any(other.record_id != record.record_id and (
+                    other.owner.org, other.owner.database, other.owner.invocation_id,
+                    other.owner.session_id, other.owner.preparation_id) == (
+                    owner.org, owner.database, owner.invocation_id, owner.session_id, owner.preparation_id)
+                    for other in related):
+                return
+            org = state.orgs_snapshot().get(record.owner.org)
+            if org is not None:
+                org.db._team_move_coordinator.threads.cleanup_record_retired(record.owner.invocation_id)
+
+        self._evidence_retired = retired
 
     def _descriptor(self, pending: Any) -> CleanupTarget:
         """Reserve only a positively absent unit/path under its resolved slice.
@@ -108,6 +185,9 @@ class HostCleanupRecovery:
                 generation = self.accountant.note_measurement_failure(
                     "cleanup_arm_pending", cause_id=record_id)
                 self.store.publish(record)
+                if hasattr(native, "note_cleanup_record"):
+                    native.note_cleanup_record(record)
+                    self._producers[record_id] = native
                 self.accountant.handle_successful_reprobe(cause_id=record_id, generation=generation)
                 return record
             except BaseException:
@@ -125,6 +205,9 @@ class HostCleanupRecovery:
                 bound = record.model_copy(update={"generation": record.generation + 1,
                                                    "phase": "bound", "target": target})
                 self.store.publish(bound, expected=record)
+                native = self._producers.get(record.record_id)
+                if native is not None:
+                    native.note_cleanup_record(bound)
                 with self._lock:
                     self._live[record.record_id] = bound
                 return bound
@@ -181,6 +264,7 @@ class HostCleanupRecovery:
                     self._due[current.record_id] = self.monotonic()
             with self._lock:
                 self._live.pop(record.record_id, None)
+                self._producers.pop(record.record_id, None)
 
     def _discover(self) -> None:
         try:
@@ -303,7 +387,14 @@ class HostCleanupRecovery:
                     if self.publish_evidence(candidate, observation) is True:
                         retiring = candidate.model_copy(update={"generation": candidate.generation + 1, "phase": "retiring"})
                         self.store.publish(retiring, expected=candidate)
+                        self._records[key] = retiring
+                        # Disk publication yielded outside org locks. Rebind the
+                        # exact final row before unlink/compare-clear as well.
+                        if self.publish_evidence(retiring, observation) is not True:
+                            return
                         self.store.retire(retiring)
+                        if self._evidence_retired is not None:
+                            self._evidence_retired(retiring)
                         self.accountant.handle_successful_reprobe(cause_id=key, generation=cause_generation)
                         del self._records[key]
                         del self._due[key]

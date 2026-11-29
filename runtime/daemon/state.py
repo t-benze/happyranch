@@ -562,6 +562,8 @@ class DaemonState:
                     reason = _startup_failure_reason(exc)
                     state.broken_orgs[org.slug] = reason
                     state._hold_startup_orgs({org.slug: reason})
+            if state.host_cleanup_recovery is not None:
+                state.host_cleanup_recovery.bind_orgs(state, startup_lock_proof)
             return state
         except BaseException as primary:
             state._fail_construction(construction, primary)

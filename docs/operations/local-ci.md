@@ -445,8 +445,27 @@ crash after arm/bind, before a clean update or during binding fsync, and recover
 only after a newly acquired daemon-lock proof. Original lifecycle rows remain
 unchanged. Org companion commit/crash windows belong to slice 3.
 Fresh terminal-empty observations retain publish-pending until
-slice 3 wires exact-final-row/producer proof. This selection proves neither live
-systemd teardown nor the later SQLite companion/browser transition.
+the exact-final-row publisher also proves original producer/preparation closure.
+This selection proves neither live systemd teardown nor the later SQLite
+companion/browser transition.
+
+## Focused automatic host-cleanup companion recovery
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests -v
+```
+
+C05/C08/C07 use the existing standalone synthetic-org fixture and private SQLite,
+real original runner/abort route, production preparation/materialization,
+supervisor, spool, publisher and predecessor admission. Only native/provider I/O
+and fault windows are injected; no lifecycle clearance or original return is
+manufactured. The same-instance regression proves INCOMPLETE/zero-survivors →
+fresh absence → durable companion → original control retirement → host waiter
+admission and normal 5s successor publication. Survivor, unreadable, replacement,
+held original return, final-row changes and failed/uncertain SQLite/unlink windows
+retain their respective gates. Run alongside the observation/service selections.
+The former Python suite and ad hoc Product E2E remain excluded; this adds no CI
+trigger or required check. Static lint does not establish behavioral acceptance.
 
 ## Focused daemon lifetime lock
 

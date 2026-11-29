@@ -6715,3 +6715,22 @@ dependency recheck. Internal control effects and inbox consumption bind the
 genuine INTEGER callback result and share its native transaction. Public @2
 start/control/wait capabilities remain unadvertised. See
 [reusable workflows](contracts/reusable-workflows.md#s6a-internal-decision-continuations).
+
+## Automatic exact-unit recovery after Founder abort
+
+The daemon automatically retries an INCOMPLETE teardown with zero survivors.
+Fresh exact-unit/cgroup terminal-empty or positive-absence proof and the original
+callable/finalizer, dispatch and preparation closure are required. Genuine
+survivors, unreadable/replacement state and unproved legacy ownership keep the
+daemon-wide block. A prior-daemon lock alone never supplies native proof.
+
+`thread_original_producer_closed` binds the exact final lifecycle row and original
+worker/effect/attempt/record inventory. One append-only
+`thread_abort_predecessor_quiescent` companion per uncertain settled attempt then
+settles the aborted-predecessor veto at that exact row. Lifecycle-v1/settled bytes,
+sticky failures, tokens/ranges/retry budgets and delivery permission remain intact.
+After durable readback, exact control/record retirement and scoped cause re-probe,
+the existing 5s publisher can republish the successor without user action or a
+restart. Later lifecycle rows invalidate prior clearance. Manual Founder
+attestation keeps its already-quiescent fallback predicate. See the
+[host recovery protocol](../specs/2026-08-24-host-resource-concurrency.md) for bounds and crash semantics.

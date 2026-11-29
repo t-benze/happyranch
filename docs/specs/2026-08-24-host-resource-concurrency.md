@@ -430,13 +430,39 @@ regardless of persisted monotonic timestamps. Retries continue indefinitely at
 unreadable, active-empty and changed-generation targets stay blocked. This service
 issues no additional signals; it cannot stop a replacement generation.
 
-`publish_evidence(record, fresh_observation) -> bool` is the slice-3 seam. It must
-validate original producer closure and commit/read back the exact-final-row
-append-only companion before returning true. The service then persists retirement,
-unlinks the exact record and invokes the scoped re-probe. The default absent
-publisher retains `publish_pending` and the daemon-wide block. Slice 3 must wire
-this seam; Health retry projection and complete end-to-end recovery remain later
-slices of this draft PR. No deployment or legacy custody recovery is claimed.
+`publish_evidence(record, fresh_observation) -> bool` is now wired by daemon
+construction after the initial org population loads, before admission. The
+standalone coordinator still defaults to no publisher and retains its global
+block. A fresh backend observation must prove the original exact target empty
+and terminal or positively absent; a daemon lock never supplies native proof.
+
+The original runner retains bounded submitted-call identities and independent
+return acknowledgements, joins stop dispatch, completes its finalizer and releases
+the pair guard and exits its org runner lifetime before acknowledging its tail. Its durable
+`thread_original_producer_closed` fact binds the exact final lifecycle row,
+worker generation, positive effect inventory, validated closed repository streams
+and original attempt/record/descriptor bindings. Failed or unclosed effects,
+failed dispatch and submission uncertainty cannot publish this closure.
+
+Under move gate → DB lock, the org publisher appends and reads back
+`thread_abort_predecessor_quiescent` for the exact (final row, attempt, record).
+Closed schemas, duplicate-key checks and the actual ASCII-escaped audit bytes
+are bounded to 16KiB; bounded history exhaustion refuses recovery. Each fact
+contains the full target, typed fresh native observations and separate original
+producer proof. Same-key retries reuse the committed fact even after uncertain
+COMMIT. Prior-daemon recovery additionally needs a genuinely proven lifetime
+lock and the closure population captured before current-boot admission; missing
+legacy closure evidence stays blocked.
+
+Every uncertain settled attempt needs its own companion. Only complete coverage
+retires the exact returned live/control generation. Lifecycle-v1, settled attempt
+bytes, sticky failures and `_validate_append` are unchanged. The service persists
+retirement, revalidates the final row again, unlinks the exact record and then
+compare-clears only its captured host cause. Publication, changed-row or unlink
+failure retains the block for retry. Unrelated sampling/preparation causes stay
+closed. The normal 5s thread publisher can then republish the unchanged deferred
+successor; no manual step or restart is needed. Health projection, queued-drain
+repair and formal-model evidence remain later slices of this draft PR.
 
 An absent aggregate slice is materialized before arming, including on a fresh
 host. Start/query/path/identity readback failure refuses launch with a fixed WHY

@@ -4582,7 +4582,7 @@ naive epoch, any lifecycle row (including `failed_cleanup`) or a later
 `consumed_at` keeps the veto; nothing is written or repaired.
 Founder abort-predecessor attestation (`happyranch threads attest-abort-predecessor
 --thread-id T --invocation-id N --reason ...`, founder CLI-only, never remote, same
-shared-bearer founder convention as `abort-replies`) is the only other settlement
+shared-bearer founder convention as `abort-replies`) remains the manual fallback
 for this veto. It refuses unless the invocation is founder-aborted, terminal and
 consumed; has no in-process control/live owner or team-move hold; and its final
 lifecycle row is producer-settled with sticky `failed_cleanup` as the only
@@ -4714,3 +4714,22 @@ is removed, admitting continuation through normal launch/refusal budgets.
 All ambiguous/exhausted candidates remain visible; exact filesystem blockers are
 logged. Dynamic loads, periodic passes, jobs and TASK-12738/TASK-12724 are excluded.
 See [the full predicate and bounds](contracts/runtime-lifecycle.md#prepared-only-startup-settlement-thr-357-fix-2--1247).
+
+## Automatic exact-unit recovery after Founder abort
+
+The daemon automatically retries an INCOMPLETE teardown with zero survivors.
+Fresh exact-unit/cgroup terminal-empty or positive-absence proof and the original
+callable/finalizer, dispatch and preparation closure are required. Genuine
+survivors, unreadable/replacement state and unproved legacy ownership keep the
+daemon-wide block. A prior-daemon lock alone never supplies native proof.
+
+`thread_original_producer_closed` binds the exact final lifecycle row and original
+worker/effect/attempt/record inventory. One append-only
+`thread_abort_predecessor_quiescent` companion per uncertain settled attempt then
+settles the aborted-predecessor veto at that exact row. Lifecycle-v1/settled bytes,
+sticky failures, tokens/ranges/retry budgets and delivery permission remain intact.
+After durable readback, exact control/record retirement and scoped cause re-probe,
+the existing 5s publisher can republish the successor without user action or a
+restart. Later lifecycle rows invalidate prior clearance. Manual Founder
+attestation keeps its already-quiescent fallback predicate. See the
+[host recovery protocol](../specs/2026-08-24-host-resource-concurrency.md) for bounds and crash semantics.

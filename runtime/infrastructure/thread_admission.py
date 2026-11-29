@@ -6,11 +6,15 @@ The full bounded snapshots are strict, append-only evidence, not process proof.
 from __future__ import annotations
 
 import json
+import hashlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from runtime.infrastructure.host_cleanup_store import CleanupOwner
+from runtime.platform.session_backend import CleanupObservation, CleanupTarget
 
 
 class Closed(BaseModel):
@@ -77,6 +81,117 @@ class ThreadLifecycle(Closed):
 
 
 ATTESTATION_ACTION = "thread_abort_predecessor_attested"
+CLOSURE_ACTION = "thread_original_producer_closed"
+QUIESCENT_ACTION = "thread_abort_predecessor_quiescent"
+
+
+class ClosedEffect(Closed):
+    id: Annotated[int, Field(ge=0)]
+    kind: Literal["native", "scratch"]
+    closed: Literal[True]
+    failed: Literal[False]
+
+
+class RetainedEffect(Closed):
+    path: Annotated[str, Field(min_length=1, max_length=4096)]
+    disposition: Literal["retained"]
+    receipt: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class ClosedInventory(Closed):
+    intervals: Annotated[tuple[ClosedEffect, ...], Field(max_length=128)]
+    retained: Annotated[tuple[RetainedEffect, ...], Field(max_length=128)]
+    outer_closed: Literal[True]
+
+    @model_validator(mode="after")
+    def ordered_intervals(self) -> ClosedInventory:
+        if tuple(v.id for v in self.intervals) != tuple(range(len(self.intervals))):
+            raise ValueError("incomplete original effect inventory")
+        return self
+
+
+class ThreadCleanupBinding(Closed):
+    attempt_id: ID
+    record_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    descriptor_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class ThreadProducerClosure(Closed):
+    version: Annotated[int, Field(ge=1, le=1)] = 1
+    org_slug: ID
+    thread_id: ID
+    invocation_id: Annotated[int, Field(gt=0)]
+    agent_id: ID
+    session_id: ID
+    preparation_id: ID
+    lifecycle_audit_id: Annotated[int, Field(gt=0)]
+    generation: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    workers: Annotated[tuple[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")], ...], Field(min_length=1, max_length=128)]
+    inventory: ClosedInventory
+    preparation_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    targets: Annotated[tuple[ThreadCleanupBinding, ...], Field(max_length=64)]
+
+    @model_validator(mode="after")
+    def unique_workers(self) -> ThreadProducerClosure:
+        if (len(set(self.workers)) != len(self.workers)
+                or len({v.attempt_id for v in self.targets}) != len(self.targets)
+                or len({v.record_id for v in self.targets}) != len(self.targets)):
+            raise ValueError("duplicate original worker")
+        return self
+
+
+def cleanup_target_digest(target: CleanupTarget) -> str:
+    return hashlib.sha256(target.model_dump_json().encode()).hexdigest()
+
+
+class PreviousDaemonProof(Closed):
+    proven: Literal[True]
+    transition_boot: bool
+    reason: Literal["earlier_lock_holders_gone", "previous_pid_confirmed_dead"]
+    previous_pid: Annotated[int, Field(gt=0)] | None
+
+
+class ThreadCleanupEvidence(Closed):
+    version: Annotated[int, Field(ge=1, le=1)] = 1
+    owner: CleanupOwner
+    lifecycle_audit_id: Annotated[int, Field(gt=0)]
+    cleanup_record_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    target: CleanupTarget
+    descriptor_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    observation: CleanupObservation
+    source: Literal["daemon_exact_unit_recheck"] = "daemon_exact_unit_recheck"
+    native_proof: Literal["bound_terminal_empty", "bound_absent", "armed_unbound_absent"]
+    producer_proof: Literal["current_original_return", "previous_daemon_excluded"]
+    producer_closure_audit_id: Annotated[int, Field(gt=0)]
+    daemon_exclusion: PreviousDaemonProof | None = None
+
+    @model_validator(mode="after")
+    def proof(self) -> ThreadCleanupEvidence:
+        t, o = self.target, self.observation
+        if (self.producer_proof == "previous_daemon_excluded") != (self.daemon_exclusion is not None):
+            raise ValueError("missing previous-daemon proof")
+        if (self.owner.thread_id is None or type(self.owner.invocation_id) is not int
+                or self.descriptor_digest != cleanup_target_digest(t)
+                or o.unit != t.unit or not o.quiescent or not o.boot_id
+                or tuple(p.original for p in o.original_checks) != t.original_processes):
+            raise ValueError("incomplete exact-target proof")
+        absent = o.unit_result == "not_found" and o.cgroup_result == "absent"
+        if t.invocation_id is None:
+            if self.native_proof != "armed_unbound_absent" or not absent:
+                raise ValueError("unbound target is not positively absent")
+        elif absent:
+            if self.native_proof != "bound_absent":
+                raise ValueError("incorrect absent proof")
+        elif (self.native_proof != "bound_terminal_empty" or o.boot_id != t.boot_id
+                or o.invocation_id != t.invocation_id or o.control_group != t.expected_cgroup
+                or o.cgroup_result == "present" and (o.cgroup_device, o.cgroup_inode)
+                    != (t.cgroup_device, t.cgroup_inode)):
+            raise ValueError("changed bound target")
+        return self
+
+    @property
+    def key(self) -> tuple[int, str, str]:
+        return self.lifecycle_audit_id, self.owner.attempt_id, self.cleanup_record_id
 
 
 class AbortPredecessorAttestation(Closed):
@@ -103,6 +218,84 @@ class ThreadAdmissionStore:
     def __init__(self, db: Any, org_slug: str) -> None:
         self.db, self.org_slug = db, org_slug
         self._lifecycle_epoch: datetime | None = None
+
+    def _facts_uncommitted(self, inv: Any, action: str, model: Any) -> list[tuple[int, Any]]:
+        rows = self.db._conn.execute(
+            "SELECT id,agent,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=16384 "
+            "THEN payload END AS payload FROM audit_log WHERE task_id=? AND action=? ORDER BY id LIMIT 1025",
+            (inv.thread_id, action))
+        result, size = [], 0
+        for row in rows:
+            raw = row["payload"]
+            if type(raw) is not str or len(raw.encode()) > 16384 or len(result) >= 1024:
+                raise ValueError("cleanup fact bound")
+            size += len(raw.encode())
+            if size > 2 * 1024 * 1024:
+                raise ValueError("cleanup fact history bound")
+            def unique(pairs: list[tuple[str, Any]]) -> dict:
+                value = {}
+                for key, item in pairs:
+                    if key in value:
+                        raise ValueError("duplicate cleanup fact key")
+                    value[key] = item
+                return value
+            json.loads(raw, object_pairs_hook=unique)
+            fact = model.model_validate_json(raw, strict=True)
+            owner = fact.owner if isinstance(fact, ThreadCleanupEvidence) else fact
+            org = owner.org if isinstance(fact, ThreadCleanupEvidence) else owner.org_slug
+            if (org, owner.thread_id, owner.agent_id) != (self.org_slug, inv.thread_id, row["agent"]):
+                raise ValueError("cleanup fact scope")
+            if owner.invocation_id == inv.id:
+                if (owner.agent_id, owner.session_id) != (inv.agent_name, inv.session_id):
+                    raise ValueError("cleanup fact invocation")
+                result.append((row["id"], fact))
+            else:
+                # Count siblings toward the same bound, without selecting them.
+                result.append((row["id"], None))
+        return [(key, fact) for key, fact in result if fact is not None]
+
+    def closures_uncommitted(self, inv: Any) -> list[tuple[int, ThreadProducerClosure]]:
+        return self._facts_uncommitted(inv, CLOSURE_ACTION, ThreadProducerClosure)
+
+    def cleanup_final_uncommitted(self, inv: Any) -> tuple[int, ThreadLifecycle] | None:
+        cursor = self.db._conn.execute("SELECT id,agent,CASE WHEN typeof(payload)='text' AND "
+            "length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
+            "WHERE task_id=? AND action='thread_move_lifecycle' ORDER BY id LIMIT 1025",
+            (inv.thread_id,))
+        rows, size = [], 0
+        for row in cursor:
+            if len(rows) >= 1024 or type(row["payload"]) is not str:
+                raise ValueError("cleanup lifecycle history bound")
+            size += len(row["payload"].encode())
+            if size > 2 * 1024 * 1024:
+                raise ValueError("cleanup lifecycle history bound")
+            rows.append(row)
+        states = tuple(self._replay_states(inv, rows, check=lambda: None))
+        return (states[-1][0]["id"], states[-1][1]) if states else None
+
+    def cleanup_evidence_uncommitted(self, inv: Any) -> list[tuple[int, ThreadCleanupEvidence]]:
+        facts = self._facts_uncommitted(inv, QUIESCENT_ACTION, ThreadCleanupEvidence)
+        seen = {}
+        for _, fact in facts:
+            if fact.key in seen and seen[fact.key] != fact:
+                raise ValueError("conflicting cleanup companion")
+            seen[fact.key] = fact
+        return facts
+
+    def append_fact_uncommitted(self, inv: Any, action: str, fact: Any) -> int:
+        if action not in (CLOSURE_ACTION, QUIESCENT_ACTION):
+            raise ValueError("invalid cleanup action")
+        payload = json.loads(fact.model_dump_json())
+        raw = json.dumps(payload)
+        if len(raw.encode()) > 16384 or type(fact).model_validate_json(raw, strict=True) != fact:
+            raise ValueError("cleanup audit writer representation bound")
+        owner = fact.owner if isinstance(fact, ThreadCleanupEvidence) else fact
+        org = owner.org if isinstance(fact, ThreadCleanupEvidence) else owner.org_slug
+        if (org, owner.thread_id, owner.invocation_id, owner.agent_id, owner.session_id) != (
+                self.org_slug, inv.thread_id, inv.id, inv.agent_name, inv.session_id):
+            raise ValueError("cleanup fact owner")
+        return self.db.insert_audit_log_uncommitted(task_id=inv.thread_id, agent=inv.agent_name,
+            action=action, payload=payload)
 
     def lifecycle_epoch_uncommitted(self) -> datetime | None:
         """Timestamp of this org's first lifecycle row, or None when unknown.
