@@ -13,6 +13,7 @@ so it has no web mirror.
 from __future__ import annotations
 
 from runtime.org_secrets.content import admit_async
+from runtime.org_secrets.output import mask_text
 
 from runtime.orchestrator.team_move import DeferredTeamMove
 
@@ -84,7 +85,7 @@ def _write_wake_transcript(root: Path, wh: WorkHourRecord, *, summary: str, spaw
         "spawned_task_count": len(spawned_task_ids),
         "spawned_task_ids": spawned_task_ids,
     }
-    body = f"---\n{yaml.safe_dump(frontmatter, sort_keys=False)}---\n\n{summary}\n"
+    body = f"---\n{yaml.safe_dump(frontmatter, sort_keys=False)}---\n\n{mask_text(root, summary)}\n"
     target = target_dir / f"{wh.id}.md"
     fd, tmp_name = tempfile.mkstemp(dir=target_dir, prefix=f".{wh.id}.", suffix=".tmp")
     try:

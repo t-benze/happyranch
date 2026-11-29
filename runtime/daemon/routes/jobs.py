@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from runtime.org_secrets.content import admit_async, fields
+from runtime.org_secrets.output import mask_text
 
 from runtime.infrastructure.memory_collection import CensusReadUnavailable
 
@@ -1419,8 +1420,9 @@ async def _run_job_core_impl(
             return None
         except Exception as exc:
             failed_tail = True
+            diagnostic = await asyncio.to_thread(mask_text, org.root, str(exc))
             result = JobRunResult(status='failed', exit_code=None, duration_ms=None,
-                stdout_head=None, stderr_head=str(exc)[:4096], stdout_bytes=0, stderr_bytes=0,
+                stdout_head=None, stderr_head=diagnostic[:4096], stdout_bytes=0, stderr_bytes=0,
                 truncated_stdout=False, truncated_stderr=False,
                 reason='spawn_failed' if isinstance(exc, (FileNotFoundError, OSError)) else 'internal_error')
 

@@ -17,6 +17,7 @@ import uuid
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from runtime.org_secrets.keyring import OSKeyring
+from runtime.org_secrets.matching import Snapshot
 from runtime.org_secrets.names import (
     MAX_SECRETS, MAX_TOTAL_BYTES, SecretError, validate_name, validate_value,
 )
@@ -44,6 +45,21 @@ class OrgSecrets:
         self._keyring_available = False
         self._mutex = threading.RLock()
         self.probe()  # startup read only; never allocates a key or store
+
+    def _publish_output(self, doc: dict | None = None, *, availability: str = 'available') -> Snapshot:
+        from runtime.org_secrets.output import publish_snapshot
+
+        values = ()
+        if doc is not None:
+            try:
+                values = tuple(value.encode('utf-8') for value in self._values(doc).values())
+            except SecretError as exc:
+                if exc.code != 'key_locked':
+                    raise
+                availability = 'key_locked'
+        snapshot = Snapshot(doc['revision'] if doc is not None else 0, availability, values)
+        publish_snapshot(self.root, snapshot)
+        return snapshot
 
     @contextmanager
     def _locked(self):
@@ -74,9 +90,12 @@ class OrgSecrets:
                         os.close(fd)
                 finally:
                     os.close(directory)
-            except SecretError:
+            except SecretError as exc:
+                if exc.code in {'store_unavailable', 'key_locked'}:
+                    self._publish_output(availability=exc.code)
                 raise
             except Exception:
+                self._publish_output(availability='store_unavailable')
                 raise SecretError('store_unavailable', 503) from None
 
     def _read(self, directory: int) -> dict:
@@ -161,17 +180,22 @@ class OrgSecrets:
                 reachable = True
             self._keyring_available = reachable
             if not reachable:
+                self._publish_output(availability='key_locked')
                 return 'locked'
             if not self.directory.exists():
+                self._publish_output()
                 return 'available'
             try:
                 with self._locked() as directory:
                     doc = self._read(directory)
                     if doc['revision'] and self._key is None:
+                        self._publish_output(doc, availability='key_locked')
                         return 'locked'
                     self._values(doc)
+                    self._publish_output(doc)
                 return 'available'
             except SecretError:
+                self._publish_output(availability='store_unavailable')
                 return 'locked'
 
     def metadata(self) -> dict:
@@ -185,6 +209,7 @@ class OrgSecrets:
                 self._values(doc)
             except SecretError:
                 state = 'locked'
+            self._publish_output(doc)
             return {'key_state': state, 'revision': doc['revision'], 'secrets': [
                 {key: record[key] for key in ('name', 'updated_at', 'revision')}
                 for _, record in sorted(doc['records'].items())]}
@@ -192,7 +217,10 @@ class OrgSecrets:
     def current_values(self) -> dict[str, str]:
         """Slice B hook: coherent current values in memory; never a route."""
         with self._locked() as directory:
-            return self._values(self._read(directory))
+            doc = self._read(directory)
+            values = self._values(doc)
+            self._publish_output(doc)
+            return values
 
     def content_snapshot(self):
         """Current-only admission read; truly unreadable keys allow posts.
@@ -200,17 +228,9 @@ class OrgSecrets:
         A retained usable key continues decrypting after a keyring relock.
         Store failures propagate as closed503, never as an empty value set.
         """
-        from runtime.org_secrets.matching import Snapshot
-
         with self._locked() as directory:
             doc = self._read(directory)
-            try:
-                values = tuple(value.encode('utf-8') for value in self._values(doc).values())
-            except SecretError as exc:
-                if exc.code != 'key_locked':
-                    raise
-                return Snapshot(doc['revision'], 'key_locked', ())
-            return Snapshot(doc['revision'], 'available', values)
+            return self._publish_output(doc)
 
     def ready(self) -> bool:
         try:
@@ -272,6 +292,7 @@ class OrgSecrets:
                 oldest = min(doc['operations'], key=lambda key: doc['operations'][key]['revision'])
                 del doc['operations'][oldest]
             self._write(directory, doc)
+            self._publish_output(doc)
             return {**result, 'revision': revision, 'operation_id': operation_id}
 
 

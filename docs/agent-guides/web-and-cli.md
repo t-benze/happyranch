@@ -1,5 +1,12 @@
 # Web And CLI
 
+Org-secret [saved-output masking](org-secrets.md#saved-output-masking-d2) covers
+runtime job/transcript/diagnostic projections. The local sequential Final adapter
+constructs closed diagnostics before its first receipt write, then derives its
+command/observation/callback digests from those initially safe records. Exit,
+effect/uncertainty, ownership and canonical proof checks remain unchanged; there
+is no local key read or historical receipt rewriting.
+
 ## Org-secret content errors (D1)
 
 Runtime-mediated authored writes may return HTTP 409 with `Cache-Control:

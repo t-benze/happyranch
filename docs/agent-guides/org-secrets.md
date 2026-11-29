@@ -1,11 +1,11 @@
-# Org secrets backend v1 (Slices A, B and D1)
+# Org secrets backend v1 (Slices A, B and D)
 
 Founder THR-400 seq35/38: each org stores encrypted values on this machine.
 Names and update times stay visible while locked, and Delete still works.
 New/Replace require the OS key. Slice C owns the Settings page; D1 adds
-content admission and D2 owns broader saved-output masking. Slice A
-already masks session diagnostic tails, saved failure notes and errors using only
-the exact values delivered to that invocation; this is best effort, not a guarantee
+content admission and D2 adds saved-output masking. Session diagnostic tails,
+saved failure notes and errors retain the exact values delivered to that invocation
+and also mask current-org values; this is best effort, not a guarantee
 against transformed, partial or deliberately disclosed values.
 
 The shared OS account is the trust boundary. Agents, dependencies and commands
@@ -288,7 +288,8 @@ reference/proof bytes are never rewritten. An accepted callback is historical:
 normal consumption and recovery do not rescan its text against newer values.
 This also applies to fanout decisions/join context, sequential result acceptance
 and Distill result reconciliation. New retained-definition or future-chain copies
-keep their own admission checks; saved-result output masking belongs to D2.
+keep their own admission checks. Saved diagnostic projections are independently
+masked without changing accepted result or proof bytes.
 
 
 The boolean matcher scans in 256KiB blocks with at most 128 stored values
@@ -296,8 +297,53 @@ The boolean matcher scans in 256KiB blocks with at most 128 stored values
 HTTP upload/post adapters stage and scan large payloads off the event loop;
 existing synchronous domain writers retain their original serialization. This bounds incremental matching work
 and buffering, without promising a latency threshold or shrinking accepted posts.
-General saved logs, transcripts, usage projections and CLI diagnostic receipts
-remain the separate D2 delivery; this D1 boundary does not claim those sinks.
+Saved-output boundaries are described below; authored content is still refused,
+rather than rewritten and accepted.
+
+## Saved-output masking (D2)
+
+Every nonempty current value matches, including short values and exact UTF-8 or
+multiline byte sequences. Masking replaces unions of overlapping original spans
+with `[REDACTED_ORG_SECRET]`; session diagnostics retain Slice A's `[REDACTED]`
+marker and delivered-value custody through cleanup. Replacement bytes are not
+searched again within a masking pass. There is no historical value registry or
+rewrite of previously saved content.
+
+| Runtime-owned output | Boundary |
+| --- | --- |
+| Job `.out`/`.err`, heads and events | Mask before each first append or projection; source bytes still drive counts and output-cap termination. EOF/cap/cancel flush sanitized carry. |
+| Thread, dream, wake and schedule Markdown, including temporary files | Mask decoded prose before serialization; attachment display names are masked before inline-code escaping. Identity references stay exact. |
+| `task_history.md` and dashboard projection | Mask prose before newline replacement/truncation or serialization. Dashboard routing IDs, flavor, status, refusal codes and counters stay exact. |
+| Session/executor/cleanup and producer error diagnostics | Mask saved diagnostic text, preserving original outcome/classification and delivered values. Org DB diagnostics use published immutable snapshots without acquiring a store lock under the DB writer. |
+| `usage_raw_json` and session-end usage audit projection | Mask decoded text leaves (and textual keys) of valid usage JSON; mask the complete raw fallback before its existing truncation. Counters and model classification come from original input. |
+| Local Final initial action/command/observation diagnostics and sequential callback findings | Construct closed diagnostic categories before any receipt write. Preserve exit, success, effect uncertainty, selection, reservation, timestamps and consistent new proof/digest bytes. No CLI key read or historical receipt rewrite. |
+| Python/Uvicorn formatted logs | D2 supplies `install_closed_secret_logging()`. It closes output before a usable published snapshot, without key/store I/O in formatting; access output contains method, route template and status, never literal target/query. Slice B must install and qualify it from the first captured startup record. |
+
+The streaming masker keeps at most `L-1` raw boundary bytes, one next-hit heap
+candidate per value, and coordinates for an open overlap union. An arbitrarily
+long overlapping match does not retain its beginning. A pending revision window
+uses the old and latest snapshots, then drops the old set. Completed output is
+not revisited. Writes/publication are awaited before reading ahead. Newline-free
+job events use bounded fragments of at most 256KiB, preserving complete UTF-8
+characters; the saved byte stream retains its clean suffix. Output expansion can
+exceed the source-byte caps, including dream transcripts whose original input
+size remains the admission rule. No strict sanitized-file-size or latency
+guarantee is made.
+
+Store-unavailable diagnostics close to an input-free category. Truly locked,
+unreadable values cannot be matched; retained usable keys continue matching.
+The logging helper remains closed when an attached org lacks a usable snapshot.
+Canonical native/guardian sidecars, IDs, CAS fields, proof bytes and audit scope
+columns are not generically masked. Native decisions consume original facts.
+
+Explicitly **not covered**: provider-managed transcripts (including Claude JSONL
+and other local/remote provider homes); arbitrary tool-created workspace, repo
+or task-output files; native/service logs until Slice B qualifies them; older
+saved content; transformed/encoded/partial values outside documented schema
+decoding; and truly locked/unreadable values. OS dumps/swap and external proxy or
+network logs remain outside these runtime-owned sinks. Runtime log formatting is
+not interception of arbitrary same-user tools. Initial B wiring and C41 cold-start
+qualification are separate from direct testing of D2's helper.
 
 ## Session coverage and holds
 

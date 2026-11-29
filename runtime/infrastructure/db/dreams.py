@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from runtime.org_secrets.output import mask_db_text
+
 from runtime.infrastructure.db._shared import _late_database_now as _now, _parse_dt, _synchronized
 from runtime.models import DreamKbCandidate, DreamRecord, DreamStatus
 
@@ -54,9 +56,9 @@ class DreamsMixin:
                 dream.window_end.isoformat(),
                 dream.started_at.isoformat() if dream.started_at else None,
                 dream.ended_at.isoformat() if dream.ended_at else None,
-                dream.status.value, dream.summary, dream.transcript_path,
+                dream.status.value, mask_db_text(self, dream.summary), dream.transcript_path,
                 dream.new_learnings_count, dream.kb_candidate_count,
-                dream.founder_thread_id, dream.session_id, dream.error,
+                dream.founder_thread_id, dream.session_id, mask_db_text(self, dream.error),
                 dream.created_at.isoformat(),
             ),
         )
@@ -119,6 +121,9 @@ class DreamsMixin:
 
     @_synchronized
     def update_dream(self, dream_id: str, **fields: object) -> None:
+        for key in ('summary', 'error'):
+            if isinstance(fields.get(key), str):
+                fields[key] = mask_db_text(self, fields[key])
         allowed = {
             "started_at", "ended_at", "status", "summary", "transcript_path",
             "new_learnings_count", "kb_candidate_count", "founder_thread_id",
@@ -159,6 +164,9 @@ class DreamsMixin:
         status no longer matched (e.g. a concurrent termination set it to
         SKIPPED). Extra fields are persisted only on a successful transition.
         """
+        for key in ('summary', 'error'):
+            if isinstance(fields.get(key), str):
+                fields[key] = mask_db_text(self, fields[key])
         allowed = {
             "started_at", "ended_at", "summary", "transcript_path",
             "new_learnings_count", "kb_candidate_count", "founder_thread_id",

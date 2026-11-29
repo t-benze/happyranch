@@ -2019,17 +2019,19 @@ class Orchestrator:
         path = ws / "task_history.md"
 
         recent = self._db.list_agent_tasks(task.assigned_agent, limit=self._HISTORY_CAP)
+        from runtime.org_secrets.output import current_snapshot, mask
+        snapshot = current_snapshot(self._paths.workspaces_dir.parent)
         header = f"{self._HISTORY_HEADER}: {task.assigned_agent}\n\n"
         lines: list[str] = []
         for t in recent:
             date = t.completed_at or t.updated_at or t.created_at
             date_str = date.date().isoformat() if hasattr(date, "date") else str(date)[:10]
-            brief = (t.brief or "").replace("\n", " ").strip()[:120]
-            outcome = (t.note or "").replace("\n", " ").strip()[:160]
+            brief = mask(t.brief or "", snapshot).replace("\n", " ").strip()[:120]
+            outcome = mask(t.note or "", snapshot).replace("\n", " ").strip()[:160]
             lines.append(f"- **{t.id}** ({date_str}, {t.status.value}) — {brief}")
             lines.append(f"  - Outcome: {outcome}" if outcome else "  - Outcome: (none)")
             if t.final_output_dir:
-                lines.append(f"  - Output: `{t.final_output_dir}`")
+                lines.append(f"  - Output: `{mask(t.final_output_dir, snapshot)}`")
         path.write_text(header + "\n".join(lines) + ("\n" if lines else ""))
 
     def _log_step_result(

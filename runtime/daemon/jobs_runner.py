@@ -21,6 +21,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable
 
+from runtime.org_secrets.matching import BLOCK_BYTES, StreamingMasker
+from runtime.org_secrets.output import current_snapshot
+
 from runtime.daemon.job_guardian import (
     GRACE_SECONDS, helper_argv, launch_observed, process_identity, timeout_observed, write_record,
 )
@@ -536,46 +539,29 @@ async def _pump_stream(
     max_bytes: int | None = None,
     cap_event: asyncio.Event | None = None,
 ) -> None:
-    """Append bytes to disk, fan out line events, fill head buffer until cap.
+    """Mask before append/head/events; source bytes retain their cap semantics.
 
     Reads in chunks (not by line) so the byte counter advances regardless of
     whether the source process emits newlines — a server writing a 200 KB
     progress bar without flushing newlines must still trip the output cap.
-    Line events are emitted by buffering chunks and splitting on `\\n`; a
-    trailing partial line is flushed on EOF.
+    Line events split on `\\n` or bounded UTF-8 fragments; EOF/cap/cancel flushes
+    a sanitized trailing partial line and the masker's raw boundary carry.
 
-    Each chunk is written to disk and counted before the cap check. When
+    Each original chunk is counted before the cap check. When
     ``max_bytes`` and ``cap_event`` are supplied, this stream's counter is
     ``>= max_bytes``, and the shared event is not already set, set the event
-    and return immediately, before head-buffer or line-event processing of
-    that chunk. The ``run_job`` cap watcher closes the read transports and
+    and stop reading after saving that masked window and flushing carry.
+    The ``run_job`` cap watcher closes the read transports and
     SIGKILLs the process group. This detecting branch does not establish a
     strict file-size or total overshoot bound for both streams sharing the event.
     """
     line_buf = bytearray()
+    root = Path(out_path).parent.parent
+    masker = StreamingMasker(await asyncio.to_thread(current_snapshot, root))
     with open(out_path, "ab", buffering=0) as f:
-        while True:
-            chunk = await stream.read(_READ_CHUNK_BYTES)
-            if not chunk:
-                # EOF — flush any trailing partial line as its own event.
-                if line_buf:
-                    await _emit_line(bytes(line_buf), label, publish)
-                    line_buf.clear()
-                return
+        async def save(chunk: bytes, *, projections: bool = True) -> None:
             f.write(chunk)
-            byte_counter[0] += len(chunk)
-            if (
-                max_bytes is not None
-                and cap_event is not None
-                and byte_counter[0] >= max_bytes
-                and not cap_event.is_set()
-            ):
-                cap_event.set()
-                # Stop pumping immediately: backpressure the writer so the
-                # OS pipe buffer fills, then SIGKILL (fired by the watcher)
-                # closes the pipe before more bytes flow. Without this, on
-                # platforms with large pipe buffers the writer can stream a
-                # full payload through us between cap detection and SIGKILL.
+            if not projections:
                 return
             if not head_capped[0]:
                 head_so_far = sum(len(b) for b in head_buf)
@@ -591,11 +577,46 @@ async def _pump_stream(
             line_buf.extend(chunk)
             while True:
                 nl = line_buf.find(b"\n")
-                if nl < 0:
+                if 0 <= nl < BLOCK_BYTES:
+                    end = nl + 1
+                elif len(line_buf) >= BLOCK_BYTES:
+                    end = BLOCK_BYTES
+                    # Complete UTF-8 source characters remain intact across
+                    # bounded newline-free event fragments (binary still uses
+                    # the existing replacement decoding at publication).
+                    while (end > BLOCK_BYTES - 3 and end < len(line_buf)
+                           and line_buf[end] & 0xc0 == 0x80):
+                        end -= 1
+                else:
                     break
-                line = bytes(line_buf[: nl + 1])
-                del line_buf[: nl + 1]
+                line = bytes(line_buf[:end])
+                del line_buf[:end]
                 await _emit_line(line, label, publish)
+
+        try:
+            while True:
+                chunk = await stream.read(_READ_CHUNK_BYTES)
+                if not chunk:
+                    return
+                # Source-byte accounting/cause precedes redacted expansion.
+                byte_counter[0] += len(chunk)
+                capped = (max_bytes is not None and cap_event is not None
+                          and byte_counter[0] >= max_bytes and not cap_event.is_set())
+                if capped:
+                    cap_event.set()
+                snapshot = await asyncio.to_thread(current_snapshot, root)
+                for safe in masker.feed(chunk, snapshot):
+                    await save(safe, projections=not capped)
+                if capped:
+                    return
+        finally:
+            # EOF, cap and cancellation never spill unmasked carry. Publication
+            # remains awaited in this owned pump, with no detached write queue.
+            for safe in masker.feed(b'', eof=True):
+                await save(safe)
+            if line_buf:
+                await _emit_line(bytes(line_buf), label, publish)
+                line_buf.clear()
 
 
 async def _emit_line(line: bytes, label: str, publish: Callable[[dict], Awaitable[None] | None]) -> None:

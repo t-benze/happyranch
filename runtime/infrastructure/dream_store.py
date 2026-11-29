@@ -7,6 +7,8 @@ from pathlib import Path
 
 import yaml
 
+from runtime.org_secrets.output import current_snapshot, mask
+
 
 _MAX_TRANSCRIPT_BYTES = 1024 * 1024
 
@@ -57,6 +59,15 @@ class DreamStore:
                 "transcript_too_large",
                 f"transcript is {len(encoded)} bytes, max {_MAX_TRANSCRIPT_BYTES}",
             )
+        snapshot = current_snapshot(self._root.parent)
+        body = self._format(
+            dream_id=dream_id, agent_name=agent_name, local_date=local_date,
+            window_start=window_start, window_end=window_end,
+            summary=mask(summary, snapshot), transcript_markdown=mask(transcript_markdown, snapshot),
+            new_learnings_count=new_learnings_count, kb_candidate_count=kb_candidate_count,
+            founder_thread_id=founder_thread_id,
+        )
+        encoded = body.encode('utf-8')
         target = self.path_for(dream_id)
         fd, tmp_name = tempfile.mkstemp(dir=self._root, prefix=f".{dream_id}.", suffix=".tmp")
         try:

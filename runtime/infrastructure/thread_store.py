@@ -8,6 +8,9 @@ from pathlib import Path
 
 import yaml
 
+from runtime.org_secrets.matching import Snapshot
+from runtime.org_secrets.output import current_snapshot, mask
+
 
 class ThreadStore:
     def __init__(self, root: Path) -> None:
@@ -29,7 +32,13 @@ class ThreadStore:
         forwarded_from_id: str | None,
         summary: str,
         rendered_transcript: str,
+        messages: list | None = None,
+        guest_labels: dict[str, str] | None = None,
     ) -> Path:
+        snapshot = current_snapshot(self._root.parent)
+        subject, summary = mask(subject, snapshot), mask(summary, snapshot)
+        rendered_transcript = (render_transcript_body(messages, guest_labels=guest_labels, snapshot=snapshot)
+                               if messages is not None else mask(rendered_transcript, snapshot))
         frontmatter = {
             "thread_id": thread_id,
             "subject": subject,
@@ -65,7 +74,7 @@ def _inline_code(text: str) -> str:
     return f"`{text.replace('`', "'")}`"
 
 
-def _render_attachments_for_transcript(m) -> list[str]:
+def _render_attachments_for_transcript(m, snapshot: Snapshot | None = None) -> list[str]:
     attachments = getattr(m, "attachments", []) or []
     if not attachments:
         return []
@@ -77,28 +86,31 @@ def _render_attachments_for_transcript(m) -> list[str]:
             else ""
         )
         lines.append(
-            f"- {_inline_code(attachment.display_name)} "
+            f"- {_inline_code(mask(attachment.display_name, snapshot) if snapshot else attachment.display_name)} "
             f"(`artifact:{attachment.artifact_name}`){size}"
         )
     return lines
 
 
-def render_transcript_body(messages: list, *, guest_labels: dict[str, str] | None = None) -> str:
+def render_transcript_body(messages: list, *, guest_labels: dict[str, str] | None = None,
+                           snapshot: Snapshot | None = None) -> str:
     """Render a chronological list of ThreadMessage into markdown."""
     lines: list[str] = ["# Transcript", ""]
+    def prose(text: str) -> str:
+        return mask(text, snapshot) if snapshot is not None else text
     for m in messages:
-        speaker = (guest_labels or {}).get(m.speaker, m.speaker)
+        speaker = prose(guest_labels[m.speaker]) if m.speaker in (guest_labels or {}) else m.speaker
         ts = m.created_at.isoformat() if hasattr(m.created_at, "isoformat") else str(m.created_at)
         kind_name = m.kind.value if hasattr(m.kind, "value") else str(m.kind)
         if kind_name == "message":
             header = f"## Message {m.seq} — {speaker} · {ts}"
             lines.append(header)
-            lines.append(m.body_markdown or "")
-            lines.extend(_render_attachments_for_transcript(m))
+            lines.append(prose(m.body_markdown or ""))
+            lines.extend(_render_attachments_for_transcript(m, snapshot))
             lines.append("")
         elif kind_name == "decline":
             lines.append(f"## Message {m.seq} — {speaker} · {ts}")
-            lines.append(f"> 👁 declined: {m.decline_reason or ''}")
+            lines.append(f"> 👁 declined: {prose(m.decline_reason or '')}")
             lines.append("")
         elif kind_name == "system":
             payload = m.system_payload or {}
@@ -110,7 +122,7 @@ def render_transcript_body(messages: list, *, guest_labels: dict[str, str] | Non
             elif tag == "task_dispatched":
                 tgt = payload.get("target_agent")
                 tid = payload.get("task_id")
-                brief = payload.get("brief_preview", "")
+                brief = prose(payload.get("brief_preview", ""))
                 rendered = f"system: dispatched {tid} to {tgt}" + (
                     f" — {brief}" if brief else ""
                 )
@@ -120,12 +132,12 @@ def render_transcript_body(messages: list, *, guest_labels: dict[str, str] | Non
                 rendered = f"**Task {tid} completed**" + (
                     f" (chain root {orig})" if orig and orig != tid else ""
                 )
-                summary = (payload.get("final_output_summary") or "").strip()
+                summary = prose(payload.get("final_output_summary") or "").strip()
                 if summary:
                     rendered += f" · {summary[:240]}"
                 output = payload.get("final_output_dir")
                 if output:
-                    rendered += f" · `{output}`"
+                    rendered += f" · `{prose(output)}`"
             elif tag == "task_failed":
                 tid = payload.get("task_id")
                 orig = payload.get("original_task_id")
@@ -150,7 +162,7 @@ def render_transcript_body(messages: list, *, guest_labels: dict[str, str] | Non
                 rendered = f"**Task {tid} escalated**" + (
                     f" (chain root {orig})" if orig and orig != tid else ""
                 )
-                reason = (payload.get("reason") or "").strip()
+                reason = prose(payload.get("reason") or "").strip()
                 if reason:
                     rendered += f" · {reason[:240]}"
             elif tag == "turn_cap_extended":
@@ -161,9 +173,9 @@ def render_transcript_body(messages: list, *, guest_labels: dict[str, str] | Non
             elif tag == "archived":
                 rendered = "system: thread archived"
             elif tag in ("thread_guest_invited", "thread_guest_ended"):
-                rendered = m.body_markdown or f"system: {tag}"
+                rendered = prose(m.body_markdown or f"system: {tag}")
             else:
-                rendered = f"system: {tag}"
+                rendered = f"system: {prose(tag)}"
             lines.append(f"## Message {m.seq} — {speaker} · {ts}")
             lines.append(f"> {rendered}")
             lines.append("")

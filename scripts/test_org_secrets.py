@@ -86,6 +86,542 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
         root.mkdir(exist_ok=True)
         return store_for(root)
 
+    async def test_saved_job_stream_before_disk_head_and_events(self) -> None:
+        from runtime.daemon.jobs_runner import _pump_stream
+
+        store = self.store()
+        value = self.sentinels[0]
+        store.mutate('create', 'SYNTH_NAME', value, operation())
+        directory = store.root / 'jobs'
+        directory.mkdir()
+        for label in ('stdout', 'stderr'):
+            with self.subTest(stream=label):
+                source = asyncio.StreamReader()
+                raw = b'clean prefix\n' + value.encode() + b'\nclean suffix'
+                # The actual read splits inside the value, including its LF.
+                raw = b'x' * (8192 - 20) + raw
+                source.feed_data(raw)
+                source.feed_eof()
+                path = directory / ('JOB-1.' + label)
+                head, capped, count, events = [], [False], [0], []
+                await _pump_stream(source, label, str(path), events.append, head, capped, count)
+                saved = path.read_bytes()
+                self.assertFalse(value.encode() in saved, 'job file disclosure')
+                self.assertFalse(value.encode() in b''.join(head), 'job head disclosure')
+                self.assertFalse(value in json.dumps(events, ensure_ascii=False), 'job event disclosure')
+                self.assertFalse(value in '\n'.join(event['line'] for event in events), 'multiline event disclosure')
+                self.assertTrue(saved.endswith(b'\nclean suffix'), 'clean suffix lost')
+                self.assertEqual(count[0], len(raw))
+        with self.subTest(stream='cap'):
+            source = asyncio.StreamReader()
+            raw = value.encode() + b'x' * 8192
+            source.feed_data(raw)
+            source.feed_eof()
+            head, capped, count, events = [], [False], [0], []
+            cap = asyncio.Event()
+            path = directory / 'JOB-cap.err'
+            await _pump_stream(source, 'stderr', str(path), events.append, head, capped, count,
+                               max_bytes=8192, cap_event=cap)
+            self.assertTrue(cap.is_set())
+            self.assertEqual(count[0], 8192)
+            self.assertFalse(value.encode() in path.read_bytes(), 'cap flush disclosure')
+        with self.subTest(stream='cancel'):
+            ready = asyncio.Event()
+            class PendingReader(asyncio.StreamReader):
+                reads = 0
+                async def read(self, count):
+                    self.reads += 1
+                    if self.reads == 2:
+                        ready.set()
+                    return await super().read(count)
+            source = PendingReader()
+            source.feed_data(value.encode())
+            path = directory / 'JOB-cancel.err'
+            count, events = [0], []
+            pump = asyncio.create_task(_pump_stream(source, 'stderr', str(path), events.append,
+                                                   [], [False], count))
+            await asyncio.wait_for(ready.wait(), 5)
+            pump.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pump
+            self.assertEqual(count[0], len(value.encode()))
+            self.assertFalse(value.encode() in path.read_bytes(), 'cancel flush disclosure')
+        with self.subTest(stream='slow-sink'):
+            import time
+            import tracemalloc
+            source = PendingReader()
+            source.feed_data(b'clean\n' * 3000)
+            source.feed_eof()
+            calls = 0
+            async def slow(event):
+                nonlocal calls
+                reads = source.reads
+                await asyncio.sleep(0)
+                self.assertEqual(source.reads, reads, 'read-ahead while sink pending')
+                calls += 1
+            began = time.perf_counter()
+            ticks = [0]
+            async def heartbeat():
+                while True:
+                    ticks[0] += 1
+                    await asyncio.sleep(0)
+            pulse = asyncio.create_task(heartbeat())
+            tracemalloc.start()
+            try:
+                await _pump_stream(source, 'stdout', str(directory / 'JOB-slow.out'), slow, [], [False], [0])
+            finally:
+                _, peak = tracemalloc.get_traced_memory()
+                tracemalloc.stop()
+                pulse.cancel()
+                await asyncio.gather(pulse, return_exceptions=True)
+            self.assertEqual(calls, 3000)
+            print(json.dumps(dict(case='C31/C42-slow-sink', events=calls,
+                input_bytes=18000, output_bytes=(directory / 'JOB-slow.out').stat().st_size,
+                peak_extra_bytes=peak, event_loop_ticks=ticks[0],
+                elapsed_seconds=round(time.perf_counter() - began, 4))))
+        with self.subTest(stream='large-utf8-line'):
+            source = asyncio.StreamReader()
+            raw = ('中' * 100000).encode()
+            source.feed_data(raw)
+            source.feed_eof()
+            events, count = [], [0]
+            path = directory / 'JOB-large.out'
+            await _pump_stream(source, 'stdout', str(path), events.append, [], [False], count)
+            self.assertTrue(path.read_bytes() == raw, 'clean UTF-8 saved bytes changed')
+            self.assertTrue(''.join(event['line'] for event in events).encode() == raw, 'UTF-8 event fragments changed')
+            self.assertLessEqual(max(len(event['line'].encode()) for event in events), 256 * 1024)
+            self.assertEqual(count[0], len(raw))
+
+    async def test_saved_stream_overlap_revision_and_bounded_carry(self) -> None:
+        from runtime.org_secrets.matching import MARKER, Snapshot, StreamingMasker
+        from runtime.daemon.jobs_runner import _pump_stream
+
+        marker = MARKER.encode()
+        cases = [((b'aba', b'bab'), b'!ababa?', b'!' + marker + b'?'),
+                 ((b'z',), b'!zzz?', b'!' + marker * 3 + b'?'),
+                 ((b'zz', b'zzz'), b'!' + b'z' * 30000 + b'?', b'!' + marker + b'?'),
+                 ((b'z' * 65536,), b'!' + b'z' * 65536 + b'?', b'!' + marker + b'?'),
+                 (('é\n中'.encode(),), 'oké\n中fin'.encode(), b'ok' + marker + b'fin')]
+        for index, (values, raw, expected) in enumerate(cases):
+            with self.subTest(shape=index):
+                masker = StreamingMasker(Snapshot(1, 'available', values))
+                output = bytearray()
+                for start in range(0, len(raw), 97):
+                    output.extend(b''.join(masker.feed(raw[start:start + 97])))
+                    self.assertLessEqual(len(masker.pending), max(map(len, values)) - 1)
+                output.extend(b''.join(masker.feed(b'', eof=True)))
+                self.assertTrue(bytes(output) == expected, 'overlap or suffix contract')
+                self.assertEqual(len(masker.pending), 0)
+                # Observe the same byte contract at the shipping disk writer;
+                # direct carry assertions additionally own the memory bound.
+                store = self.store('stream-case-' + str(index))
+                for ordinal, value in enumerate(values):
+                    store.mutate('create', 'SYNTH_CASE_' + str(ordinal), value.decode(), operation())
+                directory = store.root / 'jobs'
+                directory.mkdir()
+                source = asyncio.StreamReader()
+                source.feed_data(raw)
+                source.feed_eof()
+                path = directory / 'JOB-1.out'
+                await _pump_stream(source, 'stdout', str(path), lambda event: None, [], [False], [0])
+                self.assertTrue(path.read_bytes() == expected, 'stream union persisted incorrectly')
+        old = Snapshot(1, 'available', (b'private-old',))
+        new = Snapshot(2, 'available', (b'private-new',))
+        masker = StreamingMasker(old)
+        self.assertEqual(b''.join(masker.feed(b'private-ol')), b'')
+        first = b''.join(masker.feed(b'd!private-new!', new))
+        rest = b''.join(masker.feed(b'clean', new, eof=True))
+        self.assertTrue(first + rest == marker + b'!' + marker + b'!clean', 'revision pending union')
+        self.assertEqual(masker.snapshot, new)
+        closed = Snapshot(3, 'store_unavailable', ())
+        suppressed = b''.join(masker.feed(b'private-new', closed))
+        self.assertTrue(suppressed == b'org_secret_diagnostic_unavailable')
+        self.assertTrue(b''.join(masker.feed(b'clean end', new, eof=True)) == b'clean end')
+        store = self.store('revision-stream')
+        store.mutate('create', 'SYNTH_NAME', old.values[0].decode(), operation())
+        (store.root / 'jobs').mkdir()
+        class RevisionReader(asyncio.StreamReader):
+            reads = 0
+            async def read(self, count):
+                self.reads += 1
+                if self.reads == 2:
+                    store.mutate('replace', 'SYNTH_NAME', new.values[0].decode(), operation())
+                return await super().read(min(count, 10))
+        source = RevisionReader()
+        source.feed_data(b'private-old!private-new!clean')
+        source.feed_eof()
+        path = store.root / 'jobs' / 'JOB-1.out'
+        await _pump_stream(source, 'stdout', str(path), lambda event: None, [], [False], [0])
+        self.assertTrue(path.read_bytes() == marker + b'!' + marker + b'!clean', 'store revision stream disclosure')
+
+    async def test_saved_formatter_closed_and_later_access_exception_handlers(self) -> None:
+        import io
+        import logging
+        import sys
+        from runtime.org_secrets import output
+        from runtime.org_secrets.matching import Snapshot
+
+        value = self.sentinels[0]
+        stream = io.StringIO()
+        existing = logging.StreamHandler(stream)
+        existing.setFormatter(logging.Formatter('%(pathname)s %(message)s %(exc_text)s'))
+        with patch.object(logging.Handler, 'format', logging.Handler.format), \
+             patch.object(output, '_PUBLISHED', {}), patch.object(output, '_ORG_ROOTS', None):
+            output.install_closed_secret_logging()
+            record = logging.LogRecord('scratch', logging.ERROR, value, 1, '%s', (value,), None)
+            existing.handle(record)
+            self.assertTrue(stream.getvalue().strip() == 'org_secret_diagnostic_unavailable')
+            output.publish_snapshot(self.root, Snapshot(1, 'available', (value.encode(),)))
+            other_value = value[::-1]
+            output.publish_snapshot(self.root / 'beta', Snapshot(1, 'available', (other_value.encode(),)))
+            output.publish_snapshot(self.root / 'empty', Snapshot(0, 'available', ()))
+            try:
+                try:
+                    raise ValueError(value)
+                except ValueError as cause:
+                    error = RuntimeError(value)
+                    error.add_note(value)
+                    raise error from cause
+            except RuntimeError:
+                record.exc_info = sys.exc_info()
+            record.exc_text = value
+            with patch('runtime.org_secrets.store.OrgSecrets._read', side_effect=AssertionError('formatter store I/O')):
+                existing.handle(record)
+                later = logging.StreamHandler(stream)
+                later.handle(record)
+                record.exc_text = None
+                later.handle(record)  # actual cause/context/notes rendering
+                record.exc_text = value
+                token = output._SCOPE.set({'method': 'POST', 'route': SimpleNamespace(path='/items/{id}')})
+                try:
+                    from uvicorn.logging import AccessFormatter
+                    access_handler = logging.StreamHandler(stream)
+                    access_handler.setFormatter(AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s'))
+                    access = logging.LogRecord('uvicorn.access', logging.INFO, value, 1, '%s %s %s %s %s',
+                        ('client', 'POST', '/items/' + value + '?q=' + value, '1.1', 422), None)
+                    access_handler.handle(access)
+                finally:
+                    output._SCOPE.reset(token)
+                malformed = logging.LogRecord('scratch', logging.INFO, value, 1, '%d', (value,), None)
+                later.handle(malformed)
+                representation = logging.LogRecord('scratch', logging.INFO, value, 1, '%r',
+                                                   ({'diagnostic': value},), None)
+                later.handle(representation)
+                later.handle(logging.LogRecord('scratch', logging.INFO, 'synthetic.py', 1, '%s', (other_value,), None))
+            self.assertFalse(any(needle in stream.getvalue() for needle in
+                (value, repr(value), json.dumps(value)[1:-1])), 'formatted exception/access/repr disclosure')
+            self.assertFalse(other_value in stream.getvalue(), 'mixed-org snapshot dropped a usable value')
+            self.assertTrue('POST /items/{id} 422' in stream.getvalue(), 'route-template access log absent')
+            self.assertTrue(record.args == (value,), 'native log record changed')
+            self.assertTrue(record.exc_text == value, 'cached exception text changed')
+            output.publish_snapshot(self.root, Snapshot(2, 'store_unavailable', ()))
+            self.assertEqual(later.format(record), 'org_secret_diagnostic_unavailable')
+        # Exercise the real middleware ordering, including BaseHTTPMiddleware's
+        # task boundary; no lifespan/listener or synthetic authority bypass.
+        from scripts.test_agent_retirement import fixture
+        async with fixture(self.root / 'access-app') as (org, client):
+            original_app = client._transport.app
+            observed = []
+            async def capture(scope, receive, send):
+                async def capture_send(message):
+                    if message['type'] == 'http.response.start':
+                        current = output._SCOPE.get()
+                        observed.append(current is scope and getattr(current.get('route'), 'path', None)
+                                        == '/api/v1/orgs/{slug}/tasks/{task_id}')
+                    await send(message)
+                await original_app(scope, receive, capture_send)
+            with patch.object(client._transport, 'app', capture):
+                response = await client.get('/api/v1/orgs/alpha/tasks/TASK-absent')
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(observed, [True], 'response-start lost the route context')
+
+    async def test_saved_usage_history_dashboard_projections_preserve_facts(self) -> None:
+        from datetime import datetime, timezone
+        from scripts.test_agent_retirement import fixture
+        from runtime.infrastructure.audit_logger import AuditLogger
+        from runtime.models import TokenUsage, TaskStatus, DreamRecord, WorkHourRecord, ScheduleRecord
+        from runtime.orchestrator.dashboard_projection import DashboardProjection, DashboardProjectionManager
+        from runtime.org_secrets.diagnostics import SessionEnvironment, activate_environment, session_diagnostics, session_masker
+        from runtime.orchestrator.executors import _parse_claude_usage
+
+        async with fixture(self.root / 'runtime') as (org, client):
+            value = self.sentinels[0]
+            store_for(org.root).mutate('create', 'SYNTH_NAME', value, operation())
+            for index, raw in enumerate((json.dumps({'text': value, 'counter': 123}), 'bad:' + value)):
+                usage = TokenUsage(input_tokens=123, output_tokens=7, model='original-model', usage_raw_json=raw)
+                org.db.insert_session_token_usage('TASK-1', 'worker', 'usage-' + str(index), 'synthetic', usage)
+                AuditLogger(org.db).log_session_end('TASK-1', 'worker', 42, usage)
+            rows = org.db.list_session_token_usage()
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                self.assertFalse(value in row['usage_raw_json'], 'usage row disclosure')
+                if row['session_id'] == 'usage-0':
+                    self.assertTrue(json.loads(row['usage_raw_json'])['text'] == '[REDACTED_ORG_SECRET]', 'usage JSON leaf disclosure')
+                self.assertEqual((row['input_tokens'], row['output_tokens'], row['model']), (123, 7, 'original-model'))
+            self.assertFalse(value in json.dumps(org.db.get_audit_logs('TASK-1')), 'session audit disclosure')
+            @session_diagnostics(new_session=True)
+            def parsed_usage():
+                activate_environment(SessionEnvironment({}, (), org_root=org.root))
+                return _parse_claude_usage(json.dumps({'usage': {
+                    'input_tokens': 123, 'output_tokens': 7, 'diagnostic': value}}))
+            parsed = parsed_usage()
+            org.db.insert_session_token_usage('TASK-parse', 'worker', 'parsed-usage', 'synthetic', parsed)
+            parsed_row = next(row for row in org.db.list_session_token_usage() if row['session_id'] == 'parsed-usage')
+            self.assertEqual((parsed_row['input_tokens'], parsed_row['output_tokens']), (123, 7))
+            self.assertFalse(value in parsed_row['usage_raw_json'], 'parsed usage leaf disclosure')
+            self.assertTrue(json.loads(parsed_row['usage_raw_json'])['diagnostic'] == '[REDACTED_ORG_SECRET]', 'decoded parsed usage leaf disclosure')
+            @session_diagnostics(new_session=True)
+            def cleanup_masker():
+                retained = session_masker()  # constructed before environment activation
+                activate_environment(SessionEnvironment({}, (), org_root=org.root))
+                return retained
+            retained = cleanup_masker()
+            self.assertFalse(value in await asyncio.to_thread(retained, value), 'cleanup lost the current-org context')
+            now = datetime.now(timezone.utc)
+            org.db.insert_dream(DreamRecord(id='DREAM-1', agent_name='worker', local_date='2026-11-29',
+                scheduled_for=now, window_end=now, error=value))
+            org.db.update_dream('DREAM-1', error=value)
+            org.db.work_hours.insert(WorkHourRecord(id='WORKHOUR-1', agent_name='worker', local_date='2026-11-29',
+                slot='synthetic', mode='windowed', scheduled_for=now, error=value))
+            org.db.work_hours.update('WORKHOUR-1', error=value)
+            org.db.schedules.insert(ScheduleRecord(id='SCHEDULE-1', agent_name='worker', kind='one_shot',
+                fire_at=now, normalized_brief='clean', source_instruction='clean', error=value))
+            org.db.schedules.update('SCHEDULE-1', error=value)
+            for table in ('dreams', 'work_hours', 'schedules'):
+                row = org.db.fetch_one_readonly('SELECT error FROM ' + table)
+                self.assertFalse(value in row['error'], 'saved producer diagnostic disclosure')
+            for name, scope in (('log_dream_failed', 'DREAM-1'), ('log_work_hour_failed', 'WORKHOUR-1')):
+                getattr(AuditLogger(org.db), name)(scope, 'worker', reason=value)
+                self.assertFalse(value in json.dumps(org.db.get_audit_logs(scope)), 'diagnostic audit disclosure')
+            @session_diagnostics(new_session=True)
+            def fallback():
+                activate_environment(SessionEnvironment({}, (), org_root=org.root))
+                return _parse_claude_usage('x' * (2000 - 5) + value)
+            self.assertFalse(value[:5] in fallback().usage_raw_json, 'fallback truncated before masking')
+            task = SimpleNamespace(id='TASK-1', assigned_agent='worker', brief='x' * 115 + value,
+                note=value, final_output_dir='output/TASK-1', completed_at=None,
+                updated_at=datetime.now(timezone.utc), created_at=datetime.now(timezone.utc), status=TaskStatus.COMPLETED)
+            workspace = org.root / 'workspaces' / 'worker'
+            workspace.mkdir(exist_ok=True)
+            with patch.object(org.db, 'get_task', return_value=task), \
+                 patch.object(org.db, 'list_agent_tasks', return_value=[task]):
+                org.orchestrator._update_task_history('TASK-1')
+            history = (workspace / 'task_history.md').read_text()
+            self.assertFalse(value[:5] in history, 'history truncated before masking')
+            payload = {'escalations': [{'task_id': value, 'question': value, 'flavor': 'over-budget',
+                'escalation_reason': {'primary': value, 'secondary': value, 'refusal_code': 'native'}}],
+                'pending_review_jobs': [{'id': 'JOB-1', 'title': value}],
+                'updates_this_week': [{'text': value, 'meta': value}]}
+            projection = DashboardProjection(org_slug='alpha', generated_at=datetime.now(timezone.utc), payload=payload)
+            manager = DashboardProjectionManager('alpha', org.root)
+            manager.persist(projection)
+            saved = json.loads(manager.projection_path.read_bytes())['payload']
+            self.assertFalse(value in saved['escalations'][0]['question'], 'projection prose disclosure')
+            self.assertTrue(saved['escalations'][0]['task_id'] == value, 'projection identity changed')
+            self.assertEqual(saved['escalations'][0]['flavor'], 'over-budget')
+            # The synthetic identity explicitly exercises the proof exclusion;
+            # remove this diagnostic fixture before the whole-scratch oracle.
+            manager.projection_path.unlink()
+
+    async def test_saved_transcripts_mask_decoded_before_temp_write(self) -> None:
+        from datetime import datetime, timezone
+        from runtime.infrastructure.thread_store import ThreadStore
+        from runtime.infrastructure.dream_store import DreamStore
+        from runtime.daemon.routes.schedules import _write_schedule_transcript
+        from runtime.daemon.routes.work_hours import _write_wake_transcript
+
+        store = self.store()
+        value = self.sentinels[0]
+        store.mutate('create', 'SYNTH_NAME', value, operation())
+        display_value = uuid.uuid4().hex + '`"\n' + uuid.uuid4().hex
+        self.sentinels.append(display_value)
+        store.mutate('create', 'SYNTH_DISPLAY', display_value, operation())
+        now = datetime.now(timezone.utc)
+        writes = []
+        original = os.fdopen
+        class Observe:
+            def __init__(self, stream):
+                self.stream = stream
+            def __enter__(self):
+                return self
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+            def write(self, raw):
+                writes.append(raw)
+                return self.stream.write(raw)
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+        with patch('os.fdopen', side_effect=lambda *a, **kw: Observe(original(*a, **kw))):
+            ThreadStore(store.root / 'threads').write_transcript(thread_id='THR-1', subject=value,
+                started_at=now, archived_at=now, participants=['worker'], turns_used=1,
+                forwarded_from_id=None, summary=value + ' clean suffix', rendered_transcript=value)
+            DreamStore(store.root / 'dreams').write_transcript(dream_id='DREAM-1', agent_name='worker',
+                local_date='2026-11-29', window_start=None, window_end=now.isoformat(),
+                summary=value + ' clean suffix', transcript_markdown=value, new_learnings_count=0,
+                kb_candidate_count=0, founder_thread_id=None)
+            _write_schedule_transcript(store.root, 'SCHEDULE-1', 'worker', value + ' clean suffix', ['TASK-1'])
+            wh = SimpleNamespace(id='WORKHOUR-1', agent_name='worker', local_date='2026-11-29',
+                                 slot='slot', mode=SimpleNamespace(value='routines'), routine_count=1)
+            _write_wake_transcript(store.root, wh, summary=value + ' clean suffix', spawned_task_ids=['TASK-1'])
+            message = SimpleNamespace(kind='message', seq=1, speaker='worker', created_at=now,
+                body_markdown='clean suffix', attachments=[SimpleNamespace(display_name=display_value,
+                    artifact_name='opaque-reference', size_bytes=None)])
+            ThreadStore(store.root / 'threads').write_transcript(thread_id='THR-2', subject='clean subject',
+                started_at=now, archived_at=now, participants=['worker'], turns_used=1,
+                forwarded_from_id=None, summary='clean suffix', rendered_transcript='', messages=[message])
+        self.assertEqual(len(writes), 5)
+        self.assertFalse(any(needle.encode() in raw for raw in writes for needle in
+            (value, display_value, display_value.replace('`', "'"))), 'initial decoded transcript write disclosure')
+        for raw in writes:
+            self.assertTrue(b'[REDACTED_ORG_SECRET]' in raw, 'missing transcript masking')
+            self.assertTrue(b'clean suffix' in raw, 'clean transcript suffix lost')
+
+    async def test_saved_cli_initial_action_diagnostic_and_effect_facts(self) -> None:
+        from cli.commands.workflow_final_local import run_guarded_action
+        from runtime.daemon import pr_ci_merge
+
+        value = self.sentinels[0]
+        for index, (message, code, succeeded) in enumerate((
+            ('gh pr merge failed (exit 17)' + value, 17, False),
+            ('gh pr merge succeeded but remote confirmation failed;' + value, 0, False),
+            (value, None, False),
+            ('', 0, True),
+        )):
+            with self.subTest(outcome=index):
+                directory = self.root / ('final-' + str(index))
+                directory.mkdir()
+                evidence = dict(command=None, remote=None)
+                def guard(**kwargs):
+                    try:
+                        kwargs['perform_merge']('merge')
+                    except ValueError:
+                        pass
+                    return SimpleNamespace(verdict='merged' if succeeded else 'merge_failed',
+                                           error_detail='' if succeeded else value)
+                def perform(*args, **kwargs):
+                    if succeeded:
+                        return pr_ci_merge.MergeResult('b' * 40, '2026-11-28T00:00:00+00:00')
+                    raise ValueError(message)
+                def observe(*args):
+                    if index == 0:
+                        return pr_ci_merge.MergeResult('b' * 40, '2026-11-28T00:00:00+00:00')
+                    raise ValueError(value)
+                with patch.object(pr_ci_merge, 'guarded_merge', side_effect=guard), \
+                     patch.object(pr_ci_merge, '_gh_perform_merge', side_effect=perform), \
+                     patch.object(pr_ci_merge, '_gh_fetch_merge_result', side_effect=observe):
+                    run_guarded_action(repo='synthetic/repo', number=1, head='a' * 40,
+                        ci='ci_pass', directory=directory, evidence=evidence,
+                        revalidate=lambda: None, fetch_pr_state=lambda: None,
+                        fetch_review_verdict=lambda: 'APPROVE', fetch_qa_verdict=lambda: 'PASS')
+                saved = json.loads((directory / 'action-finished.json').read_bytes())
+                self.assertEqual(saved, evidence['command'])
+                self.assertEqual(saved['exit_code'], code)
+                self.assertEqual(saved['succeeded'], succeeded)
+                self.assertTrue(bool(saved['finished_at']))
+                self.assertFalse(value in saved['diagnostic'], 'initial Final receipt disclosure')
+                self.assertFalse(value in evidence.get('observation_diagnostic', ''), 'Final observation disclosure')
+                if index == 0:
+                    self.assertEqual(evidence['remote']['state'], 'MERGED')
+                    self.assertFalse(saved['succeeded'], 'later observation rewrote failed action')
+
+    async def test_saved_cli_selected_final_receipts_digests_and_callback(self) -> None:
+        from cli.commands import workflow_final_local as local, workflow_sequential_finalize as final
+        from cli.commands import workflow_sequential_transport as transport
+        from runtime.daemon import pr_ci_merge, pr_ci_waiter
+        from runtime.org_secrets.matching import text_leaves
+        from runtime.workflows.sequential_coding_final_records import (
+            CodingFinalSelection, FinalLintObservation, read_final_intent, read_final_command,
+            read_final_observation, record_digest,
+        )
+
+        value = self.sentinels[0]
+        stamp = '2000-01-01T00:00:00+00:00'
+        scenarios = ('failed', 'unknown', 'confirmation', 'success', 'lint', 'guard', 'observation')
+        for index, scenario in enumerate(scenarios):
+            with self.subTest(outcome=scenario):
+                root = self.root.resolve() / ('selected-' + str(index))
+                workspace = root / 'workspaces' / 'manager'
+                workspace.mkdir(parents=True)
+                change = dict(format='workflow-sequential-code-change@1', epoch=1, head='a' * 40,
+                    subject=dict(repository_id='workflow-repository:' + '0' * 64, repo_key='synthetic',
+                        origin_digest='0' * 64, object_format='sha1', base='b' * 40, scope=('README.md',)),
+                    pr=dict(repository='synthetic/repo', number=1, url='https://github.com/synthetic/repo/pull/1'))
+                pins = [dict(ref=dict(slot=slot, contract=contract, epoch=1, producer_visit='visit-' + who,
+                    task_id='TASK-' + who, session_id='sid-' + who, result_id=i + 1, digest='0' * 64),
+                    principal=who, carrier_digest='0' * 64, terminal_digest='0' * 64, outer_digest='0' * 64)
+                    for i, (slot, contract, who) in enumerate((('change', 'code-change@1', 'dev'),
+                        ('review', 'independent-code-review@1', 'reviewer'), ('qa', 'code-qa@1', 'qa')))]
+                selected = CodingFinalSelection.model_validate(dict(format='workflow-sequential-coding-final-selection@1',
+                    org_slug='alpha', run_id='run', visit_id='visit', task_id='TASK-final', principal='manager',
+                    session_id='sid', definition_digest='0' * 64, start_digest='0' * 64, cas=1,
+                    last_event_digest='0' * 64, input_selection_digest='0' * 64, authority_generation=1,
+                    authority_digest='0' * 64, change=change, contributors=('dev',), results=tuple(pins),
+                    native=dict(root_task_id='TASK-root', invocation_id='invocation', request_id='request',
+                        handle_id='handle', backend='linux-systemd-cgroup-v2', pause_generation=0,
+                        org_root=str(root), workspace_root=str(workspace))))
+                selection = SimpleNamespace(current=lambda change: selected, select=lambda **kw: selected)
+                checks = tuple(FinalLintObservation(name=name, repository='synthetic/repo', head='a' * 40,
+                    check_id=i + 1, run_id=i + 1, status='completed', conclusion='success',
+                    started_at=stamp, completed_at=stamp, observed_at=stamp) for i, name in enumerate(local.CHECKS))
+                def action(*args, **kwargs):
+                    if scenario == 'failed':
+                        raise ValueError('gh pr merge failed (exit 17)' + 'x' * 5000 + value)
+                    if scenario == 'unknown':
+                        raise ValueError(value)
+                    if scenario == 'confirmation':
+                        raise ValueError('gh pr merge succeeded but remote confirmation failed;' + value)
+                    return pr_ci_merge.MergeResult('c' * 40, stamp)
+                def observe(*args):
+                    if scenario == 'observation':
+                        raise ValueError(value)
+                    return pr_ci_merge.MergeResult('c' * 40, stamp)
+                def mergeable(*args):
+                    if scenario == 'guard':
+                        raise ValueError(value)
+                    return pr_ci_merge.MergeableState('CLEAN')
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(transport, 'RemoteSelection', return_value=selection))
+                    stack.enter_context(patch.object(final, '_local_subject', return_value=('synthetic/repo', 1, 'synthetic-origin')))
+                    stack.enter_context(patch.object(final, '_pr', return_value=pr_ci_waiter.PRState('a' * 40, True, False)))
+                    stack.enter_context(patch.object(final, 'observe_lints', side_effect=ValueError(value))
+                        if scenario == 'lint' else patch.object(final, 'observe_lints', return_value=checks))
+                    performed = stack.enter_context(patch.object(pr_ci_merge, '_gh_perform_merge', side_effect=action))
+                    stack.enter_context(patch.object(pr_ci_merge, '_gh_fetch_merge_result', side_effect=observe))
+                    stack.enter_context(patch.object(pr_ci_merge, '_gh_fetch_mergeable', side_effect=mergeable))
+                    # The CLI must not acquire an org key, even for diagnostics.
+                    stack.enter_context(patch('runtime.org_secrets.store.store_for', side_effect=AssertionError('CLI key read')))
+                    callback = transport.finalize(None, 'alpha', 'sid', transport.FinalizeCommand(
+                        format='workflow-sequential-finalize-command@1', operation_key='operation',
+                        repository_path=str(workspace), change=selected.change))
+                directory = workspace / 'output' / 'TASK-final' / 'sequential-coding-finalize'
+                self.assertTrue(directory.is_dir(), 'original reservation missing')
+                for path in directory.iterdir():
+                    document = json.loads(path.read_bytes())
+                    self.assertFalse(any(value in leaf for leaf in text_leaves(document) if isinstance(leaf, str)),
+                                     'initial Final record or callback disclosure')
+                self.assertEqual(callback['outcome'], 'merged' if scenario == 'success' else 'BLOCK')
+                if scenario != 'success':
+                    expected = 'held' if scenario in ('lint', 'guard') else 'uncertain'
+                    self.assertTrue(expected in callback['findings'][0], 'callback lost the original disposition')
+                if scenario in ('lint', 'guard'):
+                    self.assertEqual(performed.call_count, 0)
+                    self.assertFalse((directory / 'action-started.json').exists())
+                    self.assertFalse((directory / 'command-result.json').exists())
+                    continue
+                intent = read_final_intent((directory / 'intent.json').read_bytes())
+                command = read_final_command((directory / 'command-result.json').read_bytes(), intent)
+                original = json.loads((directory / 'action-finished.json').read_bytes())
+                self.assertEqual((command.exit_code, command.succeeded),
+                    (17 if scenario == 'failed' else None if scenario == 'unknown' else 0,
+                     scenario in ('success', 'observation')))
+                self.assertTrue(command.diagnostic == original['diagnostic'], 'command diverged from initial receipt')
+                self.assertEqual(command.intent_digest, record_digest(intent))
+                self.assertEqual(command.selection_digest, record_digest(selected))
+                if (directory / 'remote-observation.json').exists():
+                    remote = read_final_observation((directory / 'remote-observation.json').read_bytes(), selected, command)
+                    self.assertEqual(remote.command_digest, record_digest(command))
+                self.assertEqual(performed.call_count, 1, 'action was reissued')
+
     async def test_content_exact_snapshot_and_span_unions(self) -> None:
         from runtime.org_secrets.content import admit, command_scope
         from runtime.org_secrets.matching import BLOCK_BYTES, MARKER, Snapshot, replace_spans, utf8_chunks
@@ -1085,6 +1621,78 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(snapshot.contains((b'x' * (BLOCK_BYTES - 9) + values[-1][:9], values[-1][9:])))
         print(json.dumps(dict(case='C20-D1', authored_bytes=len(text), values=len(values),
                              elapsed_seconds=round(elapsed, 4), peak_extra_bytes=peak)))
+        # D2 extends this keeper's existing benchmark, without a new harness,
+        # dependency, check or latency threshold. Output is fixed labels/numbers.
+        from runtime.org_secrets.matching import MARKER, StreamingMasker
+        marker_bytes = len(MARKER.encode())
+        bench_cases = [
+            ('clean16MiB', snapshot, text.encode(), len(text)),
+            ('dense1byte', Snapshot(1, 'available', (b'z',)), b'z' * 65536, 65536 * marker_bytes),
+            ('overlap', Snapshot(1, 'available', (b'aba', b'bab')), b'!' + b'ab' * 32768 + b'?', marker_bytes + 2),
+            ('max65536', snapshot, b'x' * (BLOCK_BYTES - 9) + values[-1] + b'!', BLOCK_BYTES - 9 + marker_bytes + 1),
+            ('mixed-orgs', Snapshot(1, 'available', tuple(('org-%d-pattern-%03d' % (o, i)).encode()
+                for o in range(4) for i in range(128))), b'x' * (1024 * 1024), 1024 * 1024),
+        ]
+        for label, selected, raw, expected_output in bench_cases:
+            ticks = [0]
+            async def heartbeat():
+                while True:
+                    ticks[0] += 1
+                    await asyncio.sleep(0.001)
+            def measure():
+                tracemalloc.start()
+                began = time.perf_counter()
+                matched = selected.contains(raw[i:i + BLOCK_BYTES] for i in range(0, len(raw), BLOCK_BYTES))
+                matcher_elapsed = time.perf_counter() - began
+                _, matcher_peak = tracemalloc.get_traced_memory()
+                tracemalloc.reset_peak()
+                masker = StreamingMasker(selected)
+                began = time.perf_counter()
+                output_bytes = pending_bytes = 0
+                for start in range(0, len(raw), 8192):
+                    for part in masker.feed(raw[start:start + 8192]):
+                        output_bytes += len(part)
+                    pending_bytes = max(pending_bytes, len(masker.pending))
+                output_bytes += sum(map(len, masker.feed(b'', eof=True)))
+                masker_elapsed = time.perf_counter() - began
+                _, masker_peak = tracemalloc.get_traced_memory()
+                tracemalloc.stop()
+                return dict(case='C20/C31/C32/C42-D2', shape=label, input_bytes=len(raw),
+                    values=len(selected.values), value_bytes=sum(map(len, selected.values)), matched=matched,
+                    matcher_seconds=round(matcher_elapsed, 4), masker_seconds=round(masker_elapsed, 4),
+                    matcher_peak_bytes=matcher_peak, masker_peak_bytes=masker_peak,
+                    output_bytes=output_bytes, pending_bytes=pending_bytes)
+            pulse = asyncio.create_task(heartbeat())
+            try:
+                measurements = await asyncio.to_thread(measure)
+            finally:
+                pulse.cancel()
+                await asyncio.gather(pulse, return_exceptions=True)
+            self.assertEqual(measurements['output_bytes'], expected_output)
+            self.assertLessEqual(measurements['pending_bytes'], max(map(len, selected.values)) - 1)
+            measurements['event_loop_ticks'] = ticks[0]
+            print(json.dumps(measurements))
+        import logging
+        from runtime.org_secrets import output
+        log_values = bench_cases[-1][1].values
+        with patch.object(logging.Handler, 'format', logging.Handler.format), \
+             patch.object(output, '_PUBLISHED', {self.root / str(o): Snapshot(1, 'available',
+                 log_values[o * 128:(o + 1) * 128]) for o in range(4)}), \
+             patch.object(output, '_ORG_ROOTS', None):
+            output.install_closed_secret_logging()
+            handler = logging.StreamHandler()
+            record = logging.LogRecord('synthetic', logging.INFO, 'synthetic.py', 1, '%s',
+                ('x' * (1024 * 1024),), None)
+            tracemalloc.start()
+            started = time.perf_counter()
+            rendered = handler.format(record)
+            elapsed = time.perf_counter() - started
+            _, peak = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            self.assertEqual(len(rendered), 1024 * 1024)
+            print(json.dumps(dict(case='C32/C42-formatter', orgs=4, values=len(log_values),
+                input_bytes=1024 * 1024, output_bytes=len(rendered.encode()),
+                elapsed_seconds=round(elapsed, 4), peak_extra_bytes=peak)))
 
     async def test_content_direct_probe_owner_terminal_and_retained_zero_effect(self) -> None:
         from runtime.daemon.direct_connect_store import DirectConnectAuthorityStore

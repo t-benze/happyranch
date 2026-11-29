@@ -23,6 +23,13 @@ Settings > Secrets. Replace/Delete changes future admissions only. An unreadable
 locked key allows posts without matching; a usable retained key still matches.
 Other store failures return closed 503. See [org secrets](../../../../docs/agent-guides/org-secrets.md).
 
+Saved job streams, heads and events mask current org-secret values before
+writing. Raw source bytes still drive output caps and byte counters; sanitized
+files can expand beyond those counts. Split values are carried across reads and
+EOF/cap/cancel flushes are sanitized. Long newline-free events use bounded UTF-8
+fragments. This does not mask arbitrary files created by the script or
+provider/native logs; never use masking as permission to print a value.
+
 ## When to use
 
 Use a job for a command that does not return (a dev server or watcher), takes
