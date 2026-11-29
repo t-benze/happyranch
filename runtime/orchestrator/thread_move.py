@@ -526,12 +526,15 @@ class ThreadMoveAdmission:
         self.cleanup_runtime: str | None = None
         self.cleanup_database: str | None = None
         self._local_closures: dict[int, int] = {}
+        self._cleanup_checks: dict[str, ThreadCleanupEvidence] = {}
 
     def cleanup_record_retired(self, invocation_id: int) -> None:
         with self.db._lock:
             if invocation_id not in self.live:
                 self._local_closures = {key: value for key, value in self._local_closures.items()
                                         if value != invocation_id}
+                self._cleanup_checks = {key: value for key, value in self._cleanup_checks.items()
+                                        if value.owner.invocation_id != invocation_id}
 
     def _preparation_digest_uncommitted(self, inv: Any, state: ThreadLifecycle) -> str:
         history = self.db.repository_preparation_history_uncommitted(inv.thread_id)
@@ -631,7 +634,7 @@ class ThreadMoveAdmission:
         return bool(uncertain and uncertain <= covered)
 
     def publish_cleanup_evidence(self, record: Any, observation: Any, *, previous: dict[int, Any],
-                                 exclusion: Any = None) -> bool:
+                                 checked_records: dict[str, Any], exclusion: Any = None) -> bool:
         """Append/read back one exact-final-row companion, then retire exact controls."""
         o = record.owner
         owner = self.live.get(o.invocation_id)
@@ -686,6 +689,35 @@ class ThreadMoveAdmission:
                 descriptor_digest=cleanup_target_digest(record.target), observation=observation,
                 native_proof=native, producer_proof=proof, producer_closure_audit_id=closure_id,
                 daemon_exclusion=exclusion if proof == "previous_daemon_excluded" else None)
+            # Do not publish partial native clearance. Every uncertain settled
+            # attempt needs either validated exact-row evidence or a current
+            # coordinator check bound to this producer closure. Persisted spool
+            # observations alone are never a fresh check after reconstruction.
+            self._cleanup_checks[record.record_id] = fact
+            self._automatic_evidence_uncommitted(inv, final)  # validate existing facts
+            covered = {v.owner.attempt_id for _, v in self.store.cleanup_evidence_uncommitted(inv)
+                       if v.lifecycle_audit_id == row_id}
+            for binding in closure.targets:
+                checked = checked_records.get(binding.record_id)
+                if (checked is None or checked.owner.model_copy(update={"attempt_id": o.attempt_id}) != o
+                        or checked.owner.attempt_id != binding.attempt_id
+                        or checked.record_id != binding.record_id
+                        or cleanup_target_digest(checked.target) != binding.descriptor_digest
+                        or checked.phase not in ("publish_pending", "retiring")
+                        or checked.latest_observation is None):
+                    continue
+                checked_native = ("armed_unbound_absent" if checked.target.invocation_id is None else
+                    "bound_absent" if checked.latest_observation.unit_result == "not_found" else "bound_terminal_empty")
+                checked_fact = ThreadCleanupEvidence(owner=checked.owner, lifecycle_audit_id=row_id,
+                    cleanup_record_id=checked.record_id, target=checked.target,
+                    descriptor_digest=binding.descriptor_digest, observation=checked.latest_observation,
+                    native_proof=checked_native, producer_proof=proof, producer_closure_audit_id=closure_id,
+                    daemon_exclusion=exclusion if proof == "previous_daemon_excluded" else None)
+                if self._cleanup_checks.get(binding.record_id) == checked_fact:
+                    covered.add(binding.attempt_id)
+            uncertain = {a.attempt_id for a in state.attempts if a.possible_launch and not a.quiescent}
+            if not uncertain <= covered:
+                return False
             existing = [v for _, v in self.store.cleanup_evidence_uncommitted(inv) if v.key == fact.key]
             if existing:
                 # A fresh observation is required by the caller even on readback;

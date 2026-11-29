@@ -463,7 +463,15 @@ manufactured. The same-instance regression proves INCOMPLETE/zero-survivors →
 fresh absence → durable companion → original control retirement → host waiter
 admission and normal 5s successor publication. Survivor, unreadable, replacement,
 held original return, final-row changes and failed/uncertain SQLite/unlink windows
-retain their respective gates. Run alongside the observation/service selections.
+retain their respective gates. C08's
+`test_two_uncertain_attempts_require_both_fresh_proofs` adds an uncertain armed
+prelaunch-interruption input through the real commit/arm/settle paths before the
+contained attempt; original runner return and closure publication remain real.
+One fresh absent target plus one empty-but-active target publishes no companion,
+retains both records/controls, and defers the real successor runner. Fresh proof
+for both commits two exact-final-row companions, retires the records/controls and
+reopens host and successor admission without changing old lifecycle bytes or the
+successor token/range/retry state. Run alongside the observation/service selections.
 The former Python suite and ad hoc Product E2E remain excluded; this adds no CI
 trigger or required check. Static lint does not establish behavioral acceptance.
 

@@ -454,8 +454,17 @@ COMMIT. Prior-daemon recovery additionally needs a genuinely proven lifetime
 lock and the closure population captured before current-boot admission; missing
 legacy closure evidence stays blocked.
 
-Every uncertain settled attempt needs its own companion. Only complete coverage
-retires the exact returned live/control generation. Lifecycle-v1, settled attempt
+Every uncertain settled attempt needs its own companion. Before publishing the
+first new companion, the writer requires coverage of every such attempt by
+current-coordinator native checks or validated companions for the same final row.
+Checks are staged in memory against the exact record generation, descriptor,
+producer closure and final lifecycle row; persisted spool observations do not
+supply a fresh check after reconstruction. A changed record or failed/negative
+check invalidates its staged native coverage. One proved attempt out of two
+therefore publishes no partial companion and retains both the veto and host
+block. Once both are proved, per-attempt companions can commit through the
+ordinary retry turns. Only complete durable companion coverage retires the exact
+returned live/control generation. Lifecycle-v1, settled attempt
 bytes, sticky failures and `_validate_append` are unchanged. The service persists
 retirement, revalidates the final row again, unlinks the exact record and then
 compare-clears only its captured host cause. Publication, changed-row or unlink

@@ -406,7 +406,8 @@ class HostCleanupRecoveryTests(unittest.TestCase):
     """C05/C08/C07 org publication; original runner and SQLite own proof."""
 
     @asynccontextmanager
-    async def scenario(self, root: Path, *, hold_return: bool = False) -> Any:
+    async def scenario(self, root: Path, *, hold_return: bool = False,
+                       two_attempts: bool = False) -> Any:
         import asyncio
         import threading
         from runtime.daemon import thread_runner as runner
@@ -441,7 +442,25 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                 entered, release = threading.Event(), threading.Event()
                 final_entered, final_release = threading.Event(), threading.Event()
                 original_finish = ThreadPreparation.finish
+                original_commit = ThreadPreparation.commit
                 original_acknowledge = getattr(ThreadPreparation, "acknowledge_runner_return", None)
+
+                def commit(owner: Any, ctx: Any = None) -> bool:
+                    if two_attempts and not owner.state.attempts:
+                        # Adversarial prelaunch-interruption input: use the real
+                        # append/arm/settle paths before the actual contained
+                        # attempt. No native launch or producer return is faked.
+                        self.assertTrue(original_commit(owner, ctx))
+                        from runtime.orchestrator.host_supervisor import AdmissionRequest
+                        prior = PendingHandle(native.backend.name, "happyranch-session-prior.scope",
+                            "synthetic", invocation_kind="thread")
+                        record = recovery.arm(AdmissionRequest(org=org.slug, agent_id="worker",
+                            invocation_kind="thread", logical_id="THR-auto", executor_profile="synthetic"),
+                            prior, owner)
+                        recovery.finished(record, None)
+                        owner.terminal(None)
+                        recovery.returned(record)
+                    return original_commit(owner, ctx)
 
                 def acknowledge(owner: Any) -> None:
                     self.assertNotIn(asyncio.current_task(), org._runner_tasks,
@@ -459,6 +478,9 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                 session_command = linux_systemd.subprocess.run.side_effect
 
                 def command(argv: list[str], **kwargs: Any) -> Any:
+                    if argv[-1] == "happyranch-session-prior.scope":
+                        return SimpleNamespace(returncode=0, stderr="", stdout=
+                            "LoadState=not-found\nActiveState=inactive\nSubState=dead\nInvocationID=\nControlGroup=\n")
                     if argv[-1] != native.backend._slice_name:
                         return session_command(argv, **kwargs)
                     return SimpleNamespace(returncode=0, stderr="", stdout=
@@ -493,6 +515,7 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                     native.backend, "_start_exit_capture"
                 ), patch.object(runner, "_build_executor_for_provider", return_value=executor), patch.object(
                     ThreadPreparation, "finish", finish
+                ), patch.object(ThreadPreparation, "commit", commit
                 ), (patch.object(ThreadPreparation, "acknowledge_runner_return", acknowledge)
                     if original_acknowledge is not None else nullcontext()
                 ):
@@ -522,7 +545,8 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                             native.terminal_at = 100000.0
                             final_release.set()
                         await asyncio.wait_for(running, 6)
-                        record = next(r for page in recovery.store.discover() for r in page.records)
+                        record = next(r for page in recovery.store.discover() for r in page.records
+                                      if r.target.unit == native.running.token)
                         self.assertFalse(record.original_observation.quiescent)
                         self.assertEqual(record.original_observation.members, ())
                         self.assertFalse(supervisor._residue.evaluate().admit)
@@ -640,6 +664,81 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                 c.recovery.turn()
                 self.assertEqual(c.org.db.execute("SELECT count(*) FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0], 1)
                 self.assertTrue(c.supervisor._residue.evaluate().admit)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_two_uncertain_attempts_require_both_fresh_proofs(self) -> None:
+        import asyncio
+
+        async def run(root: Path) -> None:
+            async with self.scenario(root, two_attempts=True) as c:
+                db, admission = c.org.db, c.admission
+                final = admission.store.read_final_uncommitted(db.get_invocation_any_status(c.token))
+                self.assertEqual(len(final[1].attempts), 2)
+                self.assertTrue(all(a.possible_launch and a.settled and not a.quiescent
+                                    for a in final[1].attempts))
+                self.assertTrue(final[1].producer_settled)
+                self.assertFalse(final[1].failed_cleanup)
+                before = [tuple(row) for row in db.execute(
+                    "SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle' ORDER BY id")]
+                db.record_conversational_arrival(thread_id="THR-auto", speaker="founder",
+                    kind=ThreadMessageKind.MESSAGE, body_markdown="Synthetic C08 successor", recipients=["worker"])
+                delivery = db.get_reply_delivery_state("THR-auto", "worker")
+                next_token = delivery.queued_invocation_token
+                facts_sql = "SELECT task_id,agent,payload FROM audit_log WHERE action='thread_abort_predecessor_quiescent' ORDER BY id"
+
+                # The armed prior target is positively absent, while the real
+                # contained attempt is still empty-but-active. Exercise both
+                # turns so the missing proof is observed, not merely unvisited.
+                for _ in range(2):
+                    c.recovery.turn()
+                    c.native.clock[0] += 61
+                self.assertEqual(db.execute(facts_sql).fetchall(), [],
+                    "one proved attempt must not publish a partial companion")
+                records = [r for page in c.recovery.store.discover() for r in page.records]
+                self.assertEqual(len(records), 2)
+                self.assertEqual(sum(bool(r.latest_observation and r.latest_observation.quiescent)
+                                     for r in records), 1)
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                self.assertIs(admission.live[c.inv.id], c.owner)
+                self.assertIs(admission.controls[c.inv.id], c.owner.abort_control)
+                from runtime.daemon.thread_runner import run_invocation
+                with self.assertRaises(DeferredTeamMove):
+                    await run_invocation(org_state=c.org, invocation_token=next_token,
+                        settings=c.state.settings, host_supervisor=c.supervisor)
+                successor = db.get_invocation_any_status(next_token)
+                successor_before = admission.store.read_final_uncommitted(successor)
+
+                c.native.terminal_at = 0.0
+                for _ in range(6):
+                    c.recovery.turn()
+                    c.native.clock[0] += 61
+                facts = db.execute(facts_sql).fetchall()
+                self.assertEqual(len(facts), 2)
+                self.assertEqual({(r["task_id"], r["agent"]) for r in facts}, {("THR-auto", "worker")})
+                payloads = [json.loads(r["payload"]) for r in facts]
+                self.assertEqual({p["lifecycle_audit_id"] for p in payloads}, {final[0]})
+                self.assertTrue(all(type(p["lifecycle_audit_id"]) is int for p in payloads))
+                self.assertEqual({p["owner"]["attempt_id"] for p in payloads},
+                    {a.attempt_id for a in final[1].attempts})
+                self.assertEqual(len({p["cleanup_record_id"] for p in payloads}), 2)
+                from runtime.infrastructure.thread_admission import ThreadCleanupEvidence
+                self.assertTrue(all(ThreadCleanupEvidence.model_validate_json(r["payload"], strict=True)
+                                    .observation.quiescent for r in facts))
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual([r for page in c.recovery.store.discover() for r in page.records], [])
+                self.assertNotIn(c.inv.id, admission.live)
+                self.assertNotIn(c.inv.id, admission.controls)
+                self.assertEqual(admission.store.read_final_uncommitted(db.get_invocation_any_status(c.token)), final)
+                after = {r["id"]: r["payload"] for r in db.execute(
+                    "SELECT id,payload FROM audit_log WHERE action='thread_move_lifecycle'")}
+                self.assertTrue(all(after[key] == value for key, value in before))
+                self.assertEqual(db.get_reply_delivery_state("THR-auto", "worker"), delivery)
+                self.assertEqual(admission.store.read_final_uncommitted(successor), successor_before)
+                next_owner = admission.reserve(next_token)
+                next_owner.before_fifo()
+                next_owner.finish(deferred=True, failed=False)
+
         with tempfile.TemporaryDirectory() as scratch:
             asyncio.run(run(Path(scratch)))
 

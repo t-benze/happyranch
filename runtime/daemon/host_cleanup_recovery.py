@@ -40,6 +40,9 @@ class HostCleanupRecovery:
         self._live: dict[str, HostCleanupRecord] = {}
         self._producers: dict[str, Any] = {}
         self._records: dict[str, HostCleanupRecord] = {}
+        # Disk snapshots never supply current-boot native proof. Retain only
+        # exact generations observed and published by this coordinator.
+        self._observed: dict[str, HostCleanupRecord] = {}
         self._schedule: deque[str] = deque()
         self._due: dict[str, float] = {}
         self._cursor = None
@@ -107,8 +110,17 @@ class HostCleanupRecovery:
             admission = org.db._team_move_coordinator.threads
             admission.cleanup_runtime = self.store.runtime
             admission.cleanup_database = owner.database
+            checked = {}
+            for key, candidate in self._observed.items():
+                if candidate.owner.model_copy(update={"attempt_id": owner.attempt_id}) != owner:
+                    continue
+                if len(checked) >= 64:
+                    return False
+                if self._records.get(key) == candidate and self.store.read(key) == candidate:
+                    checked[key] = candidate
             return admission.publish_cleanup_evidence(record, observation,
-                previous=previous.get((owner.org, owner.database), {}), exclusion=exclusion)
+                previous=previous.get((owner.org, owner.database), {}), exclusion=exclusion,
+                checked_records=checked)
 
         self.publish_evidence = publish
 
@@ -282,6 +294,8 @@ class HostCleanupRecovery:
                     "cleanup_discovery", cause_id="cleanup_discovery")
             with self._lock:
                 for record in records:
+                    if self._observed.get(record.record_id) != record:
+                        self._observed.pop(record.record_id, None)
                     if record.record_id in self._live:
                         continue
                     if record.record_id in self._unpublished:
@@ -367,6 +381,7 @@ class HostCleanupRecovery:
             # Install the retry deadline even if observation/publication raises.
             self._due[key] = self.monotonic() + BACKOFF[index]
             self._retry_indices[key] = min(index + 1, len(BACKOFF) - 1)
+            self._observed.pop(key, None)
             try:
                 observation = self.backend.inspect_cleanup(record.target)
                 phase = "publish_pending" if observation.quiescent else "unresolved"
@@ -381,6 +396,8 @@ class HostCleanupRecovery:
                     candidate = candidate.model_copy(update={"phase": "unresolved"})
                 self.store.publish(candidate, expected=record)
                 self._records[key] = candidate
+                if observation.quiescent:
+                    self._observed[key] = candidate
                 cause_generation = self.accountant.note_measurement_failure("cleanup_pending", cause_id=key,
                                                                           generation=candidate.generation)
                 if observation.quiescent and candidate.phase in ("publish_pending", "retiring") and self.publish_evidence is not None:
@@ -388,6 +405,7 @@ class HostCleanupRecovery:
                         retiring = candidate.model_copy(update={"generation": candidate.generation + 1, "phase": "retiring"})
                         self.store.publish(retiring, expected=candidate)
                         self._records[key] = retiring
+                        self._observed[key] = retiring
                         # Disk publication yielded outside org locks. Rebind the
                         # exact final row before unlink/compare-clear as well.
                         if self.publish_evidence(retiring, observation) is not True:
@@ -398,7 +416,9 @@ class HostCleanupRecovery:
                         self.accountant.handle_successful_reprobe(cause_id=key, generation=cause_generation)
                         del self._records[key]
                         del self._due[key]
+                        self._observed.pop(key, None)
             except Exception:
+                self._observed.pop(key, None)
                 # No signal is reissued: a natural exit can recover, a changed
                 # generation never grants authority to stop its replacement.
                 self.accountant.note_measurement_failure("cleanup_retry_unavailable", cause_id=key)
