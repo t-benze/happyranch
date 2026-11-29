@@ -19,8 +19,10 @@ currently stored org-secret value are refused with HTTP 409
 `org_secret_content_refused`; the error never repeats the content. Remove the
 sensitive text before deliberately submitting a correction. Every nonempty
 length matches, so short/common values can block ordinary text; use Replace in
-Settings > Secrets. Replace/Delete changes future admissions only. An unreadable
-locked key allows posts without matching; a usable retained key still matches.
+Settings > Secrets. Replace/Delete changes future admissions only. Accepted
+callbacks remain historical during consumption/recovery. Extra decision members
+are scanned regardless of their names; only declared routing/proof paths are exempt.
+An unreadable locked key allows posts without matching; a usable retained key still matches.
 Other store failures return closed 503. See [org secrets](../../../../docs/agent-guides/org-secrets.md).
 
 ## Steps

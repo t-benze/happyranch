@@ -107,39 +107,137 @@ def agent_definition(root: Path, definition: object, *, snapshot: Snapshot | Non
            *fields(definition, 'system_prompt', 'description', 'repos', 'model', 'display_name', 'executor'))
 
 
-_CONTROL_FIELDS = frozenset({
-    'action', 'format', 'kind', 'type', 'schema_version', 'agent', 'agent_name',
-    'principal', 'principal_id', 'actor', 'actor_id', 'owner', 'team', 'team_slug',
-    'target_agent', 'assigned_agent', 'session_id', 'task_id', 'operation_key',
-    'id', 'proof', 'authority', 'capability_claims', 'bindings', 'eligible_replacements',
-    'local_ci', 'waiting_on_job_ids', 'attachments', 'checks', 'contract_version',
-    'expected_revision', 'expected_current_version', 'expected_version',
-    'model_source', 'override_source', 'reasoning_effort', 'outcome', 'token',
-})
+# These trees name exact schema paths, not globally privileged spellings.
+# A leaf exempts only a scalar; malformed containers and all undeclared extras
+# remain authored content. Projection never changes the original protocol bytes.
+_REFERENCE = object()
+_PROTOCOL = object()
+_INPUT = object()
+_ATTACHMENT = {'storage_key': _REFERENCE}
+_LEG = {'agent': _REFERENCE, 'attachments': {'*': _ATTACHMENT}}
+_CHILD = {**_LEG, 'revisit_of_task_id': _REFERENCE, 'then': {'*': _LEG}}
+_DECISION = {
+    **_CHILD, 'action': _REFERENCE, 'children': {'*': _CHILD},
+    'workflow': _PROTOCOL, 'workflows': {'*': _PROTOCOL},
+    'run_ids': {'*': _REFERENCE}, 'consume_notifications': {'*': _REFERENCE},
+}
+_DEFINITION_PIN = dict.fromkeys(('identity', 'version', 'definition_digest', 'source_digest',
+                                'compiler', 'validator', 'interpreter', 'capabilities'), _REFERENCE)
+_SETTINGS_PIN = dict.fromkeys(('generation', 'snapshot_digest'), _REFERENCE)
+_BINDING = {'role': _REFERENCE, 'principal': _REFERENCE}
+_OUTPUT_REF = dict.fromkeys(('slot', 'contract', 'epoch', 'version', 'producer_visit',
+                            'task_id', 'session_id', 'result_id', 'digest'), _REFERENCE)
+_SEQUENTIAL_START = {
+    'format': _REFERENCE, 'operation_key': _REFERENCE, 'definition': _DEFINITION_PIN,
+    'settings': _SETTINGS_PIN, 'bindings': {'*': _BINDING},
+}
+_RESULT = {
+    'format': _REFERENCE, 'run_id': _REFERENCE, 'visit_id': _REFERENCE,
+    'definition_digest': _REFERENCE, 'input_selection_digest': _REFERENCE,
+    'outputs': {'*': _OUTPUT_REF},
+    'findings': {'*': {'source_visit': _REFERENCE, 'source_result': _REFERENCE}},
+    'capability_receipts': {'*': {'check': _REFERENCE, 'evidence_digest': _REFERENCE}},
+}
+_CODING_START = {
+    'format': _REFERENCE, 'operation_key': _REFERENCE,
+    'release': dict.fromkeys(('identity', 'version', 'definition_digest'), _REFERENCE),
+    'mapping': dict.fromkeys(('id', 'generation', 'digest'), _REFERENCE),
+    'settings': _SETTINGS_PIN,
+    'implementer_override': dict.fromkeys(('principal', 'team'), _REFERENCE),
+    'work': dict.fromkeys(('repository_id', 'object_format', 'base'), _REFERENCE),
+}
+_HANDOFF = dict.fromkeys(('format', 'operation_key', 'activation_id', 'expected_revision',
+                         'submission_digest'), _REFERENCE)
+_AUTHORITY_PIN = dict.fromkeys(('namespace', 'generation', 'snapshot_digest'), _REFERENCE)
+_ROLE_BINDING = dict.fromkeys(('kind', 'principal', 'team'), _REFERENCE)
+_ACTIVATION = {
+    'format': _REFERENCE, 'operation_key': _REFERENCE, 'instance_id': _REFERENCE,
+    'expected_activation_revision': _REFERENCE,
+    'template': dict.fromkeys(('identity_id', 'version', 'definition_digest'), _REFERENCE),
+    'authority': _AUTHORITY_PIN, 'bindings': {'*': _ROLE_BINDING},
+    'eligible_replacements': {'*': {'*': _ROLE_BINDING}},
+    'inputs': {'*': _INPUT},
+}
+_EVALUATION = dict.fromkeys(('activation_epoch', 'activation_id', 'contract_digest', 'contract_id',
+    'contract_version', 'executor_kind', 'manager_session_id', 'model_id', 'policy_digest',
+    'policy_version', 'provider_id', 'release_id', 'root_task_id'), _REFERENCE)
+_PROTOCOLS = {
+    'workflow-sequential-start@1': _SEQUENTIAL_START,
+    'workflow-sequential-start@2': {**{key: rule for key, rule in _SEQUENTIAL_START.items() if key != 'bindings'},
+                                    'role_overrides': {'*': _BINDING}},
+    'workflow-sequential-result@1': {**_RESULT, 'outputs': {'*': {key: rule for key, rule in _OUTPUT_REF.items() if key != 'version'}}},
+    'workflow-sequential-result@2': {**{key: rule for key, rule in _RESULT.items() if key != 'capability_receipts'},
+                                     'outputs': {'*': {key: rule for key, rule in _OUTPUT_REF.items() if key != 'epoch'}}},
+    'workflow-sequential-callback@2': {'format': _REFERENCE},
+    'workflow-sequential-control@2': dict.fromkeys(('format', 'run_id', 'operation_key',
+        'expected_cas', 'expected_held_event_id', 'action', 'target_agent_id'), _REFERENCE),
+    'workflow-coding-start@1': {key: rule for key, rule in _CODING_START.items() if key != 'settings'},
+    'workflow-coding-start@2': _CODING_START,
+    'workflow-author-handoff-command@1': _HANDOFF,
+    'workflow-author-handoff-command@2': _HANDOFF,
+    **{f'workflow-activation-request@{version}': _ACTIVATION for version in (2, 3, 4)},
+    'workflow-document-revision-command@1': {**dict.fromkeys(('format', 'operation_key', 'instance_id',
+        'activation_id', 'expected_revision', 'predecessor_submission_id', 'predecessor_submission_digest',
+        'predecessor_round_id'), _REFERENCE), 'authority': _AUTHORITY_PIN},
+    'workflow-author-revision-command@1': dict.fromkeys(('format', 'operation_key',
+        'revision_operation_id', 'expected_revision', 'submission_digest'), _REFERENCE),
+}
 
 
-def authored_control(value: object):
-    """Project accepted command prose, leaving typed references/proofs alone.
+def _control_shape(value: object) -> dict:
+    if not isinstance(value, dict) or not isinstance(value.get('format'), str):
+        return {}
+    return _PROTOCOLS.get(value['format'], {})
 
-    Arbitrary attributes/rule/document JSON is passed directly to refuse by its
-    owner; only protocol-shaped controls use this projection.
+
+def _decision_shape(value: object) -> dict:
+    if not isinstance(value, dict):
+        return {}
+    action = value.get('action')
+    if action == 'delegate':
+        return {key: _DECISION[key] for key in ('action', 'agent', 'attachments', 'then', 'revisit_of_task_id')}
+    if action in ('fanout', 'parallel'):
+        return {key: _DECISION[key] for key in ('action', 'children')}
+    if action in ('done', 'escalate', 'supersede'):
+        return {'action': _REFERENCE}
+    if action == 'workflow_start':
+        return {key: _DECISION[key] for key in ('action', 'workflow', 'workflows', 'consume_notifications')}
+    if action == 'workflow_control':
+        return {key: _DECISION[key] for key in ('action', 'workflow', 'consume_notifications')}
+    if action == 'workflow_wait':
+        return {key: _DECISION[key] for key in ('action', 'run_ids', 'consume_notifications')}
+    return {}
+
+
+def authored_control(value: object, *, shape: dict | None = None):
+    """Scan every key/leaf except exact declared routing/proof locations.
+
+    Arbitrary maps do not inherit protocol exemptions from their member names
+    or a nested discriminator. Container rules only apply at declared paths.
     """
     if not isinstance(value, (dict, list)):
         return value
     result = {} if isinstance(value, dict) else []
-    pending = [(value, result)]
+    pending = [(value, result, _control_shape(value) if shape is None else shape)]
     while pending:
-        source, target = pending.pop()
+        source, target, shape = pending.pop()
         pairs = source.items() if isinstance(source, dict) else enumerate(source)
         for key, item in pairs:
-            if isinstance(source, dict) and (key in _CONTROL_FIELDS
-                    or key.endswith(('_id', '_digest', '_sha256', '_base64'))):
+            rule = shape.get(key, shape.get('*', {})) if isinstance(source, dict) else shape.get('*', {})
+            if rule is _PROTOCOL:
+                rule = _control_shape(item)
+            elif rule is _INPUT:
+                kind = item.get('kind') if isinstance(item, dict) else None
+                names = {'task-attachment': ('kind', 'task_id', 'storage_key', 'sha256'),
+                         'thread-attachment': ('kind', 'thread_id', 'attachment_id', 'sha256')}
+                rule = dict.fromkeys(names.get(kind, ()) if isinstance(kind, str) else (), _REFERENCE)
+                if rule:
+                    rule['recipients'] = {'*': _REFERENCE}
+            if rule is _REFERENCE and not isinstance(item, (dict, list)):
                 continue
-            if isinstance(source, dict) and key in {'attributes', 'manager_self_evaluation'}:
-                child = item  # Arbitrary authored maps keep their own keys.
-            elif isinstance(item, (dict, list)):
+            if isinstance(item, (dict, list)):
                 child = {} if isinstance(item, dict) else []
-                pending.append((item, child))
+                pending.append((item, child, rule if isinstance(rule, dict) else {}))
             else:
                 child = item
             if isinstance(target, dict):
@@ -149,7 +247,7 @@ def authored_control(value: object):
     return result
 
 
-def workflow_content(root: Path, value: object) -> None:
+def workflow_content(root: Path, value: object, *, decision: bool = False) -> None:
     """Check accepted workflow prose and documented decoded content carriers.
 
     Never rewrite canonical bytes or digests. Malformed carriers keep the
@@ -159,7 +257,7 @@ def workflow_content(root: Path, value: object) -> None:
     import json
 
     snapshot = snapshot_for(root)
-    refuse(snapshot, authored_control(value))
+    refuse(snapshot, authored_control(value, shape=_decision_shape(value) if decision else None))
     pending = [value]
     while pending:
         item = pending.pop()
@@ -178,7 +276,7 @@ def workflow_content(root: Path, value: object) -> None:
                     except (ValueError, UnicodeError):
                         continue
                     refuse(snapshot, decoded)
-                elif isinstance(child, (dict, list)) and key not in _CONTROL_FIELDS:
+                elif isinstance(child, (dict, list)):
                     pending.append(child)
 
 
@@ -187,8 +285,9 @@ def completion_content(root: Path, body: object, *, workflow: bool = False) -> N
 
     admit(root, *fields(body, 'output_summary', 'risks_flagged', 'dependencies',
                        'suggested_reviewer_focus', 'verdict', 'output_dir'))
+    refuse(snapshot_for(root), authored_control(getattr(body, 'manager_self_evaluation', None), shape=_EVALUATION))
     decision = getattr(body, 'decision', None)
-    workflow_content(root, decision.model_dump(mode='json') if hasattr(decision, 'model_dump') else decision)
+    workflow_content(root, decision.model_dump(mode='json') if hasattr(decision, 'model_dump') else decision, decision=True)
     if workflow:
         try:
             carrier = json.loads(body.output_summary)
@@ -203,20 +302,20 @@ def completion_content(root: Path, body: object, *, workflow: bool = False) -> N
 def adapter_fields(entry: object) -> tuple[object, ...]:
     from dataclasses import asdict, is_dataclass
 
-    def authored(value):
+    def plain(value):
         if hasattr(value, 'model_dump'):
-            value = value.model_dump(mode='json')
-        elif is_dataclass(value):
-            value = asdict(value)
-        if isinstance(value, list):
-            return [authored(item) for item in value]
-        if isinstance(value, dict):
-            return {key: authored(item) for key, item in value.items()
-                    if key not in {'sha256', 'executable_hash', 'identity_hash', 'fingerprint'}
-                    and not key.endswith(('_digest', '_sha256'))}
-        return value
-    return tuple(authored(item) for item in fields(entry, 'name', 'executable', 'version',
-        'intended_profile_name', 'input_options', 'dependencies'))
+            return value.model_dump(mode='json')
+        return asdict(value) if is_dataclass(value) else value
+
+    # DependencyRecord declares this proof at dependencies[].sha256 only.
+    # input_options and undeclared dependency members remain fully scanned.
+    dependencies = plain(fields(entry, 'dependencies')[0])
+    if isinstance(dependencies, list):
+        dependencies = [{key: value for key, value in plain(item).items()
+                         if key != 'sha256' or isinstance(value, (dict, list))}
+                        if isinstance(plain(item), dict) else item for item in dependencies]
+    return (*[plain(item) for item in fields(entry, 'name', 'executable', 'version',
+              'intended_profile_name', 'input_options')], dependencies)
 
 
 def decision_attachments(root: Path, db: object, decision: object) -> None:

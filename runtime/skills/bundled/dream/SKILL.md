@@ -18,9 +18,10 @@ Runtime-mediated posts and compound callbacks containing a current org-secret
 value are refused with 409 `org_secret_content_refused`, without repeating the
 content. Remove sensitive content before resubmitting; very short values can
 match ordinary prose, so Replace the value in Settings > Secrets when needed.
-Dream reflection/index and optional founder-thread writes are preflighted
-as one completion. Truly unreadable locked keys leave a documented matching
-gap; other store failures close with 503. See
+Dream reflections, every intermediate index (including topic headings), and
+optional founder-thread writes are preflighted as one completion. Refusal leaves
+the dream, memory, threads and audits unchanged; a clean retry creates one thread.
+Truly unreadable locked keys leave a documented matching gap; other store failures close with 503. See
 [content admission](../../../../docs/agent-guides/org-secrets.md#content-admission).
 
 ## Org secrets in session environments

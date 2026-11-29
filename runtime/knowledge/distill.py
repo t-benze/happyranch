@@ -6,7 +6,7 @@ No callback handler or execution/permission path is added here.
 """
 from __future__ import annotations
 
-from runtime.org_secrets.content import admit, workflow_content
+from runtime.org_secrets.content import workflow_content
 
 import json
 from typing import TYPE_CHECKING
@@ -151,14 +151,7 @@ class DistillLifecycle:
         if task is None or task.assigned_agent != operation['processor_id'] or task.parent_task_id is not None:
             self.store.observe(operation_id, 'task_binding_unavailable', operation['session_id'])
             return
-        prospective = db.get_task_results(task.id)
-        for candidate in prospective:
-            if candidate['agent'] == operation['processor_id']:
-                admit(self.org.root, candidate['output_summary'])
-                try:
-                    workflow_content(self.org.root, json.loads(candidate['output_summary']))
-                except (ValueError, TypeError):
-                    pass  # The native curation parser retains its original failure.
+        # Accepted processor results are historical, including during reconciliation.
         session_id = task.current_session_id
         if session_id != operation['session_id'] or operation['phase'] == 'awaiting_task':
             self.store.observe(operation_id, 'awaiting_terminal_task', session_id)

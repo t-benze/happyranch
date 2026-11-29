@@ -264,9 +264,11 @@ Multipart uploads stage at most five 10MiB files in RAM before any disk spool,
 attachment allocation or shared-artifact lookup. Attachment bytes are checked
 regardless of MIME. Retained titles and authored metadata copied into a new
 memory/KB index or adapter audit are checked before the compound write.
-Dream completion checks the whole reflection batch and retained index before
-creating its optional founder thread. Saved Todo briefs, then legs and workflow
-inputs are checked again before a new copy is materialized. Native owner failure
+Dream completion and memory imports check the retained index and every intermediate
+reflection index, including topic headings, before creating a founder thread or
+reserving an import. A refused dream leaves memory, threads, audits and dream state
+unchanged; a clean retry creates one founder thread. Saved Todo briefs, then legs
+and workflow inputs are checked again before a new copy is materialized. Native owner failure
 and settlement paths retain their existing disposition; no replay is added.
 Conformance errors use fixed categories; invalid attribute fields use the fixed
 `body` error path, and KB duplicate errors omit retained titles/candidates. KB search warnings and
@@ -274,6 +276,16 @@ default-team conflict/readiness diagnostics use fixed categories while retaining
 their original status and committed/ready facts.
 Guest MCP messages retain their separate JSON-RPC protocol and principal; they
 are outside this authored-post refusal guarantee.
+
+Completion and decision controls exempt only declared routing/proof fields at
+their exact schema paths. Extra members and arbitrary maps are scanned, including
+keys named `proof` or ending in `_id`, `_digest`, `_sha256` or `_base64`. Original
+reference/proof bytes are never rewritten. An accepted callback is historical:
+normal consumption and recovery do not rescan its text against newer values.
+This also applies to fanout decisions/join context, sequential result acceptance
+and Distill result reconciliation. New retained-definition or future-chain copies
+keep their own admission checks; saved-result output masking belongs to D2.
+
 
 The boolean matcher scans in 256KiB blocks with at most 128 stored values
 (131072 aggregate value bytes), retaining at most 65535 boundary bytes. Large

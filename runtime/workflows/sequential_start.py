@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from runtime.org_secrets.content import admit, workflow_content
+from runtime.org_secrets.names import SecretError
 
 import hashlib
 import json
@@ -346,7 +347,8 @@ def start_in_writer(conn: sqlite3.Connection, *, org: Any, claim: RetryClaim, de
             parent_task_id=carrier.id, assigned_agent=bound[node.role]['name'], team=bound[node.role]['team'],
             task_type='subtask', brief='Sequential node ' + node.id + '; follow only the bound node brief and domain supplement.')
         _source(conn, org, claim, invocation, capture, revise_limit, budget)
-        workflow_content(org.root, command.model_dump(mode='json'))
+        # The command came from an already-admitted callback; only the newly
+        # selected definition/task materialization gets a fresh admission.
         workflow_content(org.root, compiled.definition.model_dump(mode='json'))
         admit(org.root, carrier.brief, visit.brief)
         action = _claim_action(org, claim)
@@ -407,6 +409,8 @@ def consume_start(dispatcher: Any, claim: RetryClaim, decision: NextStep,
         return dispatcher._on_loop(_consume(dispatcher, claim, decision, report, current_invocation()))
     except SequentialRefusal:
         raise
+    except SecretError as exc:
+        raise SequentialRefusal(exc.code) from None
     except (ValueError, OSError, sqlite3.Error, WorkflowAuthorityError, PauseControlError):
         raise SequentialRefusal('sequential_start_unavailable') from None
 

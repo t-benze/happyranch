@@ -17,7 +17,7 @@ escalated}.
 """
 from __future__ import annotations
 
-from runtime.org_secrets.content import admit, command_scope, workflow_content, decision_attachments, completion_content
+from runtime.org_secrets.content import admit, command_scope, decision_attachments
 
 import asyncio
 from concurrent.futures import Future
@@ -2862,10 +2862,8 @@ def _consume_completion_report(
     # K3a is selected before any existing v2 result-action spending. The
     # production owner refuses missing downstream readiness with zero mutation.
     decision = orch._parse_next_step(report) if task.task_type == "task" else None
-    if report is not None:
-        completion_content(orch._paths.root, report)
-        decision_attachments(orch._paths.root, orch._db,
-            None if report.decision is None else report.decision.model_dump(mode='json'))
+    # The callback already admitted this result. Consumption/recovery must not
+    # re-veto historical content against values stored after that admission.
     continuation = getattr(orch, '_workflow_continuation', None)
     workflow_result = report is not None and report.status == 'completed' and decision is not None and decision.action in (
         'workflow_start', 'workflow_control', 'workflow_wait')
@@ -6565,9 +6563,7 @@ def _spawn_fanout_children(
     from runtime.models import TaskRecord
     from runtime.orchestrator.fanout import FanoutState
 
-    workflow_content(orch._paths.root, children)
-    admit(orch._paths.root, join_summary)
-    decision_attachments(orch._paths.root, orch._db, children)
+    # Children/attachments belong to the already-admitted decision.
     db = orch._db
 
     # THR-109: validate attachment refs per-child (count limit, per-child
@@ -6888,7 +6884,6 @@ def _prepare_fanout_join_payload(
         child_results=join_infos,
     )
 
-    admit(orch._paths.root, join_context)
     return {"width": fanout.width, "children_ids": fanout.children_ids,
             "context_markdown": join_context}
 
@@ -6941,7 +6936,6 @@ def _inject_fanout_join_context(
         child_results=join_infos,
     )
 
-    admit(orch._paths.root, join_context)
     # Write a fanout_join audit row that the prompt builder reads.
     orch._audit.log_fanout_join(
         task_id=task_id,

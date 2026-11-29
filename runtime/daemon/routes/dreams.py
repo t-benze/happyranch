@@ -162,7 +162,7 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
                           [fields(item, "slug", "title", "topic", "body") for item in body.learnings],
                           [fields(item, "slug", "title", "topic", "rationale", "body_markdown") for item in body.kb_candidates],
                           *fields(body.founder_thread, "subject", "body_markdown"))
-        # Preflight every reflection and retained index before the first thread,
+        # Preflight every reflection and intermediate index before the first thread,
         # migration or memory write in this compound completion.
         workspace = org.root / "workspaces" / dream.agent_name
         check_workspace_content(workspace)

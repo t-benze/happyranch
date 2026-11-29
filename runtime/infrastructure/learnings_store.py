@@ -780,16 +780,20 @@ class MemoryStore:
 
     def check_batch(self, entries: list[MemoryItem]) -> None:
         """Admit a complete compound write and its derived index before effects."""
-        replacements = {entry.id for entry in entries}
-        summaries = [item for item in self.list_entries() if item.id not in replacements]
+        # Match the later write_entry/check_proposed sequence, including every
+        # intermediate topic heading. A final-only preview can hide a refusal
+        # in a prefix after an earlier thread/import reservation has committed.
+        summaries = {item.id: item for item in self.list_entries()}
+        if not entries:
+            self._content(self._index_content([item for item in summaries.values() if item.lifecycle != 'evicted']))
         for entry in entries:
             self._content({key: value for key, value in entry.__dict__.items()
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
-            summaries.append(LearningSummary(**{key: getattr(entry, key)
-                for key in LearningSummary.__dataclass_fields__}))
+            summaries[entry.id] = LearningSummary(**{key: getattr(entry, key)
+                for key in LearningSummary.__dataclass_fields__})
             if entry.supersedes is not None:
                 self._content(self.read_entry(entry.supersedes).__dict__)
-        self._content(self._index_content([item for item in summaries if item.lifecycle != 'evicted']))
+            self._content(self._index_content([item for item in summaries.values() if item.lifecycle != 'evicted']))
 
     @command_scope()
     def regenerate_index(self) -> None:

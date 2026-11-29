@@ -865,7 +865,6 @@ class SequentialDispatcher:
                                             assigned_agent=target_binding['name'], team=target_binding['team'], task_type='subtask',
                                             brief='Sequential node ' + target.id + '; follow only the bound node brief and domain supplement.')
                                 try:
-                                    admit(self.org.root, content)
                                     workflow_content(self.org.root, compiled.definition.model_dump(mode='json'))
                                     if successor is not None:
                                         admit(self.org.root, successor.brief)
@@ -1465,7 +1464,7 @@ class SequentialDispatcher:
                 return None
             from runtime.workflows.sequential_definition import SequentialContractError
             try:
-                callback_content(self.org.root, native)
+                # Native callback bytes were admitted before their original COMMIT.
                 workflow_content(self.org.root, compiled.definition.model_dump(mode='json'))
                 callback = parse_generic_callback(native['output_summary'].encode('utf8'), contract=node.output_contract.type)
             except (SequentialContractError, SecretError) as exc:

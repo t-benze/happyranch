@@ -259,6 +259,142 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(len(rows(org, 'task_results')), len(before[1]) + 1)
 
+    async def test_content_completion_declared_paths_and_extra_members(self) -> None:
+        from scripts.test_agent_retirement import fixture, rows
+        from runtime.models import TaskRecord, TaskStatus
+        async with fixture(self.root / 'content-completion-paths') as (org, client):
+            store = store_for(org.root)
+            value = self.sentinels[0]
+            store.mutate('create', 'SYNTH_NAME', value, operation())
+            completion = dict(agent='manager', status='completed', confidence=80, output_summary='Clean summary')
+            # Only spelling changes across cases; none is a declared reference at this path.
+            extras = [{key: value} for key in ('customer_label', 'customer_id', 'customer_digest',
+                'customer_sha256', 'customer_base64', 'proof', 'authority', 'local_ci', 'token')]
+            extras += [{'attributes': {'task_id': value}}, {value: 'Clean leaf'},
+                       {'kind': 'task-attachment', 'task_id': value},
+                       {'format': 'workflow-sequential-start@1', 'operation_key': value},
+                       {'then': [dict(agent='worker', prompt='Clean prompt', customer_id=value)]},
+                       {'attachments': [dict(storage_key='upload-synthetic', customer_id=value)]}]
+            for index, extra in enumerate(extras):
+                with self.subTest(case=index):
+                    sid, task_id = f'synthetic-path-{index}', f'TASK-content-paths-{index}'
+                    org.db.insert_task(TaskRecord(id=task_id, assigned_agent='manager', team='retiring',
+                        brief='Clean task', status=TaskStatus.IN_PROGRESS, current_session_id=sid))
+                    org.sessions.set_active(task_id, 'manager', sid, org_slug=org.slug)
+                    before = tuple(rows(org, table) for table in ('tasks', 'task_results', 'audit_log'))
+                    response = await client.post(f'/api/v1/orgs/alpha/tasks/{task_id}/completion',
+                        json={**completion, 'session_id': sid, 'decision': dict(action='done', summary='Clean done', **extra)})
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(response.json()['detail']['code'], 'org_secret_content_refused')
+                    self.assertTrue(tuple(rows(org, table) for table in ('tasks', 'task_results', 'audit_log')) == before)
+                    self.assertEqual(org.sessions.get_active(task_id, 'manager'), sid)
+            # A separate session keeps the positive control independent of any refusal defect.
+            sid, task_id = 'synthetic-path-control', 'TASK-content-path-control'
+            org.db.insert_task(TaskRecord(id=task_id, assigned_agent='manager', team='retiring',
+                brief='Clean task', status=TaskStatus.IN_PROGRESS, current_session_id=sid))
+            org.sessions.set_active(task_id, 'manager', sid, org_slug=org.slug)
+            # A current value equal to a real routing member must not veto that member.
+            store.mutate('replace', 'SYNTH_NAME', 'manager', operation())
+            with patch('runtime.daemon.routes.tasks.enqueue_task'):
+                response = await client.post(f'/api/v1/orgs/alpha/tasks/{task_id}/completion',
+                    json={**completion, 'session_id': sid, 'decision': dict(action='delegate', agent='manager', prompt='Clean prompt')})
+            self.assertEqual(response.status_code, 200)
+            result = org.db.get_latest_task_result(task_id, 'manager', sid)
+            self.assertEqual(json.loads(result['decision_json'])['agent'], 'manager')
+            self.assertIsNone(org.sessions.get_active(task_id, 'manager'))
+
+    async def test_content_adapter_dependency_proof_path_and_extra_members(self) -> None:
+        from scripts.test_agent_retirement import fixture, rows
+        async with fixture(self.root / 'content-adapter-paths') as (org, client):
+            store = store_for(org.root)
+            value = self.sentinels[0]
+            store.mutate('create', 'SYNTH_NAME', value, operation())
+            body = dict(executable='/synthetic/adapter', version='1.0.0', dependency_manifest_version=1,
+                        dependencies=[dict(executable='/synthetic/child', sha256='a' * 64)])
+            before = rows(org, 'audit_log')
+            # Stop at the external registration/probe boundary, after real HTTP admission.
+            with patch('runtime.daemon.routes.adapters.register_custom_adapter',
+                       side_effect=ValueError('synthetic_probe_boundary')) as probe:
+                for key in ('customer_id', 'customer_digest', 'customer_sha256', 'fingerprint'):
+                    with self.subTest(member=key):
+                        response = await client.post('/api/v1/runtime/adapters/register', json={**body,
+                            'dependencies': [{**body['dependencies'][0], key: value}]})
+                        self.assertEqual(response.status_code, 409)
+                        self.assertEqual(response.json()['detail']['code'], 'org_secret_content_refused')
+                        self.assertEqual(rows(org, 'audit_log'), before)
+                        probe.assert_not_called()
+                store.mutate('replace', 'SYNTH_NAME', 'a' * 64, operation())
+                response = await client.post('/api/v1/runtime/adapters/register', json=body)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json()['detail'], 'synthetic_probe_boundary')
+                probe.assert_called_once()
+                self.assertEqual(probe.call_args.kwargs['dependencies'], body['dependencies'])
+                self.assertEqual(rows(org, 'audit_log'), before)
+
+    async def test_content_accepted_completion_survives_current_value_recovery(self) -> None:
+        from scripts.test_agent_retirement import fixture, rows
+        from runtime.daemon.__main__ import _sweep_on_startup
+        from runtime.models import TaskRecord, TaskStatus
+        async with fixture(self.root / 'content-result-recovery') as (org, client):
+            store = store_for(org.root)
+            for index, add_value in enumerate((False, True)):
+                with self.subTest(current_value_added=add_value):
+                    sid, task_id = f'synthetic-recovery-{index}', f'TASK-content-recovery-{index}'
+                    summary = 'SyntheticAlreadyAdmittedRecoverySummary'
+                    org.db.insert_task(TaskRecord(id=task_id, assigned_agent='worker', team='retiring',
+                        brief='Clean task', status=TaskStatus.IN_PROGRESS, current_session_id=sid, task_type='subtask'))
+                    org.sessions.set_active(task_id, 'worker', sid, org_slug=org.slug)
+                    with patch('runtime.daemon.routes.tasks.enqueue_task'):
+                        response = await client.post(f'/api/v1/orgs/alpha/tasks/{task_id}/completion',
+                            json=dict(agent='worker', session_id=sid, status='completed', confidence=80, output_summary=summary))
+                    self.assertEqual(response.status_code, 200)
+                    result = org.db.get_latest_task_result(task_id, 'worker', sid)
+                    self.assertIsNotNone(result)
+                    if add_value:
+                        store.mutate('create', 'SYNTH_NAME', summary, operation())
+                    _sweep_on_startup(org.db, client._transport.app.state.daemon.queue, org.slug, org.orchestrator)
+                    self.assertEqual(org.db.get_task(task_id).status, TaskStatus.COMPLETED)
+                    self.assertEqual(org.db.get_latest_task_result(task_id, 'worker', sid), result)
+                    before = tuple(rows(org, table) for table in ('tasks', 'task_results', 'audit_log'))
+                    _sweep_on_startup(org.db, client._transport.app.state.daemon.queue, org.slug, org.orchestrator)
+                    self.assertTrue(tuple(rows(org, table) for table in ('tasks', 'task_results', 'audit_log')) == before)
+
+    async def test_content_dream_intermediate_index_atomic(self) -> None:
+        from scripts.test_agent_retirement import fixture, files, rows
+        from runtime.models import DreamRecord, DreamStatus
+        from datetime import datetime, timezone, timedelta
+        async with fixture(self.root / 'content-dream-intermediate') as (org, client):
+            store = store_for(org.root)
+            now = datetime.now(timezone.utc)
+            org.db.insert_dream(DreamRecord(id='DRM-intermediate', agent_name='worker', local_date=now.date().isoformat(),
+                scheduled_for=now, window_end=now + timedelta(hours=1), status=DreamStatus.RUNNING))
+            body = dict(summary='Clean summary', learnings=[
+                dict(slug='first', title='First clean reflection', topic='synthetic', body='Clean first body'),
+                dict(slug='second', title='Second clean reflection', topic='synthetic', body='Clean second body')],
+                founder_thread=dict(needed=True, subject='  Clean review subject  ', body_markdown='Clean founder message'))
+            def effects():
+                return (files(org.root / 'workspaces/worker'), files(org.root / 'threads'),
+                        tuple(rows(org, table) for table in ('threads', 'thread_messages', 'audit_log', 'dreams', 'dream_kb_candidates')))
+            before = effects()
+            for index, value in enumerate(('## synthetic (1)', '## synthetic (2)', ' — First clean reflection')):
+                with self.subTest(form=index):
+                    store.mutate('create' if index == 0 else 'replace', 'SYNTH_NAME', value, operation())
+                    response = await client.post('/api/v1/orgs/alpha/dreams/DRM-intermediate/complete', json=body)
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(response.json()['detail']['code'], 'org_secret_content_refused')
+                    self.assertTrue(effects() == before)
+                    self.assertEqual(org.db.get_dream('DRM-intermediate').status, DreamStatus.RUNNING)
+            store.mutate('replace', 'SYNTH_NAME', self.sentinels[0], operation())
+            response = await client.post('/api/v1/orgs/alpha/dreams/DRM-intermediate/complete', json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(org.db.get_dream('DRM-intermediate').status, DreamStatus.COMPLETED)
+            self.assertEqual(len(rows(org, 'threads')), len(before[2][0]) + 1)
+            self.assertEqual(len(rows(org, 'thread_messages')), len(before[2][1]) + 1)
+            self.assertEqual(len(list((org.root / 'workspaces/worker/memory').glob('MEM-*.md'))), 2)
+            response = await client.post('/api/v1/orgs/alpha/dreams/DRM-intermediate/complete', json=body)
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(len(rows(org, 'threads')), len(before[2][0]) + 1)
+
     async def test_content_retained_native_writer_refusal_zero_effect(self) -> None:
         from scripts.test_agent_retirement import fixture, files, rows
         from runtime.org_secrets.content import REFUSAL_CODE
@@ -529,6 +665,11 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
                 await f.owner.submit('recipient', body)
             self.assertEqual(caught.exception.code, 'org_secret_content_refused')
             self.assertTrue(effects() == before)
+            store.mutate('replace', 'SYNTH_NAME', '## inherited (1)', operation())
+            with self.assertRaises(SecretError) as caught:
+                await f.owner.submit('recipient', body)
+            self.assertEqual(caught.exception.code, 'org_secret_content_refused')
+            self.assertTrue(effects() == before)
             store.mutate('delete', 'SYNTH_NAME', None, operation())
             result = await f.owner.submit('recipient', body)
             self.assertEqual((result.state, result.imported, result.failed, result.pending), ('Succeeded', 2, 0, 0))
@@ -729,8 +870,12 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
         with command_scope(), self.assertRaises(SecretError):
             workflow_content(store.root, nested)
         # Proof/reference text is never treated as authored command prose.
-        workflow_content(store.root, dict(task_id=self.sentinels[0], authority={'proof': self.sentinels[0]},
-                                         brief='Synthetic clean brief'))
+        workflow_content(store.root, dict(format='workflow-sequential-start@1', operation_key=self.sentinels[0],
+                                         request='Synthetic clean brief'))
+        # The same spelling outside a declared shape is authored content.
+        with self.assertRaises(SecretError):
+            workflow_content(store.root, dict(task_id=self.sentinels[0], authority={'proof': self.sentinels[0]},
+                                             brief='Synthetic clean brief'))
         values = tuple(('synthetic-pattern-%03d' % i).encode() for i in range(127)) + (b'z' * 65536,)
         self.assertTrue(sum(map(len, values)) <= 131072)
         snapshot = Snapshot(1, 'available', values)
