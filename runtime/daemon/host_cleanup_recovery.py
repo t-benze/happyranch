@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-import os
+import logging
 from pathlib import Path
 import threading
 import time
@@ -18,9 +18,10 @@ from runtime.infrastructure.host_cleanup_store import (
     CleanupCause, CleanupOwner, HostCleanupError, HostCleanupRecord, HostCleanupStore,
 )
 from runtime.platform.linux_systemd import LinuxSystemdBackend
-from runtime.platform.session_backend import CleanupObservation, CleanupStatus, CleanupTarget
+from runtime.platform.session_backend import BackendPrepareError, CleanupObservation, CleanupStatus, CleanupTarget
 
 BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
+logger = logging.getLogger(__name__)
 
 
 class HostCleanupRecovery:
@@ -60,30 +61,12 @@ class HostCleanupRecovery:
         """
         if not isinstance(self.backend, LinuxSystemdBackend):
             raise HostCleanupError("cleanup backend unavailable")
-        backend = self.backend
-        deadline = backend._monotonic() + 2.0
-        parent = backend._cleanup_unit(backend._slice_name, deadline)
-        if parent.result != "ok" or not parent.cgroup:
-            raise HostCleanupError("cleanup slice unresolved")
-        fd = backend._open_cgroup(parent.cgroup)
         try:
-            info = os.fstat(fd)
-        finally:
-            os.close(fd)
-        root = Path(backend._cgroup_root)
-        root_info = os.stat(root, follow_symlinks=False)
-        target = CleanupTarget(unit=pending.token, boot_id=backend._boot_id(),
-            cgroup_root=str(root.resolve(strict=True)), root_device=root_info.st_dev,
-            root_inode=root_info.st_ino, parent_cgroup=parent.cgroup,
-            parent_device=info.st_dev, parent_inode=info.st_ino,
-            expected_cgroup=parent.cgroup.rstrip("/") + "/" + pending.token,
-            prelaunch_absent=True)
-        observation = backend.inspect_cleanup(target, timeout=max(0.0, deadline - backend._monotonic()))
-        if (not observation.quiescent or observation.unit_result != "not_found"
-                or observation.cgroup_result != "absent"
-                or parent != backend._cleanup_unit(backend._slice_name, deadline)):
-            raise HostCleanupError("cleanup prelaunch absence unproven")
-        return target
+            return self.backend.prepare_cleanup_target(pending)
+        except BackendPrepareError as exc:
+            # Backend messages are fixed WHY codes, never command diagnostics.
+            logger.warning("Cleanup prelaunch preparation refused: %s", exc)
+            raise HostCleanupError(str(exc)) from exc
 
     def _owner(self, request: Any, native: Any) -> CleanupOwner:
         if native is None:

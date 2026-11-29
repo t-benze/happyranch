@@ -398,7 +398,11 @@ retain the original WHY and cause generations. This is same-user durability,
 not an isolation boundary.
 
 Slice 2 adds daemon-owned `HostCleanupRecovery`. After the native owner's final
-attempt commitment, the supervisor resolves the selected backend's actual slice,
+attempt commitment, Linux `prepare_cleanup_target(pending)` starts only its
+configured aggregate `.slice` (idempotently), reads back the user manager's actual
+ControlGroup and authenticates its no-follow parent identity. It never starts,
+stops or kills a session unit. All preparation commands/observations share a
+two-second deadline. The supervisor uses that backend-issued descriptor,
 proves the exact reserved unit/path absent, and durably arms before launch. It
 persists the verified live InvocationID/cgroup binding before entering the body;
 failed arming refuses launch and failed binding finishes containment. Normal
@@ -434,11 +438,14 @@ publisher retains `publish_pending` and the daemon-wide block. Slice 3 must wire
 this seam; Health retry projection and complete end-to-end recovery remain later
 slices of this draft PR. No deployment or legacy custody recovery is claimed.
 
-Checkpoint limitation: a fresh host may have no materialized aggregate slice;
-the current backend creates it only during launch. Descriptor capture then
-refuses launch rather than guessing its parent/path. Resolving that forward
-provisioning gap needs manager authorization to extend the platform backend
-scope; this intermediate draft is not ready for merge.
+An absent aggregate slice is materialized before arming, including on a fresh
+host. Start/query/path/identity readback failure refuses launch with a fixed WHY
+and retains the admission block; no user-manager path is guessed and no unarmed
+fallback exists. The optional inspection interface defaults to no descriptor.
+Non-systemd backends and the ordinary fake test backend keep their existing
+behavior: the supervisor skips Linux durable arming. A backend claiming the Linux
+name without the Linux implementation refuses arming. This is a Linux-specific
+descriptor contract, not proof of cleanup on another backend.
 
 ## Measurement
 

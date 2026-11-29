@@ -43,7 +43,14 @@ WHY (members present/unreadable and actual unit state/result) before presentatio
 truncation. The optional `CleanupInspectionBackend` observes boot/generation/
 cgroup-bound targets without signaling or granting admission. The bounded
 `HostCleanupStore` now durably arms the native owner/attempt before Linux launch
-and binds the verified InvocationID/cgroup before the launch body. The daemon's
+and binds the verified InvocationID/cgroup before the launch body. Before arming,
+Linux `prepare_cleanup_target` idempotently starts only the configured aggregate
+slice and reads back its actual ControlGroup/parent identity, so a fresh host
+can arm without launching a session first. Failed parent/absence proof records a
+fixed WHY and refuses launch. It never guesses a user-manager path or manipulates
+an existing session unit. The optional interface default provides no descriptor;
+non-systemd and ordinary fake backends retain their existing behavior and skip
+Linux arming. The daemon's
 recovery service discovers every outstanding record, retries exact observations
 indefinitely with capped backoff, and retains independent cause generations.
 Failed persistence stays globally blocked; fresh proof cannot clear unrelated

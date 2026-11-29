@@ -8,7 +8,10 @@ lifespan starts its due-now loop before worker admission; `close_all` joins its
 original native/file operation before closing org databases. Cancellation or a
 cancelled future is never the join proof. Recovery consumes no provider/host lease.
 
-The supervisor commits native attempt ownership, proves the reserved exact
+The supervisor commits native attempt ownership. Linux first materializes only
+its configured aggregate slice and positively reads back its parent identity and
+actual ControlGroup; this prelaunch step never manipulates a session scope.
+Unproven parent identity refuses launch with a recorded WHY. It proves the reserved exact
 unit/path absent and durably arms, then launches and persists the verified live
 binding before entering the body. Failed arming cannot launch. Finish/account/
 receipt publication and original terminal bookkeeping still precede lease release.
@@ -20,6 +23,13 @@ forever with 1,2,5,10,30,60,60… second backoff. Discovery advances beyond 64 e
 retaining global uncertainty until a complete stable inventory; corrupt entries
 do not hide later valid records. Live/unreadable/changed-generation targets retain
 the daemon-wide block. Exact observation grants no authority to signal a replacement.
+
+Focused shipping-lifespan evidence holds original recovery I/O and observes the
+org database remaining readable until that I/O returns. Child-crash evidence
+owns a private real daemon lock and producer, then obtains a new lock after the
+child exits before reconstructing state; a supplied proof Boolean is not used.
+These checks cover host arming/binding/pending-write windows. Org companion
+transaction windows remain slice 3.
 
 Slice 3 must install `HostCleanupRecovery.publish_evidence(record, observation)`
 with strict original-return/preparation closure and exact-final-lifecycle-row

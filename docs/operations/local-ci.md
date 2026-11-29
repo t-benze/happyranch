@@ -434,7 +434,17 @@ real native thread reservation/commit, host supervisor arming/binding/finish,
 atomic spool writes/discovery/pending reconciliation, independent cause-generation
 accounting, capped indefinite retries, changed generations, >64 entries and
 shutdown join. Arm-fsync failure observes the closed gate before the write fails
-and no launch. Fresh terminal-empty observations retain publish-pending until
+and no launch. Fresh-host parent materialization arms before launch; start/query/
+path/changed-parent negatives refuse with a fixed WHY, using fake systemd commands.
+An event-controlled real cancel/finalizer race holds receipt publication (including
+publisher failure) and observes no early producer/control/lease retirement.
+Shipping app lifespan holds native recovery I/O while the real org DB remains
+readable, then observes its return before DB close; unrelated periodic loops are
+isolated. Real child processes own private daemon locks and committed producers,
+crash after arm/bind, before a clean update or during binding fsync, and recover
+only after a newly acquired daemon-lock proof. Original lifecycle rows remain
+unchanged. Org companion commit/crash windows belong to slice 3.
+Fresh terminal-empty observations retain publish-pending until
 slice 3 wires exact-final-row/producer proof. This selection proves neither live
 systemd teardown nor the later SQLite companion/browser transition.
 

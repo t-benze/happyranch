@@ -766,6 +766,49 @@ class LinuxSystemdBackend:
         except OSError:
             return ""
 
+    def prepare_cleanup_target(self, pending: PendingHandle, timeout: float = 2.0) -> CleanupTarget:
+        """Materialize the aggregate slice, then prove exact prelaunch absence.
+
+        Starting this slice is idempotent and does not start/stop a session
+        unit. Its ControlGroup comes from the user manager, never a UID/path
+        convention. All commands and observations share one bounded deadline.
+        """
+        if pending.backend != self.name:
+            raise BackendPrepareError("cleanup pending backend mismatch")
+        if not self._slice_name.endswith(".slice") or "/" in self._slice_name or "\x00" in self._slice_name:
+            raise BackendPrepareError("cleanup parent is not a slice")
+        deadline = self._monotonic() + min(max(timeout, 0.0), 2.0)
+        remaining = deadline - self._monotonic()
+        if remaining <= 0:
+            raise BackendPrepareError("cleanup parent preparation timed out")
+        code, _ = self._systemctl("start", "--", self._slice_name, timeout=remaining)
+        if code != 0:
+            raise BackendPrepareError("cleanup parent start failed")
+        parent = self._cleanup_unit(self._slice_name, deadline)
+        if parent.result != "ok" or parent.active != "active" or not parent.cgroup:
+            raise BackendPrepareError("cleanup parent unresolved")
+        try:
+            fd = self._open_cgroup(parent.cgroup)
+            try:
+                info = os.fstat(fd)
+            finally:
+                os.close(fd)
+            root_info = os.stat(self._cgroup_root, follow_symlinks=False)
+            target = CleanupTarget(unit=pending.token, boot_id=self._boot_id(),
+                cgroup_root=os.path.realpath(self._cgroup_root), root_device=root_info.st_dev,
+                root_inode=root_info.st_ino, parent_cgroup=parent.cgroup,
+                parent_device=info.st_dev, parent_inode=info.st_ino,
+                expected_cgroup=parent.cgroup.rstrip("/") + "/" + pending.token,
+                prelaunch_absent=True)
+            observation = self.inspect_cleanup(target, timeout=max(0.0, deadline - self._monotonic()))
+            if (not observation.quiescent or observation.unit_result != "not_found"
+                    or observation.cgroup_result != "absent"
+                    or parent != self._cleanup_unit(self._slice_name, deadline)):
+                raise BackendPrepareError("cleanup prelaunch absence unproven")
+            return target
+        except (OSError, ValueError) as exc:
+            raise BackendPrepareError("cleanup parent identity unproven") from exc
+
     def cleanup_target(self, running: RunningHandle) -> CleanupTarget:
         """Capture a verified live binding; slice 2 owns prelaunch arming."""
         with self._launched_lock:

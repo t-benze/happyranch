@@ -482,6 +482,14 @@ class RecoveryResult:
 class CleanupInspectionBackend(Protocol):
     """Optional capability; exact observations do not themselves open admission."""
 
+    def prepare_cleanup_target(self, pending: PendingHandle, timeout: float = 2.0) -> CleanupTarget | None:
+        """Prepare only the parent and prove reserved unit/path absence.
+
+        Optional default provides no descriptor or proof. Backends without
+        this capability retain their existing launch behavior.
+        """
+        return None
+
     def cleanup_target(self, running: RunningHandle) -> CleanupTarget: ...
 
     def inspect_cleanup(self, target: CleanupTarget, timeout: float = 2.0) -> CleanupObservation: ...
