@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -76,7 +77,7 @@ def linux_sockets(pid: int, result: list[dict]) -> None:
 
 
 def darwin_sockets(pids: set[int]) -> tuple[list[dict], dict]:
-    # -Tf exposes SO_ACCEPTCONN for Unix sockets; -Ts exposes TCP state.
+    # -Ts exposes TCP state; Darwin may omit all T fields for Unix sockets.
     # Retain the unabridged selected-PID lsof fields as native evidence.
     commands, output = [], []
     # Separate selectors: -a -i -U would intersect disjoint socket families.
@@ -110,6 +111,12 @@ def darwin_sockets(pids: set[int]) -> tuple[list[dict], dict]:
         listener = state == "LISTEN" or any("ACCEPTCONN" in flag for flag in row["flags"])
         name = row.get("n", "")
         remote = name.split("->", 1)[1] if "->" in name else ""
+        if row["t"] == "unix":
+            # Darwin lsof renders an unnamed connected Unix socket's peer PCB
+            # as ->0x... . Named/no-peer or unresolved roles fail closed. Match
+            # the whole NAME so an arrow in a filesystem path cannot hide it.
+            peer = re.fullmatch(r"->0x([0-9a-fA-F]+)", name)
+            listener = listener or not (peer and int(peer[1], 16))
         result.append(dict(pid=row["pid"], fd=row["fd"], family=protocol, local=name.split("->", 1)[0],
                            remote=remote, state=state, listener=listener, flags=row["flags"]))
     return result, dict(commands=commands)

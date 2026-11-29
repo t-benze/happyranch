@@ -258,8 +258,15 @@ uses Foundation `Process` and the **shipping `HomePipeTransport.swift`**, compil
 with the shipping error type, to launch the real Darwin helper/session over
 pipes. It uses the same sibling upstream, phase checks and established-TCP
 endpoint assertion. Darwin observations retain PID/PPID/start-time trees and
-selected-PID `lsof -nP` TCP/UDP and Unix fields, including Unix `ACCEPTCONN` from
-`-Tf`. Its synthetic oracle covers TCP4/TCP6 and filesystem Unix; Linux abstract
+selected-PID `lsof -nP` TCP/UDP and Unix fields. Darwin can omit every Unix state
+field: only a whole Unix NAME of `->0x<nonzero hexadecimal peer PCB>` identifies
+an unnamed connected socket, including inherited socketpairs, as a non-listener.
+Explicit `LISTEN`/`ACCEPTCONN` still counts as a listener. Named/no-peer sockets
+and every unresolved Unix role count as listeners, including absent names,
+`->(none)` and null/malformed peers; an arrow inside a pathname is not peer proof.
+This assumes Darwin lsof's peer-PCB NAME format; absent peer evidence fails the
+census conservatively. TCP state classification is unchanged.
+Its synthetic oracle covers TCP4/TCP6 and filesystem Unix; Linux abstract
 Unix addresses are unavailable on Darwin. Missing observations or a failed
 oracle cannot produce a zero-listener acceptance. QA can also run directly:
 
@@ -276,8 +283,8 @@ The Linux command keeps its existing toolchain/cache behavior. Every helper buil
 step and native Swift compile records full stdout/stderr byte counts and SHA256s.
 On nonzero exit, the report also keeps each stream's last 4096 bytes, decoded as
 UTF-8 with replacement, so `probe.json` retains the failure reason.
-Portable checks for these report and provisioning contracts run without Darwin,
-network access or tool installation:
+Portable checks for these report, provisioning and socket-observation contracts
+run without Darwin, network access or tool installation:
 
 ```sh
 python3 -B -m unittest scripts.mac_native.test_client_census scripts.mac_native.test_toolchain scripts.mac_native.test_provisioning -v

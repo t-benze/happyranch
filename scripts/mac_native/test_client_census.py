@@ -16,6 +16,80 @@ from scripts.mac_native.toolchain import PINS, environment, parse_pins
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import client_census
+import client_census_sockets
+
+
+class DarwinSocketTests(unittest.TestCase):
+    def observe(self, internet: str, unix: str) -> tuple[list[dict], dict]:
+        with patch("client_census_sockets.subprocess.run", side_effect=[
+            subprocess.CompletedProcess([], 0 if internet else 1, internet, ""),
+            subprocess.CompletedProcess([], 0 if unix else 1, unix, ""),
+        ]):
+            return client_census_sockets.darwin_sockets({99755, 99756})
+
+    def test_build111_oracle_and_internet_roles(self) -> None:
+        # Exact positive-oracle fields from QA build111, including the Unix
+        # listener's absent T fields. Product phases never ran in that build.
+        internet = (
+            "p99756\nf4\ntIPv4\nPTCP\nn127.0.0.1:56380\nTST=LISTEN\n"
+            "TQR=0\nTQS=0\n"
+            "TSO=ACCEPTCONN,PQLEN=0,QLEN=0,QLIM=128,RCVBUF=1048576,REUSEADDR,SNDBUF=1048576\n"
+            "TSS=UNKNOWN=0x100\nTTF=MSS=512,UNKNOWN=0xa0\n"
+            "f5\ntIPv6\nPTCP\nn[::1]:56383\nTST=LISTEN\nTQR=0\nTQS=0\n"
+            "TSO=ACCEPTCONN,PQLEN=0,QLEN=0,QLIM=128,RCVBUF=1048576,REUSEADDR,SNDBUF=1048576\n"
+            "TSS=UNKNOWN=0x100\nTTF=MSS=1024,UNKNOWN=0xa0\n"
+        )
+        unix = "p99756\nf6\ntunix\nn/tmp/hr-native-oracle-1426194682/oracle\n"
+        # Additional synthetic Internet rows guard the unchanged TCP/UDP rule.
+        connections = (
+            "p99755\nf7\ntIPv4\nPTCP\nn127.0.0.1:50000->127.0.0.1:56367\nTST=ESTABLISHED\n"
+            "f8\ntIPv6\nPTCP\nn[::1]:50001->[::1]:56367\nTST=ESTABLISHED\n"
+            "f9\ntIPv4\nPUDP\nn*:50002\n"
+        )
+        sockets, raw = self.observe(internet + connections, unix)
+        self.assertEqual([row["fd"] for row in sockets if row["listener"]], ["4", "5", "6"])
+        oracle = {"listeners": [row for row in sockets if row["listener"]]}
+        client_census_sockets.check_oracle(oracle, abstract=False)
+        with self.assertRaisesRegex(RuntimeError, "client tree owns"):
+            client_census_sockets.check_clean(oracle, None)
+        self.assertEqual([(row["fd"], row["family"], row["remote"], row["state"])
+                          for row in sockets if row["fd"] in ("7", "8", "9")], [
+            ("7", "tcp", "127.0.0.1:56367", "ESTABLISHED"),
+            ("8", "tcp", "[::1]:56367", "ESTABLISHED"),
+            ("9", "udp", "", ""),
+        ])
+        self.assertEqual(raw["commands"][0]["stdout"], internet + connections)
+        self.assertEqual(raw["commands"][1]["stdout"], unix)
+
+    def test_unix_peer_roles_fail_closed(self) -> None:
+        # Supported Darwin lsof NAME shapes, supplied at the OS boundary.
+        # Only the named oracle above is a build111 runtime observation.
+        cases = [
+            ("connected", "n->0x1234AbCd\n", "", False),
+            ("named", "n/tmp/oracle\n", "", True),
+            ("missing-name", "", "", True),
+            ("empty-name", "n\n", "", True),
+            ("no-peer", "n->(none)\n", "", True),
+            ("no-address", "nno address\n", "", True),
+            ("unknown-family", "nunknown sun_family (99)\n", "", True),
+            ("null-peer", "n->0x0000\n", "", True),
+            ("malformed-peer", "n->0xnothex\n", "", True),
+            ("arrow-in-path", "n/tmp/oracle->0x1234\n", "", True),
+            ("explicit-listen", "n->0x1234\n", "TST=LISTEN\n", True),
+            ("explicit-accept", "n->0x1234\n", "TSO=ACCEPTCONN\n", True),
+        ]
+        for label, name, flags, listener in cases:
+            with self.subTest(role=label):
+                sockets, _ = self.observe("", "p99755\nf0\ntunix\n" + name + flags)
+                self.assertEqual(len(sockets), 1)
+                self.assertEqual(sockets[0]["listener"], listener)
+                observation = {"listeners": [row for row in sockets if row["listener"]], "established_tcp": []}
+                if listener:
+                    with self.assertRaisesRegex(RuntimeError, "client tree owns"):
+                        client_census_sockets.check_clean(observation, None)
+                else:
+                    client_census_sockets.check_clean(observation, None)
+                    self.assertEqual(sockets[0]["remote"], "0x1234AbCd")
 
 
 class CensusBuildTests(unittest.TestCase):
