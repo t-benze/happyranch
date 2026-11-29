@@ -199,9 +199,17 @@ public struct AppHTTPResponseParser {
     private var chunkRemaining: Int?
     private var chunkCRLF = false
     private var trailers = false
+    private var events = false
+    private var bodyBytes = 0
+    private let bodyLimit = 128 * 1024 * 1024
     public private(set) var complete = false
     private let head: Bool
     public init(head: Bool = false) { self.head = head }
+
+    private mutating func admitBody(_ count: Int) throws {
+        guard events || count <= bodyLimit - bodyBytes else { throw AppAPIError.invalidResponse }
+        if !events { bodyBytes += count }
+    }
 
     public mutating func receive(_ data: Data, eof: Bool = false) throws -> [AppAPIEvent] {
         guard !complete else { if data.isEmpty { return [] }; throw AppAPIError.invalidResponse }
@@ -223,8 +231,10 @@ public struct AppHTTPResponseParser {
                 guard let colon = line.firstIndex(of: ":"), colon != line.startIndex else { throw AppAPIError.invalidResponse }
                 let name = line[..<colon].lowercased()
                 let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                guard name.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "!#$%&'*+-.^_`|~".utf8.contains($0) }),
+                      value.utf8.allSatisfy({ $0 >= 32 && $0 <= 126 }) else { throw AppAPIError.invalidResponse }
                 if let previous = fields[name] {
-                    guard !["content-length", "transfer-encoding", "content-type"].contains(name) else { throw AppAPIError.invalidResponse }
+                    guard !["content-length", "transfer-encoding", "content-type", "connection", "upgrade"].contains(name) else { throw AppAPIError.invalidResponse }
                     fields[name] = previous + ", " + value
                 } else { fields[name] = value }
             }
@@ -232,9 +242,10 @@ public struct AppHTTPResponseParser {
                 guard encoding.lowercased() == "chunked", fields["content-length"] == nil else { throw AppAPIError.invalidResponse }
                 chunked = true
             }
+            self.events = fields["content-type"]?.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces).lowercased() == "text/event-stream"
             if let length = fields["content-length"] {
                 guard !length.isEmpty, length.utf8.allSatisfy({ (48...57).contains($0) }),
-                      let count = Int(length) else { throw AppAPIError.invalidResponse }
+                      let count = Int(length), head || status == 204 || status == 304 || self.events || count <= bodyLimit else { throw AppAPIError.invalidResponse }
                 remaining = count
             }
             pending.removeSubrange(..<end.upperBound); headersRead = true
@@ -244,14 +255,13 @@ public struct AppHTTPResponseParser {
         while !pending.isEmpty && !complete {
             if !chunked {
                 let count = min(remaining ?? pending.count, pending.count)
-                if count > 0 { events.append(.bytes(Data(pending.prefix(count)))); pending.removeFirst(count) }
+                if count > 0 { try admitBody(count); events.append(.bytes(Data(pending.prefix(count)))); pending.removeFirst(count) }
                 if let left = remaining { remaining = left - count; if remaining == 0 { complete = true } }
                 break
             }
             if trailers {
                 if pending.starts(with: Data("\r\n".utf8)) { pending.removeFirst(2); complete = true }
-                else if let end = pending.range(of: Data("\r\n\r\n".utf8)) { pending.removeSubrange(..<end.upperBound); complete = true }
-                else if pending.count > 65536 { throw AppAPIError.invalidResponse }
+                else if pending.count >= 2 { throw AppAPIError.invalidResponse }
                 break
             }
             if chunkCRLF {
@@ -267,13 +277,13 @@ public struct AppHTTPResponseParser {
                       let line = String(data: pending[..<end.lowerBound], encoding: .ascii),
                       let number = line.split(separator: ";", maxSplits: 1).first,
                       !number.isEmpty, number.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
-                      let size = Int(number, radix: 16) else { throw AppAPIError.invalidResponse }
+                      let size = Int(number, radix: 16), self.events || size <= bodyLimit - bodyBytes else { throw AppAPIError.invalidResponse }
                 pending.removeSubrange(..<end.upperBound)
                 if size == 0 { trailers = true; continue }; chunkRemaining = size
             }
             if let left = chunkRemaining {
                 let count = min(left, pending.count)
-                if count > 0 { events.append(.bytes(Data(pending.prefix(count)))); pending.removeFirst(count) }
+                if count > 0 { try admitBody(count); events.append(.bytes(Data(pending.prefix(count)))); pending.removeFirst(count) }
                 chunkRemaining = left - count
                 if chunkRemaining == 0 { chunkRemaining = nil; chunkCRLF = true }
             }

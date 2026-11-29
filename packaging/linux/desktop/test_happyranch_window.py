@@ -2572,11 +2572,16 @@ class StartupLifecycleTests(unittest.TestCase):
             for contract in (None, {}, {"current": 0, "min_client": 1}, {"current": 2, "min_client": 2}):
                 with self.assertRaises(window.LaunchError):
                     window.relaunch_assets(prefix, contract)
-            (desktop / "app_startup_selection.py").unlink()
-            with self.assertRaises(window.LaunchError):
-                window.relaunch_assets(prefix, known)
-            (desktop / "app_startup_selection.py").write_text("# changed\n")
-            self.assertNotEqual(window.relaunch_assets(prefix, known), digest)
+            for name in ("app_startup_selection.py", "client_pipe.py"):
+                resource = desktop / name
+                original = resource.read_bytes()
+                resource.unlink()
+                with self.subTest(missing=name), self.assertRaises(window.LaunchError):
+                    window.relaunch_assets(prefix, known)
+                resource.write_bytes(original + b"\n# changed\n")
+                self.assertNotEqual(window.relaunch_assets(prefix, known), digest)
+                resource.write_bytes(original)
+                self.assertEqual(window.relaunch_assets(prefix, known), digest)
 
 
 if __name__ == "__main__":

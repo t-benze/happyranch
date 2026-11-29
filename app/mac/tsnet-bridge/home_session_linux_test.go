@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/binary"
 	"encoding/json"
 	"io"
 	"log"
@@ -94,12 +93,17 @@ func TestHomeSessionBackpressuredCancel(t *testing.T) {
 				t.Fatal("launch delivery failed")
 			}
 			reader := bufio.NewReader(output)
-			ready, err := reader.ReadString('\n')
-			if err != nil || !strings.HasPrefix(ready, "0 ") {
+			ready, err := readHomeFrame(reader)
+			if err != nil || ready.kind != homeFrameReady || len(ready.data) < 5 {
 				t.Fatal("membership readiness missing")
 			}
-			var size uint32
-			if binary.Read(reader, binary.BigEndian, &size) != nil || int(size) <= capacity+reader.Buffered() {
+			// Read only the fixed header, deliberately leave the state payload.
+			var header [16]byte
+			if _, err := io.ReadFull(reader, header[:]); err != nil || header[4] != homeFrameState {
+				t.Fatal("snapshot header missing")
+			}
+			size := int(header[12])<<24 | int(header[13])<<16 | int(header[14])<<8 | int(header[15])
+			if size <= capacity+reader.Buffered() {
 				t.Fatal("snapshot cannot saturate pipe")
 			}
 			// Stop reading mid-frame, and observe a completely full kernel pipe.
@@ -152,4 +156,13 @@ func TestHomeSessionBackpressuredCancel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func assertHomeListenerCensus(t *testing.T, pid int, phase string) {
+	t.Helper()
+	rows := peerCensusPID(t, pid)
+	if n := peerCensusListeners(rows); n != 0 {
+		t.Fatalf("helper %s: got %d TCP/Unix listeners, want zero", phase, n)
+	}
+	t.Logf("helper %s: ZERO TCP, ZERO Unix listeners", phase)
 }

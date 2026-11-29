@@ -3,11 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
-	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,19 +18,17 @@ import (
 	"tailscale.com/tsnet"
 )
 
-// Session mode accepts legacy v2 joins or the closed v3 memory-state variant.
+// HRP1 session mode accepts v2 trust joins or the closed v3 memory-state variant.
 // Add the internal absolute placeholder only AFTER checking forbidden keys;
 // the existing exact parser and validator still own every trust field.
 func readHomeSessionLaunch(in io.Reader) (homeSessionLaunch, error) {
-	var size uint32
-	if binary.Read(in, binary.BigEndian, &size) != nil || size == 0 || size > homeSessionLaunchLimit {
+	frame, err := readHomeFrame(in)
+	if err != nil || frame.kind != homeFrameLaunch {
 		return homeSessionLaunch{}, errHomeTrust
 	}
-	data := make([]byte, size)
+	data := frame.data
+	size := len(data)
 	defer clear(data)
-	if _, err := io.ReadFull(in, data); err != nil {
-		return homeSessionLaunch{}, errHomeTrust
-	}
 	if fields, err := sessionObject(data); err == nil && bytes.Equal(fields["version"], []byte("3")) {
 		return readSavedSessionLaunch(data, fields)
 	}
@@ -221,13 +216,20 @@ func (s *homeSession) Close() error {
 
 func homeSessionMain(in io.ReadCloser, out io.Writer) {
 	defer in.Close()
+	input, err := homePipeInput(in)
+	if err != nil {
+		_ = writeHomeResult(out, homeTrustRefused)
+		return
+	}
+	in = input.(io.ReadCloser)
+	defer in.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
 	defer stop()
 	// Also interrupt a partial launch frame; no scratch exists at that point.
 	interrupt := context.AfterFunc(ctx, func() { _ = in.Close() })
 	defer interrupt()
 	if code := runHomeSession(ctx, in, out); code != 0 {
-		fmt.Fprintln(out, code)
+		_ = writeHomeResult(out, code)
 	}
 }
 
@@ -267,55 +269,35 @@ func (session *homeSession) serve(ctx context.Context, in io.Reader, out io.Writ
 			code = managedStateError
 		}
 	}()
-	if pipe, ok := out.(*os.File); ok {
-		// Inherited stdout is blocking and cannot accept Go deadlines. Use a
-		// nonblocking duplicate registered with the runtime poller instead.
-		fd, err := unix.Dup(int(pipe.Fd()))
-		if err != nil {
-			return managedStateError
-		}
-		if unix.SetNonblock(fd, true) != nil {
-			unix.Close(fd)
-			return managedStateError
-		}
-		output := os.NewFile(uintptr(fd), "home-session-output")
-		defer output.Close()
-		if output.SetWriteDeadline(time.Time{}) != nil {
-			return managedStateError
-		}
-		interruptOutput := context.AfterFunc(session.engine.ctx, func() {
-			_ = output.SetWriteDeadline(time.Now())
-		})
-		defer interruptOutput()
-		out = output
-	}
-	cancel := context.AfterFunc(ctx, cancelManaged)
-	defer cancel()
-	// EOF closes admission during Up as well as while relaying. Never read
-	// another launch object or accept a replacement credential in this process.
-	go func() { _, _ = io.Copy(io.Discard, in); cancelManaged() }()
-	if code = session.up(); code != 0 {
-		return code
-	}
-	listener, err := homeListener(cfg.SocketPath)
+	output, finishOutput, err := homePipeOutput(session.engine.ctx, out)
 	if err != nil {
 		return managedStateError
 	}
-	defer listener.Close()
-	if writeHomeReady(out, session.engine.selfNodeID) != nil {
+	defer finishOutput()
+	pipe, err := newHomePipe(session.engine.ctx, in, output, cfg.Target)
+	if err != nil {
+		return homeTrustRefused
+	}
+	defer pipe.close()
+	cancel := context.AfterFunc(ctx, cancelManaged)
+	defer cancel()
+	if code = session.up(); code != 0 {
+		return code
+	}
+	if pipe.admit(session.engine.selfNodeID) != nil {
 		if session.engine.ctx.Err() != nil {
 			return 0
 		}
 		return managedStateError
 	}
 	if session.state != nil {
-		if session.exportState(out) != nil {
+		if session.exportState(pipe) != nil {
 			if session.engine.ctx.Err() != nil {
 				return 0
 			}
 			return managedStateError
 		}
-		// Only this goroutine writes after the synchronous ready/snapshot pair.
+		// State and runtime frames share the pipe serializer.
 		// Notifications coalesce; each frame contains the entire current store.
 		exportCtx, finish := context.WithCancel(session.engine.ctx)
 		done := make(chan struct{})
@@ -327,7 +309,7 @@ func (session *homeSession) serve(ctx context.Context, in io.Reader, out io.Writ
 				case <-exportCtx.Done():
 					return
 				case <-session.state.changed:
-					if session.exportState(out) != nil {
+					if session.exportState(pipe) != nil {
 						cancelManaged()
 						return
 					}
@@ -335,7 +317,6 @@ func (session *homeSession) serve(ctx context.Context, in io.Reader, out io.Writ
 			}
 		}()
 	}
-	host, _, _ := net.SplitHostPort(cfg.Target)
-	serveHomeRuntime(session.engine.ctx, listener, host)
+	<-pipe.ctx.Done()
 	return 0
 }

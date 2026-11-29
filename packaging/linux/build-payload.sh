@@ -219,6 +219,7 @@ cp "$WORK/source/packaging/linux/desktop/client_store.py" \
     "$PAYLOAD/share/happyranch/desktop/"
 cp "$WORK/source/packaging/linux/desktop/client_session.py" \
     "$WORK/source/packaging/linux/desktop/client_runtime.py" \
+    "$WORK/source/packaging/linux/desktop/client_pipe.py" \
     "$WORK/source/packaging/linux/desktop/client_model.py" \
     "$WORK/source/packaging/linux/desktop/client_ui.py" \
     "$WORK/source/runtime/remote_access/invite_v2.py" "$PAYLOAD/share/happyranch/desktop/"

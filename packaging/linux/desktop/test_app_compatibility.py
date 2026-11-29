@@ -1,4 +1,4 @@
-"""Native compatibility boundary over real local HTTP and a pinned Unix peer."""
+"""Native compatibility boundary over real local and remote HTTP peers."""
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
@@ -14,6 +14,7 @@ import time
 from types import SimpleNamespace
 import unittest
 import uuid
+from unittest.mock import patch
 
 from gi.repository import GLib
 from app_scheme_webkit import LocalDaemon, RemoteDaemon, Transfer
@@ -23,35 +24,6 @@ import test_remote_runtime as peers
 class CompatibilityTests(peers.PeerFixture):
     app = peers.SchemeTests.app
     forward = peers.SchemeTests.forward
-
-    def setUp(self) -> None:
-        super().setUp()
-        directory = tempfile.TemporaryDirectory(prefix="hr-gate-", dir="/tmp")
-        self.addCleanup(directory.cleanup)
-        peer = self.server.RequestHandlerClass
-
-        class Helper(peer):
-            def handle(self) -> None:
-                self.connection.sendall(b"\0\0\0\0")
-                super().handle()
-
-        helper = socketserver.ThreadingUnixStreamServer(str(Path(directory.name) / "dial"), Helper)
-        os.chmod(helper.server_address, 0o600)
-        acceptor = threading.Thread(target=helper.serve_forever, kwargs={"poll_interval": 0.01})
-        acceptor.start()
-
-        def cleanup() -> None:
-            helper.shutdown()
-            helper.server_close()
-            acceptor.join(1)
-            # The stand-in process belongs to this test, never session.stop.
-            self.session._process, self.session._directory = None, None
-
-        self.addCleanup(cleanup)
-        self.session._directory = Path(directory.name)
-        self.session._node = "synthetic-node"
-        self.session._process = SimpleNamespace(pid=os.getpid(), poll=lambda: None)
-        self.session.dial = peers.client.ClientSession.dial.__get__(self.session)
 
     def targets(self) -> tuple:
         return LocalDaemon(self.server.server_port), RemoteDaemon(self.session, ready=True)
@@ -137,11 +109,9 @@ class CompatibilityTests(peers.PeerFixture):
             reserved.bind(("127.0.0.1", 0))
             local = LocalDaemon(reserved.getsockname()[1])
             self.assert_error(self.forward(self.app(local)), "target_unreachable")
-        directory = self.session._directory
-        self.session._directory = directory / "absent"
-        daemon = RemoteDaemon(self.session, ready=True)
-        self.assert_error(self.forward(self.app(daemon)), "target_unreachable")
-        self.session._directory = directory
+        daemon = RemoteDaemon(self.session,ready=True)
+        with patch.object(self.session,"dial",side_effect=peers.client.ClientError("peerUnavailable")):
+            self.assert_error(self.forward(self.app(daemon)),"target_unreachable")
         self.assertEqual(self.forward(self.app(daemon))["status"], 200)
         self.assertEqual([path for path, *_ in self.observed], ["/api/v1/health", "/api/v1/probe"])
         self.assertFalse(self.session._streams)

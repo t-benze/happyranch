@@ -17,8 +17,10 @@ final class HomeBridgeProcessTests: XCTestCase {
         XCTAssertTrue(fake.lastArguments == ["--home-bridge-v2"], "Only fixed helper mode may enter argv")
         XCTAssertTrue(fake.lastEnvironment == [:], "No inherited proxy/trust/debug/keylog variables may enter env")
         let input = try XCTUnwrap(fake.lastPipedInput)
-        let length = try XCTUnwrap(input.read(upToCount: 4))
-        let size = length.reduce(0) { ($0 << 8) | Int($1) }
+        let length = try XCTUnwrap(input.read(upToCount: 16))
+        XCTAssertEqual(length.prefix(4), Data("HRP1".utf8))
+        XCTAssertEqual(length[4], 1)
+        let size = length.suffix(4).reduce(0) { ($0 << 8) | Int($1) }
         let data = try XCTUnwrap(input.read(upToCount: size))
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertTrue((fields["joinKey"] as? String).map { Data($0.utf8) == secret } == true, "Join key must cross private stdin")
@@ -28,7 +30,7 @@ final class HomeBridgeProcessTests: XCTestCase {
         XCTAssertTrue(fields["dialIP"] as? String == trust().dialIP)
         XCTAssertTrue(fields["homeID"] as? String == trust().homeID)
         XCTAssertTrue(fields["controlPlaneID"] as? String == trust().controlPlaneID)
-        XCTAssertEqual(Set(fields.keys), ["version", "caDER", "fingerprint", "dialIP", "homeID", "controlPlaneID", "controlURL", "hostname", "stateDirectory", "joinKey", "socketPath", "target"])
+        XCTAssertEqual(Set(fields.keys), ["version", "caDER", "fingerprint", "dialIP", "homeID", "controlPlaneID", "controlURL", "hostname", "stateDirectory", "joinKey", "target"])
         XCTAssertEqual(helper.stableNodeID, "synthetic-stable-node")
         XCTAssertFalse(String(describing: helper).contains("JOIN-KEY-CANARY"), "No secret reflection")
     }
@@ -44,7 +46,7 @@ final class HomeBridgeProcessTests: XCTestCase {
             XCTAssertTrue(error as? ManagedNetworkError == .homeReapprovalRequired)
         }
         XCTAssertEqual(fake.launchCallCount, 0)
-        fake.pipedReadyResponse = Data("0\n".utf8)
+        fake.pipedReadyResponse = Data("0 legacy-helper\n0".utf8)
         XCTAssertThrowsError(try helper.start(trust: t, hostname: "synthetic-mac", stateDirectory: "/synthetic/no-node", joinKey: Data()))
         XCTAssertNil(helper.stableNodeID)
     }
@@ -87,8 +89,10 @@ final class HomeBridgeProcessTests: XCTestCase {
         XCTAssertEqual(updated.trust, target)
         XCTAssertEqual(updated.binding, credential.binding)
         let input = try XCTUnwrap(fake.lastPipedInput)
-        let length = try XCTUnwrap(input.read(upToCount: 4))
-        let size = length.reduce(0) { ($0 << 8) | Int($1) }
+        let length = try XCTUnwrap(input.read(upToCount: 16))
+        XCTAssertEqual(length.prefix(4), Data("HRP1".utf8))
+        XCTAssertEqual(length[4], 1)
+        let size = length.suffix(4).reduce(0) { ($0 << 8) | Int($1) }
         let data = try XCTUnwrap(input.read(upToCount: size))
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let recovery = try XCTUnwrap(fields["recovery"] as? [String: String])

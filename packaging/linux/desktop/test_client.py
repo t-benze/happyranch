@@ -26,20 +26,29 @@ SPEC.loader.exec_module(client)
 BEARER = "hrpin_1_" + "b" * 64
 HANDLE = "a" * 64
 
-# A real executable peer exercises private stdin/stdout, Linux SO_PEERCRED,
+# A real executable peer exercises private stdin/stdout, multiplexed frames,
 # fragmented status/HTTP, EOF and signals. It never implements client policy.
 HELPER = r'''#!/usr/bin/python3
 import json, os, signal, socket, struct, sys, threading, time
 from pathlib import Path
 root = Path(__file__).parent.parent
 mode = (root / "mode").read_text() if (root / "mode").exists() else "normal"
-size = struct.unpack("!I", sys.stdin.buffer.read(4))[0]
-cfg = json.loads(sys.stdin.buffer.read(size))
+def exact(size):
+    data = b""
+    while len(data) < size:
+        part = sys.stdin.buffer.read(size-len(data))
+        if not part: raise EOFError()
+        data += part
+    return data
+magic, kind, sid, size = struct.unpack("!4sB3xII", exact(16))
+assert magic == b"HRP1" and kind == 1 and sid == 0
+cfg = json.loads(exact(size))
 (root / "launch").write_text(json.dumps({"argv": sys.argv[1:], "env": dict(os.environ), "cfg": cfg}))
-listener = socket.socket(socket.AF_UNIX)
-listener.bind(cfg["socketPath"])
-os.chmod(cfg["socketPath"], 0o600)
-listener.listen(32)
+output_lock = threading.RLock()
+def frame(kind, sid, data, magic=b"HRP1"):
+    raw = struct.pack("!4sB3xII", magic, kind, sid, len(data)) + data
+    with output_lock:
+        for offset in range(0,len(raw),7): os.write(1,raw[offset:offset+7])
 lock = threading.Lock()
 count = 0
 
@@ -50,8 +59,6 @@ def send(conn, data):
 def serve(conn):
     global count
     try:
-        for byte in b"\0\0\0\0":
-            conn.sendall(bytes([byte]))
         raw = b""
         while not raw.endswith(b"\r\n\r\n"):
             part = conn.recv(1)
@@ -89,6 +96,7 @@ def serve(conn):
             return
         if (root / "reply").exists():
             send(conn, (root / "reply").read_bytes())
+            if path == "/bounds": conn.recv(1)
             return
         status = 200
         if path == "/pair/invite":
@@ -110,35 +118,73 @@ def serve(conn):
     finally:
         conn.close()
 
-def accept():
-    while True:
-        try: conn, _ = listener.accept()
-        except OSError: return
-        threading.Thread(target=serve, args=(conn,), daemon=True).start()
-threading.Thread(target=accept, daemon=True).start()
+streams = {}
+condition = threading.Condition()
+def pump(sid, sock):
+    try:
+        while True:
+            with condition:
+                while sid in streams and streams[sid][1] == 0: condition.wait()
+                if sid not in streams: return
+                count = min(16384, streams[sid][1])
+            data = sock.recv(count)
+            if not data: return
+            with condition:
+                if sid not in streams: return
+                streams[sid][1] -= len(data)
+            frame(5,sid,data)
+    except OSError: pass
+    finally:
+        frame(7,sid,struct.pack("!i",-14 if (root / "fail-close").exists() else 0))
+        sock.close()
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 if mode != "hang-ready":
-    ready = b"-22\n" if mode == "identity-refused" else b"0 replacement-node\n" if mode == "identity-changed" else b"0 node-synthetic\n" if mode != "bad-ready" else b"0 bad node\n"
-    for byte in ready:
-        os.write(1, bytes([byte]))
+    node = b"replacement-node" if mode == "identity-changed" else b"node-synthetic"
+    if mode == "bad-ready": node = b"bad node"
+    status = -22 if mode == "identity-refused" else 0
+    frame(2,0,struct.pack("!i",status) + (node if status == 0 else b""), b"HRP0" if mode == "old-version" else b"HRP1")
 if cfg.get("saveIntent"):
     def state(changed=False):
         body = json.dumps({"version": 1, "controlPlaneID": cfg["controlPlaneID"], "stableNodeID": "node-synthetic",
                            "store": {"auxiliary": "Y2hhbmdlZA==" if changed else "U1RBVEUtQ0FOQVJZ"}}).encode()
         if mode == "bad-state": body = b"{}"
-        os.write(1, struct.pack("!I", 65537 if mode == "oversize-state" else len(body)) + body)
+        if mode == "oversize-state": body = b"x"*65537
+        frame(3,0,body)
     state()
     signal.signal(signal.SIGUSR1, lambda *_: state(True))
 if mode == "ignore-stop":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     (root / "ignoring").touch()
     while True: time.sleep(1)
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 try:
-    sys.stdin.buffer.read()
-finally:
-    listener.close()
-    Path(cfg["socketPath"]).unlink(missing_ok=True)
+    while True:
+        magic, kind, sid, size = struct.unpack("!4sB3xII", exact(16))
+        assert magic == b"HRP1"
+        data = exact(size)
+        if kind == 4:
+            if mode == "hang-open" and sid == 1: continue
+            local, app = socket.socketpair()
+            with condition: streams[sid] = [local,65536]
+            frame(4,sid,struct.pack("!i",0))
+            threading.Thread(target=serve,args=(app,),daemon=True).start()
+            threading.Thread(target=pump,args=(sid,local),daemon=True).start()
+        elif kind == 5 and sid in streams:
+            streams[sid][0].sendall(data)
+            frame(6,sid,struct.pack("!I",len(data)))
+        elif kind == 6:
+            with condition:
+                if sid in streams: streams[sid][1] += struct.unpack("!I",data)[0]
+                condition.notify_all()
+        elif kind == 7:
+            with (root / "closed-streams").open("a") as closed: closed.write(str(sid) + "\n")
+            with condition:
+                item = streams.pop(sid,None)
+                condition.notify_all()
+            if item:
+                try: item[0].shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+                item[0].close()
+except (EOFError,OSError): pass
 '''
 
 
@@ -185,16 +231,10 @@ class ClientTests(unittest.TestCase):
     def requests(self) -> list[dict]:
         return [json.loads(line) for line in (self.prefix / "requests").read_text().splitlines()]
 
-    def browser(self, request: bytes) -> bytes:
-        port = int(self.session.open_runtime().split(":")[-1][:-1])
-        with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
-            request = request.replace(b"HOST", f"127.0.0.1:{port}".encode())
-            for part in (request[:13], request[13:]):
-                stream.sendall(part)
-            data = bytearray()
-            while chunk := stream.recv(65536):
-                data.extend(chunk)
-            return bytes(data)
+    def call(self, method: str, path: str, headers: dict | None = None, body: bytes = b"") -> object:
+        call = client._runtime.RemoteCall(self.session.dial, self.session.release, self.session._credential)
+        self.addCleanup(call.close)
+        return call.send(method,path,headers or {},body)
 
     def test_launch_environment_ownership_and_reap(self) -> None:
         self.joined()
@@ -203,17 +243,14 @@ class ClientTests(unittest.TestCase):
         # CPython itself may add LC_CTYPE; launch env must still have no controls.
         self.assertLessEqual(set(record["env"]), {"XDG_RUNTIME_DIR", "LC_CTYPE"})
         self.assertEqual(set(record["cfg"]), {"version", "caDER", "dialIP", "homeID", "controlPlaneID", "fingerprint",
-                                             "controlURL", "hostname", "joinKey", "socketPath", "target"})
+                                             "controlURL", "hostname", "joinKey", "target"})
         self.assertEqual(record["cfg"]["version"], 2)
         self.assertTrue(record["cfg"]["joinKey"])
-        directory = Path(record["cfg"]["socketPath"]).parent
-        self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
         stream = self.session.dial(time.monotonic() + 2)
         process = self.session._process
         self.session.stop()
         self.assertIsNotNone(process.returncode)
         self.assertEqual(stream.fileno(), -1)
-        self.assertFalse(directory.exists())
         with self.assertRaises(client.ClientError):
             self.session.dial(time.monotonic() + 2)
         self.assertEqual(list(self.runtime.iterdir()), [])
@@ -259,7 +296,8 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("joinKey", launch)
         self.assertEqual(resumed._pair_secret, "")
         self.assertEqual(resumed._handle, "")
-        self.assertTrue(resumed.open_runtime().startswith("http://127.0.0.1:"))
+        resumed.health()
+        self.assertFalse(hasattr(resumed, "open_runtime"))
         self.assertTrue(all(item["head"].startswith("GET /api/v1/health ") for item in self.requests()[before:]))
         (self.prefix / "reply").write_bytes(b'HTTP/1.1 403 Refused\r\nContent-Length: 30\r\n\r\n{"error": "revocation_denied"}')
         with self.assertRaisesRegex(client.ClientError, "^revoked$"):
@@ -462,59 +500,56 @@ class ClientTests(unittest.TestCase):
             with self.subTest(headers=headers), self.assertRaisesRegex(client.ClientError, "^protocol$"):
                 self.session.health()
 
-    def test_bootstrap_headers_http_and_upload(self) -> None:
+    def test_native_headers_http_and_upload(self) -> None:
         self.paired()
-        response = self.browser(b"GET /api/v1/auth/bootstrap HTTP/1.1\r\nHost: HOST\r\n\r\n")
-        self.assertIn(b"hr_session_", response)
-        self.assertNotIn(BEARER.encode(), response)
-        self.assertFalse(any("bootstrap" in row["head"] for row in self.requests()))
-        request = (b"POST /upload HTTP/1.1\r\nHost: HOST\r\nAuthorization: Bearer JS-CANARY\r\n"
-                   b"X-HappyRanch-Device-Credential: SPOOF-CANARY\r\nX-Tailscale-User: ID-CANARY\r\n"
-                   b"Connection: close, x-hide\r\nX-Hide: HOP-CANARY\r\nContent-Length: 4\r\n\r\nbody")
-        self.assertIn(b"200 Result", self.browser(request))
+        response = self.call("POST", "/upload", {"Authorization":"Bearer JS-CANARY",
+            "X-HappyRanch-Device-Credential":"SPOOF-CANARY", "X-Tailscale-User":"ID-CANARY",
+            "Connection":"close, x-hide", "X-Hide":"HOP-CANARY"}, b"body")
+        self.assertEqual(response.status,200)
+        response.close()
         forwarded = self.requests()[-1]
         for canary in ("JS-CANARY", "SPOOF-CANARY", "ID-CANARY", "HOP-CANARY"):
-            self.assertNotIn(canary, forwarded["head"])
-        self.assertEqual(forwarded["head"].count(BEARER), 1)
-        self.assertEqual(forwarded["body"], "body")
-        self.assertIn(b"200 Result", self.browser(b"POST /upload HTTP/1.1\r\nHost: HOST\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nbody\r\n0\r\n\r\n"))
+            self.assertNotIn(canary,forwarded["head"])
+        self.assertEqual(forwarded["head"].count(BEARER),1)
+        self.assertEqual(forwarded["body"],"body")
+        self.assertFalse(hasattr(self.session,"open_runtime"))
+        self.assertFalse(hasattr(client._runtime,"RuntimeProxy"))
 
-    def test_sse_upgrade_and_stream_stop(self) -> None:
+    def test_sse_upgrade_refusal_and_stream_stop(self) -> None:
         self.paired()
-        response = self.browser(b"GET /events HTTP/1.1\r\nHost: HOST\r\n\r\n")
-        self.assertIn(b"data: x\n\n", response)
-        self.assertEqual(response.count(b"Set-Cookie:"), 2)
-        url = self.session.open_runtime()
-        port = int(url.split(":")[-1][:-1])
-        with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
-            stream.sendall(f"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n".encode())
-            head = b""
-            while not head.endswith(b"\r\n\r\n"): head += stream.recv(1)
-            self.assertIn(b"101", head)
-            stream.sendall(b"\x81\x02hi")
-            self.assertEqual(stream.recv(4), b"\x81\x02hi")
-        with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
-            stream.sendall(f"GET /hold HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
-            self.assertIn(b"200", stream.recv(4096))
-            start = time.monotonic()
-            self.session.stop()
-            self.assertLess(time.monotonic() - start, 5)
-            while stream.recv(4096): pass
-        self.assertFalse(self.session._proxy._workers)
+        response = self.call("GET","/events")
+        self.assertEqual(response.read1(),b"data: x\n\n")
+        self.assertEqual(response.read1(),b"")
+        response.close()
+        with self.assertRaisesRegex(client.ClientError,"^protocol$"):
+            self.call("GET","/ws")  # an unsolicited upgrade never becomes a tunnel
+        response = self.call("GET","/hold")
+        self.assertEqual(response.status,200)
+        start = time.monotonic()
+        self.session.stop()
+        self.assertLess(time.monotonic()-start,5)
+        self.assertEqual(response.read1(),b"")
         self.assertFalse(self.session._streams)
 
-    def test_bad_browser_framing_never_dials(self) -> None:
+    def test_bad_structured_request_never_dials(self) -> None:
         self.paired()
-        for header in (b"Host: evil", b"Host: HOST\r\nContent-Length: 0\r\nTransfer-Encoding: chunked",
-                       b"Host: HOST\r\nContent-Length: 0\r\nContent-Length: 1", b"Host: HOST\r\nOrigin: https://evil.invalid"):
-            with self.subTest(header=header):
-                self.assertEqual(self.browser(b"GET /bad HTTP/1.1\r\n" + header + b"\r\n\r\n"), b"")
-        self.assertFalse(any("/bad" in row["head"] for row in self.requests()))
+        before = len(self.requests())
+        for method,path,headers in (("GET\r\nX:","/bad",{}), ("GET","//evil",{}),
+                                     ("GET","/bad#fragment",{}), ("GET","/bad",{"x-a":"bad\r\n"})):
+            with self.subTest(path=path), self.assertRaises(client.ClientError):
+                self.call(method,path,headers)
+        self.assertEqual(len(self.requests()),before)
+
+    def test_mixed_helper_version_refuses_without_fallback(self) -> None:
+        (self.prefix / "mode").write_text("old-version")
+        with self.assertRaises(client.ClientError): self.joined()
+        self.assertEqual(self.session._process.returncode, 0, "Version refusal must reap cleanly")
+        self.assertEqual(list(self.runtime.iterdir()),[])
 
     def test_installed_isolated_import(self) -> None:
         desktop = self.prefix / "share/happyranch/desktop"
         desktop.mkdir(parents=True)
-        for name in ("client_session.py", "client_runtime.py"):
+        for name in ("client_session.py", "client_runtime.py", "client_pipe.py"):
             shutil.copyfile(Path(__file__).with_name(name), desktop / name)
         shutil.copyfile(ROOT / "runtime/remote_access/invite_v2.py", desktop / "invite_v2.py")
         result = subprocess.run(["/usr/bin/python3", "-I", "-B", str(desktop / "client_session.py")],

@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
+import io
 from pathlib import Path
 import socket
 import sys
@@ -48,8 +49,11 @@ class ShippingConnectorTests(unittest.TestCase):
 
         connector = self.server(Connector)
 
-        def dial(deadline: float) -> socket.socket:
-            return socket.create_connection(connector.server_address, timeout=max(0.01, deadline - time.monotonic()))
+        def dial(deadline: float, acquire: object = None) -> socket.socket:
+            stream = socket.create_connection(connector.server_address, timeout=max(0.01, deadline - time.monotonic()))
+            if acquire is not None and not acquire(stream):
+                stream.close(); raise client.ClientError("cancelled")
+            return stream
 
         self.session = client.ClientSession(Path("/synthetic-unused-prefix"))
         self.session.dial = dial  # Test-side transport adapter, no shipped hook.
@@ -71,10 +75,10 @@ class ShippingConnectorTests(unittest.TestCase):
         self.addCleanup(stop)
         return server
 
-    def proxy(self) -> object:
-        proxy = client._runtime.RuntimeProxy(self.session.dial, self.session.release, self.session._credential)
-        self.addCleanup(proxy.stop)
-        return proxy
+    def call(self) -> object:
+        call = client._runtime.RemoteCall(self.session.dial,self.session.release,self.session._credential)
+        self.addCleanup(call.close)
+        return call
 
     def test_health_with_shipping_connector_response(self) -> None:
         with self.session.dial(time.monotonic() + 3) as stream:
@@ -90,104 +94,35 @@ class ShippingConnectorTests(unittest.TestCase):
         except client.ClientError as exc:
             error = str(exc)
         self.assertIsNone(error, "native health must accept the shipping connector response")
-        self.assertTrue(self.session.open_runtime().startswith("http://127.0.0.1:"))
+        self.assertFalse(hasattr(self.session,"open_runtime"))
 
-    def test_chunked_upload_with_shipping_connector_parser(self) -> None:
-        proxy = self.proxy()
-        host = proxy.url[7:-1]
-        port = int(host.split(":")[1])
-        cases = ((b"0\r\n\r\n", None, False),
-                 (b"2\r\nbo\r\n4\r\ndy\x00\xff\r\n0\r\n\r\n", b"body\x00\xff", False),
-                 (b"4\r\nbody\r\n0\r\n\r\n", b"body", True))
-        for chunks, expected, expect_continue in cases:
-            with self.subTest(body=expected, expect_continue=expect_continue):
-                with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
-                    wire = client.Wire(stream, time.monotonic() + 3)
-                    header = (f"POST /upload HTTP/1.1\r\nHost: {host}\r\nTransfer-Encoding: chunked\r\n"
-                              "Connection: close, transfer-encoding, content-length\r\n")
-                    if expect_continue:
-                        header += "Expect: 100-continue\r\n"
-                    wire.send((header + "\r\n").encode())
-                    if expect_continue:
-                        self.assertEqual(wire.head()[0], "HTTP/1.1 100 Continue")
-                    wire.send(chunks[:5])
-                    wire.send(chunks[5:])
-                    error = None
-                    try:
-                        line, headers = wire.head(repeated=True)
-                        wire.body(headers, lambda _: None, 8192)
-                    except client.ClientError as exc:
-                        error = str(exc)
-                    self.assertIsNone(error, "chunked upload must receive the connector response")
-                    self.assertIn("200", line)
+    def test_canonical_upload_with_shipping_connector_parser(self) -> None:
+        for body in (b"",b"body\x00\xff",b"body"):
+            with self.subTest(size=len(body)):
+                response = self.call().send("POST","/upload",{
+                    "Connection":"close, transfer-encoding, content-length",
+                    "Transfer-Encoding":"chunked", "Expect":"100-continue"},body)
+                self.assertEqual(response.status,200)
+                while response.read1(): pass
+                response.close()
                 request = self.observed[-1]
-                self.assertEqual(request.body, expected)
-                framing = [(h.name, h.value) for h in request.headers
-                           if h.name in {"content-length", "transfer-encoding"}]
-                self.assertEqual(framing, [("content-length", str(len(expected or b"")))])
+                self.assertEqual(request.body,body or None)
+                framing = [(h.name,h.value) for h in request.headers if h.name in {"content-length","transfer-encoding"}]
+                self.assertEqual(framing,[("content-length",str(len(body)))])
 
-    def test_rejected_chunked_upload_never_reaches_connector(self) -> None:
-        proxy = self.proxy()
-        host = proxy.url[7:-1]
-        port = int(host.split(":")[1])
-        cases = ((b"", b"0\r\nX-Trailer: refused\r\n\r\n"),
-                 (b"", b"4000001\r\n"),  # 64 MiB + 1; refuse before reading that body.
-                 (b"", b"invalid\r\n"),
-                 (b"Content-Length: 4\r\n", b"4\r\nbody\r\n0\r\n\r\n"))
-        for extra, chunks in cases:
-            with self.subTest(extra=extra, chunks=chunks):
-                before = len(self.observed)
-                with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
-                    stream.sendall(f"POST /refused HTTP/1.1\r\nHost: {host}\r\nTransfer-Encoding: chunked\r\n".encode()
-                                   + extra + b"\r\n" + chunks)
-                    try:
-                        response = stream.recv(65536)
-                    except ConnectionResetError:
-                        response = b""
-                self.assertEqual(response, b"")
-                self.assertEqual(len(self.observed), before)
+    def test_invalid_structured_upload_never_reaches_connector(self) -> None:
+        for method,target,headers in (("POST","//refused",{}),("POST","/refused",{"bad header":"x"}),
+                                       ("POST","/refused",{"x":"bad\r\n"}),("POST\r\nGET","/refused",{})):
+            with self.subTest(target=target), self.assertRaises(client.ClientError):
+                self.call().send(method,target,headers,b"body")
+        self.assertFalse(self.observed)
 
-    def test_declared_upload_limit_with_shipping_connector(self) -> None:
-        dials = []
-        dial = self.session.dial
-
-        def counted_dial(deadline: float) -> socket.socket:
-            dials.append(deadline)
-            return dial(deadline)
-
-        self.session.dial = counted_dial
-        proxy = self.proxy()
-        host = proxy.url[7:-1]
-        port = int(host.split(":")[1])
-        limit = 64 * 1024 * 1024
-        for length in (str(limit + 1), "999999999999", "-1", "+1", "1.0", "invalid", "9999999999999"):
-            with self.subTest(length=length):
-                before = len(dials), len(self.observed)
-                with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
-                    stream.sendall(f"POST /refused HTTP/1.1\r\nHost: {host}\r\nContent-Length: {length}\r\n\r\n".encode())
-                    stream.shutdown(socket.SHUT_WR)
-                    response = bytearray()
-                    while data := stream.recv(1024):
-                        response.extend(data)
-                        self.assertLessEqual(len(response), 1024)
-                self.assertEqual((len(dials), len(self.observed)), before, "refused length must never dial or submit")
-                expected = (b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            if length in (str(limit + 1), "999999999999") else b"")
-                self.assertEqual(response, expected)
-        with socket.create_connection(("127.0.0.1", port), timeout=10) as stream:
-            wire = client.Wire(stream, time.monotonic() + 10)
-            wire.send(f"POST /upload HTTP/1.1\r\nHost: {host}\r\nContent-Length: {limit}\r\n\r\n".encode())
-            block = bytes(range(256)) * 256
-            for _ in range(limit // len(block)):
-                wire.send(block)
-            self.assertIn("200", wire.head(repeated=True)[0])
-        self.assertEqual(len(dials), 1)
-        self.assertEqual(len(self.observed), 1)
-        request = self.observed[0]
-        self.assertEqual(request.path, "/upload")
-        self.assertEqual([(h.name, h.value) for h in request.headers if h.name == "content-length"],
-                         [("content-length", str(limit))])
-        self.assertEqual(request.body, block * (limit // len(block)))
+    def test_upload_limit_with_shipping_connector(self) -> None:
+        body = b"x"*(64*1024*1024+1)
+        for source in (body,io.BytesIO(body)):
+            with self.subTest(streamed=not isinstance(source,bytes)), self.assertRaisesRegex(client.ClientError,"^bodyTooLarge$"):
+                self.call().send("POST","/refused",{},source)
+        self.assertFalse(self.observed,"oversized native payload must never reach the connector")
 
 
 if __name__ == "__main__":

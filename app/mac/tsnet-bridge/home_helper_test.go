@@ -10,7 +10,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -416,8 +415,9 @@ func homeFrame(t *testing.T, cfg homeLaunch) []byte {
 		t.Fatal("frame failed")
 	}
 	var out bytes.Buffer
-	binary.Write(&out, binary.BigEndian, uint32(len(data)))
-	out.Write(data)
+	if writeHomeFrame(&out, homeFrameLaunch, 0, data) != nil {
+		t.Fatal("launch frame failed")
+	}
 	return out.Bytes()
 }
 func TestHomeStartupRefusalsAndRootsBeforeEngine(t *testing.T) {
@@ -456,13 +456,13 @@ func TestHomeStartupRefusalsAndRootsBeforeEngine(t *testing.T) {
 			case "http":
 				c.ControlURL = "http://192.168.1.40:8443"
 			}
-			if got := runHomeChild(t, "startup", homeFrame(t, c), debug); got != "-20\n" {
+			if got := runHomeChild(t, "startup", homeFrame(t, c), debug); got != homeResultText(homeTrustRefused) {
 				t.Fatal("invalid home configuration reached engine admission")
 			}
 		})
 	}
 	// Valid SAN-less CA reaches profile admission; invalid path prevents networking.
-	if got := runHomeChild(t, "once", homeFrame(t, cfg), "x509usefallbackroots=0,http2debug=2"); got != "-16\nROOTS_ONCE\n" {
+	if got := runHomeChild(t, "once", homeFrame(t, cfg), "x509usefallbackroots=0,http2debug=2"); got != homeResultText(managedStateError)+"ROOTS_ONCE\n" {
 		t.Fatal("roots not installed exactly once before engine admission")
 	}
 }
@@ -576,7 +576,7 @@ func TestHomeSameCARenewalAcrossRestart(t *testing.T) {
 func homeLaunchFixture(der []byte) homeLaunch {
 	return homeLaunch{Version: 2, CA: der, Fingerprint: homeFingerprint(der),
 		ControlURL: homeControlURL, DialIP: "192.168.1.40", HomeID: "synthetic-home", ControlPlaneID: "synthetic-control",
-		Hostname: "synthetic-mac", StateDirectory: "/invalid-profile", Target: "100.64.0.1:443", SocketPath: "/invalid/socket"}
+		Hostname: "synthetic-mac", StateDirectory: "/invalid-profile", Target: "100.64.0.1:443"}
 }
 
 func TestHomeProcessEnvironmentResolverAndIsolation(t *testing.T) {
@@ -686,8 +686,7 @@ func TestHomeLaunchFrameClosed(t *testing.T) {
 				data = append(data[:len(data)-1], []byte(`,"recovery":{"previousDialIP":"192.168.1.39","stableNodeID":"synthetic","bearer":"synthetic","roots":[]}}`)...)
 			}
 			var frame bytes.Buffer
-			binary.Write(&frame, binary.BigEndian, uint32(len(data)))
-			frame.Write(data)
+			writeHomeFrame(&frame, homeFrameLaunch, 0, data)
 			raw := frame.Bytes()
 			if scenario == "truncated" {
 				raw = raw[:len(raw)-1]
@@ -724,7 +723,7 @@ func TestHomeCachedKeylogRefusal(t *testing.T) {
 	cmd.Env = []string{"HOME_BRIDGE_TEST_MODE=startup", "SSLKEYLOGFILE=" + path}
 	cmd.Stdin = bytes.NewReader(homeFrame(t, homeLaunchFixture(makeHomeCA(t, true).der)))
 	out, err := cmd.CombinedOutput()
-	if err != nil || string(out) != "-20\n" {
+	if err != nil || string(out) != homeResultText(homeTrustRefused) {
 		t.Fatal("cached keylog override reached root/engine admission")
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -736,7 +735,7 @@ func TestHomeCachedKeylogRefusal(t *testing.T) {
 // approval or any invite/credential. Invalid identity cannot create a frame.
 func TestHomeReadyNativeIdentityFrame(t *testing.T) {
 	var out bytes.Buffer
-	if err := writeHomeReady(&out, "native-stable-node"); err != nil || out.String() != "0 native-stable-node\n" {
+	if err := writeHomeReady(&out, "native-stable-node"); err != nil || !bytes.Equal(out.Bytes(), readyTestFrame("native-stable-node")) {
 		t.Fatal("native readiness identity frame mismatch")
 	}
 	for _, node := range []string{"", "node with space", "node\nforged", "node\x00", strings.Repeat("n", 257), "nöde"} {
@@ -745,4 +744,15 @@ func TestHomeReadyNativeIdentityFrame(t *testing.T) {
 			t.Fatal("invalid identity produced readiness bytes")
 		}
 	}
+}
+
+func homeResultText(code int) string {
+	var out bytes.Buffer
+	_ = writeHomeResult(&out, code)
+	return out.String()
+}
+func readyTestFrame(node string) []byte {
+	var out bytes.Buffer
+	_ = writeHomeFrame(&out, homeFrameReady, 0, append(homeWord(0), []byte(node)...))
+	return out.Bytes()
 }
