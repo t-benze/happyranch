@@ -216,16 +216,36 @@ def read_secret(state: Any, body: dict | None, *, listing: bool = False) -> byte
                     raise SecretError('org_mismatch', 403)
                 if listing:
                     return {'names': OrgSecrets(binding.org.root, probe=False).names()}
-                values = session_values(binding.org.slug, binding.workspace, fresh=True)
-                if name not in values:
-                    raise SecretError('unknown_name', 404)
-                result = values[name].encode('utf-8')
             except Exception as exc:
                 code = exc.code if isinstance(exc, SecretError) else 'store_unavailable'
                 if not listing:
                     outcome = code if code in {'org_mismatch', 'unknown_name', 'key_locked'} else 'store_unavailable'
                     _audit(binding, name, outcome)
                 raise SecretError(code, exc.status if isinstance(exc, SecretError) else 503) from None
+        # Never retain binding/move/DB leases while waiting behind a cold
+        # keyring probe or another store/cache owner. The same two-second
+        # deadline covers cache, instance mutex and file-lock acquisition.
+        failure = None
+        try:
+            values = session_values(binding.org.slug, binding.workspace, fresh=True,
+                deadline=time.monotonic() + 2)
+            if name not in values:
+                raise SecretError('unknown_name', 404)
+            result = values[name].encode('utf-8')
+        except Exception as exc:
+            failure = exc if isinstance(exc, SecretError) else SecretError('store_unavailable', 503)
+        # Revocation/end/detach may win during the unprotected store read.
+        # Resolve again in the original binding -> move -> DB order, then
+        # protect that exact live identity through audit COMMIT and return.
+        with _binding(state, body['session_id'], body['invocation_token']) as renewed:
+            if renewed.org is not binding.org or renewed != binding:
+                raise BindingRefused('stale')
+            binding = renewed
+            if failure is not None:
+                code = failure.code
+                outcome = code if code in {'unknown_name', 'key_locked'} else 'store_unavailable'
+                _audit(binding, name, outcome)
+                raise failure
             _audit(binding, name, 'read_authorized')
             return result
     except BindingRefused as exc:

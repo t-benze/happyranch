@@ -65,6 +65,14 @@ assertion against the resolved org (mismatch exits 2). Ambient org/agent hints
 confer no identity or tenant authority. The shared OS-user boundary remains:
 copying valid live agent proof is not malicious-job isolation.
 
+Fetches release binding/move/database leases before reading the current store,
+then revalidate the same live binding and protect it through audit commit and
+return. Revocation or thread end during the store read therefore refuses bytes.
+Cache, store-mutex and file-lock acquisition share a two-second store budget;
+contention returns the existing unavailable-store result (exit 4), audited when
+the binding remains live and the audit sink works. Bounded fetches use the
+loaded org's initialized store and never start a cold keyring probe themselves.
+
 CLI-only POST `/api/v1/secrets/get` and `/api/v1/secrets/list` carry proof in
 their bounded body, never the URL. Get returns exact UTF-8 value bytes as
 `application/octet-stream`, without an added LF; list returns only `{names:[...]}`.

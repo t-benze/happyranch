@@ -19,7 +19,8 @@ def session_owner():
     return current_thread_preparation() or current_producer_preparation()
 
 
-def session_values(org_slug: str | None, workspace: Path | None, *, fresh: bool = False) -> dict[str, str]:
+def session_values(org_slug: str | None, workspace: Path | None, *, fresh: bool = False,
+                   deadline: float | None = None) -> dict[str, str]:
     if org_slug is None:
         return {}
     # OrgPaths.workspaces_dir is the common built-in/custom workspace contract.
@@ -30,7 +31,7 @@ def session_values(org_slug: str | None, workspace: Path | None, *, fresh: bool 
     snapshot = getattr(owner, 'secret_snapshot', None)
     if not fresh and snapshot is not None and snapshot[:2] == (org_slug, workspace):
         return snapshot[2]
-    values = store_for(workspace.parent.parent).current_values()
+    values = store_for(workspace.parent.parent, deadline=deadline).current_values(deadline=deadline)
     # Independent delivery guard: also reject legacy/adapter-provided records
     # if disk validation is bypassed or a name becomes reserved after storage.
     for name in values:

@@ -464,13 +464,12 @@ raise SystemExit(0 if ok else 1)
     async def test_fetch_binding_lease_orders_revocation(self) -> None:
         import threading
         from scripts.test_agent_retirement import fixture
-        from runtime.daemon.secret_reads import read_secret
+        from runtime.daemon.secret_reads import _audit, read_secret
         from runtime.org_secrets.session import session_values
         async with self.fetch_fixture(self.root / 'fetch-lease') as (org, client):
             body = self.fetch_session(org)
             state = client._transport.app.state.daemon
             store = store_for(org.root)
-            store.mutate('create', body['name'], self.sentinels[0], operation())
             # The shipping Pause leaf can hold the registry through COMMIT.
             # A read must refuse within its own budget, not hang behind it.
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -482,12 +481,82 @@ raise SystemExit(0 if ok else 1)
                         except TimeoutError:
                             self.fail('secret read exceeded refusal budget')
                 self.assertEqual(refused.exception.code, 'binding_refused')
+            # A real cold probe owns the instance mutex across keyring I/O.
+            # Also cover the cache mutex held by another cold initializer.
+            from runtime.org_secrets.store import _STORES_LOCK
+            async with self.fetch_fixture(self.root / 'fetch-lease-beta', slug='beta') as (beta, _):
+                state.orgs['beta'] = beta
+                self.fetch_session(beta)
+                try:
+                    for wait in ('cold_keyring', 'cache'):
+                        with self.subTest(wait=wait):
+                            entered, release, reading = threading.Event(), threading.Event(), threading.Event()
+                            def keyring_read():
+                                entered.set()
+                                if not release.wait(10):
+                                    raise AssertionError('bounded keyring barrier expired')
+                                return None
+                            def cache_wait():
+                                with _STORES_LOCK:
+                                    keyring_read()
+                            def observed(*args, **kwargs):
+                                reading.set()
+                                return session_values(*args, **kwargs)
+                            def databases_available():
+                                available = []
+                                for candidate in (org, beta):
+                                    acquired = candidate.db._lock.acquire(timeout=0.2)
+                                    available.append(acquired)
+                                    if acquired:
+                                        candidate.db._lock.release()
+                                return available
+                            # The empty store naturally has no retained key.
+                            with ThreadPoolExecutor(max_workers=1) as pool, \
+                                    patch.object(store.keyring, 'read', keyring_read), \
+                                    patch('runtime.daemon.secret_reads.session_values', observed):
+                                probing = pool.submit(store.probe if wait == 'cold_keyring' else cache_wait)
+                                fetching = route = None
+                                try:
+                                    self.assertTrue(await asyncio.to_thread(entered.wait, 3), 'store wait entered')
+                                    fetching = asyncio.create_task(client.post('/api/v1/secrets/get', json=body))
+                                    self.assertTrue(await asyncio.to_thread(reading.wait, 3), 'fetch reached store')
+                                    available = await asyncio.to_thread(databases_available)
+                                    route = asyncio.create_task(client.get('/api/v1/orgs/beta/tasks/TASK-fetch'))
+                                    try:
+                                        unrelated = await asyncio.wait_for(asyncio.shield(route), 1)
+                                    except TimeoutError:
+                                        unrelated = None
+                                    try:
+                                        response = await asyncio.wait_for(asyncio.shield(fetching), 3)
+                                    except TimeoutError:
+                                        response = None
+                                    self.assertIsNotNone(response, 'store wait exceeded bounded refusal budget')
+                                    self.assertEqual(response.status_code, 503)
+                                    self.assertEqual(response.json(), {'detail': {
+                                        'code': 'store_unavailable', 'message': 'store_unavailable'}})
+                                    self.assertEqual(available, [True, True], 'store wait retained org DB locks')
+                                    self.assertIsNotNone(unrelated, 'unrelated org route stalled behind store')
+                                    self.assertEqual(unrelated.status_code, 200)
+                                    row = org.db.get_audit_logs_by_action('org_secret_fetch')[-1]
+                                    self.assertEqual(row['payload']['outcome'], 'store_unavailable')
+                                    self.assertEqual(row['payload']['session_id'], body['session_id'])
+                                    self.assertFalse(release.is_set(), 'refusal required keyring release')
+                                finally:
+                                    release.set()
+                                    await asyncio.to_thread(probing.result, 5)
+                                    for pending in (fetching, route):
+                                        if pending is not None:
+                                            await asyncio.wait_for(pending, 5)
+                finally:
+                    beta.sessions.clear('TASK-fetch', 'worker')
+                    state.orgs.pop('beta')
+            store.mutate('create', body['name'], self.sentinels[0], operation())
             entered, release, revoke_attempt = threading.Event(), threading.Event(), threading.Event()
             def held(*args, **kwargs):
                 entered.set()
                 if not release.wait(5):
                     raise AssertionError('bounded barrier expired')
-                return session_values(*args, **kwargs)
+                return _audit(*args, **kwargs)
             lease = org.sessions.binding_lease('TASK-fetch', 'worker')
             class ObservedLease:
                 def __enter__(self):
@@ -497,11 +566,11 @@ raise SystemExit(0 if ok else 1)
                 def __exit__(self, *args):
                     lease.release()
             with ThreadPoolExecutor(max_workers=2) as pool, \
-                    patch('runtime.daemon.secret_reads.session_values', held):
+                    patch('runtime.daemon.secret_reads._audit', held):
                 fetching = pool.submit(read_secret, state, body)
-                self.assertTrue(entered.wait(5), 'fetch acquired binding')
+                self.assertTrue(entered.wait(5), 'fetch reached final audit')
                 try:
-                    self.assertTrue(lease.locked(), 'session revocation lease absent during fresh read')
+                    self.assertTrue(lease.locked(), 'session revocation lease absent during final audit')
                     with patch.object(org.sessions, '_get_binding_lease', return_value=ObservedLease()):
                         revoking = pool.submit(org.sessions.clear, 'TASK-fetch', 'worker')
                         self.assertTrue(revoke_attempt.wait(5), 'revocation attempted same binding')
@@ -513,6 +582,35 @@ raise SystemExit(0 if ok else 1)
                     release.set()
             response = await client.post('/api/v1/secrets/get', json=body)
             self.assertEqual(response.status_code, 409, 'completed revocation refuses old proof')
+            # Revocation may finish while values are read outside DB/move
+            # leases. Final live-binding validation must suppress those bytes.
+            org.sessions.set_active('TASK-fetch', 'worker', body['session_id'], org_slug=org.slug)
+            entered.clear()
+            release.clear()
+            def held_values(*args, **kwargs):
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError('bounded store barrier expired')
+                return session_values(*args, **kwargs)
+            with ThreadPoolExecutor(max_workers=2) as pool, \
+                    patch('runtime.daemon.secret_reads.session_values', held_values):
+                fetching = pool.submit(read_secret, state, body)
+                revoking = None
+                try:
+                    self.assertTrue(entered.wait(5), 'fetch reached fresh read')
+                    revoking = pool.submit(org.sessions.clear, 'TASK-fetch', 'worker')
+                    try:
+                        revoking.result(timeout=1)
+                    except TimeoutError:
+                        self.fail('store read retained binding revocation lease')
+                    release.set()
+                    with self.assertRaises(SecretError) as refused:
+                        fetching.result(timeout=5)
+                    self.assertEqual(refused.exception.code, 'binding_refused')
+                finally:
+                    release.set()
+                    if revoking is not None:
+                        revoking.result(timeout=5)
             store.mutate('delete', body['name'], None, operation())
             self.assertGreater(self.scan_plaintext()['files'], 0)
 
