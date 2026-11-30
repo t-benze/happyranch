@@ -11,6 +11,11 @@ fabricated zeros. Successful empty reads remain measured zero. Legacy host
 fallback fields are not valid measurements when their source is unavailable.
 Public `/health` shape, redaction and access remain unchanged.
 
+The legacy gauge fields `tasks.pending_and_in_flight`, `jobs_in_flight`,
+`executor_sessions_active`, and `run_step_queue_depth` are nullable when their
+source is unavailable at that observation; see each source's freshness block.
+The Health stat cards display null as an em dash and preserve numeric formatting.
+
 `persistence.last_success_at` advances only after append returns successfully;
 `failures_total` accumulates contained write-cycle failures. The persistence
 clock becomes stale above 180s even while live reads succeed. `boot_id` is a

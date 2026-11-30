@@ -1854,6 +1854,12 @@ successful reads of all loaded orgs for that gauge. A failed global gauge is
 `null`, not a partial sum or zero; unrelated gauges remain usable. Unavailable
 sources retain their last successful observation time, if any.
 
+The legacy fields `tasks.pending_and_in_flight`, `jobs_in_flight`,
+`executor_sessions_active`, and `run_step_queue_depth` are therefore nullable
+when their source is unavailable at that observation; consult the corresponding
+`sources` freshness block. Health stat cards render these nulls as an em dash;
+numeric values, including measured zero, retain their existing formatting.
+
 HTTP uses its last latency recording; loops use their latest recorded tick,
 with individual loop clocks in `loops`/`loop_health`. Reading the API does not
 renew them. Host receipt/admission/residue clocks describe successful current
