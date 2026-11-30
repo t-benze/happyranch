@@ -3349,6 +3349,123 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             asyncio.run(run(Path(scratch)))
 
+    def test_large_launch_history_retires_exact_owner_after_bounded_turns(self) -> None:
+        import asyncio
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                for ordinal in range(16384):
+                    c.db.insert_audit_log_uncommitted(task_id="TASK-historical", agent="worker",
+                        action="task_native_launch_boundary", payload={"kind":"started",
+                            "logical_owner":"e"*64, "attempt_id":f"{ordinal:032x}",
+                            "invocation_id":f"{ordinal:032x}", "session_id":f"historical-session-{ordinal}",
+                            "count":0})
+                c.db._conn.commit()
+                self.assertGreater(c.db.execute("SELECT SUM(length(payload)) FROM audit_log "
+                    "WHERE action='task_native_launch_boundary'").fetchone()[0], 4 * 1024 * 1024)
+                c.recovery.bind_orgs(c.state, LockProof(True,False,"earlier_lock_holders_gone",None))
+                # Finding a match in the first page is insufficient: complete
+                # frozen history must rule out duplicate exact owners as well.
+                self.drive(c)
+                self.assertTrue(c.path.exists())
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),0)
+                for _ in range(64):
+                    if not c.path.exists():
+                        break
+                    c.native.clock[0] += 61
+                    c.recovery.turn()
+                self.assertFalse(c.path.exists(),"ordinary historical starts must not prevent exact task recovery")
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),1)
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value,"failed")
+                self.assertEqual(c.db.execute("SELECT COUNT(*) FROM audit_log "
+                    "WHERE action='task_native_launch_boundary'").fetchone()[0],16385)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_launch_lookup_failure_retries_without_rebinding_orgs(self) -> None:
+        import asyncio
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                connection, failed = c.db._conn, []
+                class UnavailableOnce:
+                    def __getattr__(self, name: str) -> Any:
+                        return getattr(connection,name)
+                    def execute(self, sql: str, parameters: Any = ()) -> Any:
+                        if "AND id>" in sql and parameters and parameters[0] == "task_native_launch_boundary" and not failed:
+                            failed.append(True)
+                            raise OSError("synthetic launch lookup unavailable")
+                        return connection.execute(sql,parameters)
+                with patch.object(c.db,"_conn",UnavailableOnce()):
+                    c.recovery.bind_orgs(c.state,LockProof(True,False,"earlier_lock_holders_gone",None))
+                    c.native.clock[0] += 61
+                    c.recovery.turn()
+                    self.assertTrue(c.path.exists())
+                    self.assertFalse(c.supervisor._residue.evaluate().admit)
+                    self.assertEqual(len(self.facts(c)),0)
+                    self.drive(c)
+                self.assertTrue(failed,"the production launch-history query must encounter the failure")
+                self.assertFalse(c.path.exists(),"a later turn must retry the unavailable lookup")
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),1)
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value,"failed")
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_unavailable_launch_watermark_keeps_global_fence_until_retry(self) -> None:
+        import asyncio
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                connection, failures = c.db._conn, []
+                class UnavailableWatermark:
+                    def __getattr__(self, name: str) -> Any:
+                        return getattr(connection,name)
+                    def execute(self, sql: str, parameters: Any = ()) -> Any:
+                        if sql == "SELECT MAX(id) FROM audit_log" and len(failures) < 3:
+                            failures.append(True)
+                            raise OSError("synthetic watermark unavailable")
+                        return connection.execute(sql,parameters)
+                # No spool cause can hide a lost pre-admission capture fence.
+                c.path.unlink()
+                with patch.object(c.db,"_conn",UnavailableWatermark()):
+                    c.recovery.bind_orgs(c.state,LockProof(True,False,"earlier_lock_holders_gone",None))
+                    for _ in range(2):
+                        c.native.clock[0] += 61
+                        c.recovery.turn()
+                        self.assertFalse(c.supervisor._residue.evaluate().admit,
+                            "watermark retry must retain the daemon-wide block even with an empty spool")
+                    self.drive(c)
+                self.assertEqual(len(failures),3)
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),0)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_frozen_history_rejects_late_start_and_duplicate_exact_owner(self) -> None:
+        import asyncio
+        async def run(root: Path, case: str) -> None:
+            async with self.scenario(root,boundary=case != "current_boot") as c:
+                for ordinal in range(1024):
+                    c.db.insert_audit_log_uncommitted(task_id="TASK-historical",agent="worker",
+                        action="task_native_launch_boundary",payload={"kind":"started","logical_owner":"e"*64,
+                            "attempt_id":f"{ordinal:032x}","invocation_id":f"{ordinal:032x}",
+                            "session_id":f"historical-session-{ordinal}","count":0})
+                c.db.insert_audit_log("TASK-stranded","worker","task_native_launch_boundary",
+                    {"kind":"started","logical_owner":"e"*64,"attempt_id":"d"*32,
+                     "invocation_id":"c"*32,"session_id":"synthetic-session","count":0})
+                if case == "duplicate":
+                    # A second exact owner beyond the first scan page must
+                    # refuse, even though it is the task's latest boundary.
+                    c.recovery.bind_orgs(c.state,LockProof(True,False,"earlier_lock_holders_gone",None))
+                self.drive(c)
+                self.assertTrue(c.path.exists(),case)
+                self.assertFalse(c.supervisor._residue.evaluate().admit,case)
+                self.assertEqual(len(self.facts(c)),0,case)
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value,"in_progress",case)
+        for case in ("current_boot","duplicate"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch),case))
+
     def test_missing_proofs_and_later_live_attempt_keep_global_admission_blocked(self) -> None:
         import asyncio
         async def run(root: Path, case: str) -> None:
