@@ -4870,7 +4870,7 @@ final bytes. Historical receipts verify the full retained closure against its
 original authority publication without reading current source files or
 substituting current eligibility.
 
-The workflow classifier reads genuine draft/F5 bridges before ordinary task
+Historical document execution (retired by THR-336 cleanup B): the classifier read genuine draft/F5 bridges before ordinary task
 claim, startup, completion decisions, retry, reaper or portability cancellation.
 Unrelated tasks retain legacy ownership. The attached activation owner verifies
 full canonical semantics before any draft enqueue/dispatch/reconciliation;
@@ -5476,7 +5476,8 @@ complete central reader. Names and owning-table names are each checked for
 tables/views/indexes/triggers; no old ownership alias is needed. Missing org identity
 reconciles categorically before either legacy return. Unknown/malformed coding
 returns reconciliation_required, with no coding ownership, task writer or dispatch.
-Ordinary noncoding legacy and the existing document draft/F5 paths remain.
+Ordinary noncoding legacy remains. THR-336 cleanup B retires the document
+draft/F5 execution paths; persisted unsupported owners remain fenced.
 
 K0 stays disabled; K1 current resolution still refuses before private decode or
 object I/O. No capability/setup/import/mapping/adoption/start/stage/native task/
@@ -6552,8 +6553,8 @@ They also set the existing conservative root-tail teardown-incomplete dispositio
 including genuine prepared/unknown entries with no control/PID. Successful
 control return or absent PID is not settlement; coding batches retain ordinary
 outer tracker ownership too. Positively settled original owners keep their
-existing disposition. Ordinary-only and document draft/F5 cancellation retain
-their existing behavior.
+existing disposition. Ordinary-only cancellation retains its behavior; the old
+document draft/F5 cancellation owner is retired by THR-336 cleanup B.
 Fresh callback/launch/stage/successor/merge admission is fenced. A precommitted
 original INTEGER/task/SID callback may drain or replay exactly, read-only,
 without advancing. Tasks/runs remain cancelled when later native facts settle;

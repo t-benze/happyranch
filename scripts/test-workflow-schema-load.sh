@@ -5427,7 +5427,12 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 app.include_router(tasks_router)
                 schema = app.openapi()['components']['schemas']['CompletionBody']['properties']['decision']
                 alternatives = schema['then']['anyOf']
-                assert len(alternatives) == 5
+                assert sorted(item['properties']['action']['const'] for item in alternatives) == [
+                    'workflow_control', 'workflow_start', 'workflow_start', 'workflow_wait']
+                singular = next(item for item in alternatives
+                    if item['properties']['action']['const'] == 'workflow_start'
+                    and 'workflow' in item['properties'])
+                assert singular['properties']['workflow']['properties']['format']['const'] == 'workflow-sequential-start@1'
                 control = next(item for item in alternatives if item['properties']['action'].get('const') == 'workflow_control')
                 assert control['additionalProperties'] is False
                 command = control['properties']['workflow']

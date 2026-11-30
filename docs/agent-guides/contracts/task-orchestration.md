@@ -5,6 +5,13 @@ settlement, initiator-owned hold recovery and source-never-auto-completes semant
 [the current contract](reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
 Discovery/composition remain read-only; no UI or thread/wake/dream authority is added.
 
+THR-336 cleanup B detaches old document execution services from OrgState and
+native task paths. Unknown or retired ownership still refuses callback, launch,
+recovery and ordinary cancellation; it never grants ordinary task authority.
+Human-team failed-recovery and delegated-reviewer lookups now obtain the same
+org through the existing sequential dispatcher. Ordinary chains/fanout, Pause
+journals and conservative native cleanup observations retain their contracts.
+
 ## S5 version boundary
 
 S5 provides an internal plural Start@2 writer with a stable version3

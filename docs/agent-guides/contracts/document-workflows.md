@@ -11,6 +11,14 @@ below describe earlier releases only. Dormant SQL tables and stored bytes remain
 unchanged; this source cleanup grants no migration or live-data authority.
 Use the current sequential definitions, runs and addressed document outputs.
 
+The old draft, F5 review, submission, revision and review-receipt services are
+also detached from OrgState, callbacks, queue/recovery, native launch, Pause
+rediscovery and periodic/startup discovery. Persisted unsupported owners remain
+fenced; they do not become ordinary work. Shared human-team recovery and reviewer
+lookups use the existing sequential dispatcher's org. Current sequential startup
+settlement/publication, mixed member-cancel captures and native terminal/outer
+observations retain their original owners, budgets and uncertainty.
+
 ## Historical foundation and document-review contracts
 
 > Moved verbatim from the repository-root `AGENTS.md` on 2026-10-30. Sections keep

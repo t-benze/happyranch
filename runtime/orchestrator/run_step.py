@@ -2026,7 +2026,7 @@ def _drive_human_failed_recovery(orch: "Orchestrator", operation: _HumanFailedRe
     """One synchronous gate attempt on the writer loop, or before serving."""
     if operation.completion.done():
         return
-    org = getattr(getattr(orch, "_workflow_drafts", None), "org", None)
+    org = getattr(getattr(orch, "_workflow_sequential_dispatch", None), "org", None)
     queue = getattr(orch, "_queue", None)
     supervisor = getattr(orch, "_host_supervisor", None)
     if (org is None or (queue is not None and getattr(queue, "_stopping", False))
@@ -2133,7 +2133,7 @@ def _retry_human_failed_recovery(orch: "Orchestrator", operation: _HumanFailedRe
         loop = asyncio.get_running_loop()
     except RuntimeError:
         # Genuine pre-serving startup only; no inherited live controls.
-        org = getattr(getattr(orch, "_workflow_drafts", None), "org", None)
+        org = getattr(getattr(orch, "_workflow_sequential_dispatch", None), "org", None)
         if getattr(orch, "_main_loop", None) is not None or org is None or org.workflow_authority._async_writer_lock.locked():
             operation.finish("recovery_required")
         return
@@ -5088,7 +5088,7 @@ def _kill_jobs_for_terminating_task(
     async def _kill_and_backstop() -> None:
         if human_recovery_operation is not None:
             operation = human_recovery_operation
-            org = getattr(getattr(orch, "_workflow_drafts", None), "org", None)
+            org = getattr(getattr(orch, "_workflow_sequential_dispatch", None), "org", None)
             queue = getattr(orch, "_queue", None)
             supervisor = getattr(orch, "_host_supervisor", None)
             if (org is None or (queue is not None and getattr(queue, "_stopping", False))
@@ -5208,7 +5208,7 @@ def _delegated_reviewer(orch: "Orchestrator", task) -> str:
         from runtime.orchestrator import prompt_loader
         from runtime.orchestrator._paths import OrgPaths
         owner = None if parent is None else parent.assigned_agent
-        org = getattr(getattr(orch, "_workflow_drafts", None), "org", None)
+        org = getattr(getattr(orch, "_workflow_sequential_dispatch", None), "org", None)
         if (org is None or not owner or parent.team != task.team or parent.id == task.id
                 or parent.parent_task_id == task.id or parent.task_type not in ("task", "subtask")):
             return "unknown_manager"

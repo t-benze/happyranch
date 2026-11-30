@@ -1982,7 +1982,7 @@ class HostSessionSupervisor:
                 self._finish_and_reconcile(ctx)
                 return self._outcome(request, ctx, attempt)
         from runtime.orchestrator.task_pause import TaskInvocation
-        if isinstance(final_prelaunch_validator, TaskInvocation) and final_prelaunch_validator.owner in ('coding', 'sequential'):
+        if isinstance(final_prelaunch_validator, TaskInvocation) and final_prelaunch_validator.owner == 'sequential':
             final_prelaunch_validator.workflow_dispatcher.observed_handle(
                 final_prelaunch_validator.task.id, final_prelaunch_validator.agent,
                 final_prelaunch_validator.session_id, running)

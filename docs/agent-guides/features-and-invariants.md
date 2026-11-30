@@ -1,5 +1,15 @@
 # Features And Invariants
 
+## Current workflow execution after THR-336 cleanup B
+
+Old document dispatch, handoff discovery, revision and review execution services
+are no longer mounted on OrgState or the native task/callback/recovery paths.
+Retired or unknown owners remain unavailable rather than becoming ordinary
+work. Shared human-team recovery/reviewer lookups use the existing sequential
+dispatcher. Current sequential settlement, continuation, member cancellation,
+native terminal evidence, ordinary chains/fanout and Pause cleanup remain.
+Historical old-lane contracts below grant no execution or live-data authority.
+
 Task sessions and task-owned jobs already use workspace task scratch through
 `TMPDIR`/`TMP`/`TEMP`. Disposable payload guidance uses `${TMPDIR:-/tmp}`;
 unbound thread invocations keep the default environment and gain no new cleanup.

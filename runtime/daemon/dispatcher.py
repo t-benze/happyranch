@@ -57,12 +57,11 @@ class Dispatcher:
             org.orchestrator._team_moves.defer_task(task_id, metadata)
             logger.info('task %s/%s held: org_secrets_locked', slug, task_id)
             return False
-        from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
+        from runtime.workflows.recovery import classify_task
         ownership = classify_task(org.db, task_id, org_slug=slug)
         if ownership.kind == 'seq_visit':
             return org.workflow_sequential_dispatch.queue_admission_allowed(task_id)
-        if (ownership.kind in SEQUENTIAL_HELD_KINDS or ownership.kind.startswith('coding_')
-                or ownership.kind == 'reconciliation_required'):
+        if ownership.kind not in ('legacy', 'seq_source_wait_set'):
             return False
         return True
 
@@ -92,10 +91,9 @@ class Dispatcher:
             org = attachment if attachment is not None else self._state.get_org(slug)
         except KeyError:
             return
-        from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
+        from runtime.workflows.recovery import classify_task
         owner = classify_task(org.db, task_id, org_slug=slug)
-        if (owner.kind in SEQUENTIAL_HELD_KINDS or owner.kind.startswith('coding_')
-                or owner.kind == 'reconciliation_required'):
+        if owner.kind not in ('legacy', 'seq_source_wait_set'):
             return
         now = datetime.now(timezone.utc).isoformat()
         org.db.update_task(task_id, last_heartbeat=now)

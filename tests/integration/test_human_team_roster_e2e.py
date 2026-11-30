@@ -336,7 +336,7 @@ def observe_writer(frame,event,arg):
         assert episode['state']=='callback_accepted' and episode['accepted_result_id']==local['result_id']
         writer_state.update(identity=selected_identity(orch,task.id,local['result_id']),
             ready=threading.Event(),orch=orch)
-        org=orch._workflow_drafts.org
+        org=orch._workflow_sequential_dispatch.org
         if cut in ('loss-after_job_drain-cancel','loss-no_job_reentry-cancel'):
             writer_state['cancel_ready']=threading.Event()
             writer_state['late_cancel']=asyncio.run_coroutine_threadsafe(prepared_late_cancel(org),orch._main_loop)
@@ -375,7 +375,7 @@ def observe(frame,event,arg):
         # This fault is UNEXECUTED and is not a captured shipping receipt.
         loop=asyncio.get_running_loop();orch=writer_state['orch']
         loop.call_soon(sys.setprofile,observe)
-        loop.create_task(held_writer(orch._workflow_drafts.org,'no_job_reentry'))
+        loop.create_task(held_writer(orch._workflow_sequential_dispatch.org,'no_job_reentry'))
         raise RuntimeError('test-side actual marker return interruption')
 
     extra=(frame.f_code.co_filename,frame.f_code.co_qualname)
@@ -392,7 +392,7 @@ def observe(frame,event,arg):
         elif (extra[1]=='Database.admit_task_completion_callback' and event=='return' and arg
                 and (cut.endswith(('shared_loop','startup_loop','zombie_loop','portability_loop'))
                      or cut=='late_inline_unbound') and not writer_state):
-            db=local['self'];org=db._workflow_drafts.org;orch=org.orchestrator
+            db=local['self'];org=db._workflow_sequential_dispatch.org;orch=org.orchestrator
             task=db.get_task(local['task_id'])
             if task is not None and task.task_type=='subtask' and task.team=='default':
                 selected=db.get_accepted_task_completion_recovery_result(task_id=task.id,agent=task.assigned_agent)
@@ -413,7 +413,7 @@ def observe(frame,event,arg):
         elif (extra[1]=='terminate_jobs_for_task' and event=='call' and 'after_job_drain' in cut
                 and writer_state and 'writer' not in writer_state and local['task_id']==writer_state['identity']['task']):
             orch=writer_state['orch']
-            writer_state['writer']=asyncio.get_running_loop().create_task(held_writer(orch._workflow_drafts.org))
+            writer_state['writer']=asyncio.get_running_loop().create_task(held_writer(orch._workflow_sequential_dispatch.org))
         elif (extra[1]=='_wire_then_start_workers' and event=='return' and 'no_job_reentry' in cut
                 and cut!='loss-no_job_reentry-cancel' and not writer_state):
             state=local['state'];org=state.get_org('test');orch=org.orchestrator

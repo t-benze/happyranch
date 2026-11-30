@@ -1270,12 +1270,6 @@ class Orchestrator:
                 provider_id=provider, executor_kind=provider,
                 model_id=model_name or "default",
             )
-        submissions = getattr(self, "_workflow_submissions", None)
-        if submissions is not None and not recovery:
-            brief += submissions.author_instruction(task_id, session_id)
-        coding = getattr(self, "_workflow_coding_dispatch", None)
-        if coding is not None and pause_invocation is not None and pause_invocation.owner == 'coding' and not recovery:
-            brief += coding.development_instruction(task_id, agent_name, session_id)
         if pause_invocation is not None and pause_invocation.owner == 'sequential' and not recovery:
             brief += pause_invocation.workflow_dispatcher.node_instruction(task_id, agent_name, session_id)
         full_prompt = self._build_agent_prompt(
@@ -1316,14 +1310,9 @@ class Orchestrator:
                         error="completion recovery ownership lost before publication",
                     ), None
             else:
-                drafts = getattr(self, "_workflow_drafts", None)
                 from runtime.workflows.recovery import classify_task
                 ownership = classify_task(self._db, task_id, org_slug=self._slug)
-                if ownership.kind == "f5":
-                    drafts = getattr(self, "_workflow_reviews", None)
-                if ownership.kind in ("draft", "f5") and drafts is not None:
-                    drafts.bind_session(task_id, agent_name, session_id)
-                elif ownership.kind != "legacy":
+                if ownership.kind != "legacy":
                     raise ValueError("workflow_reconciliation_required")
                 else:
                     self._db.update_task(
@@ -1640,7 +1629,7 @@ class Orchestrator:
             if ((task_db is not None and classify_task(
                     task_db, task_id, org_slug=getattr(self, "_slug", None),
                 ).kind != "legacy") or (task_db is None
-                                       and getattr(self, "_workflow_drafts", None) is not None)):
+                                       and getattr(self, "_workflow_sequential_dispatch", None) is not None)):
                 # Workflow-owned work cannot silently self-launch without
                 # actual supervisor identity/terminal evidence.
                 return ExecutorResult(success=False, duration_seconds=0, session_id=session_id,
@@ -1748,12 +1737,10 @@ class Orchestrator:
         task_db = getattr(self, "_db", None)
         ownership = (classify_task(task_db, task_id, org_slug=getattr(self, "_slug", None))
                      if task_db is not None else WorkflowTaskOwnership(
-                         "reconciliation_required" if getattr(self, "_workflow_drafts", None) is not None
+                         "reconciliation_required" if getattr(self, "_workflow_sequential_dispatch", None) is not None
                          else "legacy"))
-        drafts = (getattr(self, "_workflow_reviews", None) if ownership.kind == "f5"
-                  else getattr(self, "_workflow_coding_dispatch", None) if ownership.kind == "coding_attempt"
-                  else getattr(self, "_workflow_sequential_dispatch", None) if ownership.kind == "seq_visit"
-                  else getattr(self, "_workflow_drafts", None) if ownership.kind == "draft" else None)
+        drafts = (getattr(self, "_workflow_sequential_dispatch", None)
+                  if ownership.kind == "seq_visit" else None)
         if ownership.kind not in ("legacy", "seq_source_wait_set") and drafts is None:
             return ExecutorResult(success=False, duration_seconds=0, session_id=session_id,
                                   error="workflow_reconciliation_required")
@@ -1857,10 +1844,6 @@ class Orchestrator:
                     try:
                         if drafts is not None:
                             drafts.terminal(task_id, agent_name, session_id, outcome, expected_request=host_request)
-                            if ownership.kind == "draft":
-                                submissions = getattr(self, "_workflow_submissions", None)
-                                if submissions is not None:
-                                    submissions.completed(task_id)
                     finally:
                         _clear_tracker()
             except BaseException:
@@ -1933,7 +1916,7 @@ class Orchestrator:
             on_started=(lambda pid: on_started(pid) if pid > 0 else None),
             cancellation=token,
         )
-        if invocation is not None and invocation.owner in ('coding', 'sequential'):
+        if invocation is not None and invocation.owner == 'sequential':
             invocation.coding_request = host_request
         outcome = self._host_supervisor.run(
             host_request,

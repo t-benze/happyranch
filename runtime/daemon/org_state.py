@@ -44,11 +44,6 @@ from runtime.workflows.coding_release_import import CodingReleaseImportStore
 from runtime.workflows.coding_builtin import CodingBuiltinStore
 from runtime.workflows.coding_roles import CodingRoleStore
 from runtime.workflows.activation import WorkflowActivationStore
-from runtime.workflows.draft_dispatch import WorkflowDraftDispatcher
-from runtime.workflows.submissions import WorkflowSubmissionStore
-from runtime.workflows.revisions import WorkflowRevisionStore
-from runtime.workflows.review_dispatch import WorkflowReviewDispatcher
-from runtime.workflows.review_receipts import WorkflowReviewReceiptStore
 from runtime.workflows.repository_artifacts import WorkflowRepositoryArtifactService
 
 logger = logging.getLogger(__name__)
@@ -92,12 +87,7 @@ class OrgState:
     workflow_coding_release_import: CodingReleaseImportStore = field(init=False)
     workflow_coding_builtin: CodingBuiltinStore = field(init=False)
     workflow_coding_roles: CodingRoleStore = field(init=False)
-    workflow_drafts: WorkflowDraftDispatcher = field(init=False)
     workflow_sequential_dispatch: Any = field(init=False)
-    workflow_submissions: WorkflowSubmissionStore = field(init=False)
-    workflow_revisions: WorkflowRevisionStore = field(init=False)
-    workflow_reviews: WorkflowReviewDispatcher = field(init=False)
-    workflow_review_receipts: WorkflowReviewReceiptStore = field(init=False)
     workflow_repository_artifacts: WorkflowRepositoryArtifactService = field(init=False)
     memory_collection: CollectionObserver | None = field(init=False, default=None)
     memory_collection_unavailable: str | None = field(init=False, default=None)
@@ -260,26 +250,16 @@ class OrgState:
         self.workflow_coding_builtin = CodingBuiltinStore(self)
         self.workflow_coding_release_import = CodingReleaseImportStore(self)
         self.workflow_coding_roles = CodingRoleStore(self)
-        self.workflow_drafts = WorkflowDraftDispatcher(self)
         from runtime.workflows.sequential_dispatch import SequentialDispatcher
         self.workflow_sequential_dispatch = SequentialDispatcher(self)
-        self.workflow_submissions = WorkflowSubmissionStore(self)
-        self.workflow_revisions = WorkflowRevisionStore(self)
-        self.workflow_reviews = WorkflowReviewDispatcher(self)
-        self.workflow_review_receipts = WorkflowReviewReceiptStore(self)
         self.workflow_repository_artifacts = WorkflowRepositoryArtifactService()
         if self.orchestrator is not None:
-            self.orchestrator._workflow_drafts = self.workflow_drafts
             self.orchestrator._workflow_sequential_dispatch = self.workflow_sequential_dispatch
             from runtime.orchestrator.workflow_continuation import WorkflowContinuation
             self.orchestrator._workflow_continuation = WorkflowContinuation(self)
-            self.orchestrator._workflow_submissions = self.workflow_submissions
-            self.orchestrator._workflow_reviews = self.workflow_reviews
-        self.db._workflow_drafts = self.workflow_drafts
         self.db._workflow_sequential_dispatch = self.workflow_sequential_dispatch
         from runtime.orchestrator.workflow_continuation import WorkflowContinuation
         self.db._workflow_continuation = WorkflowContinuation(self)
-        self.db._workflow_reviews = self.workflow_reviews
         self.dashboard_projection = DashboardProjectionManager(
             org_slug=self.slug, org_root=self.root,
         )

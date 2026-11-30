@@ -1351,10 +1351,10 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
         )
     from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
     ownership = classify_task(org.db, task_id, org_slug=getattr(org, "slug", None))
-    workflow_draft = ownership.kind in {"draft", "f5", "seq_visit"}
-    workflow_owner = (org.workflow_sequential_dispatch if ownership.kind == "seq_visit" else org.workflow_reviews if ownership.kind == "f5" else org.workflow_drafts) if workflow_draft else None
+    workflow_draft = ownership.kind == "seq_visit"
+    workflow_owner = org.workflow_sequential_dispatch if workflow_draft else None
     if (ownership.kind in SEQUENTIAL_HELD_KINDS - {"seq_visit", "seq_source_waiting"}
-            or ownership.kind not in {"legacy", "draft", "f5", "seq_visit", "seq_source_waiting", "seq_source_wait_set"}):
+            or ownership.kind not in {"legacy", "seq_visit", "seq_source_waiting", "seq_source_wait_set"}):
         raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
     draft_prior = org.db.get_latest_task_result(task_id, body.agent, body.session_id) if workflow_draft or ownership.kind == 'seq_source_waiting' else None
     # Task-active gate runs BEFORE session ownership (see _require_task_active).
@@ -2781,16 +2781,7 @@ async def cancel_task(
         ownership = classify_task(org.db, task_id, org_slug=getattr(org, "slug", None))
         sequential = ownership.kind in SEQUENTIAL_HELD_KINDS or ownership.kind == 'seq_source_wait_set'
         if not sequential and ownership.kind != "legacy":
-            if ownership.kind not in {"draft", "f5"}:
-                raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
-            # Workflow-owned execution has no ordinary delegated subtree. Its durable fence
-            # precedes containment, whose controls run outside org.db_lock.
-            owner = org.workflow_reviews if ownership.kind == "f5" else org.workflow_drafts
-            with _defer_root_worktree_batches(org.orchestrator, root_transitions) as delivery:
-                try:
-                    return await _await_worktree_cleanup(owner.cancel, task_id)
-                finally:
-                    root_tail_failed |= delivery['teardown_incomplete']
+            raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
         if root.status in _TERMINAL_TASK_STATUSES and not (
                 root.status == TaskStatus.CANCELLED and sequential):
             raise HTTPException(

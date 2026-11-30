@@ -1,4 +1,4 @@
-"""Exclusive draft/F5/ordinary task ownership before legacy recovery effects."""
+"""Persisted workflow ownership before ordinary recovery effects."""
 from __future__ import annotations
 
 import sqlite3
@@ -39,11 +39,6 @@ def classify_task(db: Any, task_id: str, *, org_slug: str | None,
                 if (not isinstance(service, SequentialDispatcher)
                         or getattr(getattr(service, "org", None), "slug", None) != org_slug):
                     return WorkflowTaskOwnership("reconciliation_required", reference, state)
-            service_name = {"draft": "_workflow_drafts", "f5": "_workflow_reviews"}.get(kind)
-            if service_name is not None:
-                service = getattr(db, service_name, None)
-                if getattr(getattr(service, "org", None), "slug", None) != org_slug:
-                    return WorkflowTaskOwnership("reconciliation_required", reference, state)
             return WorkflowTaskOwnership(kind, reference, state)
     except (ValueError, TypeError, sqlite3.DatabaseError):
         return WorkflowTaskOwnership("reconciliation_required")
@@ -61,16 +56,6 @@ def route_owned_task(orch: Any, task_id: str) -> bool:
         return True
     if ownership.kind in SEQUENTIAL_HELD_KINDS:
         return True  # Source/carrier have no execution ports attached.
-    dispatcher = getattr(orch, "_workflow_drafts", None)
-    if ownership.kind == "draft" and dispatcher is not None:
-        dispatcher.dispatch(task_id)
-    elif ownership.kind == 'f5':
-        reviewer = getattr(orch, '_workflow_reviews', None)
-        if reviewer is not None:
-            reviewer.dispatch(task_id)
-    # An unavailable dispatcher/host is pending execution, never permission
-    # to call legacy launch, retry, delegation or parent propagation. Existing
-    # F5 producers remain deferred and reconciliation-owned.
     return True
 
 
@@ -83,24 +68,6 @@ def recover_owned_task(db: Any, queue: Any, slug: str, task_id: str, *, orchestr
         # startup/periodic business sweep consumes only original closed proofs,
         # including terminal tasks that this ordinary enumeration never visits.
         return True
-    if ownership.kind in ('draft', 'f5') and ownership.state == "queued":
-        # This is discovery of the committed intent, not reinsertion or host
-        # launch. All ownership effects occur at the dispatcher claim seam.
-        queue.enqueue_if_absent(slug, task_id)
-    elif ownership.kind == "draft":
-        dispatcher = getattr(orchestrator, "_workflow_drafts", None)
-        if dispatcher is not None:
-            dispatcher.reconcile(task_id)
-            current = classify_task(db, task_id, org_slug=slug)
-            if current.kind == "draft" and current.state == "queued":
-                queue.enqueue_if_absent(slug, task_id)
-    elif ownership.kind == 'f5':
-        reviewer = getattr(orchestrator, '_workflow_reviews', None)
-        if reviewer is not None:
-            reviewer.reconcile(task_id)
-            current = classify_task(db, task_id, org_slug=slug)
-            if current.kind == 'f5' and current.state == 'queued':
-                queue.enqueue_if_absent(slug, task_id)
     return True
 
 

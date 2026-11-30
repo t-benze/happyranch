@@ -1,5 +1,16 @@
 # Workflow replacement of dispatch chains: technical design and migration plan
 
+## THR-336 cleanup B execution boundary
+
+Old document and Coding execution mounts referenced in this design are retired.
+Current generic sequential execution and ordinary chain/fanout/Pause remain;
+unsupported retained owners stay fenced. Shared org lookups use the existing
+sequential dispatcher. Startup keeps pre-worker nonpublishing settlement,
+diagnostics-free continuation publication, timing spans and the first normal
+reaper delay. Mixed member cancellation keeps its original certificate, fresh
+native owner captures and terminal/outer uncertainty; no removed family can
+supply new settlement permission.
+
 Current R2 unit (a) and (b) B2+B3 addendum: additive Coding v3/@2 setup reads/Save and separate
 Founder Allow/Disable are supported in source. Save preserves admission; Disable
 affects new starts only; immutable admitted pins and @1 contracts are retained.

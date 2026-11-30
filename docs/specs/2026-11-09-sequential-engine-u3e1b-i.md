@@ -1,5 +1,11 @@
 # U3e-1b-i inert sequential start adapter
 
+THR-336 cleanup B retires the old Coding start alternative and document
+execution mounts discussed as unchanged below. Current completion schemas
+retain singular sequential Start@1 and plural Start@2/control/wait only. Native
+sequential launch, terminal observations and original-owner settlement remain;
+the historical checkpoint below does not authorize retired execution.
+
 ## S5 version boundary
 
 S5 adds a separate internal plural Start@2 batch boundary in sequential_start.py
