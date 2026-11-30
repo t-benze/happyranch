@@ -1097,6 +1097,17 @@ durations. Each target reports PASS or MISS independently (≤131072 bytes and
 ≤100ms); measurements are workload-specific, never an SLA or native-platform
 acceptance. This remains outside required CI and adds no E2E trigger.
 
+Health P3 extends this same driver with `exclusive_workload_states` and
+`cached_job_states`: independently counted SQLite populations, all eight task
+states, authoritative carriers versus name-only guesses, held/missing/cyclic
+ancestry, conflicting sessions, 73-job live/unknown reconciliation, cold cache,
+45s equality and stale refresh, failed/unsupported/over-limit probes and
+in-flight invalidation. Only the existing native fence-observer seam is
+synthetic; no live machine census or new production test hook is used.
+The original 323-route-label D3 reference is measured first; a second measurement
+includes the custom-skill maintainer route added on main since P1 (324 labels).
+Both retain the same six-org/task/job/ring/receipt fixture and target definitions.
+
 The same schema-load venue accepts `--trace-custody` on Python3.12/3.14 for
 A0b-2's composed native trace ownership, registration order, repeated cached and
 cursor/script delivery, equal callbacks, BaseException/failed-native-cleanup

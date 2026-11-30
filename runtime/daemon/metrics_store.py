@@ -380,8 +380,12 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
     # Keep unrelated sources usable on failure; never present a partial sum
     # or a source-read exception as a measured zero.
     readers = {
-        "tasks": lambda org: len(org.db.get_nonterminal_task_ids()),
-        "jobs": lambda org: org.db.count_jobs_db(status="running"),
+        "tasks": lambda org: org.db.health_task_counts([
+            (task, agent, session, (org.sessions.get_pid(task, agent) or 0) > 0
+             and org.sessions.get_active(task, agent) == session)
+            for task, agent, session in org.sessions.iter_active()
+        ]),
+        "jobs": lambda org: (str(org.root), org.db, *org.db.health_running_jobs()),
         "executor_sessions": lambda org: org.sessions.count_active(),
     }
     values = dict.fromkeys(readers)
@@ -389,7 +393,7 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
         with state.capture_orgs() as orgs:
             for name, read in readers.items():
                 try:
-                    values[name] = sum(read(org) for org in orgs.values())
+                    values[name] = [read(org) for org in orgs.values()]
                 except Exception:
                     sources[name] = registry.observe_source(name, None, now, available=False)
                 else:
@@ -400,9 +404,22 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
             values[name] = None
             sources[name] = registry.observe_source(name, None, now, available=False)
 
-    snap["tasks"] = {"pending_and_in_flight": values["tasks"]}
-    snap["jobs_in_flight"] = values["jobs"]
-    snap["executor_sessions_active"] = values["executor_sessions"]
+    task_reads = values['tasks']
+    task_states = dict.fromkeys(('internal_carrier', 'executing', 'parked_delegated',
+        'human_waiting', 'waiting_on_jobs', 'waiting_control', 'queued_eligible', 'unknown'), 0)
+    if task_reads is not None:
+        for item in task_reads:
+            for name, count in item['states'].items():
+                task_states[name] += count
+    task_total = sum(item['population'] for item in task_reads) if task_reads is not None else None
+    snap["tasks"] = {"pending_and_in_flight": task_total,
+        'states': task_states if task_reads is not None else None,
+        'conflicting': sum(item['conflicting'] for item in task_reads) if task_reads is not None else None,
+        'reconciliation_delta': task_total - sum(task_states.values()) if task_total is not None else None}
+    snap["jobs_in_flight"] = sum(item[2] for item in values['jobs']) if values['jobs'] is not None else None
+    snap['jobs_liveness'] = registry.job_liveness.snapshot(
+        tuple(values['jobs']) if values['jobs'] is not None else None)
+    snap["executor_sessions_active"] = sum(values["executor_sessions"]) if values['executor_sessions'] is not None else None
     try:
         snap["run_step_queue_depth"] = state.queue._queue.qsize()
     except Exception:
