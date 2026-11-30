@@ -245,7 +245,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--retained-corruption-phase=')
         uncommitted='between uncommitted')[sys.argv[1].split('=', 1)[1]]
     sys.argv[1:] = ['--retained-corruption']
 
-assert sys.argv[1:] in ([], ['--s8a'], ['--assignments'], ['--schema2'], ['--generic-abi'], ['--start-compose'], ['--start-context'], ['--bundled-catalog'], ['--returned-storage'], ['--startup-isolation'], ['--fresh-catalog'], ['--org-access-fence'], ['--org-access-openers'], ['--org-access-native'], ['--org-access-guardian'], ['--org-access-profile'], ['--setup-status'], ['--daily-integrity'], ['--install-integrity'], ['--bounded-acquisition'], ['--trace-custody'], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted'], ['--i2-cutover'], ['--i2-native']), 'unknown schema-load selection'
+assert sys.argv[1:] in ([], ['--s8a'], ['--assignments'], ['--schema2'], ['--generic-abi'], ['--start-compose'], ['--start-context'], ['--bundled-catalog'], ['--returned-storage'], ['--startup-isolation'], ['--fresh-catalog'], ['--org-access-fence'], ['--org-access-openers'], ['--org-access-native'], ['--org-access-guardian'], ['--org-access-profile'], ['--setup-status'], ['--daily-integrity'], ['--install-integrity'], ['--bounded-acquisition'], ['--trace-custody'], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--dormant-source-corruption'], ['--coding-authority-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted'], ['--i2-cutover'], ['--i2-native']), 'unknown schema-load selection'
 
 
 print('SCHEMA_RUNTIME', json.dumps(dict(python=sys.version, executable=sys.executable, sqlite=sqlite3.sqlite_version,
@@ -15134,7 +15134,7 @@ if sys.argv[1:] in ([], ['--install-integrity']):
 
 # A0b-2 custody extends this existing real-SQLite venue. No native connection
 # subclass, fake epoch, successful validator stub or production test seam.
-if sys.argv[1:] not in (['--bounded-acquisition'], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted']):
+if sys.argv[1:] not in (['--bounded-acquisition'], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--dormant-source-corruption'], ['--coding-authority-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted']):
     class TraceAbort(BaseException):
         pass
 
@@ -15316,7 +15316,7 @@ if sys.argv[1:] == ['--trace-custody']:
 # layouts. Existing private installers and storage owners prepare the fixtures.
 # Native SQLite statements, outcomes and original cumulative counters are the
 # oracles; no validator replacement, success stub or fabricated epoch.
-if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted']):
+if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--sequential-freshness'], ['--sequential-faults'], ['--sequential-sql-exhaustion'], ['--sequential-corruption'], ['--retained-corruption'], ['--dormant-source-corruption'], ['--coding-authority-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted']):
     from runtime.infrastructure.workflow_schema import (
         initialize_complete_org_schema, initialize_fresh_org_database, _schema_snapshot,
     )
@@ -15391,773 +15391,52 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
         assert db._conn.execute("SELECT count(*) FROM audit_log WHERE action IN ('team_move_reserved','team_move_transition')").fetchone()[0] == 2
         assert read_sequential_history(db._conn, expected_org_slug='scratch').status == 'storage readable'
 
-    def populate_document_coding(db, *, handoff=False, human=False, artifact=False, revision=False):
-        import hashlib
-        from runtime.workflows.templates import WorkflowTemplateStore, WorkflowTemplatePrincipal
+    def populate_dormant_source(db):
         from runtime.workflows._coding_registered_release import registration_rows
         from runtime.workflows.release_templates import read_coding_release
 
-        admission_owner = 'human:founder' if revision else 'synthetic-manager'
-        # Inert template publication and exact saved built-in rows, as in the
-        # retained coding-audit keeper. No current setup, Allow or run exists.
-        definition = dict(kind='document-review', schema_version=3 if handoff else 2,
-        description='Synthetic retained document', author=dict(role='author', kind='agent'),
-        output=dict(primitive='immutable-document-revision', description='Synthetic output'),
-        reviewers=[dict(role='reviewer', kind='agent')], outcomes=['approved'],
-        approval=dict(mode='all', revision='current', required_roles=['reviewer']),
-        request_changes=None, submission=dict(timing='on-completion',
-            **(dict(delivery='current-author-handoff@1') if handoff else {})))
-        if human:
-            definition['reviewers'][0]['kind'] = 'human'
-        if revision:
-            definition.update(outcomes=['approved', 'changes_requested'], request_changes=dict(
-                action='return-to-author', revision='new', invalidate='all-prior-receipts'))
-        if artifact:
-            definition.update(kind='artifact-review', schema_version=4,
-                output=dict(primitive='immutable-artifact-revision', description='Synthetic output',
-                            accepted_kinds=['document']))
-        if handoff:
-            from runtime.workflows.templates import _validate_definition, _definition_pins, _stable_id
-            conn = db._conn
-            namespace, name = 'org/scratch/team/engineering', 'synthetic-document'
-            raw = _validate_definition(definition)
-            dg = hashlib.sha256(raw).hexdigest()
-            compiler, validator, source = _definition_pins(definition)
-            identity = _stable_id('workflow-template', namespace, name)
-            request_digest = hashlib.sha256(seq_history._bytes(dict(namespace=namespace,
-                template_name=name, expected_current_version=0, definition_digest=dg,
-                compiler_pin=compiler, validator_pin=validator, source_pin=source))).hexdigest()
-            draft = _stable_id('workflow-template-draft', identity, 1, request_digest)
-            version = _stable_id('workflow-template-version', identity, 1, dg)
-            stamp = '2026-11-14T00:00:00.000000Z'
-            publisher = seq_history._bytes(dict(synthetic='archival-template')).decode()
-            conn.execute('INSERT INTO workflow_template_identities VALUES (?,?,?,?,?,?)',
-                         (identity, namespace, name, 1, 'active', stamp))
-            conn.execute('INSERT INTO workflow_template_drafts VALUES (?,?,?,?,?,?,?,?,?,?)',
-                         (draft, namespace, name, raw, dg, compiler, validator, source, publisher, stamp))
-            conn.execute('INSERT INTO workflow_template_versions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-                         (version, draft, namespace, name, 1, raw, dg, compiler, validator, source, publisher, stamp))
-            conn.execute('INSERT INTO workflow_template_identity_versions VALUES (?,?,?,?)',
-                         (identity, 1, version, dg))
-            conn.execute('INSERT INTO workflow_template_publish_operations VALUES (?,?,?,?,?,?,?,?)',
-                         ('scratch', 'synthetic-manager', 'synthetic-document-template', request_digest, identity, 0, 1, version))
-            conn.commit()
-            template = WorkflowTemplateStore._read_version(conn, identity_id=identity, version=1,
-                                                           expected_version_id=version)
-        else:
-            template = WorkflowTemplateStore(db).publish_version(org_slug='scratch',
-                principal=WorkflowTemplatePrincipal.agent(org_slug='scratch',
-                    agent_name='synthetic-manager', team_slug='engineering',
-                    task_id='source', session_id='source-session', revalidate=lambda: None),
-                operation_key='synthetic-document-template', namespace='org/scratch/team/engineering',
-                template_name='synthetic-document', expected_current_version=0, definition=definition)
-        conn = db._conn
-        encode = seq_history._bytes
-        digest = lambda raw: hashlib.sha256(raw).hexdigest()
+        conn, encode = db._conn, seq_history._bytes
+        definition = dict(kind='document-review', schema_version=2,
+            description='Synthetic dormant document', author=dict(role='author', kind='agent'),
+            output=dict(primitive='immutable-document-revision', description='Synthetic output'),
+            reviewers=[dict(role='reviewer', kind='agent')], outcomes=['approved'],
+            approval=dict(mode='all', revision='current', required_roles=['reviewer']),
+            request_changes=None, submission=dict(timing='on-completion'))
+        raw = encode(definition)
+        digest = hashlib.sha256(raw).hexdigest()
         stamp = '2026-11-14T00:00:00.000000Z'
+        namespace = 'org/scratch/team/engineering'
+        conn.execute('INSERT INTO workflow_template_identities VALUES (?,?,?,?,?,?)',
+            ('dormant-template', namespace, 'synthetic-document', 1, 'active', stamp))
+        conn.execute('INSERT INTO workflow_template_drafts VALUES (?,?,?,?,?,?,?,?,?,?)',
+            ('dormant-draft', namespace, 'synthetic-document', raw, digest,
+             'workflow-compiler@2', 'workflow-validator@2', 'operator-input@2', '{}', stamp))
+        conn.execute('INSERT INTO workflow_template_versions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            ('dormant-version', 'dormant-draft', namespace, 'synthetic-document', 1, raw, digest,
+             'workflow-compiler@2', 'workflow-validator@2', 'operator-input@2', '{}', stamp))
+        conn.execute('INSERT INTO workflow_template_identity_versions VALUES (?,?,?,?)',
+            ('dormant-template', 1, 'dormant-version', digest))
+        authority = encode(dict(synthetic='dormant-authority'))
+        conn.execute('INSERT INTO workflow_authorization_revisions VALUES (?,?,?,?,?,?,?)',
+            ('doc-authority', namespace, 1, authority, hashlib.sha256(authority).hexdigest(),
+             'operator-input@2', stamp))
+        # Keep the pre-existing builtin corruption rows until P21 detaches that
+        # semantic reader. No old registration writer, setup or activation runs.
         for table, row in registration_rows('scratch', read_coding_release(), stamp).rows:
             conn.execute('INSERT INTO ' + table + ' (' + ','.join(row) + ') VALUES (' +
                          ','.join('?' for _ in row) + ')', tuple(row.values()))
         conn.commit()
-        db.insert_task(TaskRecord(id='document-root', assigned_agent='synthetic-author',
-                                  brief='Synthetic historical document root'))
-        # Historical foundation/submission rows use the retained storage grammar,
-        # not the retired activation/submission services. No admission is claimed.
-        raw = encode(dict(synthetic='retained-document'))
-        conn.execute('INSERT INTO workflow_authorization_revisions VALUES (?,?,?,?,?,?,?)',
-            ('doc-authority', template.namespace, 1, raw, digest(raw), 'operator-input@2', stamp))
-        conn.execute('INSERT INTO workflow_binding_snapshots VALUES (?,?,?,?,?,?)',
-            ('doc-binding', template.version_id, 'doc-authority', raw, digest(raw), stamp))
-        conn.execute('INSERT INTO workflow_contexts VALUES (?,?,?,?,?,?)',
-            ('doc-context', 'doc-binding', raw, digest(raw), 'synthetic-history', 'doc-source'))
-        conn.execute('INSERT INTO workflow_instances VALUES (?,?,?,?,?,?)',
-            ('doc-instance', 'doc-binding', 'doc-context', 'document-root', 'synthetic-author', 'draft'))
-        conn.execute('UPDATE workflow_task_ownership SET kind=?,owner_id=? WHERE task_id=?',
-            ('document', 'doc-instance', 'document-root'))
-        conn.execute('INSERT INTO workflow_activations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-            ('doc-activation', 'doc-instance', 1, template.identity_id, template.version_id,
-             template.namespace, 1, digest(raw), digest(raw), 'agent:synthetic-manager', 'active', stamp))
-        conn.execute('INSERT INTO workflow_template_identities VALUES (?,?,?,?,?,?)',
-            ('doc-other-identity', template.namespace, 'synthetic-unused', 0, 'active', stamp))
-        conn.execute('INSERT INTO workflow_active_activations VALUES (?,?,?)',
-            ('doc-instance', 'doc-activation', 1))
-        result = conn.execute('INSERT INTO task_results(task_id,agent,session_id,created_at) VALUES (?,?,?,?)',
-            ('document-root', 'synthetic-author', 'doc-session', stamp)).lastrowid
-        content = b'Synthetic historical document bytes'
-        conn.execute('INSERT INTO workflow_submissions VALUES (?,?,?,?,?,?,?,?,?,?)',
-            ('doc-submission', 'doc-instance', 1, content, digest(content), None,
-             'document-root', 'doc-session', str(result), 'synthetic-author'))
-        conn.execute('INSERT INTO workflow_rounds VALUES (?,?,?,?,?)',
-            ('doc-round', 'doc-instance', 'doc-submission', 1, 'reviewing'))
-        # Retain both revisions and their original review closures. The first
-        # joined event uses the historical opaque preimage; the second has an
-        # explicit canonical subject. Neither may silently select the newest
-        # round. These are archival storage rows, not reviewer invocations.
-        content2 = b'Synthetic historical document revision two'
-        conn.execute('INSERT INTO workflow_submissions VALUES (?,?,?,?,?,?,?,?,?,?)',
-            ('doc-submission-2', 'doc-instance', 2, content2, digest(content2), None,
-             'document-root', 'doc-session', str(result), 'synthetic-author'))
-        conn.execute('INSERT INTO workflow_rounds VALUES (?,?,?,?,?)',
-            ('doc-round-2', 'doc-instance', 'doc-submission-2', 2, 'reviewing'))
-        for revision, round_id, submission_id, content in (
-                (1, 'doc-round', 'doc-submission', content),
-                (2, 'doc-round-2', 'doc-submission-2', content2)):
-            for reviewer in range(3 if revision == 1 else 2):
-                request_id = f'doc-review-{revision}-{reviewer}'
-                review_scope = encode(dict(round_id=round_id, reviewer=reviewer))
-                proof = encode(dict(synthetic_receipt=request_id))
-                conn.execute('INSERT INTO workflow_review_requests VALUES (?,?,?,?,?,?,?,?)',
-                    (request_id, round_id, f'synthetic-reviewer-{reviewer}', 1,
-                     review_scope, digest(review_scope), 'approved', None))
-                conn.execute('INSERT INTO workflow_review_receipts VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                    ('receipt-' + request_id, request_id, submission_id, digest(content), 1,
-                     digest(review_scope), proof, digest(proof), 'approved', None, stamp))
-            event_id = f'doc-event-joined-{revision}'
-            body = (b'Synthetic historical opaque joined request' if revision == 1 else
-                encode(dict(instance_id='doc-instance', round_id=round_id,
-                    submission_id=submission_id, submission_digest=digest(content),
-                    revision=revision, event_kind='joined')))
-            conn.execute('INSERT INTO workflow_events VALUES (?,?,?,?,?,?,?)',
-                (event_id, 'doc-instance', revision, 'joined', body,
-                 digest(b'joined' + body) if revision == 1 else digest(body), stamp))
-            conn.execute('INSERT INTO workflow_operation_replays VALUES (?,?,?,?,?,?)',
-                ('scratch', 'synthetic-manager', event_id, digest(body), 'doc-instance', event_id))
-        # Stored prelaunch cancellation only. No retired dispatcher, session,
-        # callback, host witness or native settlement is invoked or invented.
-        projection_keys = ('state', 'is_current', 'cancellation_requested', 'claim_token',
-            'claim_owner', 'host_launch_started', 'host_execution_id', 'session_id', 'final_result_id')
-        request = encode(dict(instance_id='doc-instance', operation_key='synthetic-draft-history'))
-        scope = encode(dict(assigned_agent='synthetic-author', team='engineering',
-                           brief='Synthetic historical document root'))
-        admission = dict(instance_id='doc-instance', activation_id='doc-activation',
-            activation_revision=1, attempt_sequence=1, predecessor_intent_id=None,
-            admission_principal=admission_owner, operation_key='synthetic-draft-history',
-            request_digest=digest(request), org_slug='scratch')
-        intent_id = digest(encode(admission))
-        queued = dict(state='queued', is_current=1, cancellation_requested=0, claim_token=None,
-            claim_owner=None, host_launch_started=0, host_execution_id=None, session_id=None,
-            final_result_id=None)
-        cancelled = dict(queued, state='cancelled', cancellation_requested=1)
-        intent = dict(id=intent_id, **{key: value for key, value in admission.items() if key != 'org_slug'},
-            admission_kind='initial', request_bytes=request, task_id='document-root',
-            context_id='doc-context', binding_snapshot_id='doc-binding',
-            assigned_principal='synthetic-author', assignment_generation=1,
-            authority_namespace=template.namespace, authority_generation=1,
-            authority_digest=digest(raw), task_scope_bytes=scope, task_scope_digest=digest(scope),
-            effect_key='workflow-initial-draft:doc-instance:1',
-            host_execution_key='workflow-draft-host:' + intent_id, **cancelled,
-            recovery_owner='workflow_recovery', last_error=None, created_at=stamp, updated_at=stamp)
-        conn.execute('INSERT INTO workflow_draft_dispatch_intents (' + ','.join(intent) +
-            ') VALUES (' + ','.join('?' for _ in intent) + ')', tuple(intent.values()))
-        immutable = {key: value.hex() if type(value) is bytes else value for key, value in intent.items()
-                     if key not in (*projection_keys, 'last_error', 'updated_at')}
-        previous, previous_digest = None, None
-        for sequence, (kind, after) in enumerate((('admitted', queued),
-                ('cancel_requested', dict(queued, cancellation_requested=1)),
-                ('cancelled', cancelled)), 1):
-            event_id = intent_id + ':' + str(sequence)
-            payload = encode(dict(format='workflow-draft-event@1', org_slug='scratch',
-                event=dict(id=event_id, event_seq=sequence, event_kind=kind, created_at=stamp),
-                previous_digest=previous_digest, intent=immutable, before=previous,
-                after=after, terminal_evidence=None, result=None))
-            conn.execute('INSERT INTO workflow_draft_dispatch_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                (event_id, intent_id, sequence, kind, None if previous is None else previous['state'],
-                 after['state'], payload, digest(payload), None, None, None, None, None, stamp))
-            previous, previous_digest = after, digest(payload)
-        conn.execute("UPDATE tasks SET status='cancelled' WHERE id='document-root'")
-        conn.execute("UPDATE workflow_task_ownership SET kind='draft',owner_id=? WHERE task_id='document-root'",
-                     (intent_id,))
-        conn.commit()
-        history = read_sequential_history(conn, expected_org_slug='scratch')
-        assert history.status == 'storage readable' and history.retained[1].release is not None
-        for table in ('workflow_template_drafts', 'workflow_template_versions',
-                      'workflow_authorization_revisions', 'workflow_binding_snapshots', 'workflow_contexts',
-                      'workflow_instances', 'workflow_activations', 'workflow_active_activations',
-                      'workflow_submissions', 'workflow_rounds',
-                      'workflow_review_requests', 'workflow_review_receipts',
-                      'workflow_events', 'workflow_operation_replays',
-                      'workflow_draft_dispatch_intents', 'workflow_draft_dispatch_events'):
-            assert conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] > 0, table + ' document fixture is empty'
-
-    def populate_document_native(db, *, handoff=False, human=False, artifact=False, revision=False):
-        import hashlib
-        from runtime.infrastructure.workflow_schema import _DRAFT_MUTABLE, _DRAFT_PROJECTION
-
-        populate_document_coding(db, handoff=handoff, human=human, artifact=artifact, revision=revision)
-        conn = db._conn
-        encode = seq_history._bytes
-        digest = lambda raw: hashlib.sha256(raw).hexdigest()
-        stamp = '2026-11-14T00:00:00.000000Z'
-        intent = dict(conn.execute('SELECT * FROM workflow_draft_dispatch_intents').fetchone())
-        result = dict(conn.execute("SELECT * FROM task_results WHERE task_id='document-root'").fetchone())
-        assert result['status'] == 'completed' and type(result['id']) is int
-        # Synthetic archival storage, never a callback/host/settlement producer.
-        # Replace only this fixture's prelaunch cancellation with the full
-        # original admitted -> claimed -> launch -> callback -> completed chain.
-        queued = dict(state='queued', is_current=1, cancellation_requested=0, claim_token=None,
-            claim_owner=None, host_launch_started=0, host_execution_id=None, session_id=None,
-            final_result_id=None)
-        claimed = dict(queued, state='claimed', claim_token='synthetic-claim', claim_owner='workflow_dispatcher')
-        launched = dict(claimed, host_launch_started=1)
-        running = dict(launched, state='running', host_execution_id='synthetic-host', session_id='doc-session')
-        callback = dict(running, final_result_id=result['id'])
-        completed = dict(callback, state='completed')
-        intent.update(completed)
-        conn.execute('UPDATE workflow_draft_dispatch_intents SET ' +
-            ','.join(key + '=?' for key in _DRAFT_PROJECTION) + ' WHERE id=?',
-            tuple(intent[key] for key in _DRAFT_PROJECTION) + (intent['id'],))
-        conn.execute("UPDATE tasks SET status='completed',current_session_id='doc-session' WHERE id='document-root'")
-        conn.execute('DELETE FROM workflow_draft_dispatch_events')
-        immutable = {key: value.hex() if type(value) is bytes else value for key, value in intent.items()
-                     if key not in _DRAFT_MUTABLE}
-        accepted = dict(record=result, id=result['id'], digest=digest(encode(result)),
-                        disposition='accepted', accepted=1)
-        previous, previous_digest = None, None
-        for sequence, (kind, after) in enumerate((('admitted', queued), ('claimed', claimed),
-                ('launch_reserved', launched), ('running', running),
-                ('callback_recorded', callback), ('completed', completed)), 1):
-            event_id = intent['id'] + ':' + str(sequence)
-            payload = encode(dict(format='workflow-draft-event@1', org_slug='scratch',
-                event=dict(id=event_id, event_seq=sequence, event_kind=kind, created_at=stamp),
-                previous_digest=previous_digest, intent=immutable, before=previous, after=after,
-                terminal_evidence=dict(host_quiescent=True) if kind == 'completed' else None,
-                result=accepted if kind in ('callback_recorded', 'completed') else None))
-            native = ((result['session_id'], result['id'], accepted['digest'], 1, 'accepted')
-                      if kind == 'callback_recorded' else (None,) * 5)
-            conn.execute('INSERT INTO workflow_draft_dispatch_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                (event_id, intent['id'], sequence, kind, None if previous is None else previous['state'],
-                 after['state'], payload, digest(payload), *native, stamp))
-            previous, previous_digest = after, digest(payload)
-
-        # G operation/provenance and INTEGER result-link storage are separate
-        # from the legacy source_result_id string used by the earlier fixture.
-        conn.execute("UPDATE workflow_submissions SET source_result_id=NULL WHERE id='doc-submission'")
-        submission = dict(conn.execute("SELECT * FROM workflow_submissions WHERE id='doc-submission'").fetchone())
-        request = encode(dict(instance_id=submission['instance_id'], revision=submission['revision'],
-            submission_id=submission['id'], submission_digest=submission['submission_digest']))
-        operation = dict(submission_id=submission['id'], instance_id=submission['instance_id'],
-            org_slug='scratch', principal=submission['author_principal'], source_task_id=result['task_id'],
-            source_session_id=result['session_id'], operation_key='synthetic-submission',
-            request_digest=digest(request), created_at=stamp)
-        proof = encode(dict(format='workflow-submission-operation@1', operation=operation,
-            submission={key: value.hex() if type(value) is bytes else value for key, value in submission.items()},
-            source_intent=immutable, request_bytes=request.hex()))
-        operation.update(provenance_bytes=proof, provenance_digest=digest(proof))
-        conn.execute('INSERT INTO workflow_submission_operations (' + ','.join(operation) + ') VALUES (' +
-            ','.join('?' for _ in operation) + ')', tuple(operation.values()))
-        conn.execute('INSERT INTO workflow_submission_result_links VALUES (?,?,?,?,?,?,?)',
-            (submission['id'], result['task_id'], result['session_id'], result['id'],
-             encode(result), accepted['digest'], stamp))
-        conn.commit()
         assert read_sequential_history(conn, expected_org_slug='scratch').status == 'storage readable'
-        assert conn.execute('SELECT count(*) FROM workflow_submission_operations').fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM workflow_submission_result_links').fetchone()[0] == 1
-        assert [row[0] for row in conn.execute('SELECT event_kind FROM workflow_draft_dispatch_events ORDER BY event_seq')] == [
-            'admitted', 'claimed', 'launch_reserved', 'running', 'callback_recorded', 'completed']
+        for table in ('workflow_template_drafts', 'workflow_template_versions', 'workflow_authorization_revisions'):
+            assert conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] > 0, table
+        for table in ('workflow_binding_snapshots', 'workflow_contexts', 'workflow_instances',
+                      'workflow_submissions', 'workflow_draft_dispatch_intents', 'workflow_author_handoffs',
+                      'workflow_document_revision_operations'):
+            assert conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] == 0, table
 
-    def populate_author_handoff(db, *, human=False, artifact=False, revision=False):
-        import base64
-        import hashlib
-        from runtime.infrastructure.workflow_schema import _DRAFT_MUTABLE
-        from runtime.workflows.activation import parse_request, _authorization, _binding, _context
-        from runtime.workflows.templates import WorkflowTemplateStore, _review_contract
 
-        populate_document_native(db, handoff=True, human=human, artifact=artifact, revision=revision)
-        conn = db._conn
-        encode = seq_history._bytes
-        digest = lambda raw: hashlib.sha256(raw).hexdigest()
-        stamp = '2026-11-14T00:00:00.000000Z'
-        def one(table):
-            return dict(conn.execute('SELECT * FROM ' + table).fetchone())
-        def insert(table, row):
-            conn.execute('INSERT INTO ' + table + ' (' + ','.join(row) + ') VALUES (' +
-                ','.join('?' for _ in row) + ')', tuple(row.values()))
-        def update(table, identity, **values):
-            conn.execute('UPDATE ' + table + ' SET ' + ','.join(key + '=?' for key in values) + ' WHERE id=?',
-                         tuple(values.values()) + (identity,))
-        intent = one('workflow_draft_dispatch_intents')
-        activation = one('workflow_activations')
-        template = WorkflowTemplateStore._read_version(conn,
-            identity_id=activation['template_identity_id'], version=1,
-            expected_version_id=activation['template_version_id'])
-        # Staged H is a retained historical prefix: the source finished, while
-        # no G submission or review graph was committed. It grants no action.
-        for table in ('workflow_submission_result_links', 'workflow_submission_operations',
-                      'workflow_review_receipts', 'workflow_review_requests', 'workflow_rounds',
-                      'workflow_operation_replays', 'workflow_events', 'workflow_submissions'):
-            conn.execute('DELETE FROM ' + table)
-        profile_digest = digest(b'synthetic-profile')
-        snapshot = dict(schema_version=1, org_slug='scratch', agents=[], teams=[], reviewer_agents=[],
-            active_policy_selectors=[], machine_global_profiles=[dict(consumers=['synthetic-author'],
-                generation=1, profile_digest=profile_digest, profile_name='synthetic-profile')])
-        raw = encode(snapshot)
-        authority = dict(namespace='org/scratch', generation=1, snapshot_digest=digest(raw))
-        insert('workflow_publication_journals', dict(id='handoff-journal', **authority,
-            expected_generation=0, snapshot_bytes=raw, publisher='human:founder',
-            publisher_invocation='synthetic-not-live', profile_fence=0, state='cache_installed',
-            recovery_owner='synthetic-history', file_phase_owner=None))
-        pointer = dict(current_generation=1, journal_id='handoff-journal', snapshot_digest=digest(raw),
-                       state='ready', profile_fence=0)
-        insert('workflow_authority_pointers', dict(namespace='org/scratch', **pointer))
-        bindings = dict(author=dict(kind='agent', principal='synthetic-author', team='engineering'),
-                        reviewer=dict(kind='agent', principal='synthetic-reviewer', team='engineering'))
-        if human:
-            bindings['reviewer'] = dict(kind='human', principal='founder', team=None)
-        request = parse_request(dict(format='workflow-activation-request@4' if artifact else 'workflow-activation-request@3', operation_key='synthetic-activation',
-            instance_id='doc-instance', expected_activation_revision=0,
-            template=dict(identity_id=template.identity_id, version=1, definition_digest=template.definition_digest),
-            authority=authority, scope=dict(brief='Synthetic retained H prefix'), bindings=bindings,
-            eligible_replacements=dict(author=[], reviewer=[]),
-            allowed_actions=([action.replace('document', 'artifact') for action in
-                ['draft-document', 'stage-immutable-document', 'submit-immutable-document']] if artifact else
-                ['draft-document', 'stage-immutable-document', 'submit-immutable-document']) +
-                ['collect-review', 'approve-planning-input', 'return-to-author'], inputs=[],
-            **(dict(repository_access=None) if artifact else {}))).model_dump(by_alias=True)
-        authorization = _authorization(org_slug='scratch', instance_id='doc-instance',
-            activation_id=activation['id'], task_id=intent['task_id'], request=request,
-            request_digest=intent['request_digest'], template=template, timestamp=stamp)
-        binding = _binding(instance_id='doc-instance', activation_id=activation['id'],
-            authorization_id='doc-authority', template=template, request=request)
-        context = _context(org_slug='scratch', request=request, snapshot=snapshot, template=template,
-            inputs=[], authorization=authorization, authorization_id='doc-authority', binding=binding,
-            binding_id='doc-binding', intent_id=intent['id'])
-        for table, identity, column, value in (
-                ('workflow_authorization_revisions', 'doc-authority', 'authority', authorization),
-                ('workflow_binding_snapshots', 'doc-binding', 'binding', binding),
-                ('workflow_contexts', 'doc-context', 'context', context)):
-            value_bytes = encode(value)
-            update(table, identity, **{column + '_bytes': value_bytes, column + '_digest': digest(value_bytes)})
-        intent['authority_digest'] = authority['snapshot_digest']
-        update('workflow_instances', 'doc-instance', owner_principal=intent['admission_principal'])
-        update('workflow_draft_dispatch_intents', intent['id'], authority_digest=intent['authority_digest'])
-        update('workflow_activations', activation['id'], authority_digest=intent['authority_digest'])
-        immutable = {key: value.hex() if type(value) is bytes else value for key, value in intent.items()
-                     if key not in _DRAFT_MUTABLE}
-        # Preserve the original complete native lifecycle while changing its
-        # immutable authority pin. Rehash every successor, not just the last.
-        previous_digest = None
-        generation = None
-        for event in list(conn.execute('SELECT * FROM workflow_draft_dispatch_events ORDER BY event_seq')):
-            payload = json.loads(event['event_bytes'])
-            payload.update(intent=immutable, previous_digest=previous_digest)
-            event_bytes = encode(payload)
-            update('workflow_draft_dispatch_events', event['id'],
-                   event_bytes=event_bytes, event_digest=digest(event_bytes))
-            previous_digest = digest(event_bytes)
-            if event['event_kind'] == 'running':
-                generation = dict(org_slug='scratch', task_id=intent['task_id'],
-                    principal=intent['assigned_principal'], activation_revision=1,
-                    assignment_generation=1, attempt_sequence=1, host_execution_key=intent['host_execution_key'],
-                    **payload['after'])
-        assert generation is not None and generation['final_result_id'] is None
-        candidate = b'Synthetic staged H immutable document'
-        family = 2 if artifact else 1
-        command = dict(format=f'workflow-author-handoff-command@{family}', operation_key='synthetic-handoff',
-            activation_id=activation['id'], expected_revision=1,
-            submission_bytes_base64=base64.b64encode(candidate).decode('ascii'), submission_digest=digest(candidate),
-            **(dict(artifact_kind='document') if artifact else {}))
-        identity = 'workflow-author-handoff:' + digest(encode(['scratch', 'synthetic-author', command['operation_key']]))
-        submission = 'workflow-submission:' + digest(encode(['doc-instance', 1, 'scratch',
-            'synthetic-author', command['operation_key'], f'workflow-author-handoff@{family}']))
-        request_bytes = encode(dict(command, format=f'workflow-author-handoff-request@{family}',
-            handoff_id=identity, submission_id=submission, instance_id='doc-instance', revision=1))
-        row = dict(id=identity, intent_id=intent['id'], instance_id='doc-instance', org_slug='scratch',
-            principal='synthetic-author', source_task_id=intent['task_id'], source_session_id='doc-session',
-            operation_key=command['operation_key'], revision=1, submission_id=submission,
-            candidate_bytes=candidate, candidate_digest=digest(candidate), request_bytes=request_bytes,
-            request_digest=digest(request_bytes), created_at=stamp)
-        pins = dict(template=dict(identity_id=template.identity_id, version_id=template.version_id, version=1,
-            definition_digest=template.definition_digest, compiler_pin=template.compiler_pin,
-            validator_pin=template.validator_pin, source_pin=template.source_pin),
-            activation=dict(id=activation['id'], revision=1, request_digest=activation['request_digest']))
-        contract = _review_contract(template)
-        for name, identity, value_bytes in (
-                ('authorization', 'doc-authority', encode(authorization)),
-                ('binding', 'doc-binding', encode(binding)), ('context', 'doc-context', encode(context)),
-                ('scope', intent['task_id'], intent['task_scope_bytes']),
-                ('contract', template.version_id, encode(contract))):
-            pins[name] = dict(id=identity, bytes_hex=value_bytes.hex(), digest=digest(value_bytes))
-        mirror = [dict(kind='dependency', org_namespace='org/scratch', profile_name='synthetic-profile',
-                       consumer_identity='synthetic-author', bound_generation=1, state='active'),
-                  dict(kind='store', profile_name='synthetic-profile', generation=1,
-                       profile_digest=profile_digest, state='active'),
-                  dict(kind='registry', profile_name='synthetic-profile', published_generation=1)]
-        proof = dict(format=f'workflow-author-handoff@{family}',
-            handoff={key: value.hex() if type(value) is bytes else value for key, value in row.items()},
-            client_request=command, source_intent=immutable, source_generation=generation, pins=pins,
-            admission_authority=dict(ready=dict(**authority, snapshot_bytes_hex=raw.hex()), pointer=pointer,
-                profiles=[dict(name='synthetic-profile', digest=profile_digest)], mirror=mirror,
-                cutover='enabled', actions=(['stage-immutable-artifact', 'submit-immutable-artifact'] if artifact
-                                           else ['stage-immutable-document', 'submit-immutable-document'])),
-            **(dict(repository_resolution=None) if artifact else {}))
-        row.update(admission_bytes=encode(proof), admission_digest=digest(encode(proof)))
-        insert('workflow_author_handoffs', row)
-        conn.commit()
-        assert read_sequential_history(conn, expected_org_slug='scratch').status == 'storage readable'
-        assert conn.execute('SELECT count(*) FROM workflow_author_handoffs').fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM workflow_submission_operations').fetchone()[0] == 0
-        assert conn.execute('SELECT count(*) FROM workflow_rounds').fetchone()[0] == 0
 
-    def populate_handoff_graph(db, *, human=False, artifact=False, revision=False, successor=False):
-        import base64
-        import hashlib
-        from runtime.infrastructure.workflow_schema import _DRAFT_MUTABLE
-        from runtime.workflows.activation import _id
-        from runtime.workflows.submissions import review_scope, review_brief, validate_handoff_graph
-        from runtime.workflows.review_receipts import _receipt_rows
 
-        number = 2 if successor else 1
-        if successor:
-            populate_revision(db, artifact=artifact, human=human, completed=True)
-        else:
-            populate_author_handoff(db, human=human, artifact=artifact, revision=revision)
-        conn = db._conn
-        encode = seq_history._bytes
-        digest = lambda raw: hashlib.sha256(raw).hexdigest()
-        stamp = '2026-11-14T00:00:00.000000Z'
-        def insert(table, row):
-            if successor and table == 'workflow_current_assignments':
-                conn.execute('DELETE FROM workflow_current_assignments WHERE instance_id=? AND role_key=?',
-                             (row['instance_id'], row['role_key']))
-            conn.execute('INSERT INTO ' + table + ' (' + ','.join(row) + ') VALUES (' +
-                ','.join('?' for _ in row) + ')', tuple(row.values()))
-        if successor:
-            from runtime.workflows.revisions import review_row
-            operation = dict(conn.execute('SELECT * FROM workflow_document_revision_operations').fetchone())
-            handoff = review_row(conn, operation)
-            proof = json.loads(operation['admission_bytes'])
-            intent = dict(conn.execute('SELECT * FROM workflow_draft_dispatch_intents WHERE id=?', (operation['draft_intent_id'],)).fetchone())
-            source = dict(conn.execute('SELECT * FROM task_results WHERE id=?', (intent['final_result_id'],)).fetchone())
-            submission = dict(conn.execute('SELECT * FROM workflow_submissions WHERE revision=2').fetchone())
-            contribution = dict(principal=source['agent'], source_task_id=source['task_id'],
-                source_session_id=source['session_id'], source_result_id=str(source['id']), contribution_kind='author')
-            insert('workflow_submission_contributors', dict(submission_id=submission['id'], **contribution))
-            insert('workflow_instance_contributors', dict(instance_id=handoff['instance_id'], **contribution))
-        else:
-            handoff = dict(conn.execute('SELECT * FROM workflow_author_handoffs').fetchone())
-            proof = json.loads(handoff['admission_bytes'])
-            intent = dict(conn.execute('SELECT * FROM workflow_draft_dispatch_intents').fetchone())
-            source = dict(conn.execute('SELECT * FROM task_results WHERE id=?', (intent['final_result_id'],)).fetchone())
-            submission = dict(id=handoff['submission_id'], instance_id=handoff['instance_id'], revision=number,
-                submission_bytes=handoff['candidate_bytes'], submission_digest=handoff['candidate_digest'],
-                storage_ref=None, source_task_id=source['task_id'], source_session_id=source['session_id'],
-                source_result_id=None, author_principal=source['agent'])
-            insert('workflow_submissions', submission)
-            operation = dict(submission_id=submission['id'], instance_id=handoff['instance_id'], org_slug='scratch',
-                principal=source['agent'], source_task_id=source['task_id'], source_session_id=source['session_id'],
-                operation_key=handoff['operation_key'], request_digest=handoff['request_digest'], created_at=stamp)
-            provenance = encode(dict(format='workflow-submission-operation@1', operation=operation,
-                submission={key: value.hex() if type(value) is bytes else value for key, value in submission.items()},
-                source_intent={key: value.hex() if type(value) is bytes else value for key, value in intent.items()
-                               if key not in _DRAFT_MUTABLE}, request_bytes=handoff['request_bytes'].hex()))
-            insert('workflow_submission_operations', dict(operation,
-                provenance_bytes=provenance, provenance_digest=digest(provenance)))
-            conn.execute('INSERT INTO workflow_submission_result_links VALUES (?,?,?,?,?,?,?)',
-                (submission['id'], source['task_id'], source['session_id'], source['id'], encode(source), digest(encode(source)), stamp))
-            contribution = dict(principal=source['agent'], source_task_id=source['task_id'],
-                source_session_id=source['session_id'], source_result_id=str(source['id']), contribution_kind='author')
-            insert('workflow_submission_contributors', dict(submission_id=submission['id'], **contribution))
-            insert('workflow_instance_contributors', dict(instance_id=handoff['instance_id'], **contribution))
-        number = handoff['revision']
-        generation = 2 if successor else 1
-        family = 3 if successor else 2 if artifact else 1
-        round_id = _id('workflow-round', handoff['instance_id'], number, submission['id'])
-        conn.execute('INSERT INTO workflow_rounds VALUES (?,?,?,?,?)',
-            (round_id, handoff['instance_id'], submission['id'], number, 'reviewing'))
-        context = json.loads(conn.execute('SELECT context_bytes FROM workflow_contexts WHERE id=?', (intent['context_id'],)).fetchone()[0])
-        from runtime.workflows.artifacts import context_contract
-        contract = context_contract(context)
-        principal = context['binding']['bindings']['reviewer']['principal']
-        request_id = _id('workflow-request', round_id, 'reviewer', principal, generation)
-        scope = review_scope(row=handoff, proof=proof, context=context, contract=contract, role='reviewer',
-            request_id=request_id, round_id=round_id, binding=context['binding']['bindings']['reviewer'], generation=generation)
-        request = dict(id=request_id, round_id=round_id, principal=principal, assignment_generation=generation,
-            request_scope_bytes=encode(scope), request_scope_digest=digest(encode(scope)),
-            status='changes_requested' if revision else 'approved', supersedes_request_id=None)
-        insert('workflow_review_requests', request)
-        if human:
-            from runtime.workflows.review_receipts import _human_proof, _human_receipt_row
-            command = dict(format=f'workflow-human-review-command@{family}',
-                action='sign-review', operation_key='synthetic-human-review-2' if successor else 'synthetic-human-review', request_id=request_id,
-                expected_revision=number, request_scope_digest=request['request_scope_digest'], outcome=request['status'],
-                findings_bytes_base64=base64.b64encode(b'Synthetic human findings').decode(),
-                findings_digest=digest(b'Synthetic human findings'))
-            receipt_proof = _human_proof(request, scope, proof, command, stamp)
-            insert('workflow_review_receipts', _human_receipt_row(request, scope, receipt_proof))
-            reviewer_tasks = []
-        else:
-            reviewer_tasks = ['synthetic-review-task-2' if successor else 'synthetic-review-task']
-        if not human:
-            operation_id = _id('workflow-dispatch', request_id, generation)
-            outbox_id = _id('workflow-outbox', operation_id)
-            task_id = reviewer_tasks[0]
-            session = 'synthetic-review-session-2' if successor else 'synthetic-review-session'
-            db.insert_task(TaskRecord(id=task_id, assigned_agent=principal, team='engineering',
-                task_type='subtask', brief=review_brief(scope, handoff['candidate_bytes'])))
-            conn.execute("UPDATE tasks SET status='completed',current_session_id=? WHERE id=?", (session, task_id))
-            result_id = conn.execute('INSERT INTO task_results(task_id,agent,session_id,created_at) VALUES (?,?,?,?)',
-                                    (task_id, principal, session, stamp)).lastrowid
-            result = dict(conn.execute('SELECT * FROM task_results WHERE id=?', (result_id,)).fetchone())
-            accepted = dict(id=result_id, record=result, digest=digest(encode(result)), accepted=1, disposition='accepted')
-            insert('workflow_dispatch_operations', dict(id=operation_id, org_slug='scratch', principal=principal,
-                operation_key=request_id, request_digest=request['request_scope_digest'], instance_id=handoff['instance_id'],
-                round_id=round_id, request_id=request_id, state='completed', created_at=stamp))
-            outbox = dict(id=outbox_id, operation_id=operation_id, request_id=request_id,
-                effect_key='workflow-review:' + request_id, authority_namespace=intent['authority_namespace'],
-                authority_generation=intent['authority_generation'], authority_digest=intent['authority_digest'],
-                artifact_revision=number, state='queued', claim_token=None, claim_owner=None, host_launch_started=0,
-                host_execution_key='workflow-review-host:' + operation_id, host_execution_id=None,
-                recovery_owner='workflow_recovery', last_error=None, created_at=stamp, updated_at=stamp)
-            bridge = dict(request_id=request_id, operation_id=operation_id, instance_id=handoff['instance_id'],
-                task_id=task_id, assigned_principal=principal, assignment_generation=generation, session_id=None,
-                result_id=None, state='queued', created_at=stamp)
-            projections = [dict(outbox=outbox, bridge=bridge)]
-            steps = [('claimed', dict(state='claimed', claim_token='synthetic-review-claim',
-                                     claim_owner='workflow_dispatcher'), dict(state='claimed')),
-                     ('launch_reserved', dict(host_launch_started=1), dict(session_id=session)),
-                     ('running', dict(state='running', host_execution_id='a' * 64), dict(state='running')),
-                     ('review_staged', {}, {}),
-                     ('callback_recorded', {}, dict(result_id=str(result_id))),
-                     ('completed', dict(state='completed'), dict(state='completed'))]
-            command = dict(format=f'workflow-review-stage-command@{family}', action='stage-review',
-                operation_key='synthetic-review-stage-2' if successor else 'synthetic-review-stage', request_id=request_id, expected_revision=number,
-                request_scope_digest=request['request_scope_digest'], outcome=request['status'],
-                findings_bytes_base64=base64.b64encode(b'Synthetic review findings').decode(),
-                findings_digest=digest(b'Synthetic review findings'))
-            previous_digest = None
-            events = []
-            for sequence, (kind, change_outbox, change_bridge) in enumerate(steps, 1):
-                before = projections[-1]
-                after = dict(outbox=dict(before['outbox'], **change_outbox), bridge=dict(before['bridge'], **change_bridge))
-                projections.append(after)
-                body = dict(format='workflow-review-stage@1' if kind == 'review_staged' else 'workflow-review-dispatch-event@1',
-                    org_slug='scratch', operation_id=operation_id, request_id=request_id, task_id=task_id,
-                    event_seq=sequence, event_kind=kind, previous_digest=previous_digest, before=before, after=after,
-                    terminal_evidence=dict(host_quiescent=True) if kind == 'completed' else None,
-                    result=accepted if kind in ('callback_recorded', 'completed') else None)
-                if kind == 'review_staged':
-                    body['stage'] = dict(command=command, request_digest=digest(encode(command)), scope=scope,
-                                         outbox_id=outbox_id, session_id=session)
-                raw = encode(body)
-                event = dict(id=operation_id + ':' + str(sequence), operation_id=operation_id, event_seq=sequence,
-                    event_kind=kind, state_before=before['outbox']['state'], state_after=after['outbox']['state'],
-                    event_bytes=raw, event_digest=digest(raw), created_at=stamp)
-                events.append((event, body))
-                previous_digest = digest(raw)
-            insert('workflow_dispatch_outbox', projections[-1]['outbox'])
-            insert('workflow_request_task_bridges', projections[-1]['bridge'])
-            conn.execute("UPDATE workflow_task_ownership SET kind='f5',owner_id=? WHERE task_id=?",
-                         (request_id, task_id))
-            for event, body in events:
-                insert('workflow_dispatch_events', event)
-            insert('workflow_dispatch_callbacks', dict(id=operation_id + ':callback:' + str(result_id),
-                outbox_id=outbox_id, task_id=task_id, session_id=session, result_id=str(result_id),
-                result_digest=accepted['digest'], observed_revision=number, accepted=1, disposition='accepted', created_at=stamp))
-            insert('workflow_dispatch_effects', dict(id=operation_id + ':host', outbox_id=outbox_id,
-                effect_key=outbox['effect_key'], effect_kind='host_launch_observed', task_id=task_id,
-                session_id=session, host_execution_id='a' * 64, created_at=stamp))
-            stage, terminal = events[3], events[-1]
-            receipt_proof = dict(format=f'workflow-agent-review-proof@{family}', scope=scope,
-                request_scope_digest=request['request_scope_digest'],
-                stage_event=dict(id=stage[0]['id'], digest=stage[0]['event_digest'], body=stage[1]),
-                terminal_event=dict(id=terminal[0]['id'], digest=terminal[0]['event_digest']),
-                callback=accepted, result_id=result_id, task_id=task_id, session_id=session,
-                principal=principal, outcome=request['status'])
-            for table, record in _receipt_rows(request, scope, receipt_proof, result, terminal[0]).items():
-                insert(table, record)
-        graph = dict(submission_id=submission['id'], round_id=round_id,
-                     request_ids=[request_id], reviewer_task_ids=reviewer_tasks)
-        submitted = encode(dict(event_kind='submitted', instance_id=handoff['instance_id'], revision=number,
-                                submission_digest=handoff['candidate_digest'], **graph))
-        conn.execute('INSERT INTO workflow_events VALUES (?,?,?,?,?,?,?)',
-            (_id('workflow-event', handoff['instance_id'], number, 'submitted'), handoff['instance_id'],
-             number, 'submitted', submitted, digest(submitted), stamp))
-        conn.execute("UPDATE workflow_instances SET status='reviewing' WHERE id=?", (handoff['instance_id'],))
-        conn.commit()
-        assert validate_handoff_graph(conn, handoff, proof) == graph
-        if not revision:
-            receipt = dict(conn.execute('SELECT * FROM workflow_review_receipts WHERE request_id=?', (request_id,)).fetchone())
-            assignments = [dict(row) for row in conn.execute('SELECT * FROM workflow_current_assignments')]
-            joined = encode(dict(format=f'workflow-review-join@{family}', event_kind='joined', org_slug='scratch',
-                instance_id=handoff['instance_id'], round_id=round_id, submission_id=submission['id'], revision=number,
-                submission_digest=handoff['candidate_digest'],
-                operation=dict(principal='service:workflow_review_join', operation_key=round_id, action='approve-planning-input'),
-                pins=proof['pins'], admission_authority=dict(proof['admission_authority'],
-                    actions=['collect-review', 'approve-planning-input']),
-                receipts=[{key: value.hex() if type(value) is bytes else value for key, value in receipt.items()}],
-                assignments=assignments, created_at=stamp))
-            joined_id = _id('workflow-event', handoff['instance_id'], number, 'joined')
-            conn.execute('INSERT INTO workflow_events VALUES (?,?,?,?,?,?,?)',
-                (joined_id, handoff['instance_id'], number, 'joined', joined, digest(joined), stamp))
-            conn.execute('INSERT INTO workflow_operation_replays VALUES (?,?,?,?,?,?)',
-                ('scratch', 'service:workflow_review_join', round_id, digest(joined), handoff['instance_id'], joined_id))
-        conn.execute("UPDATE workflow_rounds SET state='closed'")
-        if not revision:
-            conn.execute("UPDATE workflow_instances SET status='complete' WHERE id=?", (handoff['instance_id'],))
-        conn.commit()
-        assert validate_handoff_graph(conn, handoff, proof) == graph
-        assert read_sequential_history(conn, expected_org_slug='scratch').status == 'storage readable'
-        assert conn.execute('SELECT count(*) FROM workflow_review_receipts').fetchone()[0] == (2 if successor else 1)
-        if not human:
-            assert [r[0] for r in conn.execute('SELECT event_kind FROM workflow_dispatch_events WHERE operation_id=? ORDER BY event_seq',
-                                             (operation_id,))] == [kind for kind, _, _ in steps]
-        else:
-            assert conn.execute('SELECT count(*) FROM workflow_request_task_bridges').fetchone()[0] == 0
-            assert conn.execute('SELECT count(*) FROM workflow_receipt_evidence').fetchone()[0] == 0
-
-    def populate_revision(db, *, artifact=False, human=True, staged=False, completed=False):
-        import hashlib
-        from runtime.infrastructure.workflow_schema import _DRAFT_MUTABLE, _DRAFT_PROJECTION
-        from runtime.workflows.activation import _id
-        from runtime.workflows import revisions
-
-        # Stored closed objection -> original author successor, never a live
-        # return/admission/task allocator or event/settlement producer.
-        populate_handoff_graph(db, human=human, artifact=artifact, revision=True)
-        conn = db._conn
-        encode = seq_history._bytes
-        digest = lambda raw: hashlib.sha256(raw).hexdigest()
-        stamp = '2026-11-14T00:00:00.000000Z'
-        def one(table):
-            return dict(conn.execute('SELECT * FROM ' + table).fetchone())
-        def insert(table, row):
-            conn.execute('INSERT INTO ' + table + ' (' + ','.join(row) + ') VALUES (' +
-                ','.join('?' for _ in row) + ')', tuple(row.values()))
-        first = one('workflow_draft_dispatch_intents')
-        old = one('workflow_author_handoffs')
-        oldproof = json.loads(old['admission_bytes'])
-        graph = dict(submission_id=old['submission_id'], round_id=one('workflow_rounds')['id'],
-                     request_ids=[one('workflow_review_requests')['id']], reviewer_task_ids=[])
-        predecessor, feedback = revisions._predecessor(conn, old, oldproof, graph)
-        command = dict(format='workflow-document-revision-command@1', operation_key='synthetic-return',
-            instance_id=first['instance_id'], activation_id=first['activation_id'], expected_revision=1,
-            predecessor_submission_id=old['submission_id'], predecessor_submission_digest=old['candidate_digest'],
-            predecessor_round_id=graph['round_id'], authority=dict(namespace='org/scratch',
-                generation=first['authority_generation'], snapshot_digest=first['authority_digest']))
-        raw = encode(command)
-        operation_id = _id('workflow-document-revision', 'scratch', 'human:founder', command['operation_key'])
-        context = revisions._context('scratch', operation_id, one('workflow_contexts'), predecessor, feedback)
-        context_raw = encode(context)
-        context_id = _id('workflow-context', first['instance_id'], digest(context_raw))
-        brief = revisions.revision_brief(context, old['candidate_bytes'])
-        task = TaskRecord(id='synthetic-revision-author', assigned_agent=first['assigned_principal'],
-                          team='engineering', task_type='subtask', brief=brief)
-        db.insert_task(task)
-        admission = dict(org_slug='scratch', instance_id=first['instance_id'], activation_id=first['activation_id'],
-            activation_revision=1, attempt_sequence=2, predecessor_intent_id=first['id'],
-            admission_principal='human:founder', operation_key=command['operation_key'], request_digest=digest(raw))
-        intent_id = digest(encode(admission))
-        scope = encode(dict(assigned_agent=task.assigned_agent, team=task.team, brief=brief))
-        intent = dict(first, id=intent_id, attempt_sequence=2, predecessor_intent_id=first['id'],
-            admission_kind='revision', operation_key=command['operation_key'], request_bytes=raw,
-            request_digest=digest(raw), task_id=task.id, context_id=context_id, assignment_generation=2,
-            task_scope_bytes=scope, task_scope_digest=digest(scope),
-            effect_key='workflow-initial-draft:' + first['instance_id'] + ':2',
-            host_execution_key='workflow-draft-host:' + intent_id, is_current=1, state='queued',
-            cancellation_requested=0, claim_token=None, claim_owner=None, host_launch_started=0,
-            host_execution_id=None, session_id=None, final_result_id=None, last_error=None,
-            created_at=stamp, updated_at=stamp)
-        context_row = dict(id=context_id, binding_snapshot_id=first['binding_snapshot_id'], context_bytes=context_raw,
-            context_digest=digest(context_raw), source_kind='document-revision', source_id=operation_id)
-        insert('workflow_contexts', context_row)
-        # Append the retained first author's retirement without rewriting any
-        # predecessor event; its original callback and terminal result survive.
-        last = dict(conn.execute('SELECT * FROM workflow_draft_dispatch_events ORDER BY event_seq DESC LIMIT 1').fetchone())
-        before = json.loads(last['event_bytes'])['after']
-        after = dict(before, is_current=0)
-        sequence = last['event_seq'] + 1
-        identity = first['id'] + ':' + str(sequence)
-        payload = encode(dict(format='workflow-draft-event@1', org_slug='scratch',
-            event=dict(id=identity, event_seq=sequence, event_kind='retired', created_at=stamp),
-            previous_digest=last['event_digest'], intent=json.loads(last['event_bytes'])['intent'],
-            before=before, after=after, terminal_evidence=None, result=json.loads(last['event_bytes'])['result']))
-        conn.execute('INSERT INTO workflow_draft_dispatch_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            (identity, first['id'], sequence, 'retired', before['state'], after['state'], payload, digest(payload),
-             None, None, None, None, None, stamp))
-        conn.execute('UPDATE workflow_draft_dispatch_intents SET is_current=0 WHERE id=?', (first['id'],))
-        insert('workflow_draft_dispatch_intents', intent)
-        conn.execute("UPDATE workflow_task_ownership SET kind='draft',owner_id=? WHERE task_id=?", (intent_id, task.id))
-        queued = {key: intent[key] for key in _DRAFT_PROJECTION}
-        immutable = {key: value.hex() if type(value) is bytes else value for key, value in intent.items()
-                     if key not in _DRAFT_MUTABLE}
-        identity = intent_id + ':1'
-        payload = encode(dict(format='workflow-draft-event@1', org_slug='scratch',
-            event=dict(id=identity, event_seq=1, event_kind='admitted', created_at=stamp),
-            previous_digest=None, intent=immutable, before=None, after=queued, terminal_evidence=None, result=None))
-        conn.execute('INSERT INTO workflow_draft_dispatch_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            (identity, intent_id, 1, 'admitted', None, 'queued', payload, digest(payload), None, None, None, None, None, stamp))
-        row = dict(id=operation_id, instance_id=first['instance_id'], org_slug='scratch', principal='human:founder',
-            operation_key=command['operation_key'], predecessor_submission_id=old['submission_id'],
-            predecessor_round_id=graph['round_id'], expected_revision=1, target_revision=2,
-            draft_intent_id=intent_id, activation_id=first['activation_id'],
-            binding_snapshot_id=first['binding_snapshot_id'], context_id=context_id,
-            authorization_revision_id=oldproof['pins']['authorization']['id'], request_bytes=raw,
-            request_digest=digest(raw), created_at=stamp)
-        proof = dict(format='workflow-document-revision-admission@1',
-            operation={key: value.hex() if type(value) is bytes else value for key, value in row.items()},
-            client_request=command, predecessor=predecessor, pins=revisions._pins(oldproof, context_row, intent),
-            admission_authority=dict(oldproof['admission_authority'], actions=revisions.revision_actions(context)))
-        insert('workflow_document_revision_operations', dict(row, admission_bytes=encode(proof), admission_digest=digest(encode(proof))))
-        if staged or completed:
-            import base64
-            session = 'synthetic-revision-session'
-            conn.execute("UPDATE tasks SET status=?,current_session_id=? WHERE id=?",
-                         ('completed' if completed else 'in_progress', session, task.id))
-            steps = [('claimed', dict(state='claimed', claim_token='synthetic-revision-claim', claim_owner='workflow_dispatcher')),
-                     ('launch_reserved', dict(host_launch_started=1)),
-                     ('running', dict(state='running', host_execution_id='synthetic-revision-host', session_id=session))]
-            accepted = None
-            if completed:
-                result_id = conn.execute('INSERT INTO task_results(task_id,agent,session_id,created_at) VALUES (?,?,?,?)',
-                    (task.id, task.assigned_agent, session, stamp)).lastrowid
-                result = dict(conn.execute('SELECT * FROM task_results WHERE id=?', (result_id,)).fetchone())
-                accepted = dict(record=result, id=result_id, digest=digest(encode(result)), disposition='accepted', accepted=1)
-                steps += [('callback_recorded', dict(final_result_id=result_id)), ('completed', dict(state='completed'))]
-            previous, previous_digest = queued, digest(payload)
-            for sequence, (kind, change) in enumerate(steps, 2):
-                after = dict(previous, **change)
-                event_id = intent_id + ':' + str(sequence)
-                payload = encode(dict(format='workflow-draft-event@1', org_slug='scratch',
-                    event=dict(id=event_id, event_seq=sequence, event_kind=kind, created_at=stamp),
-                    previous_digest=previous_digest, intent=immutable, before=previous, after=after,
-                    terminal_evidence=dict(host_quiescent=True) if kind == 'completed' else None,
-                    result=accepted if kind in ('callback_recorded', 'completed') else None))
-                callback = ((session, result_id, accepted['digest'], 1, 'accepted') if kind == 'callback_recorded' else (None,) * 5)
-                conn.execute('INSERT INTO workflow_draft_dispatch_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                    (event_id, intent_id, sequence, kind, previous['state'], after['state'], payload, digest(payload), *callback, stamp))
-                previous, previous_digest = after, digest(payload)
-            intent.update(previous)
-            conn.execute('UPDATE workflow_draft_dispatch_intents SET ' + ','.join(key + '=?' for key in _DRAFT_PROJECTION) + ' WHERE id=?',
-                         tuple(intent[key] for key in _DRAFT_PROJECTION) + (intent_id,))
-            candidate = b'Synthetic immutable revised document'
-            command = dict(format='workflow-author-revision-command@1', operation_key='synthetic-revision-stage',
-                revision_operation_id=operation_id, expected_revision=2, artifact_kind='document',
-                submission_bytes_base64=base64.b64encode(candidate).decode(), submission_digest=digest(candidate))
-            submission_id = _id('workflow-submission', first['instance_id'], 2, 'scratch', task.assigned_agent,
-                                command['operation_key'], 'workflow-author-revision@1')
-            request = encode(dict(command, format='workflow-author-revision-request@1',
-                submission_id=submission_id, instance_id=first['instance_id'], revision=2))
-            submission = dict(id=submission_id, instance_id=first['instance_id'], revision=2,
-                submission_bytes=candidate, submission_digest=digest(candidate), storage_ref=None,
-                source_task_id=task.id, source_session_id=session, source_result_id=None, author_principal=task.assigned_agent)
-            insert('workflow_submissions', submission)
-            operation = dict(submission_id=submission_id, instance_id=first['instance_id'], org_slug='scratch',
-                principal=task.assigned_agent, source_task_id=task.id, source_session_id=session,
-                operation_key=command['operation_key'], request_digest=digest(request), created_at=stamp)
-            provenance = encode(dict(format='workflow-submission-operation@1', operation=operation,
-                submission={key: value.hex() if type(value) is bytes else value for key, value in submission.items()},
-                source_intent=immutable, request_bytes=request.hex()))
-            insert('workflow_submission_operations', dict(operation, provenance_bytes=provenance, provenance_digest=digest(provenance)))
-            if completed:
-                conn.execute('INSERT INTO workflow_submission_result_links VALUES (?,?,?,?,?,?,?)',
-                    (submission_id, task.id, session, result_id, encode(result), accepted['digest'], stamp))
-        conn.commit()
-        if not completed:
-            assert read_sequential_history(conn, expected_org_slug='scratch').status == 'storage readable'
-        assert conn.execute('SELECT count(*) FROM workflow_document_revision_operations').fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM workflow_draft_dispatch_intents').fetchone()[0] == 2
-        assert conn.execute("SELECT count(*) FROM workflow_review_requests WHERE status='changes_requested'").fetchone()[0] == 1
-        assert conn.execute("SELECT count(*) FROM workflow_contexts WHERE source_kind='document-revision'").fetchone()[0] == 1
 
     def populate_coding_authority(db, *, setup):
         import base64
@@ -16694,7 +15973,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
         return dict(saved=saved, instance=instance, source=source, command=command, native=native, payload=payload)
 
 
-    if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted']):
+    if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-corruption'], ['--retained-corruption'], ['--dormant-source-corruption'], ['--coding-authority-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted']):
         corruptions = (
             ('definition digest', "UPDATE workflow_seq_definitions SET definition_digest='bad'"),
             ('definition bytes', "UPDATE workflow_seq_definitions SET definition_bytes=x'7b7d'"),
@@ -16767,29 +16046,12 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
         )
         retained_names = {name for name, _, _ in retained_corruptions}
         refusal_codes.update({name: code for name, _, code in retained_corruptions})
-        document_coding_corruptions = (
+        dormant_source_corruptions = (
             ('document draft digest', "UPDATE workflow_template_drafts SET definition_digest='bad' WHERE namespace!='release/happyranch'", 'workflow_source_data_corrupt'),
             ('document version digest', "UPDATE workflow_template_versions SET definition_digest='bad' WHERE namespace!='release/happyranch'", 'workflow_source_data_corrupt'),
             ('document compiler pin', "UPDATE workflow_template_versions SET compiler_pin='wrong' WHERE namespace!='release/happyranch'", 'invalid_template_definition'),
             ('document version draft equality', "UPDATE workflow_template_versions SET template_name='wrong' WHERE namespace!='release/happyranch'", 'workflow_source_data_corrupt'),
             ('document authority digest', "UPDATE workflow_authorization_revisions SET authority_digest='bad'", 'workflow_source_data_corrupt'),
-            ('document binding digest', "UPDATE workflow_binding_snapshots SET binding_digest='bad'", 'workflow_source_data_corrupt'),
-            ('document context digest', "UPDATE workflow_contexts SET context_digest='bad'", 'workflow_source_data_corrupt'),
-            ('document activation namespace', "UPDATE workflow_activations SET authority_namespace='wrong'", 'workflow_source_data_corrupt'),
-            ('document activation identity', "UPDATE workflow_activations SET template_identity_id='doc-other-identity'", 'workflow_source_data_corrupt'),
-            ('document active pointer', 'UPDATE workflow_active_activations SET activation_revision=2', 'workflow_source_data_corrupt'),
-            ('document submission digest', "UPDATE workflow_submissions SET submission_bytes=x'00' WHERE id='doc-submission'", 'workflow_submission_data_corrupt'),
-            ('document round revision', "UPDATE workflow_rounds SET current_revision=3 WHERE id='doc-round'", 'workflow_submission_data_corrupt'),
-            ('document intent request', "UPDATE workflow_draft_dispatch_intents SET request_digest='bad'", 'workflow_draft_data_corrupt'),
-            ('document intent scope', "UPDATE workflow_draft_dispatch_intents SET task_scope_digest='bad'", 'workflow_draft_data_corrupt'),
-            ('document intent authority', "UPDATE workflow_draft_dispatch_intents SET authority_digest='bad'", 'workflow_draft_data_corrupt'),
-            ('document intent principal', "UPDATE workflow_draft_dispatch_intents SET assigned_principal='wrong'", 'workflow_draft_data_corrupt'),
-            ('document intent effect', "UPDATE workflow_draft_dispatch_intents SET effect_key='wrong'", 'workflow_draft_data_corrupt'),
-            ('document intent host key', "UPDATE workflow_draft_dispatch_intents SET host_execution_key='wrong'", 'workflow_draft_data_corrupt'),
-            ('document intent projection', 'UPDATE workflow_draft_dispatch_intents SET cancellation_requested=0', 'workflow_draft_data_corrupt'),
-            ('document event digest', "UPDATE workflow_draft_dispatch_events SET event_digest='bad' WHERE event_seq=3", 'workflow_draft_data_corrupt'),
-            ('document event gap', 'DELETE FROM workflow_draft_dispatch_events WHERE event_seq=2', 'workflow_draft_data_corrupt'),
-            ('document native cancellation', "UPDATE tasks SET status='completed' WHERE id='document-root'", 'workflow_draft_data_corrupt'),
             ('Coding built-in provenance', "UPDATE workflow_template_versions SET published_by='{}' WHERE namespace='release/happyranch'", 'coding_registered_release_history_invalid'),
             ('Coding built-in org', "UPDATE workflow_template_versions SET published_by=json_set(published_by,'$.org_slug','wrong') WHERE namespace='release/happyranch'", 'coding_registered_release_history_invalid'),
             ('Coding built-in draft', "UPDATE workflow_template_drafts SET author_principal='{}' WHERE namespace='release/happyranch'", 'coding_registered_release_history_invalid'),
@@ -16798,31 +16060,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
             ('Coding built-in identity', "UPDATE workflow_template_identities SET current_version=2 WHERE namespace='release/happyranch'", 'coding_registered_release_history_invalid'),
             ('Coding built-in version link', "UPDATE workflow_template_identity_versions SET content_digest='bad' WHERE template_identity_id IN (SELECT id FROM workflow_template_identities WHERE namespace='release/happyranch')", 'coding_registered_release_history_invalid'),
         )
-        document_coding_names = {name for name, _, _ in document_coding_corruptions}
-        # Full historical error text is part of the differential oracle. Rows
-        # distinguish malformed preimages/replays from a missing joined closure.
-        joined_refusal = ('workflow_legacy_event_unmappable: event=doc-event-joined-1 '
-            'instance=doc-instance; source owner must restore authentic '
-            'submission/round/event/replay archival closure')
-        document_review_corruptions = (
-            ('document second submission digest', "UPDATE workflow_submissions SET submission_bytes=x'00' WHERE revision=2", 'workflow_submission_data_corrupt'),
-            ('document second round revision', "UPDATE workflow_rounds SET current_revision=3 WHERE id='doc-round-2'", 'workflow_submission_data_corrupt'),
-            ('document prior event revision', "UPDATE workflow_events SET revision=3 WHERE id='doc-event-joined-1'", 'workflow_submission_data_corrupt'),
-            ('document prior event digest', "UPDATE workflow_events SET event_digest='bad' WHERE id='doc-event-joined-1'", joined_refusal),
-            ('document joined replay digest', "UPDATE workflow_operation_replays SET request_digest='bad' WHERE effect_id='doc-event-joined-1'", joined_refusal),
-            ('document joined replay missing', "DELETE FROM workflow_operation_replays WHERE effect_id='doc-event-joined-1'", joined_refusal + '; candidates=[]'),
-            ('document joined receipt missing', "DELETE FROM workflow_review_receipts WHERE id='receipt-doc-review-1-0'", joined_refusal + '; candidates=[]'),
-            ('document joined request scope', "UPDATE workflow_review_requests SET request_scope_digest='bad' WHERE id='doc-review-1-0'", joined_refusal + '; candidates=[]'),
-            ('document joined request generation', "UPDATE workflow_review_requests SET assignment_generation=2 WHERE id='doc-review-1-0'", joined_refusal + '; candidates=[]'),
-            ('document joined receipt proof', "UPDATE workflow_review_receipts SET proof_digest='bad' WHERE id='receipt-doc-review-1-0'", joined_refusal + '; candidates=[]'),
-            ('document joined receipt scope', "UPDATE workflow_review_receipts SET request_scope_digest='bad' WHERE id='receipt-doc-review-1-0'", joined_refusal + '; candidates=[]'),
-            ('document joined receipt generation', "UPDATE workflow_review_receipts SET assignment_generation=2 WHERE id='receipt-doc-review-1-0'", joined_refusal + '; candidates=[]'),
-            ('document joined request status', "UPDATE workflow_review_requests SET status='changes_requested' WHERE id='doc-review-1-0'", joined_refusal + '; candidates=[]'),
-            ('document joined receipt outcome', "UPDATE workflow_review_receipts SET outcome='changes_requested' WHERE id='receipt-doc-review-1-0'", joined_refusal + '; candidates=[]'),
-            ('document second event revision', "UPDATE workflow_events SET revision=3 WHERE id='doc-event-joined-2'", 'workflow_submission_data_corrupt'),
-        )
-        document_coding_names.update(name for name, _, _ in document_review_corruptions)
-        document_coding_corruptions += document_review_corruptions
+        dormant_source_names = {name for name, _, _ in dormant_source_corruptions}
         coding_import_corruptions = (
             ('Coding import command', "UPDATE workflow_template_versions SET published_by=json_set(published_by,'$.command_digest','bad') WHERE namespace='release/happyranch'"),
             ('Coding import publisher', "UPDATE workflow_template_versions SET published_by=json_set(published_by,'$.publisher.principal_id','wrong') WHERE namespace='release/happyranch'"),
@@ -16856,387 +16094,11 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
             ('Coding setup journal state', "UPDATE workflow_publication_journals SET state='prepared'"),
             ('Coding setup journal fence', 'UPDATE workflow_publication_journals SET profile_fence=1'),
         )
-        def corrupt_document_terminal(connection, *, witness):
-            import hashlib
-            row = connection.execute("SELECT id,event_bytes FROM workflow_draft_dispatch_events WHERE event_kind='completed'").fetchone()
-            payload = json.loads(row[1])
-            if witness:
-                payload['terminal_evidence']['host_quiescent'] = False
-            else:
-                payload['result']['accepted'] = 0
-            raw = seq_history._bytes(payload)
-            connection.execute('UPDATE workflow_draft_dispatch_events SET event_bytes=?,event_digest=? WHERE id=?',
-                (raw, hashlib.sha256(raw).hexdigest(), row[0]))
-
-        document_native_corruptions = (
-            ('document operation org', "UPDATE workflow_submission_operations SET org_slug='wrong'"),
-            ('document operation principal', "UPDATE workflow_submission_operations SET principal='wrong'"),
-            ('document operation key', "UPDATE workflow_submission_operations SET operation_key='wrong'"),
-            ('document operation request', "UPDATE workflow_submission_operations SET request_digest='bad'"),
-            ('document operation provenance', "UPDATE workflow_submission_operations SET provenance_bytes=x'7b7d'"),
-            ('document operation digest', "UPDATE workflow_submission_operations SET provenance_digest='bad'"),
-            ('document operation timestamp', "UPDATE workflow_submission_operations SET created_at='wrong'"),
-            ('document operation legacy source', "UPDATE workflow_submissions SET source_result_id='1' WHERE id='doc-submission'"),
-            ('document link INTEGER result', "UPDATE workflow_submission_result_links SET task_result_id=(SELECT id FROM task_results WHERE task_id='source')"),
-            ('document link result bytes', "UPDATE workflow_submission_result_links SET result_bytes=x'7b7d'"),
-            ('document link result digest', "UPDATE workflow_submission_result_links SET result_digest='bad'"),
-            ('document completed result principal', "UPDATE task_results SET agent='wrong' WHERE task_id='document-root'"),
-            ('document completed result session', "UPDATE task_results SET session_id='wrong' WHERE task_id='document-root'"),
-            ('document completed result status', "UPDATE task_results SET status='failed' WHERE task_id='document-root'"),
-            ('document completed task principal', "UPDATE tasks SET assigned_agent='wrong' WHERE id='document-root'"),
-            ('document completed task status', "UPDATE tasks SET status='failed' WHERE id='document-root'"),
-            ('document completed intent result', "UPDATE workflow_draft_dispatch_intents SET final_result_id=(SELECT id FROM task_results WHERE task_id='source')"),
-            ('document completed intent session', "UPDATE workflow_draft_dispatch_intents SET session_id='wrong'"),
-            ('document completed host identity', "UPDATE workflow_draft_dispatch_intents SET host_execution_id='wrong'"),
-            ('document completed claim owner', "UPDATE workflow_draft_dispatch_intents SET claim_owner='wrong'"),
-            ('document completed cancellation', 'UPDATE workflow_draft_dispatch_intents SET cancellation_requested=1'),
-            ('document callback session', "UPDATE workflow_draft_dispatch_events SET session_id='wrong' WHERE event_kind='callback_recorded'"),
-            ('document callback INTEGER result', "UPDATE workflow_draft_dispatch_events SET result_id=(SELECT id FROM task_results WHERE task_id='source') WHERE event_kind='callback_recorded'"),
-            ('document callback result digest', "UPDATE workflow_draft_dispatch_events SET result_digest='bad' WHERE event_kind='callback_recorded'"),
-            ('document callback disposition', "UPDATE workflow_draft_dispatch_events SET disposition='wrong' WHERE event_kind='callback_recorded'"),
-            ('document completed terminal witness', lambda conn: corrupt_document_terminal(conn, witness=True)),
-            ('document completed terminal result', lambda conn: corrupt_document_terminal(conn, witness=False)),
-        )
-        def corrupt_handoff_proof(connection, path, value):
-            import hashlib
-            row = connection.execute('SELECT id,admission_bytes FROM workflow_author_handoffs').fetchone()
-            proof = json.loads(row[1])
-            target = proof
-            for key in path[:-1]:
-                target = target[key]
-            target[path[-1]] = value
-            raw = seq_history._bytes(proof)
-            connection.execute('UPDATE workflow_author_handoffs SET admission_bytes=?,admission_digest=? WHERE id=?',
-                               (raw, hashlib.sha256(raw).hexdigest(), row[0]))
-
-        author_handoff_corruptions = (
-            ('H org', "UPDATE workflow_author_handoffs SET org_slug='wrong'"),
-            ('H principal', "UPDATE workflow_author_handoffs SET principal='wrong'"),
-            ('H source session', "UPDATE workflow_author_handoffs SET source_session_id='wrong'"),
-            ('H candidate digest', "UPDATE workflow_author_handoffs SET candidate_digest='0000000000000000000000000000000000000000000000000000000000000000'"),
-            ('H request digest', "UPDATE workflow_author_handoffs SET request_digest='0000000000000000000000000000000000000000000000000000000000000000'"),
-            ('H admission digest', "UPDATE workflow_author_handoffs SET admission_digest='0000000000000000000000000000000000000000000000000000000000000000'"),
-            ('H closed admission', lambda conn: corrupt_handoff_proof(conn, ('extra',), True)),
-            ('H command operation', lambda conn: corrupt_handoff_proof(conn, ('client_request', 'operation_key'), 'wrong')),
-            ('H command candidate', lambda conn: corrupt_handoff_proof(conn, ('client_request', 'submission_bytes_base64'), 'eA==')),
-            ('H source immutable', lambda conn: corrupt_handoff_proof(conn, ('source_intent', 'recovery_owner'), 'wrong')),
-            ('H source generation org', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'org_slug'), 'wrong')),
-            ('H source generation principal', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'principal'), 'wrong')),
-            ('H source generation session', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'session_id'), 'wrong')),
-            ('H source generation numeric type', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'activation_revision'), True)),
-            ('H source generation assignment', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'assignment_generation'), 2)),
-            ('H source generation attempt', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'attempt_sequence'), 2)),
-            ('H source generation claim', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'claim_token'), 'wrong')),
-            ('H source generation owner', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'claim_owner'), 'wrong')),
-            ('H source generation host', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'host_execution_id'), 'wrong')),
-            ('H source generation result', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'final_result_id'), 1)),
-            ('H source generation state', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'state'), 'completed')),
-            ('H source generation cancellation', lambda conn: corrupt_handoff_proof(conn, ('source_generation', 'cancellation_requested'), 1)),
-            ('H template pin', lambda conn: corrupt_handoff_proof(conn, ('pins', 'template', 'validator_pin'), 'wrong')),
-            ('H activation pin', lambda conn: corrupt_handoff_proof(conn, ('pins', 'activation', 'revision'), 2)),
-            ('H authorization pin', lambda conn: corrupt_handoff_proof(conn, ('pins', 'authorization', 'bytes_hex'), '7b7d')),
-            ('H binding pin', lambda conn: corrupt_handoff_proof(conn, ('pins', 'binding', 'digest'), '0000000000000000000000000000000000000000000000000000000000000000')),
-            ('H context pin', lambda conn: corrupt_handoff_proof(conn, ('pins', 'context', 'id'), 'wrong')),
-            ('H scope pin', lambda conn: corrupt_handoff_proof(conn, ('pins', 'scope', 'bytes_hex'), '7b7d')),
-            ('H contract pin', lambda conn: corrupt_handoff_proof(conn, ('pins', 'contract', 'digest'), '0000000000000000000000000000000000000000000000000000000000000000')),
-            ('H captured ready', lambda conn: corrupt_handoff_proof(conn, ('admission_authority', 'ready', 'generation'), 2)),
-            ('H captured pointer', lambda conn: corrupt_handoff_proof(conn, ('admission_authority', 'pointer', 'journal_id'), 'wrong')),
-            ('H captured profiles', lambda conn: corrupt_handoff_proof(conn, ('admission_authority', 'profiles', 0, 'digest'), '0000000000000000000000000000000000000000000000000000000000000000')),
-            ('H captured dependency', lambda conn: corrupt_handoff_proof(conn, ('admission_authority', 'mirror', 0, 'state'), 'unbound')),
-            ('H captured dependency generation', lambda conn: corrupt_handoff_proof(conn, ('admission_authority', 'mirror', 0, 'bound_generation'), 2)),
-            ('H captured store', lambda conn: corrupt_handoff_proof(conn, ('admission_authority', 'mirror', 1, 'state'), 'removed')),
-            ('H captured registry', lambda conn: corrupt_handoff_proof(conn, ('admission_authority', 'mirror', 2, 'published_generation'), 2)),
-            ('H captured missing mirror', lambda conn: corrupt_handoff_proof(conn, ('admission_authority', 'mirror'), [])),
-            ('H captured cutover', lambda conn: corrupt_handoff_proof(conn, ('admission_authority', 'cutover'), 'disabled')),
-            ('H captured actions', lambda conn: corrupt_handoff_proof(conn, ('admission_authority', 'actions'), ['stage-immutable-document'])),
-        )
-        def corrupt_review_event(connection, kind, path, value):
-            import hashlib
-            row = connection.execute('SELECT id,event_bytes FROM workflow_dispatch_events WHERE event_kind=?', (kind,)).fetchone()
-            body = json.loads(row[1])
-            target = body
-            for key in path[:-1]:
-                target = target[key]
-            target[path[-1]] = value
-            raw = seq_history._bytes(body)
-            connection.execute('UPDATE workflow_dispatch_events SET event_bytes=?,event_digest=? WHERE id=?',
-                               (raw, hashlib.sha256(raw).hexdigest(), row[0]))
-
-        def corrupt_joined(connection, path, value):
-            import hashlib
-            row = connection.execute("SELECT id,event_bytes FROM workflow_events WHERE event_kind='joined'").fetchone()
-            body = json.loads(row[1])
-            target = body
-            for key in path[:-1]:
-                target = target[key]
-            target[path[-1]] = value
-            raw = seq_history._bytes(body)
-            dg = hashlib.sha256(raw).hexdigest()
-            connection.execute('UPDATE workflow_events SET event_bytes=?,event_digest=? WHERE id=?', (raw, dg, row[0]))
-            # Preserve replay/digest closure to reach the collection semantics.
-            connection.execute('UPDATE workflow_operation_replays SET request_digest=? WHERE effect_id=?', (dg, row[0]))
-
-        author_graph_corruptions = (
-            ('H graph joined authorization', lambda conn: corrupt_joined(conn, ('pins', 'authorization', 'digest'), '0000000000000000000000000000000000000000000000000000000000000000')),
-            ('H graph joined receipt', lambda conn: corrupt_joined(conn, ('receipts', 0, 'proof_digest'), '0000000000000000000000000000000000000000000000000000000000000000')),
-            ('H graph joined assignment', lambda conn: corrupt_joined(conn, ('assignments', 0, 'principal'), 'wrong')),
-            ('H graph joined actions', lambda conn: corrupt_joined(conn, ('admission_authority', 'actions'), ['collect-review'])),
-            ('H graph joined operation', lambda conn: corrupt_joined(conn, ('operation', 'action'), 'wrong')),
-            ('H graph round state', "UPDATE workflow_rounds SET state='superseded'"),
-            ('H graph request principal', "UPDATE workflow_review_requests SET principal='wrong'"),
-            ('H graph operation principal', "UPDATE workflow_dispatch_operations SET principal='wrong'"),
-            ('H graph operation key', "UPDATE workflow_dispatch_operations SET operation_key='wrong'"),
-            ('H graph operation request', "UPDATE workflow_dispatch_operations SET request_digest='bad'"),
-            ('H graph outbox effect', "UPDATE workflow_dispatch_outbox SET effect_key='wrong'"),
-            ('H graph outbox host key', "UPDATE workflow_dispatch_outbox SET host_execution_key='wrong'"),
-            ('H graph outbox authority', "UPDATE workflow_dispatch_outbox SET authority_digest='bad'"),
-            ('H graph outbox recovery owner', "UPDATE workflow_dispatch_outbox SET recovery_owner='wrong'"),
-            ('H graph bridge principal', "UPDATE workflow_request_task_bridges SET assigned_principal='wrong'"),
-            ('H graph bridge generation', 'UPDATE workflow_request_task_bridges SET assignment_generation=2'),
-            ('H graph native task parent', "UPDATE tasks SET parent_task_id='document-root' WHERE id='synthetic-review-task'"),
-            ('H graph native task team', "UPDATE tasks SET team='wrong' WHERE id='synthetic-review-task'"),
-            ('H graph native task brief', "UPDATE tasks SET brief='wrong' WHERE id='synthetic-review-task'"),
-            ('H graph native result principal', "UPDATE task_results SET agent='wrong' WHERE task_id='synthetic-review-task'"),
-            ('H graph native result session', "UPDATE task_results SET session_id='wrong' WHERE task_id='synthetic-review-task'"),
-            ('H graph native result status', "UPDATE task_results SET status='failed' WHERE task_id='synthetic-review-task'"),
-            ('H graph callback digest', "UPDATE workflow_dispatch_callbacks SET result_digest='bad'"),
-            ('H graph callback accepted', 'UPDATE workflow_dispatch_callbacks SET accepted=0'),
-            ('H graph callback revision', 'UPDATE workflow_dispatch_callbacks SET observed_revision=2'),
-            ('H graph effect host', "UPDATE workflow_dispatch_effects SET host_execution_id='wrong'"),
-            ('H graph receipt evidence signer', "UPDATE workflow_receipt_evidence SET signer_principal='wrong'"),
-            ('H graph receipt evidence result', 'UPDATE workflow_receipt_evidence SET round_revision=2'),
-            ('H graph assignment principal', "UPDATE workflow_current_assignments SET principal='wrong'"),
-            ('H graph missing contributor', 'DELETE FROM workflow_submission_contributors'),
-            ('H graph review terminal witness', lambda conn: corrupt_review_event(conn, 'completed', ('terminal_evidence', 'host_quiescent'), False)),
-            ('H graph review terminal accepted', lambda conn: corrupt_review_event(conn, 'completed', ('result', 'accepted'), 0)),
-            ('H graph review stage subject', lambda conn: corrupt_review_event(conn, 'review_staged', ('stage', 'scope', 'principal'), 'wrong')),
-            ('H graph review stage command', lambda conn: corrupt_review_event(conn, 'review_staged', ('stage', 'command', 'expected_revision'), 2)),
-            ('H graph review callback native type', lambda conn: corrupt_review_event(conn, 'callback_recorded', ('result', 'id'), True)),
-        )
-        author_graph_names = {name for name, _ in author_graph_corruptions}
-        refusal_codes.update({name: 'workflow_author_handoff_storage_corrupt' for name in author_graph_names})
-        author_handoff_names = {name for name, _ in author_handoff_corruptions}
-        def corrupt_saved_json(connection, table, column, path, value, *, where=''):
-            import hashlib
-            rows = list(connection.execute('SELECT id,' + column + '_bytes FROM ' + table +
-                                           (' WHERE ' + where if where else '')))
-            assert len(rows) == 1, 'ambiguous synthetic saved record'
-            identity, raw = rows[0]
-            body = json.loads(raw)
-            target = body
-            for key in path[:-1]:
-                target = target[key]
-            target[path[-1]] = value
-            raw = seq_history._bytes(body)
-            connection.execute('UPDATE ' + table + ' SET ' + column + '_bytes=?,' + column + '_digest=? WHERE id=?',
-                               (raw, hashlib.sha256(raw).hexdigest(), identity))
-
-        # Same keeper/contracts, distinct stored family: @2 reconstructs the
-        # complete @4 grant/binding/context and null repository relationship.
-        artifact_handoff_corruptions = tuple((name.replace('H ', 'H artifact ', 1), mutation)
-                                             for name, mutation in author_handoff_corruptions) + (
-            ('H artifact repository resolution', lambda conn: corrupt_handoff_proof(conn, ('repository_resolution',), {})),
-            ('H artifact selected kind', lambda conn: corrupt_handoff_proof(conn, ('client_request', 'artifact_kind'), 'code-change')),
-            ('H artifact family discriminator', lambda conn: corrupt_handoff_proof(conn, ('format',), 'workflow-author-handoff@1')),
-        )
-        artifact_graph_corruptions = tuple((name.replace('H graph ', 'H artifact graph ', 1), mutation)
-                                           for name, mutation in author_graph_corruptions)
-        human_graph_corruptions = tuple((name, lambda conn, path=path, value=value:
-            corrupt_saved_json(conn, 'workflow_review_receipts', 'proof', path, value)) for name, path, value in (
-            ('H human actor kind', ('actor', 'principal_kind'), 'agent'),
-            ('H human actor identity', ('actor', 'principal_id'), 'wrong'),
-            ('H human bearer proof', ('actor', 'proof_kind'), 'task_session'),
-            ('H human operation principal', ('operation_principal',), 'wrong'),
-            ('H human command family', ('command', 'format'), 'workflow-review-stage-command@1'),
-            ('H human command request', ('command', 'request_id'), 'wrong'),
-            ('H human command revision', ('command', 'expected_revision'), True),
-            ('H human command scope', ('command', 'request_scope_digest'), '0' * 64),
-            ('H human command outcome', ('command', 'outcome'), 'changes_requested'),
-            ('H human findings digest', ('command', 'findings_digest'), '0' * 64),
-            ('H human operation digest', ('request_digest',), '0' * 64),
-            ('H human authority actions', ('admission_authority', 'actions'), []),
-            ('H human authority generation', ('admission_authority', 'ready', 'generation'), 2),
-            ('H human template pin', ('pins', 'template', 'version'), 2),
-            ('H human scope kind', ('scope', 'kind'), 'agent'),
-            ('H human scope principal', ('scope', 'principal'), 'wrong'),
-        )) + (
-            ('H human receipt outcome', "UPDATE workflow_review_receipts SET outcome='changes_requested'"),
-            ('H human receipt generation', 'UPDATE workflow_review_receipts SET assignment_generation=2'),
-            ('H human receipt timestamp', "UPDATE workflow_review_receipts SET created_at='2026-11-15T00:00:00.000000Z'"),
-            ('H human receipt missing', 'DELETE FROM workflow_review_receipts'),
-            ('H human unexpected agent task', "INSERT INTO workflow_instance_tasks VALUES ('doc-instance','document-root','doc-session','reviewer',1,'completed')"),
-        )
-        artifact_human_corruptions = tuple((name.replace('H human ', 'H artifact human ', 1), mutation)
-                                           for name, mutation in human_graph_corruptions)
-        revision_corruptions = tuple((name, lambda conn, path=path, value=value:
-            corrupt_saved_json(conn, 'workflow_document_revision_operations', 'admission', path, value))
-            for name, path, value in (
-                ('I closed admission', ('unexpected',), True),
-                ('I predecessor handoff', ('predecessor', 'handoff_id'), 'wrong'),
-                ('I predecessor source intent', ('predecessor', 'source_intent_id'), 'wrong'),
-                ('I predecessor submission digest', ('predecessor', 'submission_digest'), '0' * 64),
-                ('I predecessor request set', ('predecessor', 'request_ids'), []),
-                ('I predecessor receipt set', ('predecessor', 'receipt_ids'), []),
-                ('I predecessor receipt digests', ('predecessor', 'receipt_digests'), ['0' * 64]),
-                ('I command predecessor', ('client_request', 'predecessor_submission_id'), 'wrong'),
-                ('I command round', ('client_request', 'predecessor_round_id'), 'wrong'),
-                ('I command authority', ('client_request', 'authority', 'generation'), 2),
-                ('I original source pin', ('pins', 'scope', 'id'), 'wrong'),
-                ('I revision context pin', ('pins', 'context', 'id'), 'wrong'),
-                ('I return actions', ('admission_authority', 'actions'), []),
-                ('I return captured generation', ('admission_authority', 'ready', 'generation'), 2),
-            )) + tuple((name, lambda conn, path=path, value=value:
-                corrupt_saved_json(conn, 'workflow_contexts', 'context', path, value,
-                                   where="source_kind='document-revision'"))
-                for name, path, value in (
-                    ('I feedback role', ('revision_feedback', 0, 'role'), 'wrong'),
-                    ('I feedback request', ('revision_feedback', 0, 'request_id'), 'wrong'),
-                    ('I feedback receipt', ('revision_feedback', 0, 'receipt_id'), 'wrong'),
-                    ('I feedback outcome', ('revision_feedback', 0, 'outcome'), 'approved'),
-                    ('I feedback findings', ('revision_feedback', 0, 'findings', 'findings_digest'), '0' * 64),
-                    ('I feedback receipt digest', ('revision_feedback', 0, 'receipt_digest'), '0' * 64),
-                    ('I feedback missing', ('revision_feedback',), []),
-                    ('I context predecessor', ('predecessor', 'round_id'), 'wrong'),
-                    ('I context source', ('source_context_id',), 'wrong'),
-                    ('I context return operation', ('revision_operation_id',), 'wrong'),
-                    ('I context target revision', ('target_revision',), True),
-                )) + (
-                    ('I return request digest', "UPDATE workflow_document_revision_operations SET request_digest='" + '0' * 64 + "'"),
-                    ('I return predecessor round', "UPDATE workflow_document_revision_operations SET predecessor_round_id='wrong'"),
-                    ('I return original author', "UPDATE tasks SET assigned_agent='wrong' WHERE id='synthetic-revision-author'"),
-                    ('I return author brief', "UPDATE tasks SET brief='wrong' WHERE id='synthetic-revision-author'"),
-                    ('I return author parent', "UPDATE tasks SET parent_task_id='source' WHERE id='synthetic-revision-author'"),
-                    ('I return author kind', "UPDATE tasks SET task_type='task' WHERE id='synthetic-revision-author'"),
-                    ('I return author chain', "UPDATE tasks SET active_chain='[]' WHERE id='synthetic-revision-author'"),
-                    ('I return author team', "UPDATE tasks SET team='wrong' WHERE id='synthetic-revision-author'"),
-                    ('I return assignment generation', "UPDATE workflow_draft_dispatch_intents SET assignment_generation=3 WHERE admission_kind='revision'"),
-                    ('I return retired predecessor', lambda conn: (
-                        conn.execute("UPDATE workflow_draft_dispatch_intents SET is_current=0,state='cancelled' WHERE admission_kind='revision'"),
-                        conn.execute("UPDATE workflow_draft_dispatch_intents SET is_current=1 WHERE admission_kind='initial'"))),
-                    ('I return predecessor retirement event', "DELETE FROM workflow_draft_dispatch_events WHERE event_kind='retired'"),
-                    ('I return missing admission', 'DELETE FROM workflow_document_revision_operations'),
-                )
-        artifact_revision_corruptions = tuple((name.replace('I ', 'I artifact ', 1), mutation)
-                                               for name, mutation in revision_corruptions)
-        def corrupt_revision_stage(connection, key, value):
-            import hashlib
-            submission_id, stored = connection.execute("SELECT submission_id,provenance_bytes FROM workflow_submission_operations WHERE source_task_id='synthetic-revision-author'").fetchone()
-            proof = json.loads(stored)
-            request = json.loads(bytes.fromhex(proof['request_bytes']))
-            request[key] = value
-            raw = seq_history._bytes(request)
-            request_digest = hashlib.sha256(raw).hexdigest()
-            proof['request_bytes'] = raw.hex()
-            proof['operation']['request_digest'] = request_digest
-            raw = seq_history._bytes(proof)
-            connection.execute('UPDATE workflow_submission_operations SET request_digest=?,provenance_bytes=?,provenance_digest=? WHERE submission_id=?',
-                               (request_digest, raw, hashlib.sha256(raw).hexdigest(), submission_id))
-
-        revision_stage_corruptions = tuple((name, lambda conn, key=key, value=value: corrupt_revision_stage(conn, key, value))
-            for name, key, value in (
-                ('I stage return operation', 'revision_operation_id', 'wrong'),
-                ('I stage command format', 'format', 'workflow-author-handoff-request@1'),
-                ('I stage native revision type', 'expected_revision', True),
-                ('I stage artifact kind', 'artifact_kind', 'code-change'),
-                ('I stage operation key', 'operation_key', 'wrong'),
-                ('I stage candidate bytes', 'submission_bytes_base64', 'V3Jvbmc='),
-            )) + (
-                ('I stage operation timestamp', "UPDATE workflow_submission_operations SET created_at='2026-11-15T00:00:00.000000Z' WHERE source_task_id='synthetic-revision-author'"),
-                ('I stage provenance digest', "UPDATE workflow_submission_operations SET provenance_digest='bad' WHERE source_task_id='synthetic-revision-author'"),
-                ('I stage submission digest', "UPDATE workflow_submissions SET submission_bytes=x'00' WHERE revision=2"),
-                ('I stage native source session', "UPDATE workflow_draft_dispatch_intents SET session_id='wrong' WHERE admission_kind='revision'"),
-            )
-        artifact_revision_stage_corruptions = tuple((name.replace('I stage ', 'I artifact stage ', 1), mutation)
-                                                   for name, mutation in revision_stage_corruptions)
-        revision_graph_corruptions = (
-            ('I graph joined authorization', lambda conn: corrupt_joined(conn, ('pins', 'authorization', 'id'), 'wrong')),
-            ('I graph joined receipt', lambda conn: corrupt_joined(conn, ('receipts', 0, 'outcome'), 'changes_requested')),
-            ('I graph joined assignment', lambda conn: corrupt_joined(conn, ('assignments', 0, 'generation'), 1)),
-            ('I graph joined actions', lambda conn: corrupt_joined(conn, ('admission_authority', 'actions'), [])),
-            ('I graph native source result', "UPDATE task_results SET agent='wrong' WHERE task_id='synthetic-revision-author'"),
-            ('I graph native reviewer result', "UPDATE task_results SET session_id='wrong' WHERE task_id='synthetic-review-task-2'"),
-            ('I graph reviewer parent', "UPDATE tasks SET parent_task_id='source' WHERE id='synthetic-review-task-2'"),
-            ('I graph reviewer assignment', "UPDATE workflow_current_assignments SET principal='wrong' WHERE generation=2"),
-            ('I graph callback revision', 'UPDATE workflow_dispatch_callbacks SET observed_revision=1 WHERE outbox_id IN (SELECT id FROM workflow_dispatch_outbox WHERE artifact_revision=2)'),
-            ('I graph native link digest', "UPDATE workflow_submission_result_links SET result_digest='bad' WHERE source_task_id='synthetic-revision-author'"),
-        ) + tuple((name, lambda conn, path=path, value=value:
-            corrupt_saved_json(conn, 'workflow_review_receipts', 'proof', path, value, where='assignment_generation=2'))
-            for name, path, value in (
-                ('I graph review family', ('format',), 'workflow-agent-review-proof@1'),
-                ('I graph review subject', ('scope', 'revision_operation_id'), 'wrong'),
-                ('I graph review generation', ('scope', 'assignment_generation'), 1),
-                ('I graph review stage revision', ('stage_event', 'body', 'stage', 'command', 'expected_revision'), 1),
-                ('I graph review native result', ('result_id',), True),
-            ))
-        artifact_revision_graph_corruptions = tuple((name.replace('I graph ', 'I artifact graph ', 1), mutation)
-                                                   for name, mutation in revision_graph_corruptions)
-        revision_human_corruptions = tuple((name, lambda conn, path=path, value=value:
-            corrupt_saved_json(conn, 'workflow_review_receipts', 'proof', path, value, where='assignment_generation=2'))
-            for name, path, value in (
-                ('I human actor identity', ('actor', 'principal_id'), 'wrong'),
-                ('I human bearer proof', ('actor', 'proof_kind'), 'task_session'),
-                ('I human command family', ('command', 'format'), 'workflow-human-review-command@1'),
-                ('I human command revision', ('command', 'expected_revision'), 1),
-                ('I human findings digest', ('command', 'findings_digest'), '0' * 64),
-                ('I human predecessor subject', ('scope', 'revision_operation_id'), 'wrong'),
-                ('I human original pin', ('pins', 'template', 'version'), 2),
-                ('I human return authority', ('admission_authority', 'actions'), []),
-            ))
-        artifact_revision_human_corruptions = tuple((name.replace('I human ', 'I artifact human ', 1), mutation)
-                                                   for name, mutation in revision_human_corruptions)
-        family_cases = (
-            (artifact_handoff_corruptions, lambda db: populate_author_handoff(db, artifact=True)),
-            (artifact_graph_corruptions, lambda db: populate_handoff_graph(db, artifact=True)),
-            (human_graph_corruptions, lambda db: populate_handoff_graph(db, human=True)),
-            (artifact_human_corruptions, lambda db: populate_handoff_graph(db, human=True, artifact=True)),
-            (revision_corruptions, populate_revision),
-            (artifact_revision_corruptions, lambda db: populate_revision(db, artifact=True)),
-            (revision_stage_corruptions, lambda db: populate_revision(db, staged=True)),
-            (artifact_revision_stage_corruptions, lambda db: populate_revision(db, staged=True, artifact=True)),
-            (revision_graph_corruptions, lambda db: populate_handoff_graph(db, successor=True)),
-            (artifact_revision_graph_corruptions, lambda db: populate_handoff_graph(db, successor=True, artifact=True)),
-            (revision_human_corruptions, lambda db: populate_handoff_graph(db, successor=True, human=True)),
-            (artifact_revision_human_corruptions, lambda db: populate_handoff_graph(db, successor=True, human=True, artifact=True)),
-        )
-        family_populators = {name: populate for cases, populate in family_cases for name, _ in cases}
-        family_corruptions = tuple(case for cases, _ in family_cases for case in cases)
-        refusal_codes.update({name: ('workflow_document_revision_storage_corrupt' if name.startswith('I ')
-                                    else 'workflow_author_handoff_storage_corrupt') for name in family_populators})
-        for prefix in ('I ', 'I artifact '):
-            refusal_codes[prefix + 'return request digest'] = 'workflow_author_handoff_storage_corrupt'
-            refusal_codes[prefix + 'return predecessor round'] = 'workflow_source_data_corrupt'
-            for suffix in ('return original author', 'return author brief', 'return author team',
-                           'return assignment generation', 'return retired predecessor',
-                           'return predecessor retirement event'):
-                refusal_codes[prefix + suffix] = 'workflow_draft_data_corrupt'
-        refusal_codes['H artifact selected kind'] = ('workflow_coding_data_unsupported: '
-            'workflow_author_handoffs.admission_bytes; complete family reader required')
-        for prefix in ('H human ', 'H artifact human '):
-            refusal_codes[prefix + 'receipt generation'] = (
-                'workflow_legacy_event_unmappable: event=workflow-event:'
-                '3b8e5809c3337ce570ae4075d3646b3a7d7cd3ba70c9e05d242daaba60128782 instance=doc-instance; '
-                'source owner must restore authentic submission/round/event/replay archival closure; candidates=[]')
-        for prefix in ('I stage ', 'I artifact stage '):
-            for suffix in ('native revision type', 'artifact kind', 'candidate bytes'):
-                refusal_codes[prefix + suffix] = 'workflow_document_revision_invalid_request'
-            for suffix in ('operation timestamp', 'provenance digest', 'submission digest'):
-                refusal_codes[prefix + suffix] = 'workflow_submission_data_corrupt'
-            refusal_codes[prefix + 'native source session'] = 'workflow_draft_data_corrupt'
-        for cases in (revision_graph_corruptions, artifact_revision_graph_corruptions,
-                      revision_human_corruptions, artifact_revision_human_corruptions):
-            refusal_codes.update({name: 'workflow_author_handoff_storage_corrupt' for name, _ in cases})
-        for prefix in ('I graph ', 'I artifact graph '):
-            refusal_codes[prefix + 'native source result'] = 'workflow_draft_data_corrupt'
-            refusal_codes[prefix + 'native link digest'] = 'workflow_submission_data_corrupt'
-        refusal_codes.update({name: 'workflow_author_handoff_storage_corrupt' for name in author_handoff_names})
-        document_native_names = {name for name, _ in document_native_corruptions}
-        refusal_codes.update({name: ('workflow_submission_data_corrupt' if name.startswith(('document operation ', 'document link '))
-                                    else 'workflow_draft_data_corrupt') for name in document_native_names})
         coding_import_names = {name for name, _ in coding_import_corruptions}
         coding_setup_names = {name for name, _ in coding_setup_corruptions}
         refusal_codes.update({name: 'coding_registered_release_history_invalid' for name in coding_import_names})
         refusal_codes.update({name: 'coding_authority_history_invalid' for name in coding_setup_names})
-        refusal_codes.update({name: code for name, _, code in document_coding_corruptions})
+        refusal_codes.update({name: code for name, _, code in dormant_source_corruptions})
         # Step13 convergence: each row owns a distinct native column, saved
         # predicate or join; shared checks are not repeated per family.
         coding_history_checks = []
@@ -17652,29 +16514,17 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
         if sys.argv[1:] == ['--retained-corruption']:
             corruptions = ()
         corruptions += tuple((name, mutation) for name, mutation, _ in retained_corruptions)
-        if sys.argv[1:] == ['--document-coding-corruption']:
+        if sys.argv[1:] == ['--dormant-source-corruption']:
             corruptions = ()
         if sys.argv[1:] != ['--retained-corruption']:
-            corruptions += tuple((name, mutation) for name, mutation, _ in document_coding_corruptions)
+            corruptions += tuple((name, mutation) for name, mutation, _ in dormant_source_corruptions)
         if sys.argv[1:] == ['--coding-authority-corruption']:
             corruptions = coding_import_corruptions + coding_setup_corruptions
-        elif sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-corruption'], ['--document-coding-corruption']):
+        elif sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-corruption']):
             corruptions += coding_import_corruptions + coding_setup_corruptions
-        if sys.argv[1:] == ['--document-native-corruption']:
-            corruptions = document_native_corruptions
-        elif sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-corruption'], ['--document-coding-corruption']):
-            corruptions += document_native_corruptions
-        if sys.argv[1:] == ['--author-handoff-corruption']:
-            corruptions = author_handoff_corruptions + author_graph_corruptions
-        elif sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-corruption'], ['--document-coding-corruption']):
-            corruptions += author_handoff_corruptions + author_graph_corruptions
-        if sys.argv[1:] == ['--document-revision-corruption']:
-            corruptions = family_corruptions
-        elif sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-corruption'], ['--document-coding-corruption']):
-            corruptions += family_corruptions
         if sys.argv[1:] == ['--coding-history-corruption']:
             corruptions = coding_history_corruptions
-        elif sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-corruption'], ['--document-coding-corruption']):
+        elif sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-corruption']):
             corruptions += coding_history_corruptions
         def corrupt_physical_index(connection, *, surplus):
             # Synthetic private corruption: preserve the exact index definition
@@ -17727,16 +16577,8 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     db._conn.commit()
                 if name in retained_names:
                     populate_retained(db, root)
-                if name in document_coding_names:
-                    populate_document_coding(db)
-                if name in document_native_names:
-                    populate_document_native(db)
-                if name in author_handoff_names:
-                    populate_author_handoff(db)
-                if name in author_graph_names:
-                    populate_handoff_graph(db)
-                if name in family_populators:
-                    family_populators[name](db)
+                if name in dormant_source_names:
+                    populate_dormant_source(db)
                 if name in coding_history_names:
                     (populate_coding_source if name in coding_source_names else populate_coding_mapping)(db)
                 if name in coding_import_names or name in coding_setup_names:
@@ -17813,9 +16655,6 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                             elif name in coding_setup_names:
                                 from runtime.workflows.coding_authority_history import CodingAuthorityHistoryError
                                 error_type = CodingAuthorityHistoryError
-                            elif name in family_populators and refusal_codes[name] == 'workflow_document_revision_invalid_request':
-                                from runtime.workflows.activation import WorkflowActivationError
-                                error_type = WorkflowActivationError
                             else:
                                 error_type = ValueError
                             assert expected[1][0] == (error_type, refusal_codes[name]), name + ' missed its semantic boundary: ' + repr(expected)
@@ -17834,7 +16673,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     corruption_failures.append((name, phase, str(exc)))
                     print('FAIL A0b sequential corruption matrix:', name, phase, str(exc), flush=True)
         assert not corruption_failures, 'sequential corruption matrix failures: ' + repr(corruption_failures)
-        if sys.argv[1:] in (['--sequential-corruption'], ['--retained-corruption'], ['--document-coding-corruption'], ['--coding-authority-corruption'], ['--document-native-corruption'], ['--author-handoff-corruption'], ['--document-revision-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted']):
+        if sys.argv[1:] in (['--sequential-corruption'], ['--retained-corruption'], ['--dormant-source-corruption'], ['--coding-authority-corruption'], ['--coding-history-corruption'], ['--physical-corruption'], ['--sequential-uncommitted']):
             raise SystemExit(0)
 
     if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-faults'], ['--sequential-sql-exhaustion']):

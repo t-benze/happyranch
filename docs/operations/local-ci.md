@@ -1199,30 +1199,17 @@ domain move or native settlement is claimed. The full venue,
 uncommitted cases preserve the caller transaction and require a fresh complete
 read after rollback.
 
-`--document-coding-corruption` selects nonempty retained document template
-draft/version, authority/binding/context, activation/pointer, historical
-submission/round and exact built-in Coding registration corruption cases.
-The same table includes a retained draft intent with admitted, cancellation-requested
-and prelaunch-cancelled events. Request/scope/authority/principal/effect/host-key
-corruption, final-projection mismatch, event digest/gap and native task cancellation
-mismatch must reach the exact draft-history refusal in all four phases. The
-stored prelaunch history contains no host/session/result or native-settlement claim.
-Two retained document revisions also exercise their joined-event/round/replay
-closures: the first uses the historical opaque preimage with exactly three
-approved receipts, and the second uses a canonical explicit subject with two
-receipts. Both must remain readable together without selecting the newest
-round for an older event. Fifteen corruption rows cover each revision's stored
-digest/round/event revision, the prior event preimage, missing or mismatched
-replay, incomplete receipts, request scope/generation/status and receipt
-proof/scope/generation/outcome. All four phases require the original exact
-semantic refusal and no stale certificate. The original first-submission digest
-case corrupts bytes against the stored digest so the new receipt FK does not
-mask its semantic boundary; the first-round case uses an unused wrong revision
-so the new unique revision does not stop fixture preparation.
-Inert template publication and canonical registration rows prepare private
-storage; historical activation/submission rows do not invoke retired services
-or confer admission. All four first/local/external/uncommitted phases compare
-the complete reader's exact semantic refusal and preserve transaction ownership.
+`--dormant-source-corruption` selects the retained immutable template draft/version,
+authority and builtin capsule checks. Its fixture contains no retired document
+operational graph. Digest, draft/version equality and the still-present builtin
+reader checks keep their exact refusal categories across first/local/external/
+uncommitted phases, transaction custody and fresh validation after rollback.
+The old document submission, draft dispatch, handoff, review and revision grammar
+matrices and their private graph fixtures retire with the P20 validators they
+solely exercised. I2-C6 keeps the real public complete-reader/cutover refusal on
+positive retired operational data and checks unchanged durable bytes and history;
+the source/schema/index/FK/native/physical and non-workflow corruption cases stay.
+
 `--coding-authority-corruption` selects the same table's retained human-import
 and setup issue/withdraw closures. Fourteen import rows cover original command,
 publisher and capture, draft/definition/pins/identity/link, replay request/result,
@@ -1235,64 +1222,7 @@ compares the exact public complete-reader refusal, including its causal chain;
 rollback must restore the valid history and require a fresh complete check.
 Fixtures use fixed synthetic archival snapshots and native rows, without current
 setup, role/Allow, repository access, task/run or native-settlement claims.
-Full, `--sequential-reuse`, `--sequential-corruption` and
-`--document-coding-corruption` include these 116 phases.
-`--document-native-corruption` selects 27 additional rows from the same table.
-The private fixture retains a G submission operation and INTEGER native
-result link, plus the complete admitted/claimed/launch-reserved/running/
-callback-recorded/completed draft event chain. Operation ownership, request,
-provenance, timestamp and legacy-source mixing; result-link identity/bytes/digest;
-native result principal/session/status; task principal/status; intent result,
-session, host, claim and cancellation; and callback session/result/digest/
-disposition must refuse through their original submission or draft-history
-boundary. The terminal witness and accepted-result mutations recompute the
-event digest after corruption so they exercise semantic closure. All 108 phases compare
-the exact complete-reader refusal, preserve caller transactions and require
-a fresh complete read after rollback. Full, `--sequential-reuse`,
-`--sequential-corruption` and `--document-coding-corruption` include these cases.
-These are synthetic archival rows; no callback, host or settlement producer is
-invoked. They do not cover the separate H author-handoff/revision/review graph.
-`--author-handoff-corruption` selects 74 rows from that same keeper: 39
-staged H admission/candidate/request, source-generation/event, exact saved pins
-and captured authority/profile-mirror cases, plus 35 completed H graph cases.
-The completed fixture retains its original G operation/INTEGER result link,
-round/request/contributors, reviewer dispatch/stage/callback/effect history,
-native result, receipt/evidence/assignment and joined collection/replay closure.
-It has one agent reviewer; the staged fixture has no G operation or round.
-Collection and terminal-event mutations rehash their payloads (and collection
-replay) so the assertions reach semantic closure. All 296 first/local/external/
-uncommitted phases require the exact public complete-reader refusal and causal
-chain, no stale hit/certificate, preserved caller transactions and a fresh read
-after rollback. Full, reuse, sequential-corruption and document-coding selections
-include these rows. Compiled templates and native rows are synthetic archival
-inputs only: no retired admission, dispatcher, callback, host or settlement
-producer runs. These 74 rows retain the original document/agent family.
-`--document-revision-corruption` selects 259 additional rows in the same keeper:
-42 staged artifact H@2 rows, 35 completed artifact agent-graph rows, 21 human
-receipt rows for each document/artifact family, and 37 return-to-author
-admission rows for each family; each family also has ten staged revision2 rows,
-15 completed agent-review revision2 rows and eight human-review revision2 rows.
-Artifact inputs retain the @4 compiled contract,
-grant, binding, context and null repository relationship. Human receipts retain
-the separate Founder bearer actor, command, findings, captured authority and
-signature proof, with no reviewer task, callback or agent evidence bridge.
-The revision fixture retains the closed changes-requested predecessor, original
-receipt/findings, retired original author, second queued author intent, revision
-context and operation with predecessor, feedback, scope and authority pins.
-Mutations rehash structured payloads to reach semantic closure. The original
-complete reader supplies the exact error/cause; earlier FK, draft and archival
-event-mapping refusals keep their own categories. All 1036 first/local/external/
-uncommitted phases use the same no-stale-certificate, transaction and rollback
-assertions. Full, reuse, sequential-corruption and document-coding selections
-include them. Staged revision2 retains its running original author and exact
-G operation/provenance without a result link or review round. Completed revision2
-retains the second author callback/terminal/result link, both authors' contribution
-history, @3 request/receipt and collection/replay; agent and human variants keep
-their separate native evidence. The original current-assignment row is replaced
-only when the second agent receipt becomes current, while old receipts and
-events survive. Coding applicability is recorded in the map below.
-No retired admission, return, human-signature, host or settlement
-producer is invoked by these synthetic archival fixtures.
+Full, `--sequential-reuse` and `--sequential-corruption` include these 116 phases.
 `--sequential-uncommitted` selects the preceding sequential definition/settings/
 pin/native/mark/output/schema/index/FK rows inside explicit caller transactions,
 including restored triggers and rollback followed by a fresh complete read.
@@ -1390,8 +1320,8 @@ uncommitted rollback.
 | 7: lost observer/classification/callback; sticky failure; cancellation/BaseException; primary and cleanup custody | Trace custody composition, independent exit order, equal callbacks, sticky ValueError/TraceAbort, failed cleanup preserving primary; `sequential observer failure: installation/delivery/classification/lost native slot`; `sequential BaseException: owned snapshot cleanup failure preserves primary and disables reuse`. `trace custody: CancelledError preserves primary, clears owner and restores outer observer` raises the actual asyncio cancellation class after a certified read; no production session or OS signal is launched. |
 | 7: original deadline at acquisition/integrity/release and borrowed intervals | `sequential whole deadline: first/primed source/changed target` x entry/integrity/release; `sequential deadline: hit acquisition expiry preserves original deadline and cleanup`; `sequential borrowed deadline: source/target`, with exact causal allowance/deadline attribution. |
 | 8: sequential definitions/settings/pins/marks/native references/output/schema/index/FK | `corruptions` table, all four phases, including integer-FK and mark/native/reference corruption; `physical missing index entry`/`physical surplus index entry` restore exact schema before the explicit I1 full checker refuses; logical readers retain the expected result under I2. |
-| 8: retained Pause/move/name and document/Coding import/setup | `retained_corruptions`, `document_coding_corruptions`, `coding_import_corruptions`, `coding_setup_corruptions`; paired whole native/public outcomes, all four phases. |
-| 8: G native attempt/callback/result; H staged/completed graphs and artifact/human variants; I predecessor/feedback/return/staged/completed revision2 | `document_native_corruptions` (27 rows/108 phases); `author_handoff_corruptions` and `author_graph_corruptions`; `family_corruptions` names each H artifact/human and I agent/human/document/artifact variant. The PR lists every row and its keeper. Code-change H is NOT APPLICABLE: no positive complete-reader owner, workflow_schema.py:1838-1863 requires document and null repository closure (step12/13). |
+| 8: retained Pause/move/name, dormant source and Coding import/setup | `retained_corruptions`, `dormant_source_corruptions`, `coding_import_corruptions`, `coding_setup_corruptions`; paired whole native/public outcomes, all four phases. |
+| 8: retired document dispatch/submission/handoff/review/revision grammar | Removed with the P20 semantic validators. I2-C6 preserves public refusal and exact durable-row/cutover-history equality for unsupported positive operational data. Generic source/schema/index/FK/native and physical integrity cases remain. |
 | 8: Coding mapping/settings; nonallocating source operation/capability/native ancestry/results | `coding_history_checks` names each predicate and original file:line; 106 role/settings plus 120 custody/source rows. The source fixture has a completed native source, nonempty ancestry and later result, original setup/custody mapping, root capability and refinement, original capture and ordered operations, with zero Coding runs. The complete baseline passes before mutation. |
 | 8: Coding start/native attempt/event/return/cancellation queued-family predicates | NOT APPLICABLE where every positive complete baseline enrolls old queued-family tasks. coding_source_history.py:35-51 and coding_start_history.py:40-49/300-302 reconstruct 27 columns; :473-515 (task enrollment at :512-515) unconditionally enrolls the replayed task rows, including terminal states. workflow_coding_schema.py:603-630/690/701-703/750-751 compares all 30 actual columns. Fresh old starts are retired at sequential_release.py:77. Step20's original conflict records and the nonqueued cancelled-graph attempt show `read_queued` returning the cancelled graph before the same exact full-row refusal. Nonallocating source rows above remain applicable. Native journal Coding owners require that graph at coding_native_history.py:889-917; ordinary retained cancellations require nonempty run anchors at _coding_cancellation_history.py:251-259. No standalone positive bypass exists. |
 | 8: allocating C0/C1 and downstream P capability variants without a queued run | NOT APPLICABLE to the nonallocating complete source family: _coding_source_admission.py:73-75 explicitly requires source level and NULL issuer.result_id. Queued allocating/history predicates remain under the preceding step20 disposition. Direct-reader-only validity cannot replace a passing complete baseline. |
