@@ -456,3 +456,6 @@ census and sequential catalog/settings-chain registration remain unchanged.
 Cleared old import/role/settings semantic providers are removed. The retained
 Coding inventory remains a frozen five-field class; its three retired model
 annotations narrow to None without changing native validation or queued storage.
+
+F07 removes only its cleared old library providers after their caller cuts.
+Current sequential storage, generic dormant integrity and native custody stay.
