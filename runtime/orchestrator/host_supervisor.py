@@ -271,6 +271,7 @@ class AdmissionRequest:
     agent_id: str | None = None
     move_reservation: Any = None
     cleanup_owner: Any = None
+    launch_audit_sink: Any = None
 
     def with_retry_attempt(self, attempt: int) -> "AdmissionRequest":
         """A fresh request for a retry: same identity, original enqueue age,
@@ -280,6 +281,7 @@ class AdmissionRequest:
             agent_id=self.agent_id,
             move_reservation=self.move_reservation,
             cleanup_owner=self.cleanup_owner,
+            launch_audit_sink=self.launch_audit_sink,
             invocation_kind=self.invocation_kind,
             logical_id=self.logical_id,
             executor_profile=self.executor_profile,
@@ -1761,6 +1763,9 @@ class HostSessionSupervisor:
         ctx._org_preparation_started = False
         ctx._org_launch_started = False
         ctx._org_abandoned = False
+        from runtime.infrastructure.launch_attempt_audit import LaunchAttempt, _CURRENT
+        observation = LaunchAttempt(request)
+        observation_token = _CURRENT.set(observation)
         try:
             return self._execute_guarded_attempt(
                 request, ctx=ctx, launch_spec=launch_spec, launch_body=launch_body,
@@ -1783,6 +1788,9 @@ class HostSessionSupervisor:
                     # winner, receipt or caller's terminal callback semantics.
                     logger.exception('Original org access guardian closure remains unconfirmed')
             # No receipt, old/unknown owner, failed abandon or cleanup: HOLD.
+            _CURRENT.reset(observation_token)
+            reason = ctx.terminal_reason()
+            observation.finish(reason.value if reason is not None else None)
 
     def _execute_guarded_attempt(
         self,
@@ -1832,6 +1840,10 @@ class HostSessionSupervisor:
         # ── prepare (never before admission) ──
         ctx._org_preparation_started = True
         try:
+            from runtime.infrastructure.launch_attempt_audit import _CURRENT
+            observation = _CURRENT.get()
+            if observation is not None:
+                observation.before_prepare()
             pending = self._backend.prepare(request, self._policy)
         except BackendError as exc:
             ctx.freeze_terminal(TerminalReason.PREPARE_FAILURE)
@@ -1973,6 +1985,8 @@ class HostSessionSupervisor:
             # Partial containment must still be torn down/verified.
             return self._outcome(request, ctx, attempt)
         ctx.bind_running(running, grace_seconds)
+        from runtime.infrastructure.launch_attempt_audit import observe_positive_pid
+        observe_positive_pid(running.root_pid)
         if getattr(ctx, "_cleanup_record", None) is not None:
             try:
                 ctx._cleanup_record = self._cleanup_recovery.bind(ctx._cleanup_record, running)

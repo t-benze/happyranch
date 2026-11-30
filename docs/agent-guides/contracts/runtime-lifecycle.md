@@ -1851,3 +1851,45 @@ one deferral append. Open repository preparations, failed prepare/abandon,
 missing/stale certificates, current owners and terminal followups retain their
 blocks. No token/range/source/retry or founder-aborted terminality is reset.
 See the [host closure contract](../../specs/2026-08-24-host-resource-concurrency.md) for the complete ordering and limits.
+
+## Forward-only native launch attempt audit
+
+`HostSessionSupervisor` mints a fresh `attempt_id` for each granted attempt,
+including supervisor 429 retries. Immediately before `backend.prepare`, after
+pre-launch validation, it submits `native_launch_attempt_eligible`. A positive
+PID observed after backend binding (or at the generic/custom passthrough
+executor's actual Popen) submits `native_launch_attempt_started` once. PID zero
+is not a start. All five producers bind the org DB sink and their actual runtime
+session identity: task, thread, dream, wake and schedule. A legacy producer with
+no session identity records NULL honestly. Repository preparation and jobs are
+excluded, including their native/helper launches. Queue and validation refusals
+before this seam are not eligible attempts.
+
+After eligible, an authentic frozen terminal reason without an observed positive
+PID submits `native_launch_attempt_failed_before_start`: prepare/spawn failure,
+cancellation, shutdown, final-validation refusal and cleanup-arming failure.
+An escaping exception without a frozen reason leaves the attempt unresolved.
+A positive PID remains a start even if subsequent cleanup binding fails. These
+observations do not modify terminal authority, retry policy, cancel controls,
+freeze/abandon order, containment, cleanup/receipt publication or lease release.
+No existing lifecycle/boundary payload is extended.
+
+The bounded writer in `runtime/infrastructure/launch_attempt_audit.py` enqueues
+without calling the sink on the launch thread. One daemon sink worker and one
+expiry observer share at most 256 pending writes per process. Failed worker
+startup disables measurement. A stalled sink consumes the single worker; no
+replacement threads or unbounded queue are created. Queue overflow, sink errors,
+invalid oversized identity and writes exceeding the 100ms submission deadline
+increment `not_measured` once per write. Expired queued writes are skipped;
+a late active write can still persist and stays conservatively counted. There
+is no flush/join in launch, terminal or shutdown paths. Process loss can lose
+pending writes and resets the process-lifetime counter, so it is not a durable
+coverage total or proof that all first writes were recorded.
+
+The audit sink opens a separate existing-file SQLite connection with busy timeout
+zero and never acquires the shared `Database._lock`. DB lock contention drops
+measurement immediately. Payloads contain only bounded attempt/kind/logical id,
+agent/session, retry ordinal, occurrence timestamp and (for pre-start failure)
+the frozen terminal reason enum. They contain no briefs, argv, environment,
+process output or exception text. See the [audit evidence contract](observability.md#native-launch-attempt-evidence)
+for scope keys, read behavior and limitations.

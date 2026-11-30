@@ -8,6 +8,7 @@ from runtime.org_secrets.output import db_snapshot, mask_db_text, mask_usage
 
 
 if TYPE_CHECKING:
+    from runtime.infrastructure.launch_attempt_audit import AuditSink
     from runtime.infrastructure.learnings_store import MemoryCompactionResult
     from runtime.orchestrator.thread_move import ThreadPreparation
     from runtime.knowledge.lifecycle_models import ImportOperation
@@ -16,6 +17,11 @@ if TYPE_CHECKING:
 class AuditLogger:
     def __init__(self, db: Database) -> None:
         self._db = db
+
+    def native_launch_sink(self, scope_id: str, session_id: str | None) -> AuditSink:
+        """Independent connection for the bounded off-launch native writer."""
+        from runtime.infrastructure.launch_attempt_audit import AuditSink
+        return AuditSink(self._db.db_path, scope_id, session_id)
 
     def log_knowledge_import(self, operation: ImportOperation) -> None:
         """Body-free observation; durable operation/item rows establish effects.
