@@ -16,7 +16,6 @@ import { CURRENT_STALE_AFTER_S, deriveFreshness, type LoopHealthEntry, type Metr
 import { useTranslation } from '@/hooks/i18n';
 import { formatCount } from '@/lib/format';
 import type { MessageKey } from '@/lib/i18n';
-import { cn } from '@/lib/utils';
 import { FreshnessTag, Observed, PANEL, Row, fmtAge, fmtTime, liveAge, sourceRead, type LiveClock } from './HealthPanels';
 
 /** runtime/daemon/metrics.py `_RING_SIZE` (per-route HTTP latency ring). */
@@ -45,6 +44,8 @@ const LOOP_KIND: Record<LoopKind, { key: MessageKey; mark: string; tone: string 
   onDemand: { key: 'health.diag.loop.onDemand', mark: '◇', tone: 'text-text-secondary' },
 };
 
+// Tone and size are joined with a template, not `cn`: tailwind-merge treats the
+// custom `text-caption`/`text-body-sm` size tokens as colour conflicts and drops them.
 const ORDER: LoopKind[] = ['late', 'never', 'noThreshold', 'onTime', 'schedule', 'onDemand'];
 
 type Duration = (seconds: number | null | undefined) => string;
@@ -92,7 +93,7 @@ export function LateLoopsCard({ snapshot, loading, clock, duration }: { snapshot
             <p className="text-text-primary text-body-sm mt-2">{t('health.diag.loops.unknown')}</p>
           ) : (
             <>
-              <p className={cn('text-body-sm mt-3 font-medium break-words', late.length > 0 ? 'text-attention-text' : 'text-text-primary')}>
+              <p className={`text-body-sm mt-3 font-medium break-words ${late.length > 0 ? 'text-attention-text' : 'text-text-primary'}`}>
                 <span aria-hidden="true">{late.length > 0 ? '▲ ' : '● '}</span>
                 {late.length > 0
                   ? t('health.diag.loops.late', { count: late.length, names: late.map((r) => r.name).join(', ') })
@@ -111,7 +112,7 @@ export function LateLoopsCard({ snapshot, loading, clock, duration }: { snapshot
               <li key={name} className="min-w-0 py-2">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
                   <span className="text-text-primary font-mono text-xs wrap-anywhere">{name}</span>
-                  <span className={cn('text-caption font-medium whitespace-nowrap', LOOP_KIND[kind].tone)}>
+                  <span className={`text-caption font-medium whitespace-nowrap ${LOOP_KIND[kind].tone}`}>
                     <span aria-hidden="true">{LOOP_KIND[kind].mark} </span>{t(LOOP_KIND[kind].key)}
                   </span>
                 </div>
