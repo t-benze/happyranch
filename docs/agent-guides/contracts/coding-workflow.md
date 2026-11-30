@@ -31,10 +31,8 @@ that writer is removed. Current sequential catalog registration keeps its
 existing native census instance, reservations, target/delta checks and
 selected definition/settings-chain replay with no run roots. The v1 resource capability reader retires with its final old library consumers.
 The current native census instance remains available to sequential registration.
-Dormant stored seed rows are untouched. The retained inventory temporarily
-uses `object | None` for its three old-model annotations as specified by
-r5; runtime values, frozen shape, field order and certificate custody stay
-unchanged. The later residue cut narrows those annotations to `None`.
+Dormant stored seed rows are untouched. The retained inventory uses `None` for its three retired-model annotations;
+runtime values, frozen shape, field order and certificate custody stay unchanged.
 
 Mixed cancellation no longer mounts the retired Coding or document inner
 writers. The selected closure must contain only ordinary or current sequential

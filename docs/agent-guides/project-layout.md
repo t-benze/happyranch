@@ -452,3 +452,7 @@ readers keep the native terminal and retained-absence providers.
 Old Coding import/role stores and their unused OrgState mounts retire with
 their last callers. The v1 resource capability is removed; the current native
 census and sequential catalog/settings-chain registration remain unchanged.
+
+Cleared old import/role/settings semantic providers are removed. The retained
+Coding inventory remains a frozen five-field class; its three retired model
+annotations narrow to None without changing native validation or queued storage.

@@ -362,9 +362,9 @@ class _CodingInventory:
     """
 
     budget: _Budget
-    release: object | None
-    imported: object | None
-    mappings: object | None
+    release: None
+    imported: None
+    mappings: None
     queued: QueuedStorage
 
 
