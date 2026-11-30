@@ -465,3 +465,6 @@ Current sequential storage, generic dormant integrity and native custody stay.
 
 F09 removes only its cleared old library providers after their caller cuts.
 Current sequential storage, generic dormant integrity and native custody stay.
+
+F10 removes only its cleared old library providers after their caller cuts.
+Current sequential storage, generic dormant integrity and native custody stay.
