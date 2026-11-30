@@ -748,15 +748,20 @@ const VIEW_ROUTES = [
 
   {
     id: 'health', route: 'health', path: `/orgs/${ORG}/health`,
-    ready: () => `${bodyHas('work_hours_scheduler_loop')} && ${bodyHas('GET /api/v1/orgs/{slug}/tasks')}`,
+    // THR-376 r2 H1 renders the HTTP method as a badge beside the verbatim route template.
+    ready: () => `${bodyHas('work_hours_scheduler_loop')} && ${bodyHas('/api/v1/orgs/{slug}/tasks')}`,
     keys: [
       'health.title', 'health.meta', 'health.metric.uptime', 'health.metric.queue',
-      'health.loops.title', 'health.loops.column.lastDuration', 'health.http.title', 'health.http.allRoutes',
+      // THR-408 W2: this legacy fixture has raw `loops` but no `loop_health`,
+      // so the late-loop block says lateness is unknown and lists the raw tick.
+      'health.diagnostics.title', 'health.diag.loops.title', 'health.diag.loops.unknown', 'health.loops.column.lastDuration',
+      'health.http.title', 'health.http.allRoutes', ['health.diag.http.window', { count: '1,024' }],
       'health.context.scope', 'health.inv.title', 'health.work.title',
       ['health.trends.title', { window: '@health.window.24h' }], ['health.trends.snapshots', { count: 3 }],
+      'health.trends.inspect.titleNone', 'health.trends.def.title',
       ['health.uptime.hours', { hours: 3, minutes: 14 }], ['health.loops.interval', { value: 60 }],
     ],
-    verbatim: ['work_hours_scheduler_loop', 'GET /api/v1/orgs/{slug}/tasks'],
+    verbatim: ['work_hours_scheduler_loop', '/api/v1/orgs/{slug}/tasks'],
   },
   {
     id: 'dreams', route: 'dreams', path: `/orgs/${ORG}/dreams`,
@@ -1257,14 +1262,35 @@ async function main() {
       writeFileSync(join(outDir, `${name}.png`), buffer);
       screenshots.push({ name, file: `${name}.png`, sha256: sha256(buffer), bytes: buffer.length, ...meta });
     }
-    /** Second same-origin tab writes the preference -> `storage` event in `page`. */
+    /**
+     * Second same-origin tab writes the preference -> `storage` event in `page`.
+     * The switch and its quiescence complete BEFORE `page` is brought back to
+     * the front, so `localeEnd` (ledger length at that moment) splits the
+     * ledger: [start, localeEnd) holds everything the locale switch caused;
+     * [localeEnd, …) holds the tab-return traffic, which a page may legitimately
+     * issue on its own (e.g. Health's approved THR-408 D3 refetch on return).
+     */
     async function crossTabSwitch(page, locale, { background = false } = {}) {
       const other = await openPage(`${base}/__w4a_blank`, { background });
       await evaluate(other, `(() => { localStorage.setItem(${JSON.stringify(LOCALE_KEY)}, ${JSON.stringify(locale)}); return true; })()`);
+      await waitTrue(page, langIs(locale), `storage-event switch to ${locale}`, 5000);
+      await sleep(600); // quiescence: any switch-caused request lands in the ledger
+      const localeEnd = LEDGER.length;
       await closePage(other);
       await cdp.send('Page.bringToFront', {}, page.sessionId);
       await waitTrue(page, langIs(locale), `storage-event switch to ${locale}`, 5000);
-      await sleep(600); // quiescence: any switch-caused request lands in the ledger
+      await sleep(600); // quiescence: any tab-return request lands in the ledger
+      return { localeEnd };
+    }
+    /** The same tab round trip WITHOUT a preference write: the page's own tab-return traffic. */
+    async function tabReturnControl(page) {
+      const other = await openPage(`${base}/__w4a_blank`);
+      await sleep(600);
+      const start = LEDGER.length;
+      await closePage(other);
+      await cdp.send('Page.bringToFront', {}, page.sessionId);
+      await sleep(600);
+      return LEDGER.slice(start);
     }
     const h = { clickSrc, waitTrue, evaluate };
 
@@ -1617,10 +1643,18 @@ async function main() {
         await clickSrc(page, `document.querySelectorAll('[role="radio"]')[0]`);
         await sleep(700);
         await evaluate(page, `window.cleanupControl=document.querySelector('[role="radio"][aria-checked="true"]'); window.cleanupControl.focus(); window.cleanupNotice=${notice}; true`);
+        // Control: Health's approved tab-return reads (THR-408 D3) without any
+        // locale change. The locale assertion below still requires ZERO requests
+        // caused by the switch; the return traffic is accounted separately and
+        // must be exactly the control's GET reads, nothing else.
+        const control = await tabReturnControl(page);
+        const readSet = rows => [...new Set(rows.map(r => `${r.method} ${r.path}`))].sort();
+        check('control: tab return issues the approved Health reads', readSet(control), ['GET /api/v1/metrics', 'GET /api/v1/metrics/history']);
         for (const locale of ['zh-CN', 'en']) {
           const start = LEDGER.length;
-          await crossTabSwitch(page, locale);
-          check(`${locale}: zero locale-caused HTTP between polls`, LEDGER.slice(start), []);
+          const { localeEnd } = await crossTabSwitch(page, locale);
+          check(`${locale}: zero locale-caused HTTP between polls`, LEDGER.slice(start, localeEnd), []);
+          check(`${locale}: tab return traffic equals the no-locale control`, readSet(LEDGER.slice(localeEnd)), readSet(control));
           check(`${locale}: same selected control, focus and notice`, await evaluate(page, `document.activeElement===window.cleanupControl && window.cleanupControl.getAttribute('aria-checked')==='true' && ${notice}===window.cleanupNotice && localStorage.getItem('hr-health-window')==='0'`), true);
           check(`${locale}: localized original action`, await evaluate(page, `window.cleanupControl.textContent.trim()`), tr(locale, 'health.window.1h'));
           check(`${locale}: localized notice`, await evaluate(page, `${notice}.textContent.includes(${JSON.stringify(tr(locale, 'health.cleanup.checking'))})`), true);

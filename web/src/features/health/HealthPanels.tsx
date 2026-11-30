@@ -73,7 +73,7 @@ const FRESHNESS_TONE: Record<Freshness, string> = {
   unknown: 'text-text-muted',
 };
 
-function FreshnessTag({ value }: { value: Freshness }): JSX.Element {
+export function FreshnessTag({ value }: { value: Freshness }): JSX.Element {
   const { t } = useTranslation();
   return (
     <span className={cn('inline-flex items-center gap-1 font-medium whitespace-nowrap', FRESHNESS_TONE[value])}>
@@ -84,15 +84,15 @@ function FreshnessTag({ value }: { value: Freshness }): JSX.Element {
 }
 
 /** "Last observed {time} · {age} ago", or "Never observed". */
-function Observed({ at, age }: { at: string | null | undefined; age: number | null }): JSX.Element {
+export function Observed({ at, age }: { at: string | null | undefined; age: number | null }): JSX.Element {
   const { t, locale } = useTranslation();
   if (!at || age === null) return <span>{t('health.observed.never')}</span>;
   return <span>{t('health.observed', { time: fmtTime(at, locale), age: fmtAge(age, t) })}</span>;
 }
 
-const PANEL = 'bg-surface-raised border-border-default shadow-pasture-sm min-w-0 rounded-lg border p-4';
+export const PANEL = 'bg-surface-raised border-border-default shadow-pasture-sm min-w-0 rounded-lg border p-4';
 
-function Row({ label, children }: { label: string; children: ReactNode }): JSX.Element {
+export function Row({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return (
     <div className="min-w-0">
       <dt className="text-text-secondary text-label">{label}</dt>
@@ -108,7 +108,7 @@ export interface LiveClock {
   now: number;
 }
 
-function liveAge(at: string | null | undefined, clock: LiveClock): number | null {
+export function liveAge(at: string | null | undefined, clock: LiveClock): number | null {
   return sourceAgeSeconds(at, clock.asOf, clock.receivedAt, clock.now);
 }
 
@@ -131,7 +131,7 @@ export interface SourceView {
  * `unavailable`/`missing` source — or an older daemon with no `sources` block —
  * renders Unknown.
  */
-function sourceRead(snapshot: MetricsSnapshot | undefined, name: MetricsSourceName): boolean {
+export function sourceRead(snapshot: MetricsSnapshot | undefined, name: MetricsSourceName): boolean {
   const status = snapshot?.sources?.[name]?.status;
   return status === 'fresh' || status === 'stale';
 }
