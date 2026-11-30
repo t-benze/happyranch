@@ -6843,13 +6843,21 @@ times (10 min / 3 h / local midnight) built with local `Date` arithmetic, so a
 DST change shows as uneven tick spacing plus a “clock change” note; the axis
 never stretches. y is the bucket's sampled maximum; the API has no in-bucket
 peak instant, so a peak's time is its bucket interval. Hatched = no samples
-(gap, unknown not zero). A line never joins across an empty run that could
-hide a collection gap over 180s (run + 2 bucket widths), a restart, a bucket
-missing ≥2 minute slots or a bucket where the source value is missing from
-some samples (hollow, unconnected points). Restarts: explicit ▼ when the boot
-ID changed inside a bucket or between adjacent sampled buckets; inferred ▽
-when it changed across a gap (moment unknown) or only `daemon_started_at`
-changed. Invalid samples ✕. Markers are capped at 200 per kind with a
+(gap, unknown not zero). Two sampled buckets are joined only when their
+minute-slot counts prove the collection gap between them is under 180s: the
+API exposes no in-bucket sample times, so with O of E slots observed the last
+sample is no earlier than slot O−1's start and the first is before the end of
+slot E−O; the bound is that tail + any empty run + that head. Adjacent full
+buckets (and one empty 60s bucket in the 1h view) stay joined; two adjacent
+buckets each missing a slot, or any longer empty run, break. A line also never
+joins across a restart, a bucket missing ≥2 minute slots or a bucket where the
+source value is missing from some samples (hollow, unconnected points).
+Restarts: explicit ▼ when the boot ID changed inside a bucket or between
+adjacent sampled buckets; inferred ▽ when it changed across a gap (moment
+unknown) or only `daemon_started_at` changed. The inspector reads a boundary
+restart as the previous bucket's last boot → this bucket's last boot and an
+in-bucket restart as first → last; when the earlier boot is unknown it says so
+instead of showing a pair. Invalid samples ✕. Markers are capped at 200 per kind with a
 “more markers” note, never an exact total; counts are slots/samples, never
 percentages. Each chart is a focusable `role="slider"` (←/→, Home/End,
 Page Up/Down for the previous/next gap or restart) and accepts tap/click; one
@@ -6877,3 +6885,7 @@ ledger into locale-caused traffic (must be empty) and tab-return traffic.
 `--slice host-cleanup` compares the latter with a no-locale tab-return control,
 so Health's approved D3 refetch on tab return is accounted separately and the
 locale check is not weakened.
+`--slice health-trends` (`health-trends-browser-cases.mjs`) renders the real
+Health route with synthetic bucketed history and checks the line joins above
+(4/5 + 4/5 split, one vs two empty minutes) and the restart inspector wording,
+in en/zh-CN, light/dark, 1440x900 and 390x844.

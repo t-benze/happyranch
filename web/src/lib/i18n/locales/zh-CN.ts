@@ -2484,6 +2484,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'health.trends.inspect.invalid': { other: "{count} 个样本无法读取，已排除，不计为零。" },
   'health.trends.inspect.restart': "重启证据",
   'health.trends.inspect.restartExplicit': { other: "已记录重启：启动标识 {from} → {to}（此时间段内有 {count} 个启动标识）。" },
+  'health.trends.inspect.restartExplicitNoPair': { other: "此时间段内已记录重启；之前的启动标识未知。当前启动标识 {to}（此时间段内有 {count} 个启动标识）。" },
   'health.trends.inspect.restartInferred': "推断的重启：启动标识在前一个缺口期间发生变化，或仅启动时间发生变化。具体发生时间未知。",
   'health.trends.inspect.restartGap': "未知：此时间段内没有样本。",
   'health.trends.inspect.restartNone': "带启动标识的样本中未记录重启。",

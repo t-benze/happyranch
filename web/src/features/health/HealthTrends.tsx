@@ -10,13 +10,15 @@
  *     uneven tick spacing, never a stretched axis.
  *   - y is the bucket's sampled maximum. The API reports peaks per bucket, not
  *     the instant inside it, so a peak's time is its bucket interval.
- *   - A bucket with no samples is a gap (hatched). A line never joins across
- *     an empty run that could hide a collection gap over 180s, a restart, a
- *     bucket missing two or more minute slots, or a bucket where the source
- *     value is missing from some samples (unconnected hollow points).
+ *   - A bucket with no samples is a gap (hatched). A line never joins two
+ *     buckets unless the API's minute-slot counts prove the collection gap
+ *     between them is under 180s (see `joinBoundMs`), and never across a
+ *     restart, a bucket missing two or more minute slots, or a bucket where
+ *     the source value is missing from some samples (unconnected hollow points).
  *   - Explicit restart: the boot ID changed inside a bucket or between adjacent
  *     sampled buckets. Inferred restart: the boot ID changed across a gap, or
- *     only the daemon start time changed, so the moment is unknown.
+ *     only the daemon start time changed, so the moment is unknown. A boundary
+ *     restart reads previous bucket's last boot → this bucket's last boot.
  *   - Markers are capped per kind; overflow says "more", never an exact total.
  *   - No percentage or rate anywhere (Founder THR-408 design5, permanent).
  */
@@ -35,6 +37,8 @@ export const MARKER_CAP = 200;
 const PARTIAL_MISSING_SLOTS = 2;
 /** Collection gap above which a line must break (D3 history staleness, 180s). */
 const MAX_JOIN_MS = 180_000;
+/** The API counts valid samples per UTC minute slot (`cadence_seconds` 60). */
+const SLOT_MS = 60_000;
 
 export interface BucketView {
   index: number;
@@ -48,6 +52,11 @@ export interface BucketView {
   /** Sampled, but at least PARTIAL_MISSING_SLOTS minute slots are missing. */
   partial: boolean;
   restart: 'explicit' | 'inferred' | null;
+  /**
+   * Explicit restart's "from" boot: the previous sampled bucket's last boot
+   * for a boundary change, else this bucket's first boot; null when unknown.
+   */
+  restartFrom: string | null;
   /** Samples in this bucket carried no boot identity. */
   unknownEpochSamples: number;
   raw: Bucket;
@@ -60,8 +69,11 @@ export function classifyBuckets(history: BucketedMetricsHistory): BucketView[] {
     const previous = index > 0 ? history.buckets[index - 1]! : null;
     const r = b.restart;
     let restart: BucketView['restart'] = null;
+    let restartFrom: string | null = null;
     if (r && !b.gap) {
       const adjacentKnown = !!previous && !previous.gap && !!previous.restart?.last_boot_id;
+      if (r.changed_since_previous && adjacentKnown) restartFrom = previous.restart!.last_boot_id;
+      else if (r.spans_restart) restartFrom = r.first_boot_id;
       if (r.spans_restart || (r.changed_since_previous && adjacentKnown)) restart = 'explicit';
       else if (r.changed_since_previous) restart = 'inferred';
       else if (
@@ -82,10 +94,27 @@ export function classifyBuckets(history: BucketedMetricsHistory): BucketView[] {
       gap: b.gap || b.samples === 0,
       partial: !b.gap && b.samples > 0 && b.expected_slots - b.observed_slots >= PARTIAL_MISSING_SLOTS,
       restart,
+      restartFrom,
       unknownEpochSamples: r?.unknown_samples ?? 0,
       raw: b,
     };
   });
+}
+
+/**
+ * Upper bound (exclusive) on the collection gap between the last valid sample
+ * in `a` and the first in `b`, with `emptyMs` of empty buckets between them,
+ * from slot counts alone (the API exposes no in-bucket sample times). With O
+ * of E minute slots observed, the last observed slot is at least the O-th, so
+ * the last sample is no earlier than slot O-1's start; symmetrically the first
+ * sample is before the end of slot E-O. A bucket with no observed slots gives
+ * no bound and spans its whole width.
+ */
+function joinBoundMs(a: BucketView, emptyMs: number, b: BucketView): number {
+  const firstSlot = (v: BucketView): number => Math.floor(v.since / SLOT_MS) * SLOT_MS;
+  const tail = a.observed > 0 ? a.until - Math.max(a.since, firstSlot(a) + (a.observed - 1) * SLOT_MS) : a.until - a.since;
+  const head = b.observed > 0 ? Math.min(b.until, firstSlot(b) + (b.expected - b.observed + 1) * SLOT_MS) - b.since : b.until - b.since;
+  return tail + emptyMs + head;
 }
 
 /* ------------------------------------------------------------------ */
@@ -270,12 +299,13 @@ function TimeAxisChart({ def, history, views, range, selected, onSelect }: Chart
   const laneY = TOP + PLOT_H + 4;
 
   // Connected segments: never across a restart, a partial or source-partial
-  // bucket, or an empty run that could hide a collection gap over 180s. Two
-  // samples joined across an empty run are at most run + 2 bucket widths apart.
+  // bucket, or between buckets whose slot counts cannot prove the collection
+  // gap between them is under 180s (joinBoundMs), empty buckets or not.
   const segments: string[] = [];
   let current: string[] = [];
   let emptyMs = 0;
   let previousSpans = false;
+  let previous: BucketView | null = null;
   points.forEach((p, i) => {
     const v = views[i]!;
     if (v.gap) {
@@ -283,7 +313,7 @@ function TimeAxisChart({ def, history, views, range, selected, onSelect }: Chart
       return;
     }
     const solid = p.value != null && !v.partial && !p.sourcePartial;
-    const hiddenGap = emptyMs > 0 && emptyMs + 2 * (v.until - v.since) > MAX_JOIN_MS;
+    const hiddenGap = previous === null || joinBoundMs(previous, emptyMs, v) > MAX_JOIN_MS;
     const breakBefore = !solid || hiddenGap || v.restart !== null || previousSpans;
     if (breakBefore && current.length > 0) {
       segments.push(current.join(' '));
@@ -291,6 +321,7 @@ function TimeAxisChart({ def, history, views, range, selected, onSelect }: Chart
     }
     if (solid) current.push(`${x((v.since + v.until) / 2).toFixed(1)},${y(p.value!).toFixed(1)}`);
     emptyMs = 0;
+    previous = v;
     previousSpans = v.raw.restart?.spans_restart ?? false;
   });
   if (current.length > 0) segments.push(current.join(' '));
@@ -534,7 +565,9 @@ function Inspector({
               <dt className="text-text-secondary text-label">{t('health.trends.inspect.restart')}</dt>
               <dd className="text-text-primary break-words">
                 {v.restart === 'explicit' ? (
-                  <><span aria-hidden="true">▼ </span>{t('health.trends.inspect.restartExplicit', { from: shortBoot(r?.first_boot_id ?? null), to: shortBoot(r?.last_boot_id ?? null), count: r?.epoch_count ?? 0 })}</>
+                  <><span aria-hidden="true">▼ </span>{v.restartFrom
+                    ? t('health.trends.inspect.restartExplicit', { from: shortBoot(v.restartFrom), to: shortBoot(r?.last_boot_id ?? null), count: r?.epoch_count ?? 0 })
+                    : t('health.trends.inspect.restartExplicitNoPair', { to: shortBoot(r?.last_boot_id ?? null), count: r?.epoch_count ?? 0 })}</>
                 ) : v.restart === 'inferred' ? (
                   <><span aria-hidden="true">▽ </span>{t('health.trends.inspect.restartInferred')}</>
                 ) : v.gap ? (

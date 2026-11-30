@@ -2570,6 +2570,7 @@ export const en = {
   'health.trends.inspect.invalid': { one: "{count} sample could not be read and is excluded, not counted as zero.", other: "{count} samples could not be read and are excluded, not counted as zero." },
   'health.trends.inspect.restart': "Restart evidence",
   'health.trends.inspect.restartExplicit': { one: "Restart recorded: boot {from} → {to} ({count} boot identity in this interval).", other: "Restart recorded: boot {from} → {to} ({count} boot identities in this interval)." },
+  'health.trends.inspect.restartExplicitNoPair': { one: "Restart recorded in this interval; the previous boot is not known. Now boot {to} ({count} boot identity in this interval).", other: "Restart recorded in this interval; the previous boot is not known. Now boot {to} ({count} boot identities in this interval)." },
   'health.trends.inspect.restartInferred': "Restart inferred: the boot changed across the preceding gap, or only the start time changed. When it happened is unknown.",
   'health.trends.inspect.restartGap': "Unknown: no samples in this interval.",
   'health.trends.inspect.restartNone': "No restart recorded in samples with boot identity.",
