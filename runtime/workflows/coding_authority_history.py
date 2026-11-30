@@ -45,21 +45,8 @@ def _check(condition: bool) -> None:
         raise CodingAuthorityHistoryError(_REFUSAL)
 
 
-def _digest(raw: bytes) -> str:
-    return hashlib.sha256(raw).hexdigest()
-
-
-def _text(value: object) -> None:
-    _check(type(value) is str and bool(value) and '\x00' not in value
-           and len(value.encode('utf8')) <= _VALUE_LIMIT)
-
-
 def _token(value: object) -> None:
     _check(type(value) is str and re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', value) is not None)
-
-
-def _integer(value: object, minimum: int = 0) -> None:
-    _check(type(value) is int and minimum <= value <= _INTEGER_MAX)
 
 
 @dataclass
@@ -262,53 +249,5 @@ def _rows(conn: sqlite3.Connection, sql: str, args: tuple,
         cursor.close()
 
 
-def _capture_admission(conn: sqlite3.Connection, expected: dict,
-                       capture: dict, budget: _Budget) -> None:
-    # Private composition only: callers first parse the complete saved owner
-    # and derive all five expected columns from its original command/capture.
-    rows = list(_bounded_rows(conn, 'workflow_admission_records',
-        ('id', 'namespace', 'generation', 'request_digest', 'admitted_by'),
-        (('text',), ('text',), ('integer',), ('text',), ('text',)), budget,
-        where='id=?', args=(expected['id'],), maximum=1))
-    _check(len(rows) == 1)
-    actual = budget.row(rows[0], ('text', 'text', 'integer', 'text', 'text'), counted=True, charged=True)
-    _check(actual == tuple(expected[key] for key in (
-        'id', 'namespace', 'generation', 'request_digest', 'admitted_by')))
-    evidence = capture['profile_evidence']
-    pointer = evidence['pointer']
-    ready = evidence['ready']
-    journals = list(_bounded_rows(conn, 'workflow_publication_journals',
-        ('id', 'namespace', 'generation', 'expected_generation', 'snapshot_bytes',
-         'snapshot_digest', 'publisher', 'publisher_invocation', 'profile_fence',
-         'state', 'recovery_owner', 'file_phase_owner'),
-        (('text',), ('text',), ('integer',), ('integer',), ('blob',), ('text',),
-         ('text',), ('text',), ('integer',), ('text',), ('text',), ('null', 'text')),
-        budget, where='id=? OR (namespace=? AND generation=? AND snapshot_digest=?)',
-        args=(pointer['journal_id'], ready['namespace'], ready['generation'],
-              ready['snapshot_digest']), maximum=1))
-    _check(len(journals) == 1)
-    # All twelve native columns are retained and type-checked; the nullable
-    # file-phase owner stays NULL or TEXT exactly as stored, never coerced.
-    owner_type = journals[0][-1]
-    _check(owner_type in ('null', 'text'))
-    journal = budget.row(journals[0], (
-        'text', 'text', 'integer', 'integer', 'blob', 'text', 'text', 'text',
-        'integer', 'text', 'text', owner_type), counted=True, charged=True)
-    (identity, namespace, generation, previous, raw, digest, publisher, invocation,
-     fence, state, recovery, owner) = journal
-    _token(identity)
-    _integer(generation, 1)
-    _integer(previous)
-    _integer(fence)
-    for value in (publisher, invocation, recovery):
-        _text(value)
-    if owner is not None:
-        _text(owner)
-    snapshot = base64.b64decode(capture['snapshot_bytes_base64'], validate=True)
-    _check(identity == pointer['journal_id'] and namespace == expected['namespace'] == ready['namespace']
-           and generation == expected['generation'] == ready['generation'] == pointer['current_generation']
-           and generation == previous + 1 and raw == snapshot == bytes.fromhex(ready['snapshot_bytes_hex'])
-           and digest == _digest(raw) == ready['snapshot_digest'] == pointer['snapshot_digest']
-           and fence == pointer['profile_fence'] and state == 'cache_installed')
     # The shipped saved readers reconstruct the complete v1/v2 snapshot,
     # profiles and full mirror. Today's cache/roster/mirror are not witnesses.

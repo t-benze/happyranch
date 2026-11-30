@@ -23,7 +23,6 @@ from pydantic import Field, TypeAdapter, model_validator
 from runtime.models import AuthorityPolicySelector
 from runtime.workflows.artifacts import Token
 from runtime.workflows.authority import WorkflowAuthorityError, validate_authority_snapshot
-from runtime.workflows.release_templates import CODING_DEFINITION_DIGEST
 from runtime.workflows.repository_artifacts import (
     Component, RepositoryAdoption, RepositoryAdoptionProof, RepositoryAuthority,
     RepositoryBinding, RepositoryId, RepositoryIssuer, RepositoryRecipient,
@@ -33,12 +32,6 @@ COMMAND_LIMIT = 2 * 1048576
 VALUE_LIMIT = 1048576
 INTEGER_MAX = 9223372036854775807
 ROLES = ('implementer', 'code_reviewer', 'qa_engineer', 'agent_manager')
-ACTIONS = (
-    'import-release-coding', 'publish-coding-mapping', 'adopt-local-store',
-    'read-repository-artifact', 'start-coding', 'implement-code-change',
-    'review-code-change', 'verify-code-change', 'observe-coding-ci',
-    'merge-coding-approved-head', 'replace-coding-stage',
-)
 _TOKEN = TypeAdapter(Token)
 _COMPONENT = TypeAdapter(Component)
 _REPOSITORY = TypeAdapter(RepositoryId)
@@ -54,24 +47,6 @@ class SavedCodingRecord:
 
     raw: bytes
     command_bytes: bytes | None = None
-
-
-class CodingRepositoryRecipient(RepositoryRecipient):
-    """Coding's closed underscore RoleKeys, without changing K1 acceptance."""
-
-    role: Literal['implementer', 'code_reviewer', 'qa_engineer', 'agent_manager']
-    kind: Literal['agent']
-
-
-class CodingRepositoryBinding(RepositoryBinding):
-    # Inherit K1's org/key/origin-derived ID, namespace, uniqueness and owner
-    # membership equalities. Only this context uses the four coding RoleKeys.
-    recipients: list[CodingRepositoryRecipient] = Field(min_length=4, max_length=4)
-
-    @model_validator(mode='after')
-    def coding_order(self) -> CodingRepositoryBinding:
-        _check(tuple(r.role for r in self.recipients) == ROLES)
-        return self
 
 
 def _check(condition: bool) -> None:
@@ -173,15 +148,6 @@ def _b64(value: object, limit: int) -> bytes:
         raise CodingSavedRecordError('coding_saved_record_invalid') from exc
 
 
-def _timestamp(value: object) -> None:
-    _check(type(value) is str and re.fullmatch(
-        r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{6})?Z', value) is not None)
-    try:
-        datetime.fromisoformat(value.replace('Z', '+00:00'))
-    except ValueError as exc:
-        raise CodingSavedRecordError('coding_saved_record_invalid') from exc
-
-
 def _array(value: object, maximum: int, *, minimum: int = 0) -> list:
     _check(type(value) is list and minimum <= len(value) <= maximum)
     return value
@@ -215,20 +181,6 @@ def _roles(value: object, eligible: object) -> None:
             _agent(item)
         _check(len({item['principal'] for item in items}) == len(items))
     _check(len({roles[role]['principal'] for role in ROLES}) == 4)
-
-
-def _release(value: object) -> None:
-    record = _closed(value, 'identity version definition_digest')
-    _check(record['identity'] == 'release/happyranch/coding')
-    _integer(record['version'], 1)
-    _check(record['version'] == 1 and record['definition_digest'] == CODING_DEFINITION_DIGEST)
-
-
-def _pin(value: object, expected_org_slug: str) -> RepositoryAuthority:
-    pin = _model(RepositoryAuthority, value)
-    _integer(pin.generation, 1)
-    _check(pin.namespace == 'org/' + expected_org_slug)
-    return pin
 
 
 def _path(value: object) -> None:
@@ -268,127 +220,11 @@ def _commands(value: object) -> None:
     _distinct(items)
 
 
-def _actions(value: object) -> None:
-    items = _array(value, 11, minimum=1)
-    _check(all(type(action) is str and action in ACTIONS for action in items))
-    _distinct(items)
-
-
 def _oid(value: object, object_format: str, *, nullable: bool = False) -> None:
     if value is None and nullable:
         return
     _check(type(value) is str and re.fullmatch(
         r'[0-9a-f]{' + ('40' if object_format == 'sha1' else '64') + '}', value) is not None)
-
-
-def _provider(value: object) -> None:
-    # Existing provider selection is an identity string, not a URL/store path.
-    _check(type(value) is str and 0 < len(value.encode('utf8')) <= 256
-           and not any(ord(c) < 32 or ord(c) == 127 for c in value))
-
-
-def _scope(value: object) -> None:
-    record = _closed(value, 'object_formats store_owners path_prefixes commands recipient_rule provider_rule original_limit_rule')
-    formats = _array(record['object_formats'], 2, minimum=1)
-    _check(all(type(item) is str and item in ('sha1', 'sha256') for item in formats))
-    _distinct(formats)
-    owners = _array(record['store_owners'], 16)
-    for owner in owners:
-        _component(owner)
-        _check(owner != 'founder')
-    _distinct(owners)
-    _paths(record['path_prefixes'])
-    _commands(record['commands'])
-    _check(record['recipient_rule'] == 'mapping-eligible-current@1'
-           and record['original_limit_rule'] == 'lower-native-original@1')
-    if record['provider_rule'] is not None:
-        provider = _closed(record['provider_rule'], 'provider_repository pr_rule')
-        _provider(provider['provider_repository'])
-        _check(provider['pr_rule'] == 'source-owned-approved-subject@1')
-
-
-def _setup_scope(value: object) -> dict:
-    record = _closed(value, 'repository_id manager_selector actions scope source_rule base_rule')
-    _check(len(_canonical(record)) <= VALUE_LIMIT)
-    _repository(record['repository_id'])
-    _agent(record['manager_selector'])
-    _actions(record['actions'])
-    _scope(record['scope'])
-    _check(record['source_rule'] == 'current-assigned-manager-decision@1'
-           and record['base_rule'] == 'manager-select-local-base@1')
-    return record
-
-
-def _setup_command(value: object, expected_org_slug: str) -> dict:
-    record = _closed(value, 'format operation_key setup_key expected_authorization_revision mode scope')
-    _check(record['format'] == 'workflow-coding-capability-setup-command@1')
-    _operation(record['operation_key'])
-    _digest(record['setup_key'])
-    _integer(record['expected_authorization_revision'])
-    _check(type(record['mode']) is str and record['mode'] in ('issue', 'withdraw'))
-    if record['mode'] == 'withdraw':
-        _check(record['scope'] is None)
-    else:
-        scope = _setup_scope(record['scope'])
-        _check(record['setup_key'] == _hash(_canonical(
-            [expected_org_slug, scope['repository_id'], scope['manager_selector']])))
-    return record
-
-
-def _selector(value: object) -> dict:
-    record = _closed(value, 'repository_id store_owner repo_key policy')
-    _repository(record['repository_id'])
-    _component(record['store_owner'])
-    _check(record['store_owner'] != 'founder')
-    _component(record['repo_key'])
-    _check(record['policy'] == 'adopted-local-store@1')
-    return record
-
-
-def _mapping_command(value: object, expected_org_slug: str) -> dict:
-    record = _closed(value, 'format operation_key expected_generation mapping')
-    _check(record['format'] == 'workflow-coding-mapping-command@1')
-    _operation(record['operation_key'])
-    _integer(record['expected_generation'])
-    mapping = _closed(record['mapping'], 'release roles eligible_replacements repository_selectors authority')
-    _check(len(_canonical(mapping)) <= VALUE_LIMIT)
-    _release(mapping['release'])
-    _roles(mapping['roles'], mapping['eligible_replacements'])
-    _pin(mapping['authority'], expected_org_slug)
-    selectors = _array(mapping['repository_selectors'], 8)
-    for selector in selectors:
-        _selector(selector)
-    _check(len({(s['repository_id'], s['store_owner']) for s in selectors}) == len(selectors))
-    return record
-
-
-def _binding(value: object, expected_org_slug: str, roles: dict | None = None) -> CodingRepositoryBinding:
-    binding = _model(CodingRepositoryBinding, value)
-    _check(binding.org_slug == expected_org_slug)
-    _pin(binding.authority.model_dump(), expected_org_slug)
-    if roles is not None:
-        _check(all(r.principal == roles[r.role]['principal'] and r.team == roles[r.role]['team']
-                   for r in binding.recipients))
-    return binding
-
-
-def _mapping(value: object, expected_org_slug: str) -> dict:
-    record = _closed(value, 'format release roles eligible_replacements repository_bindings authority')
-    _check(record['format'] == 'workflow-coding-mapping@1')
-    _release(record['release'])
-    _roles(record['roles'], record['eligible_replacements'])
-    pin = _pin(record['authority'], expected_org_slug)
-    entries = _array(record['repository_bindings'], 8)
-    identities = []
-    for entry in entries:
-        _closed(entry, 'binding adoption')
-        binding = _binding(entry['binding'], expected_org_slug, record['roles'])
-        adoption = _model(RepositoryAdoption, entry['adoption'])
-        _check(binding.authority == pin and adoption.authority == pin
-               and adoption.adopted_by == record['roles']['agent_manager']['principal'])
-        identities.append((binding.repository_id, binding.store_owner))
-    _check(len(set(identities)) == len(identities))
-    return record
 
 
 def _source_text(value: object, *, namespace: bool = False) -> None:
@@ -589,136 +425,6 @@ class _Ancestry:
         _check(self.decoded_bytes <= 16 * VALUE_LIMIT)
 
 
-def _capture(value: object, expected_org_slug: str, budget: _Ancestry) -> tuple[bytes, dict]:
-    capture = _closed(value, 'pin admission_record_id snapshot_bytes_base64 profile_evidence grant_bytes_base64 grant_digest')
-    _check(len(_canonical(capture)) <= VALUE_LIMIT)
-    pin = _pin(capture['pin'], expected_org_slug)
-    _token(capture['admission_record_id'])
-    snapshot_raw = _b64(capture['snapshot_bytes_base64'], VALUE_LIMIT)
-    snapshot = _json(snapshot_raw, VALUE_LIMIT)
-    _check(_hash(snapshot_raw) == pin.snapshot_digest)
-    _snapshot(snapshot, expected_org_slug)
-    _profiles(capture['profile_evidence'], snapshot, snapshot_raw, pin)
-    grant = _b64(capture['grant_bytes_base64'], VALUE_LIMIT)
-    budget.consume(grant)
-    _digest(capture['grant_digest'])
-    _check(_hash(grant) == capture['grant_digest'])
-    return grant, _json(grant, VALUE_LIMIT)
-
-
-def _command_bytes(record: dict, limit: int = COMMAND_LIMIT) -> tuple[bytes, dict]:
-    command = _b64(record['command_bytes_base64'], limit)
-    _digest(record['command_digest'])
-    _check(_hash(command) == record['command_digest'])
-    return command, _json(command, limit)
-
-
-def read_saved_setup_command(raw: bytes, *, expected_org_slug: str) -> SavedCodingRecord:
-    """Issue scope or explicit null withdraw; no issuer or current setup claim."""
-    _org(expected_org_slug)
-    _setup_command(_json(raw, COMMAND_LIMIT), expected_org_slug)
-    return SavedCodingRecord(raw)
-
-
-def read_saved_mapping_command(raw: bytes, *, expected_org_slug: str) -> SavedCodingRecord:
-    """Preserve every original selector and generation; never derive capsules."""
-    _org(expected_org_slug)
-    _mapping_command(_json(raw, COMMAND_LIMIT), expected_org_slug)
-    return SavedCodingRecord(raw)
-
-
-def read_saved_mapping(raw: bytes, *, expected_org_slug: str) -> SavedCodingRecord:
-    """Fixed shipped K0 digest and contextual coding capsules; no adoption I/O."""
-    _org(expected_org_slug)
-    _mapping(_json(raw, VALUE_LIMIT), expected_org_slug)
-    return SavedCodingRecord(raw)
-
-
-def read_saved_repository_binding(raw: bytes, *, expected_org_slug: str) -> CodingRepositoryBinding:
-    _org(expected_org_slug)
-    return _binding(_json(raw, VALUE_LIMIT), expected_org_slug)
-
-
-def read_saved_mapping_record(raw: bytes, *, expected_org_slug: str, budget=None) -> SavedCodingRecord:
-    """Complete command/adoption pairing and position-selected setup adapter."""
-    _org(expected_org_slug)
-    value = _json(raw, VALUE_LIMIT)
-    if value.get('format') == 'workflow-coding-agent-read-role-record@2':
-        from runtime.workflows._coding_settings_records import read_human_record
-        return read_human_record(raw, expected_org_slug=expected_org_slug, budget=budget)
-    if value.get('format') == 'workflow-coding-agent-read-role-record@1':
-        from runtime.workflows._coding_role_records import read_role_record
-        return read_role_record(raw, expected_org_slug=expected_org_slug)
-    record = _closed(value,
-                     'format command_bytes_base64 command_digest issuer authority adoptions mapping created_at')
-    _check(record['format'] == 'workflow-coding-mapping-record@1')
-    command_raw, command_value = _command_bytes(record)
-    command = _mapping_command(command_value, expected_org_slug)
-    issuer = _model(RepositoryIssuer, record['issuer'])
-    _check(issuer.result_id is None)
-    mapping = _mapping(record['mapping'], expected_org_slug)
-    _check(_canonical(command['mapping']['release']) == _canonical(mapping['release'])
-           and command['mapping']['roles'] == mapping['roles']
-           and command['mapping']['eligible_replacements'] == mapping['eligible_replacements']
-           and command['mapping']['authority'] == mapping['authority']
-           and issuer.principal == mapping['roles']['agent_manager']['principal'])
-    selectors = command['mapping']['repository_selectors']
-    entries = mapping['repository_bindings']
-    proofs = _array(record['adoptions'], 8)
-    _check(len(selectors) == len(entries) == len(proofs))
-    for selector, entry, proof_value in zip(selectors, entries, proofs):
-        binding = _binding(entry['binding'], expected_org_slug, mapping['roles'])
-        adoption = _model(RepositoryAdoption, entry['adoption'])
-        proof = _model(RepositoryAdoptionProof, proof_value)
-        for key in ('repo_device', 'repo_inode', 'git_device', 'git_inode', 'objects_device', 'objects_inode'):
-            _integer(getattr(proof.store_identity, key))
-        _check(selector == dict(repository_id=binding.repository_id, store_owner=binding.store_owner,
-                                repo_key=binding.repo_key, policy=adoption.policy)
-               and proof.repository_id == binding.repository_id
-               and proof.operation_id == adoption.operation_id
-               and proof.issuer == issuer and proof.issuer.principal == adoption.adopted_by
-               and proof.authority == adoption.authority == binding.authority
-               and adoption.store_identity_digest == _hash(_canonical(proof.store_identity.model_dump()))
-               and binding.origin_digest == proof.configured_origin_digest)
-        _timestamp(record['created_at'])
-        _check(datetime.fromisoformat(proof.observed_at.replace('Z', '+00:00'))
-               <= datetime.fromisoformat(record['created_at'].replace('Z', '+00:00')))
-    _timestamp(record['created_at'])
-    capture = _closed(record['authority'], 'pin admission_record_id snapshot_bytes_base64 profile_evidence grant_bytes_base64 grant_digest')
-    _check(capture['pin'] == mapping['authority'])
-    budget = _Ancestry()
-    _, grant = _capture(capture, expected_org_slug, budget)
-    _closed(grant, 'format setups')
-    _check(grant['format'] == 'workflow-coding-mapping-grant@1')
-    setups = [_setup(value, expected_org_slug, budget) for value in _array(grant['setups'], 8, minimum=1)]
-    repositories = [setup['repository_id'] for setup in setups]
-    _ordered(repositories)
-    _check(len({setup['id'] for setup in setups}) == len(setups))
-    _check(len({setup['authority']['admission_record_id'] for setup in setups}) == len(setups))
-    selected = sorted({selector['repository_id'] for selector in selectors})
-    _check(repositories == selected if selected else len(setups) == 1)
-    roots = {setup['repository_id']: setup for setup in setups}
-    for setup in setups:
-        _check(setup['manager_selector'] == mapping['roles']['agent_manager']
-               and 'publish-coding-mapping' in setup['actions'])
-        _before(setup, record)
-        _check(setup['authority']['admission_record_id'] != capture['admission_record_id'])
-    for selector, entry, proof in zip(selectors, entries, proofs):
-        setup = roots[selector['repository_id']]
-        _check('adopt-local-store' in setup['actions']
-               and selector['store_owner'] in setup['scope']['store_owners']
-               and proof['object_format'] in setup['scope']['object_formats'])
-        _before(setup, {'created_at': proof['observed_at']})
-        _check(entry['binding']['authority'] == entry['adoption']['authority'] == proof['authority'] == capture['pin'])
-    _manager_in_capture(capture, mapping['roles']['agent_manager'])
-    for role in ROLES:
-        kind = 'manager' if role == 'agent_manager' else 'worker'
-        _agent_in_capture(capture, mapping['roles'][role], kind)
-        for candidate in mapping['eligible_replacements'][role]:
-            _agent_in_capture(capture, candidate, kind)
-    return SavedCodingRecord(raw, command_raw)
-
-
 def _before(parent: dict, child: dict) -> None:
     _check(datetime.fromisoformat(parent['created_at'].replace('Z', '+00:00'))
            <= datetime.fromisoformat(child['created_at'].replace('Z', '+00:00')))
@@ -740,163 +446,6 @@ def _manager_in_capture(capture: dict, selector: dict) -> None:
     manager = teams[0]['manager']
     _check(manager == (selector['principal'] if snapshot['schema_version'] == 1
                        else {'kind': 'agent', 'principal': selector['principal']}))
-
-
-def _setup(value: object, expected_org_slug: str, budget: _Ancestry,
-           seen: frozenset[str] = frozenset(), admissions: frozenset[str] = frozenset()) -> dict:
-    record = _closed(value, 'format id org_slug repository_id manager_selector actions scope source_rule base_rule authority created_at')
-    _check(len(_canonical(record)) <= VALUE_LIMIT)
-    _check(record['format'] == 'workflow-coding-setup-authority@1'
-           and record['org_slug'] == expected_org_slug)
-    _token(record['id'])
-    _check(record['id'] not in seen)
-    _setup_scope({key: record[key] for key in (
-        'repository_id', 'manager_selector', 'actions', 'scope', 'source_rule', 'base_rule')})
-    _timestamp(record['created_at'])
-    # U terminates only in complete original ISSUE Q, never another U/P/M.
-    _, command_value = _capture(record['authority'], expected_org_slug, budget)
-    _check(record['authority']['admission_record_id'] not in admissions)
-    command = _setup_command(command_value, expected_org_slug)
-    _check(command['mode'] == 'issue'
-           and all(record[key] == item for key, item in command['scope'].items()))
-    _manager_in_capture(record['authority'], record['manager_selector'])
-    return record
-
-
-def read_saved_setup(raw: bytes, *, expected_org_slug: str) -> SavedCodingRecord:
-    _org(expected_org_slug)
-    _setup(_json(raw, VALUE_LIMIT), expected_org_slug, _Ancestry())
-    return SavedCodingRecord(raw)
-
-
-def read_saved_issuance(raw: bytes, *, expected_org_slug: str) -> SavedCodingRecord:
-    """Retain issue/withdraw distinction and original bytes; no inactive replay."""
-    _org(expected_org_slug)
-    record = _closed(_json(raw, VALUE_LIMIT),
-                     'format command_bytes_base64 command_digest issuer mode setup admission created_at')
-    _check(record['format'] == 'workflow-coding-capability-issuance@1')
-    command_raw, command_value = _command_bytes(record)
-    command = _setup_command(command_value, expected_org_slug)
-    _check(record['mode'] == command['mode'])
-    issuer = _closed(record['issuer'], 'principal_kind principal_id proof_kind')
-    _check(issuer == {'principal_kind': 'human', 'principal_id': 'founder', 'proof_kind': 'founder_bearer'})
-    _timestamp(record['created_at'])
-    admission = _closed(record['admission'], 'record capture')
-    native = _closed(admission['record'], 'id namespace generation request_digest admitted_by')
-    _token(native['id'])
-    _source_text(native['namespace'], namespace=True)
-    _integer(native['generation'], 1)
-    _digest(native['request_digest'])
-    budget = _Ancestry()
-    grant_raw, _ = _capture(admission['capture'], expected_org_slug, budget)
-    pin = admission['capture']['pin']
-    _check(native['id'] == admission['capture']['admission_record_id']
-           and native['namespace'] == pin['namespace'] and native['generation'] == pin['generation']
-           and native['request_digest'] == record['command_digest']
-           and native['admitted_by'] == 'human:founder' and grant_raw == command_raw)
-    if record['mode'] == 'withdraw':
-        _check(record['setup'] is None)
-    else:
-        setup = _setup(record['setup'], expected_org_slug, budget)
-        _check(all(setup[key] == item for key, item in command['scope'].items())
-               and setup['created_at'] == record['created_at']
-               and _canonical(setup['authority']) == _canonical(admission['capture']))
-    return SavedCodingRecord(raw, command_raw)
-
-
-def _capability(value: object, expected_org_slug: str, budget: _Ancestry,
-                seen: frozenset[str] = frozenset(),
-                admissions: frozenset[str] = frozenset()) -> tuple[dict, dict]:
-    _check(len(seen) < 64)  # before decoding the next selected parent
-    record = _closed(value,
-                     'format id parent_id level issuer subject action radius authority source_admission_id created_at')
-    _check(len(_canonical(record)) <= VALUE_LIMIT)
-    _check(record['format'] == 'workflow-coding-capability@1')
-    _token(record['id'])
-    _check(record['id'] not in seen)
-    _token(record['parent_id'])
-    _check(record['parent_id'] != record['id'])
-    _token(record['source_admission_id'])
-    _timestamp(record['created_at'])
-    _check(type(record['level']) is str and record['level'] in ('source', 'attempt', 'control', 'effect')
-           and type(record['action']) is str and record['action'] in ACTIONS)
-    issuer = _model(RepositoryIssuer, record['issuer'])
-    _integer(issuer.result_id, 1, nullable=True)
-    subject = _closed(record['subject'],
-                      'org_slug principal team source_task_id source_session_id instance_id attempt_id control_id task_id session_id')
-    _check(subject['org_slug'] == expected_org_slug)
-    _agent({'principal': subject['principal'], 'team': subject['team']})
-    for key in ('source_task_id', 'source_session_id', 'task_id'):
-        _token(subject[key])
-    for key in ('instance_id', 'attempt_id', 'control_id', 'session_id'):
-        _token(subject[key], nullable=True)
-    radius = _closed(record['radius'],
-                     'repository_id store_owner object_format base paths commands provider_repository pr_number expected_head head_rule')
-    _repository(radius['repository_id'])
-    _check(type(radius['object_format']) is str and radius['object_format'] in ('sha1', 'sha256'))
-    _oid(radius['base'], radius['object_format'])
-    _paths(radius['paths'])
-    _commands(radius['commands'])
-    if radius['store_owner'] is not None:
-        _component(radius['store_owner'])
-        _check(radius['store_owner'] != 'founder')
-    _check(type(radius['head_rule']) is str and radius['head_rule'] in ('own-development-output@1', 'exact-subject@1'))
-    _oid(radius['expected_head'], radius['object_format'], nullable=True)
-    _check((radius['head_rule'] == 'own-development-output@1') == (radius['expected_head'] is None))
-    _integer(radius['pr_number'], 1, nullable=True)
-    if radius['provider_repository'] is not None:
-        _provider(radius['provider_repository'])
-    _check((radius['provider_repository'] is None) == (radius['pr_number'] is None))
-    level = record['level']
-    action = record['action']
-    if level == 'source':
-        _check(subject['instance_id'] is None and subject['attempt_id'] is None and subject['control_id'] is None
-               and subject['principal'] == issuer.principal and subject['task_id'] == issuer.task_id
-               and subject['session_id'] == issuer.session_id
-               and subject['source_task_id'] == issuer.task_id and subject['source_session_id'] == issuer.session_id)
-        if action == 'start-coding':
-            _integer(issuer.result_id, 1)
-        else:
-            _check(issuer.result_id is None)
-    elif level == 'control':
-        _check(subject['instance_id'] is not None and subject['control_id'] is not None
-               and subject['attempt_id'] is None and action == 'replace-coding-stage')
-    else:
-        _check(subject['instance_id'] is not None and subject['attempt_id'] is not None
-               and subject['control_id'] is None)
-    if level == 'effect':
-        _check(subject['session_id'] is not None and radius['expected_head'] is not None
-               and radius['provider_repository'] is not None and radius['pr_number'] is not None
-               and action in ('observe-coding-ci', 'merge-coding-approved-head'))
-    else:
-        # Server-owned provider/PR selection is first fixed by the effect;
-        # an upstream null is never navigation-derived provider authority.
-        _check(radius['provider_repository'] is None and radius['pr_number'] is None)
-    if action in ('review-code-change', 'verify-code-change', 'observe-coding-ci', 'merge-coding-approved-head',
-                  'read-repository-artifact'):
-        _check(radius['head_rule'] == 'exact-subject@1')
-    _, parent = _capture(record['authority'], expected_org_slug, budget)
-    admission_id = record['authority']['admission_record_id']
-    _check(admission_id not in admissions)
-    admissions = admissions | {admission_id}
-    chain = seen | {record['id']}
-    # Selection is position/level-specific, with no try-one-format fallback.
-    if level == 'source' and parent.get('format') == 'workflow-coding-setup-authority@1':
-        root = _setup(parent, expected_org_slug, budget, chain, admissions)
-        _check(record['parent_id'] == root['id']
-               and record['source_admission_id'] == record['authority']['admission_record_id'])
-        _before(root, record)
-    else:
-        _check(parent.get('format') == 'workflow-coding-capability@1')
-        parent, root = _capability(parent, expected_org_slug, budget, chain, admissions)
-        _parent_edge(record, parent)
-    _root_radius(record, root)
-    _manager_in_capture(record['authority'], root['manager_selector'])
-    role = ('manager' if level in ('source', 'control', 'effect')
-            or action in ('observe-coding-ci', 'merge-coding-approved-head')
-            else None if action == 'read-repository-artifact' else 'worker')
-    _agent_in_capture(record['authority'], {'principal': subject['principal'], 'team': subject['team']}, role)
-    return record, root
 
 
 def _path_subset(paths: list[str], maxima: list[str]) -> None:
@@ -982,13 +531,6 @@ def _parent_edge(child: dict, parent: dict) -> None:
         _check(radius['head_rule'] == 'exact-subject@1')
     if level == upstream:
         _check(radius['head_rule'] == maximum['head_rule'])
-
-
-def read_saved_capability(raw: bytes, *, expected_org_slug: str) -> SavedCodingRecord:
-    """Full bounded saved ancestry; queued/null SID is never an actor grant."""
-    _org(expected_org_slug)
-    _capability(_json(raw, VALUE_LIMIT), expected_org_slug, _Ancestry())
-    return SavedCodingRecord(raw)
 
 
 def read_saved_source_command(raw: bytes, *, expected_org_slug: str) -> SavedCodingRecord:

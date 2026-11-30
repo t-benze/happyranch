@@ -67,6 +67,10 @@ providers with unchanged validation and allowance.
 Old source/capability/setup replay is removed. All six native storage tuples
 stay in their original provider for current validation and retained absence.
 
+Retired release/template/settings publication grammar and old saved mapping
+models are removed. Shared strict JSON, typed byte/hash comparison and work
+accounting helpers remain for current readers and native census.
+
 ## R2 B2+B3 Start@2
 
 THR-336 msg472 current precedence for Coding v3: each launch must supply all four
