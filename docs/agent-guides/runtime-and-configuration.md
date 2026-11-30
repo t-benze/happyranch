@@ -11,6 +11,14 @@ bundled Coding v1 seeds remain untouched; failed records never replay or restore
 General migrations, current history/load/integrity checks and A1 custody remain.
 Concurrent pre-A1/old-code daemons remain a documented cooperative limitation.
 
+The mounted load and cutover readers no longer reconstruct the retired
+initial-draft, submission, author-handoff, revision or review dispatch graphs.
+Positive rows in those operational families refuse as
+`workflow_document_data_unsupported`; they are never treated as empty or drained.
+Canonical dormant DDL, schema markers, cutover history, generic source byte/digest
+and foreign-key checks, current ownership and the sequential readers remain.
+The supported Draft → Review bundle uses the current sequential engine.
+
 Positively fresh POST `/orgs` creation initializes final schema2 directly through
 its distinct A2 owner; an existing DB never qualifies through that path. Startup
 and runtime switching cannot infer freshness from absent workflow storage.

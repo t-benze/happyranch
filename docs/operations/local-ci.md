@@ -6,6 +6,12 @@ standalone sequential helpers remain supported. The campaign's old manifest,
 embedded driver and instructions are retired; no current keeper test is removed
 with them. Full workflow schema matrices remain a separately authorized check.
 
+The focused `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --i2-cutover`
+selection retains C1–C5 real cutover transaction/replay/cold-reopen checks and C6:
+a retired operational document row refuses the complete and cutover readers,
+with its original durable row, cutover history and transaction ownership unchanged.
+It uses disposable SQLite storage and starts no daemon or provider.
+
 ## Focused OpenCode v2 transport
 
 ```bash

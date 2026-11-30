@@ -27,6 +27,20 @@ sequential registration still selects definitions and their settings chains
 through `read_write_history`, including orphan-sensitive settings, with empty
 run/source roots. Its native census, reservation and target/delta checks remain.
 
+The mounted load and cutover readers no longer reconstruct the retired
+initial-draft, submission, author-handoff, revision or review dispatch graphs.
+Positive rows in those operational families refuse as
+`workflow_document_data_unsupported`; they are never treated as empty or drained.
+Canonical dormant DDL, schema markers, cutover history, generic source byte/digest
+and foreign-key checks, current ownership and the sequential readers remain.
+The supported Draft → Review bundle uses the current sequential engine.
+
+Mixed cancellation no longer mounts the retired Coding or document inner
+writers. The selected closure must contain only ordinary or current sequential
+owners before any native mutation. Source/target certificates, same-snapshot
+absence-or-complete fallback, original ledgers and deadlines, reverse-dependency
+checks and opaque native-owner capture/handoff retain their existing custody.
+
 ## R2 unit (c): supported Draft → Review bundle
 
 `release/happyranch/draft-review@1` is a supported bundled definition on generic

@@ -23,6 +23,14 @@ lookups use the existing sequential dispatcher's org. Current sequential startup
 settlement/publication, mixed member-cancel captures and native terminal/outer
 observations retain their original owners, budgets and uncertainty.
 
+The mounted load and cutover readers no longer reconstruct the retired
+initial-draft, submission, author-handoff, revision or review dispatch graphs.
+Positive rows in those operational families refuse as
+`workflow_document_data_unsupported`; they are never treated as empty or drained.
+Canonical dormant DDL, schema markers, cutover history, generic source byte/digest
+and foreign-key checks, current ownership and the sequential readers remain.
+The supported Draft → Review bundle uses the current sequential engine.
+
 ## Historical foundation and document-review contracts
 
 > Moved verbatim from the repository-root `AGENTS.md` on 2026-10-30. Sections keep

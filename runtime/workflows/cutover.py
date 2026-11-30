@@ -5,7 +5,6 @@ work. Hashes detect incoherent supported history, not hostile same-UID forgery.
 """
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -21,9 +20,6 @@ from runtime.infrastructure.workflow_schema import (
     _validate_cutover_data,
     _read_installed,
     draft_migration_guidance,
-    _validate_draft_data,
-    _validate_submission_data,
-    _validate_author_handoff_data,
 )
 
 from runtime.workflows.coding_authority_history import _Budget
@@ -231,22 +227,10 @@ class WorkflowCutoverStore:
         if _validated is None:
             _validated = read_org_layout(conn, expected_org_slug=self._org_slug,
                 legacy=lambda: _read_installed(conn, expected_org_slug=self._org_slug, validate_data=False))
-        layout, coding = _validated
+        layout, _ = _validated
         if layout in ("E", "G", "H", "I", "J"):
-            if coding is not None:
-                return []  # Complete central read already validated actual document data.
-            try:
-                _validate_draft_data(conn, expected_org_slug=self._org_slug)
-                if layout in ("G", "H", "I", "J"):
-                    _validate_submission_data(conn, expected_org_slug=self._org_slug)
-                if layout in ("H", "I", "J"):
-                    _validate_author_handoff_data(conn, expected_org_slug=self._org_slug)
-                if layout in ('I', 'J'):
-                    from runtime.workflows.revisions import validate_revision_storage
-                    validate_revision_storage(conn, expected_org_slug=self._org_slug)
-            except (ValueError, sqlite3.DatabaseError):
-                return [self._blocker("cutover_draft_closure", owner="workflow_recovery",
-                                     required_action="reconcile_draft_closure", deferred_to="U2D/U5")]
+            # The shared installed reader rejects retired operational rows.
+            # Readiness retains only the canonical layout prerequisite.
             return []
         path = self._database.path
         runtime_root = str(path.parent.parent.parent) if (
@@ -291,184 +275,6 @@ class WorkflowCutoverStore:
                     continue  # Complete original native and caller closure.
                 blockers.append(self._blocker('cutover_coding_queued', record_id=instance,
                     owner='workflow_coding', required_action='retain_compatible_coding_runtime'))
-        outboxes = [dict(row) for row in conn.execute("SELECT * FROM workflow_dispatch_outbox ORDER BY id")]
-        by_operation = {o["operation_id"]: o for o in outboxes}
-        for table in ("workflow_dispatch_operations", "workflow_request_task_bridges"):
-            for row in conn.execute(f'SELECT * FROM "{table}" ORDER BY rowid'):
-                data = dict(row)
-                op_id = data.get("operation_id", data.get("id"))
-                outbox = by_operation.get(op_id)
-                expected_state = None if outbox is None else (
-                    (outbox["state"] if outbox["state"] in ("cancelled", "completed") else "admitted")
-                    if table == "workflow_dispatch_operations" else outbox["state"]
-                )
-                if ((outbox is None and data["state"] not in ("cancelled", "completed"))
-                        or (outbox is not None and data["state"] != expected_state)):
-                    blockers.append(self._blocker(
-                        "cutover_dispatch_closure", record_id=str(op_id), state=data["state"],
-                        owner="workflow_recovery", required_action="reconcile_dispatch_closure", deferred_to="U2D/U5",
-                    ))
-        for outbox in outboxes:
-            if outbox["state"] in ("cancelled", "completed"):
-                continue
-            closure = conn.execute(
-                "SELECT op.org_slug,op.instance_id,op.round_id,op.request_id,op.state AS op_state,"
-                "r.round_id AS request_round,r.principal,r.assignment_generation,r.status AS request_status,"
-                "b.operation_id AS bridge_operation,b.instance_id AS bridge_instance,b.request_id AS bridge_request,"
-                "b.assigned_principal,b.assignment_generation AS bridge_generation,b.state AS bridge_state,"
-                "b.task_id,b.session_id,t.assigned_agent,"
-                "rd.instance_id AS round_instance,rd.current_revision,sub.instance_id AS submission_instance,"
-                "sub.revision, tv.namespace "
-                "FROM workflow_dispatch_operations op "
-                "JOIN workflow_review_requests r ON r.id=op.request_id "
-                "JOIN workflow_request_task_bridges b ON b.operation_id=op.id "
-                "JOIN workflow_rounds rd ON rd.id=op.round_id "
-                "JOIN workflow_submissions sub ON sub.id=rd.submission_id "
-                "JOIN workflow_instances i ON i.id=op.instance_id "
-                "JOIN workflow_binding_snapshots bs ON bs.id=i.binding_snapshot_id "
-                "JOIN workflow_template_versions tv ON tv.id=bs.template_version_id "
-                "JOIN tasks t ON t.id=b.task_id WHERE op.id=?",
-                (outbox["operation_id"],),
-            ).fetchone()
-            data = dict(closure) if closure is not None else {}
-            coherent = (
-                data.get("org_slug") == self._org_slug
-                and data.get("op_state") == "admitted"
-                and data.get("request_id") == outbox["request_id"] == data.get("bridge_request")
-                and data.get("round_id") == data.get("request_round")
-                and data.get("instance_id") == data.get("bridge_instance") == data.get("round_instance") == data.get("submission_instance")
-                and data.get("principal") == data.get("assigned_principal") == data.get("assigned_agent")
-                and data.get("assignment_generation") == data.get("bridge_generation")
-                and data.get("current_revision") == data.get("revision") == outbox["artifact_revision"]
-                and data.get("namespace") == outbox["authority_namespace"]
-                and data.get("bridge_state") == outbox["state"]
-                and data.get("request_status") == "pending"
-                and bool(outbox["recovery_owner"])
-            )
-            owner = outbox["claim_owner"] or outbox["recovery_owner"] or "workflow_recovery"
-            if not coherent:
-                code, action, deferred = "cutover_dispatch_closure", "reconcile_dispatch_closure", "U2D/U5"
-            elif outbox["state"] in ("queued", "claimed") and not outbox["host_launch_started"]:
-                code, action, deferred = "cutover_prelaunch_work", "cancel_prelaunch_work", "U2D/U4"
-            elif outbox["state"] == "uncertain" or (outbox["state"] == "claimed" and outbox["host_launch_started"]):
-                code, action, deferred = "cutover_uncertain_work", "reconcile_host_execution", "U5"
-            else:
-                code, action, deferred = "cutover_running_work", "await_callback_or_cancel", "U4/U5"
-            blockers.append(self._blocker(code, record_id=outbox["id"], state=outbox["state"],
-                                          owner=owner, required_action=action, deferred_to=deferred))
-        for row in conn.execute("SELECT record_id,recovery_owner,state FROM workflow_recovery_claims ORDER BY record_id"):
-            if row[2] == "claimed":
-                blockers.append(self._blocker(
-                    "cutover_recovery_owned_work", record_id=row[0], state=row[2], owner=row[1],
-                    required_action="reconcile_owned_work", deferred_to="U5",
-                ))
-        if _validated[0] in ("E", "G", "H", "I", "J"):
-            for row in conn.execute("SELECT * FROM workflow_draft_dispatch_intents ORDER BY id"):
-                intent = dict(row)
-                if intent["state"] in ("cancelled", "failed", "completed"):
-                    continue
-                if intent["state"] in ("queued", "claimed") and not intent["host_launch_started"]:
-                    code, action = "cutover_prelaunch_work", "cancel_prelaunch_work"
-                elif intent["state"] == "uncertain" or (intent["state"] == "claimed" and intent["host_launch_started"]):
-                    code, action = "cutover_uncertain_work", "reconcile_host_execution"
-                else:
-                    code, action = "cutover_running_work", "await_callback_or_cancel"
-                blockers.append(self._blocker(code, record_id=intent["id"], state=intent["state"],
-                                              owner=intent["claim_owner"] or intent["recovery_owner"],
-                                              required_action=action, deferred_to="U2D/U4/U5"))
-        if _validated[0] in ('H', 'I', 'J'):
-            for handoff in conn.execute('SELECT h.id,d.state,d.host_launch_started,d.id AS intent_id FROM workflow_author_handoffs h '
-                    'JOIN workflow_draft_dispatch_intents d ON d.id=h.intent_id WHERE NOT EXISTS '
-                    '(SELECT 1 FROM workflow_submission_operations o WHERE o.submission_id=h.submission_id)'):
-                settled = handoff['state'] in ('failed', 'cancelled') and (not handoff['host_launch_started'] or any(
-                    json.loads(e[0]).get('terminal_evidence') == {'host_quiescent': True}
-                    for e in conn.execute('SELECT event_bytes FROM workflow_draft_dispatch_events WHERE intent_id=? AND event_kind=?',
-                                          (handoff['intent_id'], handoff['state']))))
-                if not settled:
-                    blockers.append(self._blocker('cutover_handoff_pending', record_id=handoff['id'], state=handoff['state'],
-                        owner='workflow_recovery', required_action='reconcile_original_handoff_source', deferred_to='U4'))
-        if _validated[0] in ("G", "H", "I", "J"):
-            for row in conn.execute("SELECT o.submission_id FROM workflow_submission_operations o "
-                                    "LEFT JOIN workflow_submission_result_links l ON l.submission_id=o.submission_id "
-                                    "LEFT JOIN task_results r ON r.id=l.task_result_id "
-                                    "LEFT JOIN workflow_draft_dispatch_intents d ON d.instance_id=o.instance_id "
-                                    "AND d.task_id=o.source_task_id AND d.session_id=o.source_session_id "
-                                    "WHERE l.submission_id IS NULL OR r.status!='completed' OR d.state!='completed'"):
-                blockers.append(self._blocker("cutover_submission_pending", record_id=row[0],
-                                              owner="workflow_recovery", required_action="reconcile_submission_source"))
-            for table, predicate in (("workflow_rounds", "state='reviewing'"),
-                                     ("workflow_review_requests", "status='pending'")):
-                for row in conn.execute(f"SELECT id FROM {table} WHERE {predicate}"):
-                    blockers.append(self._blocker("cutover_review_pending", record_id=row[0],
-                                                  owner="workflow_recovery", required_action="resolve_pending_review"))
-        if _validated[0] in ('H', 'I', 'J'):
-            from runtime.workflows.submissions import validate_handoff_graph
-            from runtime.workflows.review_join import validate_collection
-            from runtime.infrastructure.workflow_schema import _handoff_record
-            for row in conn.execute('SELECT h.* FROM workflow_author_handoffs h JOIN workflow_rounds r '
-                    "ON r.submission_id=h.submission_id WHERE r.state='closed' ORDER BY h.id"):
-                handoff = dict(row)
-                proof = _handoff_record(conn, handoff, expected_org_slug=self._org_slug)
-                graph = validate_handoff_graph(conn, handoff, proof)
-                if graph is None:
-                    raise ValueError('workflow_author_handoff_storage_corrupt')
-                owner = conn.execute('SELECT owner_principal FROM workflow_instances WHERE id=?',
-                                     (handoff['instance_id'],)).fetchone()[0]
-                disposition = validate_collection(conn, handoff, proof, graph)
-                from runtime.workflows.submissions import history_successor
-                if history_successor(conn, handoff['instance_id'], fulfilled=True):
-                    continue  # Retained objected r1; current r2 is scanned separately.
-                if disposition == 'needs_revision':
-                    blockers.append(self._blocker('cutover_review_needs_revision', record_id=graph['round_id'],
-                        state='closed', owner=owner, required_action='revise_document', deferred_to='U4'))
-                else:
-                    # Closed joins are retained history, not a discharge of a
-                    # later source/current-owner validity hold.
-                    intent = dict(conn.execute('SELECT * FROM workflow_draft_dispatch_intents WHERE id=?',
-                                               (handoff['intent_id'],)).fetchone())
-                    task = dict(conn.execute('SELECT * FROM tasks WHERE id=?', (handoff['source_task_id'],)).fetchone())
-                    active = conn.execute('SELECT activation_id,activation_revision FROM workflow_active_activations WHERE instance_id=?',
-                                          (handoff['instance_id'],)).fetchone()
-                    authorization = conn.execute('SELECT authorization_revision_id FROM workflow_active_authorizations WHERE namespace=?',
-                        (f"org/{self._org_slug}/workflow-instance/{handoff['instance_id']}",)).fetchone()
-                    pointer = conn.execute('SELECT current_generation,snapshot_digest,state FROM workflow_authority_pointers WHERE namespace=?',
-                                           (proof['admission_authority']['ready']['namespace'],)).fetchone()
-                    held = (intent['state'] != 'completed' or not intent['is_current'] or intent['cancellation_requested']
-                        or task['status'] != 'completed' or task['cancelled_at'] is not None
-                        or task['current_session_id'] != handoff['source_session_id']
-                        or task['assigned_agent'] != handoff['principal']
-                        or active is None or tuple(active) != (intent['activation_id'], intent['activation_revision'])
-                        or authorization is None or authorization[0] != proof['pins']['authorization']['id']
-                        or pointer is None or tuple(pointer) != (intent['authority_generation'], intent['authority_digest'], 'ready'))
-                    if held:
-                        blockers.append(self._blocker('cutover_review_validity_held', record_id=graph['round_id'],
-                            state='closed', owner=owner, required_action='reconcile_source_or_authority', deferred_to='U4'))
-        if _validated[0] in ('I', 'J'):
-            from runtime.workflows.revisions import validate_revision_record, review_row
-            from runtime.workflows.review_join import validate_collection
-            from runtime.workflows.submissions import validate_handoff_graph
-            for operation in conn.execute('SELECT * FROM workflow_document_revision_operations'):
-                operation = dict(operation)
-                intent = dict(conn.execute('SELECT * FROM workflow_draft_dispatch_intents WHERE id=?', (operation['draft_intent_id'],)).fetchone())
-                proof = validate_revision_record(conn, operation, expected_org_slug=self._org_slug)
-                subject = review_row(conn, operation)
-                graph = validate_handoff_graph(conn, subject, proof) if subject else None
-                owner = conn.execute('SELECT owner_principal FROM workflow_instances WHERE id=?', (operation['instance_id'],)).fetchone()[0]
-                if graph is None:
-                    blockers.append(self._blocker('cutover_revision_unfulfilled', record_id=operation['id'], owner=owner,
-                        required_action='reconcile_revision_source', deferred_to='U4'))
-                    continue
-                disposition = validate_collection(conn, subject, proof, graph)
-                pointer = conn.execute('SELECT current_generation,snapshot_digest,state FROM workflow_authority_pointers WHERE namespace=?',
-                    (proof['admission_authority']['ready']['namespace'],)).fetchone()
-                authorization = conn.execute('SELECT authorization_revision_id FROM workflow_active_authorizations WHERE namespace=?',
-                    (f"org/{self._org_slug}/workflow-instance/{operation['instance_id']}",)).fetchone()
-                if (disposition != 'approved' or intent['state'] != 'completed' or not intent['is_current'] or intent['cancellation_requested']
-                        or owner != operation['principal'] or pointer is None or pointer['state'] != 'ready'
-                        or pointer['current_generation'] != intent['authority_generation'] or pointer['snapshot_digest'] != intent['authority_digest']
-                        or authorization is None or authorization[0] != operation['authorization_revision_id']):
-                    blockers.append(self._blocker('cutover_revision_current_hold', record_id=operation['id'], owner=owner,
-                        required_action='reconcile_revision_source_or_authority', deferred_to='U4'))
         return blockers
 
     def downgrade_preflight(self) -> dict:

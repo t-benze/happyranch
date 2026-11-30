@@ -37,6 +37,12 @@ uses `object | None` for its three old-model annotations as specified by
 r5; runtime values, frozen shape, field order and certificate custody stay
 unchanged. The later residue cut narrows those annotations to `None`.
 
+Mixed cancellation no longer mounts the retired Coding or document inner
+writers. The selected closure must contain only ordinary or current sequential
+owners before any native mutation. Source/target certificates, same-snapshot
+absence-or-complete fallback, original ledgers and deadlines, reverse-dependency
+checks and opaque native-owner capture/handoff retain their existing custody.
+
 ## R2 B2+B3 Start@2
 
 THR-336 msg472 current precedence for Coding v3: each launch must supply all four

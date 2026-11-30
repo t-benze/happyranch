@@ -41,6 +41,7 @@ def _affected(history: MixedTaskHistory, task_id: str, cascade: bool,
     """
     tasks = _tasks(history, budget)
     owners = {key: (kind, owner, instance) for key, kind, owner, instance in history.owners}
+    _check(all(kind in ('legacy', *_KINDS) for kind, _, _ in owners.values()))
     children: dict[str | None, list[str]] = {}
     families: dict[tuple[bool, str], set[str]] = {}
     dependencies: set[str] = set()
@@ -78,8 +79,7 @@ def _affected(history: MixedTaskHistory, task_id: str, cascade: bool,
                 pending.extend(families[family])
             if kind in _KINDS:
                 runs.add(instance)
-        _check(task['status'] in _TERMINAL or kind in ('legacy', 'draft', 'f5')
-               or kind.startswith('coding_') or kind in _KINDS)
+        _check(task['status'] in _TERMINAL or kind == 'legacy' or kind in _KINDS)
         if cascade:
             if task['status'] not in _TERMINAL:
                 pending.extend(children.get(key, ()))
@@ -201,23 +201,6 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
                 for root, native_tasks in by_root.items():
                     native, uncertain = _controls(org, conn, root, native_tasks, budget)
                     controls.extend(item for item in native if item[0] in live)
-                # Original Coding closure is independently reconstructed.
-                # It owns its exact original native subset; detached
-                # foreign members retain the mixed overlay owner.
-                coding_selection, instances = {}, set()
-                if saved is not None:
-                    from runtime.workflows.coding_cancellation import affected
-                    coding_selection, instances = affected(conn, task_id, cascade, saved, budget)
-                    if instances:
-                        _check(coding_selection.keys() <= selected.keys())
-                documents = []
-                for key, kind, _, _ in history.owners:
-                    if key in live and kind in ('draft', 'f5'):
-                        dispatcher = org.workflow_drafts if kind == 'draft' else org.workflow_reviews
-                        _check(dispatcher is not None and dispatcher.org is org and dispatcher.db is org.db)
-                        # The first mixed certificate stays pinned through lookup.
-                        intent = dispatcher._intent(conn, key)
-                        documents.append((key, dispatcher, intent))
                 with _sql_budget(conn, budget):
                     from runtime.workflows.sequential_cancel_owners import CancelOwners
                     owners = CancelOwners.capture(org, conn, selected, history, budget, saved=saved,
@@ -235,20 +218,10 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
                 cancel_fence_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
                     operation_key=key, expected_cas=run['cas'], compiled=compiled,
                     authority=authority, capture=capture)
-            # Every family uses its original event/command bytes. Old
-            # Coding, when present, owns the sole native overlays too.
-            for key, dispatcher, intent in documents:
-                dispatcher._cancel_uncommitted(conn, key, native_overlay=False, intent=intent)
             note = f'cancelled by {actor}: {rationale}' if rationale else f'cancelled by {actor}'
-            if instances:
-                from runtime.workflows.coding_cancellation import write_uncommitted
-                now, _ = write_uncommitted(org, task_id, cascade=cascade, rationale=rationale,
-                    actor=actor, transitions=transitions, captures=captures, saved=saved,
-                    selected=coding_selection, instances=instances, budget=budget, canonical_audits=True)
-            else:
-                now = datetime.now(timezone.utc).isoformat()
+            now = datetime.now(timezone.utc).isoformat()
             completed_stamps = {}
-            for key in sorted(live.keys() - (coding_selection.keys() if instances else set())):
+            for key in sorted(live):
                 captures.enter_context(_capture_root_worktree_transition(
                     org.orchestrator, key, 'cancel_task', transitions))
                 binding = next(item for item in history.owners if item[0] == key)

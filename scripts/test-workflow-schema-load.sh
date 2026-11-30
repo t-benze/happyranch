@@ -14040,6 +14040,41 @@ if sys.argv[1:] in ([], ['--i2-cutover']):
                 print('PASS I2-' + label, target, 'real commits/public-get/cold-recovery/replay/CAS/conflict/downgrade; original events retained', flush=True)
             finally:
                 db.close()
+    # C6: retired operational work is unavailable, never an EMPTY or drained
+    # document certificate. Current cutover histories above remain supported.
+    with tempfile.TemporaryDirectory(prefix='i2-retired-document-') as scratch:
+        path = Path(scratch) / 'org.db'
+        db = Database(path)
+        try:
+            initialize_complete_org_schema(db, expected_org_slug='scratch')
+            conn = db._conn
+            retained = ('old-owner', 'legacy_task', 'legacy_recovery', 'original-claim',
+                        'original-effect', 'effect_recorded', '2026-11-17T00:00:00+00:00')
+            conn.execute('INSERT INTO workflow_recovery_claims VALUES (?,?,?,?,?,?,?)', retained)
+            conn.commit()
+            saved = cutover_rows(conn)
+            changes = conn.total_changes
+            try:
+                validate_workflow_schema(conn, expected_org_slug='scratch')
+            except ValueError as exc:
+                assert str(exc) == 'workflow_document_data_unsupported: workflow_recovery_claims', str(exc)
+            else:
+                raise AssertionError('I2-C6 retired operational row accepted by complete reader')
+            try:
+                WorkflowCutoverStore(db, org_slug='scratch').get()
+            except WorkflowCutoverError as exc:
+                assert exc.code == 'cutover_storage_corrupt' and str(exc.__cause__) == (
+                    'workflow_document_data_unsupported: workflow_recovery_claims'), repr(exc.__cause__)
+            else:
+                raise AssertionError('I2-C6 retired operational row accepted by cutover')
+            assert conn.total_changes == changes and not conn.in_transaction
+            assert cutover_rows(conn) == saved
+            with closing(sqlite3.connect(path)) as reader:
+                assert tuple(reader.execute('SELECT * FROM workflow_recovery_claims').fetchone()) == retained
+                assert cutover_rows(reader) == saved
+            print('PASS I2-C6 retired document operational row refuses complete/cutover reads; original row and history unchanged; zero writes', flush=True)
+        finally:
+            db.close()
     assert not cutover_failures, 'I2 cutover physical failures: ' + repr(cutover_failures)
     if sys.argv[1:] == ['--i2-cutover']:
         raise SystemExit(0)

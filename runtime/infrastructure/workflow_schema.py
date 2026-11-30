@@ -716,7 +716,6 @@ def _g_additions_ddl() -> str:
     return _g_definitions()[2]
 
 
-
 _CUTOVER_STATES = (
     "installed_legacy_only", "enable_requested", "compatibility_verified",
     "enabled", "disable_requested", "draining", "drained",
@@ -990,18 +989,32 @@ def _read_installed(
         draft_versions = [tuple(row) for row in conn.execute("SELECT version FROM workflow_draft_adapter_versions")]
         if draft_versions != [(1,)]:
             raise ValueError("workflow_draft_schema_marker_mismatch")
-        if validate_data:
-            _validate_draft_data(conn, expected_org_slug=expected_org_slug)
     if layout in ("G", "H", "I", "J"):
         if [tuple(row) for row in conn.execute("SELECT version FROM workflow_submission_schema_versions")] != [(1,)]:
             raise ValueError("workflow_submission_schema_marker_mismatch")
-        if validate_data:
-            _validate_submission_data(conn, expected_org_slug=expected_org_slug)
-    if layout in ("H", "I", "J") and validate_data:
-        _validate_author_handoff_data(conn, expected_org_slug=expected_org_slug)
-    if layout in ("I", "J") and validate_data:
-        from runtime.workflows.revisions import validate_revision_storage
-        validate_revision_storage(conn, expected_org_slug=expected_org_slug)
+    # Retired document families have no current operational reader. Keep their
+    # literal schemas and bytes, but refuse positive work instead of inventing
+    # an empty inventory or replaying the removed dispatch/review grammar.
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    for table in (
+        'workflow_binding_snapshots', 'workflow_contexts', 'workflow_instances',
+        'workflow_instance_tasks', 'workflow_events', 'workflow_activations',
+        'workflow_active_activations', 'workflow_activation_operations',
+        'workflow_draft_dispatch_intents', 'workflow_draft_dispatch_events',
+        'workflow_submissions', 'workflow_submission_contributors',
+        'workflow_instance_contributors', 'workflow_rounds',
+        'workflow_review_requests', 'workflow_review_receipts',
+        'workflow_task_results', 'workflow_current_assignments',
+        'workflow_receipt_evidence', 'workflow_operation_replays',
+        'workflow_dispatch_operations', 'workflow_request_task_bridges',
+        'workflow_dispatch_outbox', 'workflow_dispatch_events',
+        'workflow_dispatch_callbacks', 'workflow_dispatch_effects',
+        'workflow_recovery_claims', 'workflow_submission_operations',
+        'workflow_submission_result_links', 'workflow_author_handoffs',
+        'workflow_document_revision_operations',
+    ):
+        if table in tables and conn.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone() is not None:
+            raise ValueError('workflow_document_data_unsupported: ' + table)
     from runtime.infrastructure.workflow_task_ownership import ownership_storage_present, validate_ownership_data
     if ownership_storage_present(conn):
         validate_ownership_data(conn, org_slug=expected_org_slug,
@@ -1196,195 +1209,6 @@ def _validate_source_data(conn: sqlite3.Connection, *, coding: _CodingInventory 
 _DRAFT_PROJECTION = ('state', 'is_current', 'cancellation_requested', 'claim_token', 'claim_owner',
                      'host_launch_started', 'host_execution_id', 'session_id', 'final_result_id')
 _DRAFT_MUTABLE = set(_DRAFT_PROJECTION) | {'last_error', 'updated_at'}
-_DRAFT_EDGES = {
-    'admitted': {(None, 'queued')}, 'claimed': {('queued', 'claimed')},
-    'requeued': {('claimed', 'queued')}, 'launch_reserved': {('claimed', 'claimed')},
-    'running': {('claimed', 'running')},
-    'uncertain': {('claimed', 'uncertain'), ('running', 'uncertain')},
-    'host_reconciled': {('uncertain', 'running'), ('uncertain', 'cancelled'), ('uncertain', 'failed'), ('uncertain', 'completed')},
-    'cancelled': {(state, 'cancelled') for state in ('queued', 'claimed', 'running', 'uncertain')},
-    'failed': {(state, 'failed') for state in ('claimed', 'running', 'uncertain')},
-    'completed': {('running', 'completed'), ('uncertain', 'completed')},
-}
-
-
-def _validate_draft_data(conn: sqlite3.Connection, *, expected_org_slug: str | None) -> None:
-    """Validate every retained SQL-seeded or future-produced attempt and event.
-
-    No writer, dispatcher, settlement or host-evidence producer lives here.
-    Event bytes use the accepted workflow-draft-event@1 immutable tuple and
-    before/after projection, plus terminal evidence and normalized result.
-    """
-    def refuse() -> None:
-        raise ValueError('workflow_draft_data_corrupt')
-
-    intents = _records(conn, 'SELECT * FROM workflow_draft_dispatch_intents ORDER BY instance_id,attempt_sequence')
-    if intents and not expected_org_slug:
-        refuse()
-    previous_by_instance: dict[str, dict] = {}
-    accepted_results: dict[str, dict] = {}
-    for intent in intents:
-        for key, value in intent.items():
-            if isinstance(value, str) and (not value or value.strip() != value):
-                refuse()
-        request = _stored_json(intent['request_bytes'], intent['request_digest'], code='workflow_draft_data_corrupt')
-        scope = _stored_json(intent['task_scope_bytes'], intent['task_scope_digest'], code='workflow_draft_data_corrupt')
-        if not isinstance(request, dict) or not isinstance(scope, dict):
-            refuse()
-        instance = _records(conn, 'SELECT * FROM workflow_instances WHERE id=?', (intent['instance_id'],))
-        activation = _records(conn, 'SELECT * FROM workflow_activations WHERE id=?', (intent['activation_id'],))
-        task = _records(conn, 'SELECT * FROM tasks WHERE id=?', (intent['task_id'],))
-        context = _records(conn, 'SELECT * FROM workflow_contexts WHERE id=?', (intent['context_id'],))
-        binding = _records(conn, 'SELECT * FROM workflow_binding_snapshots WHERE id=?', (intent['binding_snapshot_id'],))
-        if not all(len(rows) == 1 for rows in (instance, activation, task, context, binding)):
-            refuse()
-        instance, activation, task, context, binding = instance[0], activation[0], task[0], context[0], binding[0]
-        if (activation['instance_id'] != intent['instance_id'] or activation['activation_revision'] != intent['activation_revision']
-                or activation['authority_namespace'] != intent['authority_namespace']
-                or activation['authority_generation'] != intent['authority_generation']
-                or activation['authority_digest'] != intent['authority_digest']
-                or binding['template_version_id'] != activation['template_version_id']
-                or context['binding_snapshot_id'] != intent['binding_snapshot_id']
-                or task['assigned_agent'] != intent['assigned_principal']
-                or scope != {'assigned_agent': task['assigned_agent'], 'team': task['team'], 'brief': task['brief']}
-                or intent['effect_key'] != f"workflow-initial-draft:{intent['instance_id']}:{intent['attempt_sequence']}"
-                or intent['host_execution_key'] != f"workflow-draft-host:{intent['id']}"):
-            refuse()
-        admission = {key: intent[key] for key in ('instance_id', 'activation_id', 'activation_revision', 'attempt_sequence',
-                                                 'predecessor_intent_id', 'admission_principal', 'operation_key', 'request_digest')}
-        admission['org_slug'] = expected_org_slug
-        if intent['id'] != hashlib.sha256(_canonical_bytes(admission)).hexdigest():
-            refuse()
-        previous = previous_by_instance.get(intent['instance_id'])
-        if previous is None:
-            if (intent['attempt_sequence'] != 1 or instance['root_task_id'] != intent['task_id']
-                    or instance['binding_snapshot_id'] != intent['binding_snapshot_id']
-                    or instance['context_id'] != intent['context_id']):
-                refuse()
-        elif (intent['attempt_sequence'] != previous['attempt_sequence'] + 1
-              or intent['assignment_generation'] != previous['assignment_generation'] + 1
-              or intent['predecessor_intent_id'] != previous['id'] or previous['is_current'] != 0
-              or previous['state'] not in ('cancelled', 'failed', 'completed')
-              or (intent['admission_kind'] == 'retry' and previous['state'] != 'failed')):
-            refuse()
-        previous_by_instance[intent['instance_id']] = intent
-        events = _records(conn, 'SELECT * FROM workflow_draft_dispatch_events WHERE intent_id=? ORDER BY event_seq', (intent['id'],))
-        if not events or events[0]['created_at'] != intent['created_at']:
-            refuse()
-        projection = None
-        digest = None
-        immutable = {key: (value.hex() if isinstance(value, bytes) else value)
-                     for key, value in intent.items() if key not in _DRAFT_MUTABLE}
-        for seq, event in enumerate(events, 1):
-            payload = _stored_json(event['event_bytes'], event['event_digest'], code='workflow_draft_data_corrupt')
-            if not isinstance(payload, dict) or set(payload) != {'format', 'org_slug', 'event', 'previous_digest', 'intent', 'before', 'after', 'terminal_evidence', 'result'}:
-                refuse()
-            event_identity = {key: event[key] for key in ('id', 'event_seq', 'event_kind', 'created_at')}
-            before, after = payload['before'], payload['after']
-            if (payload['format'] != 'workflow-draft-event@1' or payload['org_slug'] != expected_org_slug
-                    or event['event_seq'] != seq or event['id'] != f"{intent['id']}:{seq}"
-                    or payload['event'] != event_identity or payload['previous_digest'] != digest
-                    or payload['intent'] != immutable or before != projection
-                    or not isinstance(after, dict) or set(after) != set(_DRAFT_PROJECTION)
-                    or event['state_before'] != (None if before is None else before['state'])
-                    or event['state_after'] != after['state']):
-                refuse()
-            kind = event['event_kind']
-            try:
-                timestamp = datetime.fromisoformat(event['created_at'])
-                if timestamp.tzinfo is None or timestamp.utcoffset().total_seconds() != 0:
-                    refuse()
-            except (ValueError, TypeError, AttributeError):
-                refuse()
-            for key in ('is_current', 'cancellation_requested', 'host_launch_started'):
-                if type(after[key]) is not int or after[key] not in (0, 1):
-                    refuse()
-            if (after['state'] not in ('queued', 'claimed', 'running', 'uncertain', 'cancelled', 'failed', 'completed')
-                    or (after['is_current'] == 0 and after['state'] not in ('cancelled', 'failed', 'completed'))
-                    or (after['state'] in ('claimed', 'running', 'uncertain') and not (after['claim_token'] and after['claim_owner']))
-                    or (after['state'] == 'queued' and (after['host_launch_started'] or after['host_execution_id'] or after['session_id']))
-                    or (after['state'] in ('running', 'completed') and not (after['host_launch_started'] and after['host_execution_id'] and after['session_id']))
-                    or (after['final_result_id'] is not None and (type(after['final_result_id']) is not int or not after['session_id']))):
-                refuse()
-            edge = (event['state_before'], event['state_after'])
-            if kind in ('cancel_requested', 'callback_recorded', 'callback_rejected', 'retired'):
-                if before is None or edge[0] != edge[1]:
-                    refuse()
-            elif edge not in _DRAFT_EDGES.get(kind, set()):
-                refuse()
-            if seq == 1 and after != dict(state='queued', is_current=1, cancellation_requested=0, claim_token=None,
-                                         claim_owner=None, host_launch_started=0, host_execution_id=None, session_id=None, final_result_id=None):
-                refuse()
-            if before is not None:
-                if ((before['host_launch_started'] and not after['host_launch_started'])
-                        or (before['cancellation_requested'] and not after['cancellation_requested'])
-                        or (before['session_id'] is not None and before['session_id'] != after['session_id'])
-                        or (before['final_result_id'] is not None and before['final_result_id'] != after['final_result_id'])
-                        or (before['host_execution_id'] is not None and before['host_execution_id'] != after['host_execution_id'])):
-                    refuse()
-            if before is not None and before['is_current'] != after['is_current'] and kind != 'retired':
-                refuse()
-            if before is not None and before['final_result_id'] != after['final_result_id'] and kind != 'callback_recorded':
-                refuse()
-            if kind in ('cancel_requested', 'retired', 'callback_rejected', 'callback_recorded'):
-                permitted = {'cancel_requested': {'cancellation_requested'}, 'retired': {'is_current'},
-                             'callback_rejected': set(), 'callback_recorded': {'final_result_id', 'session_id'}}[kind]
-                if any(before[key] != after[key] for key in _DRAFT_PROJECTION if key not in permitted):
-                    refuse()
-            if kind == 'retired' and (edge[0] not in ('cancelled', 'failed', 'completed') or after['is_current'] != 0):
-                refuse()
-            if kind == 'requeued' and (before['host_launch_started'] or before['session_id'] is not None):
-                refuse()
-            if kind == 'running' and not before['host_launch_started']:
-                refuse()
-            if kind == 'launch_reserved' and (before['host_launch_started'] or not after['host_launch_started']):
-                refuse()
-            if kind == 'cancel_requested' and after['cancellation_requested'] != 1:
-                refuse()
-            if edge[1] in ('cancelled', 'failed', 'completed') and edge[0] != edge[1]:
-                # Prelaunch queued cancellation needs no invented host proof.
-                if after['host_launch_started']:
-                    witness = payload['terminal_evidence']
-                    if (not isinstance(witness, dict) or set(witness) != {'host_quiescent'}
-                            or witness['host_quiescent'] is not True):
-                        refuse()
-                if edge[1] in ('failed', 'cancelled') and task['status'] != edge[1]:
-                    refuse()
-            if ((kind in ('callback_recorded', 'callback_rejected')) != (event['result_id'] is not None)):
-                refuse()
-            if kind == 'callback_rejected' and event['callback_accepted'] != 0:
-                refuse()
-            if event['result_id'] is not None:
-                results = _records(conn, 'SELECT * FROM task_results WHERE id=?', (event['result_id'],))
-                if len(results) != 1:
-                    refuse()
-                result = results[0]
-                result_closure = {'record': result, 'id': event['result_id'], 'digest': event['result_digest'],
-                                  'disposition': event['disposition'], 'accepted': event['callback_accepted']}
-                if (_canonical_bytes(payload['result']) != _canonical_bytes(result_closure) or hashlib.sha256(_canonical_bytes(result)).hexdigest() != event['result_digest']
-                        or result['task_id'] != intent['task_id'] or result['agent'] != intent['assigned_principal']
-                        or result['session_id'] != event['session_id'] or event['session_id'] != after['session_id']
-                        or conn.execute('SELECT 1 FROM workflow_dispatch_callbacks WHERE result_id=?', (str(event['result_id']),)).fetchone()):
-                    refuse()
-                if kind == 'callback_recorded':
-                    if (event['callback_accepted'] != 1 or after['final_result_id'] != result['id']
-                            or intent['id'] in accepted_results or after['cancellation_requested']):
-                        refuse()
-                    accepted_results[intent['id']] = result_closure
-            elif kind not in ('completed', 'host_reconciled', 'retired') and payload['result'] is not None:
-                refuse()
-            if after['state'] == 'completed':
-                result = accepted_results.get(intent['id'])
-                if (after['cancellation_requested'] or result is None or result['record']['status'] != 'completed' or result['id'] != after['final_result_id']
-                        or payload['result'] != result or task['status'] != 'completed'):
-                    refuse()
-            projection, digest = after, event['event_digest']
-        if projection != {key: intent[key] for key in _DRAFT_PROJECTION} or events[-1]['created_at'] != intent['updated_at']:
-            refuse()
-    if any(not intent['is_current'] for intent in previous_by_instance.values()):
-        refuse()
-    if conn.execute('SELECT 1 FROM workflow_draft_dispatch_events e LEFT JOIN workflow_draft_dispatch_intents i ON i.id=e.intent_id WHERE i.id IS NULL').fetchone():
-        refuse()
 
 
 def validate_workflow_schema(conn: sqlite3.Connection, *, expected_org_slug: str | None) -> Literal['F', 'E', 'G', 'H', 'I', 'J']:
@@ -1554,163 +1378,6 @@ def initialize_fresh_org_database(path: Path, *, expected_org_slug: str) -> Data
         except BaseException as cleanup:
             primary.add_note('fresh database close failed: ' + type(cleanup).__name__)
         raise
-
-
-def _event_revision(conn: sqlite3.Connection, event: dict) -> int:
-    """Authenticate an original event without choosing a current/newest round.
-
-    The historical isolated F2 joined preimage is b'joined' + body. Its raw
-    operation body may be opaque; only a unique retained, authenticated round
-    closure can map that form. A canonical explicit subject is checked against
-    every retained relation. Unsupported or ambiguous archival input refuses.
-    """
-    raw = event['event_bytes']
-    kind = event['event_kind']
-    code = (f"workflow_legacy_event_unmappable: event={event['id']} "
-            f"instance={event['instance_id']}; source owner must restore authentic "
-            'submission/round/event/replay archival closure')
-    if not isinstance(raw, bytes) or not raw:
-        raise ValueError(code)
-    ordinary = hashlib.sha256(raw).hexdigest()
-    historical_join = kind == 'joined' and hashlib.sha256(b'joined' + raw).hexdigest() == event['event_digest']
-    if event['event_digest'] != ordinary and not historical_join:
-        raise ValueError(code)
-    replays = _records(conn, 'SELECT * FROM workflow_operation_replays WHERE effect_id=?', (event['id'],))
-    if any(r['instance_id'] != event['instance_id'] or r['request_digest'] != ordinary for r in replays):
-        raise ValueError(code)
-    subject = None
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, dict) and _canonical_bytes(parsed) == raw:
-            subject = parsed
-    except (ValueError, UnicodeError):
-        pass
-    if subject is not None and 'event_kind' in subject and subject['event_kind'] != kind:
-        raise ValueError(code)
-    candidates = []
-    for round_ in _records(conn, 'SELECT * FROM workflow_rounds WHERE instance_id=?', (event['instance_id'],)):
-        submissions = _records(conn, 'SELECT * FROM workflow_submissions WHERE id=?', (round_['submission_id'],))
-        if len(submissions) != 1:
-            continue
-        submission = submissions[0]
-        revision = submission['revision']
-        if (submission['instance_id'] != event['instance_id'] or type(revision) is not int
-                or revision <= 0 or round_['current_revision'] != revision
-                or not isinstance(submission['submission_bytes'], bytes)
-                or hashlib.sha256(submission['submission_bytes']).hexdigest() != submission['submission_digest']):
-            continue
-        if subject is not None:
-            identities = {'instance_id': event['instance_id'], 'round_id': round_['id'],
-                          'submission_id': submission['id'], 'revision': revision,
-                          'submission_digest': submission['submission_digest']}
-            if (not any(k in subject for k in ('round_id', 'submission_id'))
-                    or any(subject[k] != v or (k == 'revision' and type(subject[k]) is not int)
-                           for k, v in identities.items() if k in subject)):
-                continue
-        elif not historical_join:
-            continue
-        receipts = _records(conn, 'SELECT r.* FROM workflow_review_receipts r JOIN workflow_review_requests q '
-                            'ON q.id=r.request_id WHERE q.round_id=?', (round_['id'],))
-        if any(r['submission_id'] != submission['id'] or r['submission_digest'] != submission['submission_digest']
-               for r in receipts):
-            continue
-        receipt_valid = True
-        for receipt in receipts:
-            requests = _records(conn, 'SELECT * FROM workflow_review_requests WHERE id=?', (receipt['request_id'],))
-            if len(requests) != 1:
-                receipt_valid = False
-                break
-            request = requests[0]
-            if (not isinstance(receipt['proof_bytes'], bytes)
-                    or hashlib.sha256(receipt['proof_bytes']).hexdigest() != receipt['proof_digest']
-                    or not isinstance(request['request_scope_bytes'], bytes)
-                    or hashlib.sha256(request['request_scope_bytes']).hexdigest() != request['request_scope_digest']
-                    or request['request_scope_digest'] != receipt['request_scope_digest']
-                    or request['assignment_generation'] != receipt['assignment_generation']
-                    or (historical_join and (receipt['outcome'] != 'approved' or request['status'] != 'approved'))):
-                receipt_valid = False
-                break
-        if not receipt_valid:
-            continue
-        if historical_join and (not replays or len(receipts) != 3):
-            continue
-        candidates.append((round_['id'], submission['id'], revision))
-    if len(candidates) != 1:
-        raise ValueError(code + f'; candidates={candidates}')
-    return candidates[0][2]
-
-
-def _validate_submission_data(conn: sqlite3.Connection, *, expected_org_slug: str | None) -> None:
-    """G storage validation only; no submission, linking, or finalizer producer."""
-    code = 'workflow_submission_data_corrupt'
-    operations = {r['submission_id']: r for r in _records(conn, 'SELECT * FROM workflow_submission_operations')}
-    for submission in _records(conn, 'SELECT * FROM workflow_submissions'):
-        if (type(submission['revision']) is not int or submission['revision'] <= 0
-                or not isinstance(submission['submission_bytes'], bytes)
-                or hashlib.sha256(submission['submission_bytes']).hexdigest() != submission['submission_digest']):
-            raise ValueError(code)
-        op = operations.get(submission['id'])
-        if op is None:
-            if submission['source_result_id'] is None:
-                raise ValueError(code)
-            continue
-        if (submission['source_result_id'] is not None or not expected_org_slug
-                or op['org_slug'] != expected_org_slug or op['instance_id'] != submission['instance_id']
-                or op['principal'] != submission['author_principal']
-                or op['source_task_id'] != submission['source_task_id']
-                or op['source_session_id'] != submission['source_session_id']
-                or any(not isinstance(op[k], str) or not op[k] or op[k].strip() != op[k]
-                       for k in ('operation_key', 'principal', 'source_task_id', 'source_session_id', 'created_at'))):
-            raise ValueError(code)
-        proof = _stored_json(op['provenance_bytes'], op['provenance_digest'], code=code)
-        intents = _records(conn, 'SELECT * FROM workflow_draft_dispatch_intents WHERE instance_id=? '
-                           'AND task_id=? AND session_id=?',
-                           (op['instance_id'], op['source_task_id'], op['source_session_id']))
-        if (len(intents) != 1 or not isinstance(proof, dict)
-                or set(proof) != {'format', 'operation', 'submission', 'source_intent', 'request_bytes'}
-                or proof['format'] != 'workflow-submission-operation@1'
-                or _canonical_bytes(proof['operation']) != _canonical_bytes({k: v for k, v in op.items() if k not in ('provenance_bytes', 'provenance_digest')})
-                or _canonical_bytes(proof['submission']) != _canonical_bytes({k: (v.hex() if isinstance(v, bytes) else v) for k, v in submission.items()})
-                or _canonical_bytes(proof['source_intent']) != _canonical_bytes({k: (v.hex() if isinstance(v, bytes) else v)
-                                              for k, v in intents[0].items() if k not in _DRAFT_MUTABLE})
-                or intents[0]['assigned_principal'] != op['principal']):
-            raise ValueError(code)
-        try:
-            request = bytes.fromhex(proof['request_bytes'])
-        except (TypeError, ValueError):
-            raise ValueError(code) from None
-        payload = _stored_json(request, op['request_digest'], code=code)
-        if (not isinstance(payload, dict) or payload.get('submission_id') != submission['id']
-                or payload.get('submission_digest') != submission['submission_digest']
-                or payload.get('instance_id') != submission['instance_id']
-                or type(payload.get('revision')) is not int or payload['revision'] != submission['revision']):
-            raise ValueError(code)
-    for round_ in _records(conn, 'SELECT r.*,s.instance_id AS subject_instance,s.revision AS subject_revision '
-                          'FROM workflow_rounds r JOIN workflow_submissions s ON s.id=r.submission_id'):
-        if round_['instance_id'] != round_['subject_instance'] or round_['current_revision'] != round_['subject_revision']:
-            raise ValueError(code)
-    for event in _records(conn, 'SELECT * FROM workflow_events'):
-        if type(event['revision']) is not int or event['revision'] != _event_revision(conn, event):
-            raise ValueError(code)
-    for link in _records(conn, 'SELECT * FROM workflow_submission_result_links'):
-        op = operations.get(link['submission_id'])
-        if op is None or type(link['task_result_id']) is not int:
-            raise ValueError(code)
-        results = _records(conn, 'SELECT * FROM task_results WHERE id=?', (link['task_result_id'],))
-        intents = _records(conn, 'SELECT * FROM workflow_draft_dispatch_intents WHERE task_id=? AND session_id=?',
-                           (link['source_task_id'], link['source_session_id']))
-        if len(results) != 1 or len(intents) != 1:
-            raise ValueError(code)
-        result, intent = results[0], intents[0]
-        payload = _stored_json(link['result_bytes'], link['result_digest'], code=code)
-        callbacks = _records(conn, "SELECT * FROM workflow_draft_dispatch_events WHERE intent_id=? "
-                             "AND event_kind='callback_recorded' AND result_id=?", (intent['id'], result['id']))
-        if (_canonical_bytes(payload) != _canonical_bytes(result) or result['task_id'] != link['source_task_id']
-                or result['session_id'] != link['source_session_id'] or result['agent'] != op['principal']
-                or link['source_task_id'] != op['source_task_id'] or link['source_session_id'] != op['source_session_id']
-                or intent['final_result_id'] != result['id'] or len(callbacks) != 1
-                or callbacks[0]['result_digest'] != link['result_digest']):
-            raise ValueError(code)
 
 
 def author_handoff_migration_guidance() -> str:
@@ -2025,38 +1692,6 @@ def _handoff_record(conn: sqlite3.Connection, row: dict, *, expected_org_slug: s
         raise ValueError(code) from exc
 
 
-def _validate_author_handoff_data(conn: sqlite3.Connection, *, expected_org_slug: str | None) -> None:
-    for row in _records(conn, 'SELECT * FROM workflow_author_handoffs'):
-        proof = _handoff_record(conn, row, expected_org_slug=expected_org_slug)
-        operations = _records(conn, 'SELECT * FROM workflow_submission_operations WHERE '
-                              '(org_slug=? AND principal=? AND operation_key=?) OR submission_id IN '
-                              '(SELECT id FROM workflow_submissions WHERE instance_id=? AND revision=1)',
-                              (row['org_slug'], row['principal'], row['operation_key'], row['instance_id']))
-        if operations:
-            # G's unchanged complete five-key operation/result reader runs first.
-            if (len(operations) != 1 or operations[0]['submission_id'] != row['submission_id']
-                    or operations[0]['request_digest'] != row['request_digest']):
-                raise ValueError('workflow_author_handoff_storage_corrupt')
-            original = _handoff_json(operations[0]['provenance_bytes'], operations[0]['provenance_digest'])
-            if original['request_bytes'] != row['request_bytes'].hex() or original['source_intent'] != proof['source_intent']:
-                raise ValueError('workflow_author_handoff_storage_corrupt')
-            submission = original['submission']
-            if (submission['submission_bytes'] != row['candidate_bytes'].hex()
-                    or submission['submission_digest'] != row['candidate_digest']
-                    or submission['source_result_id'] is not None):
-                raise ValueError('workflow_author_handoff_storage_corrupt')
-        elif conn.execute('SELECT 1 FROM workflow_submissions WHERE id=? OR (instance_id=? AND revision=1)',
-                          (row['submission_id'], row['instance_id'])).fetchone():
-            raise ValueError('workflow_author_handoff_storage_corrupt')
-        # The U3a(b) reader authenticates all declared requests and their actual
-        # owned task/event closure. Missing producer dependencies still refuse.
-        try:
-            from runtime.workflows.submissions import validate_handoff_graph
-        except ImportError as exc:
-            raise ValueError('workflow_author_handoff_graph_validator_unavailable') from exc
-        validate_handoff_graph(conn, row, proof)
-
-
 def _validate_release_database(conn: sqlite3.Connection, layout: str, *, expected_org_slug: str) -> None:
     """Bind naming ownership and compare whole SQL to an independent release DB."""
     from runtime.orchestrator.authority import _workflow_release_schema_digest, _WORKFLOW_RELEASE_REFERENCE_HISTORIES
@@ -2080,34 +1715,6 @@ def _validate_release_database(conn: sqlite3.Connection, layout: str, *, expecte
         raise ValueError('workflow_submission_whole_database_mismatch')
 
 
-def _validate_submission_source_ownership(conn: sqlite3.Connection, layout: str) -> None:
-    """An absent PID never discharges durable possible-launch/recovery work."""
-    queries = (
-        ('workflow_publication_leases', '1'), ('workflow_profile_leases', '1'),
-        ('workflow_publication_journals', "state NOT IN ('cache_installed','aborted')"),
-        ('workflow_profile_operations', "state NOT IN ('published','aborted')"),
-        ('workflow_dispatch_outbox', "state IN ('claimed','running','uncertain') OR (host_launch_started=1 AND state NOT IN ('cancelled','completed'))"),
-        ('workflow_request_task_bridges', "state IN ('claimed','running','uncertain')"),
-        ('workflow_recovery_claims', "state='claimed'"),
-    )
-    if layout in ('E', 'G', 'H', 'I', 'J'):
-        queries += (('workflow_draft_dispatch_intents', "state IN ('claimed','running','uncertain') OR "
-                     "(cancellation_requested=1 AND state NOT IN ('cancelled','failed','completed')) OR "
-                     "(host_launch_started=1 AND state NOT IN ('cancelled','failed','completed'))"),)
-    for table, predicate in queries:
-        if conn.execute(f'SELECT 1 FROM {table} WHERE {predicate} LIMIT 1').fetchone():
-            raise ValueError(f'workflow_submission_source_owner_active: {table}; reconcile its durable owner and host closure')
-
-
-def _retained_rows(conn: sqlite3.Connection) -> dict[str, tuple]:
-    """Exact rowid, original column types/bytes and transitive inbound rows."""
-    result = {}
-    for (table,) in conn.execute("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"):
-        quoted = str(table).replace('"', '""')
-        result[table] = tuple(tuple(row) for row in conn.execute(f'SELECT rowid,* FROM "{quoted}" ORDER BY rowid'))
-    return result
-
-
 def revision_migration_guidance() -> str:
     return ('Stop and retain a compatible I reader. The revision migration command is retired; '
             'startup/reopen/enable never upgrades existing storage.')
@@ -2118,8 +1725,6 @@ def require_document_revision_schema(conn: sqlite3.Connection, *, expected_org_s
         from runtime.workflows.activation import WorkflowActivationError
         raise WorkflowActivationError('workflow_document_revision_schema_required', owner='operator',
                                       required_action=revision_migration_guidance())
-
-
 
 
 def _coding_org_identity(conn: sqlite3.Connection, *, expected_org_slug: str,
