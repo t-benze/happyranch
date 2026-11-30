@@ -32,6 +32,9 @@ providers with unchanged validation and allowance.
 The old activation store and its unused OrgState construction are removed.
 Dormant activation SQL and current sequential document outputs remain.
 
+Old template publication and submission/handoff service classes are removed
+with their retired transports; generic stored source integrity remains.
+
 ## Retired document transports — THR-336 cleanup B
 
 The legacy template publication, activation, selected review request, author
