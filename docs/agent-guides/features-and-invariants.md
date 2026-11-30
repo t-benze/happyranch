@@ -3401,7 +3401,12 @@ downloads. Download is an explicit button in the viewer header. Contract:
   source (≤ 1 MiB fetched, ≤ 200,000 code points / 10,000 lines shown), raster
   images (≤ 20 MiB, ≤ 40 MP, ≤ 1,000 frames and ≤ 400 M frame-pixels, all read
   from the PNG/JPEG/GIF/WebP header before any byte reaches the decoder;
-  over → "too complex", unreadable header → decode failure), static SVG only as
+  over → "too complex", unreadable header → decode failure; with
+  `prefers-reduced-motion: reduce` at open/Retry, a raster whose header has
+  more than one frame (animated GIF/WebP, APNG) is shown as a still PNG of its
+  first frame, made by `createImageBitmap` and a canvas; if the browser cannot
+  make one, the V07-style "isn't shown because reduced motion is on" notice
+  with Download; Download always serves the original bytes), static SVG only as
   `<img>` from a blob URL (≤ 1 MiB; bounded inspection first: ≤ 10,000
   elements, and script, event handlers, foreign content, SMIL animation, CSS
   `@keyframes`/`animation*` in a `<style>` or style attribute, DOCTYPE/entities or any non-fragment `href`/`url()`/`@import` → "This SVG

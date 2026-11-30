@@ -1726,6 +1726,8 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'threads.attachmentViewer.tooLargeDetail': "下载后可查看完整文件。",
   'threads.attachmentViewer.tooComplexTitle': "此文件过于复杂，无法在此安全预览。",
   'threads.attachmentViewer.tooComplexDetail': "你仍可下载该文件。",
+  'threads.attachmentViewer.animatedTitle': "已开启减少动态效果，因此不显示此动态图像。",
+  'threads.attachmentViewer.animatedDetail': "你仍可下载该文件。",
   'threads.attachmentViewer.unsafeSvgTitle': "无法安全预览此 SVG。",
   'threads.attachmentViewer.unsafeSvgDetail': "你仍可下载原始文件。",
   'threads.attachmentViewer.wideContent': "{name}：长行，可横向滚动",

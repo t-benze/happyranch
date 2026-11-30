@@ -81,7 +81,7 @@ import './attachmentViewer.css';
 
 const AttachmentPdfView = lazy(() => import('./AttachmentPdfView'));
 
-type Notice = 'unsupported' | 'tooLarge' | 'tooComplex' | 'unsafeSvg' | 'codec' | 'decode' | 'notText' | 'passwordPdf';
+type Notice = 'unsupported' | 'tooLarge' | 'tooComplex' | 'animated' | 'unsafeSvg' | 'codec' | 'decode' | 'notText' | 'passwordPdf';
 
 type ViewState =
   | { kind: 'loading' }
@@ -151,6 +151,36 @@ function fence(signal: AbortSignal): void {
   if (signal.aborted) throw new DOMException('Preview load cancelled', 'AbortError');
 }
 
+/** D8: prefers-reduced-motion, read once per load (open/Retry). */
+function prefersReducedMotion(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/**
+ * Reduced motion (D8): a still PNG of an animated raster's first frame.
+ * `createImageBitmap` decodes only the first frame (GIF, APNG, animated WebP),
+ * at the header-admitted size. Returns 'unavailable' when this browser cannot
+ * produce a still; throws on a decode failure or a cancelled load.
+ */
+async function firstFrameStill(source: Blob, signal: AbortSignal): Promise<Blob | 'unavailable'> {
+  if (typeof createImageBitmap !== 'function') return 'unavailable';
+  const bitmap = await createImageBitmap(source);
+  try {
+    fence(signal);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d');
+    if (!context) return 'unavailable';
+    context.drawImage(bitmap, 0, 0);
+    const still = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    fence(signal);
+    return still ?? 'unavailable';
+  } finally {
+    bitmap.close();
+  }
+}
+
 /** Resolve the preview for one attachment. Object URLs come only from `urls`. */
 async function loadPreview(
   slug: string,
@@ -160,6 +190,7 @@ async function loadPreview(
   signal: AbortSignal,
   urls: UrlSink,
   onAccessGranted: () => void,
+  reducedMotion: boolean,
 ): Promise<ViewState> {
   const budget = fetchBudget(family);
   const declared = attachment.size_bytes;
@@ -213,6 +244,7 @@ async function loadPreview(
       fence(signal);
       let width: number | null = null;
       let height: number | null = null;
+      let source = new Blob([bytes], { type: renderMimeType(attachment.display_name, attachment.content_type, family) });
       if (family === 'svg') {
         const text = decodeText(bytes, false);
         const verdict = text === null ? 'malformed' : inspectSvg(text);
@@ -226,8 +258,22 @@ async function loadPreview(
         if (verdict === 'malformed' || !header) return { kind: 'notice', notice: 'decode' };
         width = header.width;
         height = header.height;
+        // Reduced motion: never hand animated bytes to <img>. Show a still
+        // first frame; if this browser can't make one, explain instead.
+        if (reducedMotion && header.frames > 1) {
+          let still: Blob | 'unavailable';
+          try {
+            still = await firstFrameStill(source, signal);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            return { kind: 'notice', notice: 'decode' };
+          }
+          fence(signal);
+          if (still === 'unavailable') return { kind: 'notice', notice: 'animated' };
+          source = still;
+        }
       }
-      const url = urls.create(new Blob([bytes], { type: renderMimeType(attachment.display_name, attachment.content_type, family) }));
+      const url = urls.create(source);
       if (url === null) throw new DOMException('Preview load cancelled', 'AbortError');
       return { kind: 'image', url, svg: family === 'svg', width, height };
     }
@@ -256,6 +302,7 @@ const NOTICE_COPY: Record<Notice, { title: string; detail?: string; icon: Lucide
   unsupported: { title: 'unsupported', icon: FileQuestion, tone: 'neutral' },
   tooLarge: { title: 'tooLargeTitle', detail: 'tooLargeDetail', icon: FileX, tone: 'neutral' },
   tooComplex: { title: 'tooComplexTitle', detail: 'tooComplexDetail', icon: FileX, tone: 'neutral' },
+  animated: { title: 'animatedTitle', detail: 'animatedDetail', icon: FileX, tone: 'neutral' },
   unsafeSvg: { title: 'unsafeSvgTitle', detail: 'unsafeSvgDetail', icon: ShieldAlert, tone: 'warn' },
   codec: { title: 'codecTitle', detail: 'codecDetail', icon: FileX, tone: 'neutral' },
   decode: { title: 'decodeTitle', detail: 'decodeDetail', icon: TriangleAlert, tone: 'bad', retry: true },
@@ -571,7 +618,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
     setAccessKnown(false);
     setDimensions(null);
     const granted = () => { if (generation.current === gen) setAccessKnown(true); };
-    loadPreview(slug, threadId, attachment, family, controller.signal, urls, granted).then(
+    loadPreview(slug, threadId, attachment, family, controller.signal, urls, granted, prefersReducedMotion()).then(
       (next) => {
         if (generation.current !== gen) return;
         if (next.kind === 'image' && next.width !== null && next.height !== null) {

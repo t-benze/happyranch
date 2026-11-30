@@ -1801,6 +1801,8 @@ export const en = {
   'threads.attachmentViewer.tooLargeDetail': "Download it to view the complete file.",
   'threads.attachmentViewer.tooComplexTitle': "This file is too complex to preview safely here.",
   'threads.attachmentViewer.tooComplexDetail': "You can still download it.",
+  'threads.attachmentViewer.animatedTitle': "This animated image isn’t shown because reduced motion is on.",
+  'threads.attachmentViewer.animatedDetail': "You can still download it.",
   'threads.attachmentViewer.unsafeSvgTitle': "This SVG cannot be safely previewed.",
   'threads.attachmentViewer.unsafeSvgDetail': "You can still download the original file.",
   'threads.attachmentViewer.wideContent': "{name}: wide lines, scroll horizontally",
