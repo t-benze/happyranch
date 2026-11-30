@@ -93,3 +93,92 @@ thread scope. Raw `failed_cleanup` history and selected-history cleanup diagnost
 remain available after release; delivery permission is a separate interpretation.
 Before-COMMIT failures retain the obstruction; unknown COMMIT/restoration aborts
 startup without retry. See [the lifecycle contract](runtime-lifecycle.md#narrow-previous-boot-thread-release-thr-357-fix-1--1136).
+
+## Native launch attempt evidence
+
+The three append-only audit actions are `native_launch_attempt_eligible`,
+`native_launch_attempt_started` and `native_launch_attempt_failed_before_start`.
+Phase is encoded in the action, not a payload discriminator. Every row carries
+the supervisor-minted `attempt_id`, `invocation_kind`, `logical_id`, `agent`,
+nullable `session_id`, zero-based `retry_ordinal` and UTC `observed_at`.
+`terminal_reason` occurs only on failed-before-start. The ordinal is the actual
+supervisor outcome attempt, including retained task/thread/producer retry state;
+it does not rely on a stale producer request ordinal. `observed_at` is occurrence
+time; the shared audit writer stamps `audit_log.timestamp` at insertion. The read
+helper uses occurrence time for windows, start times and session-failure joins,
+including late writes. The Web action-level registry
+classifies eligible/started as dispatch and failed-before-start as failure;
+narratives are supplied in English and Simplified Chinese within the Audit feature.
+
+Task rows use the actual task ID, even where admission's logical id is a draft
+request key. Non-task rows use `thread:<thread_id>`, `dream:<dream_id>`,
+`wake:<work_hour_id>` and `schedule:<schedule_id>`. This follows the existing
+collision-free generic scope convention documented under artifacts/config in
+[features and invariants](../features-and-invariants.md); it changes neither
+`audit_log.task_id` meaning nor historical lifecycle scope keys. No migration,
+index or backfill is added; existing task/action indices are reused.
+
+Human failed-leaf recovery reads these task-scoped rows as informational
+observations for exactly the three actions above, including original and
+recovery-session attempts. The rows and payloads remain intact. They neither
+select a recovery result nor establish its cause; selected owner/session/result
+checks and foreign/unknown-action rejection remain unchanged. See the
+[recovery-history contract](task-orchestration.md).
+
+Launch/supervisor paths only submit bounded in-memory queue entries; they never
+perform or await the sink write. Full queues drop immediately and increment
+`not_measured`. The single off-launch worker delegates through `AuditLogger` to
+the existing synchronized `Database.insert_audit_log`: exactly one row's
+INSERT+commit per transaction, with no batching or wait between rows under the
+DB lock. The independent SQLite writer connection is removed. Audit writes
+cannot enter a native lifecycle/boundary transaction; the shared lock serializes
+them after its owner releases it. An already-open transaction is refused without
+committing or rolling back its owner's work. Failed audit SQL rolls back its own
+row under the same lock before returning to the worker. Observation submission
+does not change the original freeze/abandon/cleanup/publication/lease steps.
+
+Accepted residual: shared-DB single-row contention, **including a storage-stalled
+INSERT+commit**, can delay native admission/start/terminal persistence and thus
+launch/lease completion when those paths need the same DB. This is the coupling
+of any existing concurrent audit row; the writer does not isolate native DB
+work from a stalled commit. The 100ms deadline counts measurement loss and
+skips expired queued writes; it does not interrupt an active commit or release
+its lock. Sink raises, timeouts and drops do not replace the launch outcome and
+increment `not_measured` once per write. Late active writes may still persist.
+
+`runtime/daemon/launch_attempts.py:read_launch_attempts` returns separate pages
+for recent attempts, unresolved, failed-before-start and post-start failure
+evidence. Each page fetches 51, returns at most 50 summaries and exposes
+`more_results_available` and `next_before_id`, without an exact list total.
+Callers retain `cutoff_id`, `since` and the independent cursors for subsequent
+pages. The audit watermark freezes action membership; existing task result
+sources are observed at the current read snapshot and can acquire later evidence.
+A zero-busy-timeout read-only connection and 250ms SQLite VM deadline bound the
+source query. Budget/DB failure marks the source unavailable and pagination
+unknown, rather than reporting an empty complete population.
+
+Eligible-only and started-only observations remain `unresolved`; no success or
+failure is inferred from age, a missing callback, current task state, cleanup
+state or absence of a later row. The helper separately links persisted failed
+`task_results` by exact task/agent/runtime-session and an occurrence at or after
+positive start. This is **session-level failure evidence**, not an outcome or
+cause assigned to each retry sharing that session. Existing non-task failure
+audits lack a matching runtime-session identity; the helper does not claim that
+scope-only matches establish a post-start failure. It exposes task, thread and
+audit investigation links only to routes present in `web/src/routes.tsx`.
+The process-lifetime `not_measured` counter is independent of the selected org
+and window. Recording is explicitly forward-only and partial. No Health payload
+is wired by this module and no rate is computed.
+
+Focused standalone verification (synthetic SQLite, supervisor/backend boundary
+fixtures and real local generic/custom executor children, no provider calls):
+`PYTHONPATH=$PWD uv run --frozen pytest scripts/test_native_launch_attempts.py -q --tb=short`.
+The fixtures isolate the unrelated org guardian and cover all five launch kinds,
+the two exclusions, positive PID versus placeholder PID, frozen pre-start
+reasons, fresh/restored retries, cleanup failure stage, actual shared-writer
+raising/stalled commits, native transaction exclusion, external DB locks, bounded
+queue drops, unresolved reporting, exact session evidence and pagination.
+The same venue drives the real fresh-org schema, roster, supervisor/shared sink
+and human failed-recovery history reader: all three native actions preserve an
+eligible selected recovery; a foreign unknown action still yields
+`ambiguous_history` and wrong selected owner/session/result still refuses.

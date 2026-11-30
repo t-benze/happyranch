@@ -439,6 +439,7 @@ async def _run_schedule(
             AdmissionRequest(
                 org=org_state.slug,
                 invocation_kind="schedule",
+                launch_audit_sink=AuditLogger(org_state.db).native_launch_sink(f"schedule:{schedule_id}", session_id),
                 move_reservation=_move_owner,
                 on_started=(lambda _pid: _move_owner.on_started()) if _move_owner is not None else None,
                 agent_id=record.agent_name,

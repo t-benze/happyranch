@@ -444,6 +444,7 @@ async def _run_dream(
                 AdmissionRequest(
                     org=org_state.slug,
                     invocation_kind="dream",
+                    launch_audit_sink=AuditLogger(org_state.db).native_launch_sink(f"dream:{dream_id}", session_id),
                     move_reservation=_move_owner,
                     on_started=(lambda _pid: _move_owner.on_started()) if _move_owner is not None else None,
                     agent_id=dream.agent_name,
