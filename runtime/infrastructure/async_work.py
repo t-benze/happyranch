@@ -18,7 +18,16 @@ async def joined_thread(operation: Callable[..., Any], *args: Any, **kwargs: Any
             await asyncio.shield(work)
         except asyncio.CancelledError as exc:
             cancellation = cancellation or exc
-    result = work.result()
+        except BaseException:
+            # Consume the SAME worker's outcome below; its failure must not
+            # replace a cancellation already delivered to this caller.
+            break
+    try:
+        result = work.result()
+    except BaseException as exc:
+        if cancellation is not None:
+            raise cancellation from exc
+        raise
     if cancellation is not None:
         raise cancellation
     return result

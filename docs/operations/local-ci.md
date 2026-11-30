@@ -5348,6 +5348,11 @@ sequential stage, Pause page/root discovery, zombie scanning, loop-owned raw
 queue delivery, cancellation ownership and watchdog output during all four
 lock acquisition forms. The release reader must wait for another connection
 owner. No daemon, live org, provider, retired suite or integration run is used.
+The pending-job journal branch and admitted registration each exercise a real
+other-thread lock hold and heartbeat. Registration executes a private exit-zero
+job, with no provider. Real OrgState sequential/Pause/zombie entrypoints must
+refuse close and retain the existing shutdown join until native retirement.
+Cancellation followed by native failure must stop subsequent sweep stages.
 Existing schema-load settlement cases retain real atomic writer/publication
 coverage. Full lint/static and publication use the durable jobs contract;
 behavioral exercises add no required check or trigger.

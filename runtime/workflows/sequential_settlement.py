@@ -241,6 +241,12 @@ def observe_stalls(org: Any) -> None:
 
 async def sweep_sequential(org: Any, queue: Any, *, publish: bool = True) -> None:
     """Shared startup/periodic hook; each failure domain remains independent."""
+    with org._runner_lifetime() as admitted:
+        if admitted:
+            await _sweep_sequential(org, queue, publish=publish)
+
+
+async def _sweep_sequential(org: Any, queue: Any, *, publish: bool) -> None:
     if queue is not None and hasattr(queue, "bind_loop"):
         queue.bind_loop(asyncio.get_running_loop())
     try:

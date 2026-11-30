@@ -16,10 +16,11 @@ import os
 import shutil
 import signal
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from runtime.org_secrets.matching import BLOCK_BYTES, StreamingMasker
 from runtime.org_secrets.output import current_snapshot
@@ -268,13 +269,13 @@ def _require_job_attachment(db, org_slug):
             raise DeferredTeamMove('job_registration_unavailable')
 
 
-def _validate_registration_identity(registration, *, running_task=False):
+def _validate_registration_identity(registration, *, running_task=False, current_task=None):
     from runtime.orchestrator.producer_move import owner_for
     from runtime.orchestrator.team_move import DeferredTeamMove
     r = registration
     _require_job_attachment(r.db, r.org_slug)
     if (_RUNNER_TASKS.get(r.key) is not r or r.released or r.task.done()
-            or running_task and asyncio.current_task() is not r.task):
+            or running_task and (current_task if current_task is not None else asyncio.current_task()) is not r.task):
         raise DeferredTeamMove('job_registration_unavailable')
     admission = owner_for(r.db)
     if r.owner is None:
@@ -294,10 +295,10 @@ def _validate_registration_identity(registration, *, running_task=False):
     return r
 
 
-def _validate_registration(registration, *, running_task=False):
+def _validate_registration(registration, *, running_task=False, current_task=None):
     """Exhaustive durable validation at ownership/lifecycle boundaries."""
     from runtime.orchestrator.team_move import DeferredTeamMove
-    r = _validate_registration_identity(registration, running_task=running_task)
+    r = _validate_registration_identity(registration, running_task=running_task, current_task=current_task)
     if r.owner is not None:
         with r.db._lock:
             states = r.owner.admission.history_uncommitted()
@@ -321,12 +322,12 @@ def _validate_output_registration(registration):
     return r
 
 
-def _capture_registration(db, job_id, owner):
+def _capture_registration(db, job_id, owner, *, current_task=None):
     from runtime.orchestrator.team_move import DeferredTeamMove
     r = _RUNNER_TASKS.get((db, job_id))
     if r is None or r.owner is not owner:
         raise DeferredTeamMove('job_registration_unavailable')
-    return _validate_registration(r, running_task=True)
+    return _validate_registration(r, running_task=True, current_task=current_task)
 
 
 def _signal_registered_job(r, reason, sig=signal.SIGTERM):
@@ -462,32 +463,31 @@ def fire_resume_check_for_job(org: "object", job_id: str) -> None:
             orch._team_moves.defer_task(row['id'], {'trigger': 'job_terminal', 'triggering_job_id': job_id})
 
 
-def register_runner_task(job_id: str, task: asyncio.Task, *, db, org_slug, move_owner=None):
-    """Called synchronously after create_task, before the caller yields."""
+def _registration_record(job_id: str, db: Any, org_slug: str, move_owner: Any) -> Any:
     from runtime.orchestrator.producer_move import owner_for
     from runtime.orchestrator.team_move import DeferredTeamMove
+    record = db.get_job(job_id)
+    admission = owner_for(db)
+    if record is None or (admission is None) != (move_owner is None):
+        raise DeferredTeamMove('job_registration_unavailable')
+    identity = None if move_owner is None else _owner_identity(move_owner)
+    if identity is not None and identity[:6] != (
+            org_slug, 'job', job_id, job_id, record.agent_name, record.task_id):
+        raise DeferredTeamMove('job_registration_unavailable')
+    return record
+
+
+def _install_runner_task(job_id: str, task: asyncio.Task, *, db: Any, org_slug: str,
+                         move_owner: Any, record: Any) -> _JobRegistration:
+    """Loop-owned registry/callback installation; never reads the database."""
+    from runtime.orchestrator.team_move import DeferredTeamMove
     key = db, job_id
-    try:
-        if key in _RUNNER_TASKS:
-            raise DeferredTeamMove('job_registration_unavailable')
-        record = db.get_job(job_id)
-        admission = owner_for(db)
-        if record is None or (admission is None) != (move_owner is None):
-            raise DeferredTeamMove('job_registration_unavailable')
-        identity = None if move_owner is None else _owner_identity(move_owner)
-        if identity is not None and identity[:6] != (
-                org_slug, 'job', job_id, job_id, record.agent_name, record.task_id):
-            raise DeferredTeamMove('job_registration_unavailable')
-        r = _JobRegistration(db, org_slug, job_id, record.task_id, record.agent_name,
-                             task, move_owner, identity,
-                             attempt=None if move_owner is None else _attempt_identity(move_owner))
-        _RUNNER_TASKS[key] = r
-        _validate_registration(r)
-    except BaseException:
-        task.cancel()  # registration refusal must never leave an unregistered launch
-        if 'r' in locals() and _RUNNER_TASKS.get(key) is r:
-            del _RUNNER_TASKS[key]
-        raise
+    if key in _RUNNER_TASKS:
+        raise DeferredTeamMove('job_registration_unavailable')
+    r = _JobRegistration(db, org_slug, job_id, record.task_id, record.agent_name,
+        task, move_owner, None if move_owner is None else _owner_identity(move_owner),
+        attempt=None if move_owner is None else _attempt_identity(move_owner))
+    _RUNNER_TASKS[key] = r
     def finished(done):
         error = None if done.cancelled() else done.exception()
         # Failed/ambiguous persistence keeps the actual uncertain registration.
@@ -501,6 +501,51 @@ def register_runner_task(job_id: str, task: asyncio.Task, *, db, org_slug, move_
                 r.org_slug, r.job_id, error)
     task.add_done_callback(finished)
     return r
+
+
+def register_runner_task(job_id: str, task: asyncio.Task, *, db, org_slug, move_owner=None):
+    """Synchronous callers install before their next yield."""
+    r = None
+    try:
+        record = _registration_record(job_id, db, org_slug, move_owner)
+        r = _install_runner_task(job_id, task, db=db, org_slug=org_slug,
+            move_owner=move_owner, record=record)
+        _validate_registration(r)
+        return r
+    except BaseException:
+        task.cancel()
+        if r is not None and _RUNNER_TASKS.get(r.key) is r:
+            del _RUNNER_TASKS[r.key]
+        raise
+
+
+async def start_registered_job(job_id: str, operation: Callable[[Any], Awaitable[Any]], *,
+                               db: Any, org_slug: str, move_owner: Any = None) -> _JobRegistration:
+    """Native validation completes before the loop-owned job may launch."""
+    from runtime.infrastructure.async_work import joined_thread
+    record = await joined_thread(_registration_record, job_id, db, org_slug, move_owner)
+    ready = asyncio.Event()
+    async def gated_run() -> Any:
+        await ready.wait()
+        return await operation(move_owner)
+    task = asyncio.create_task(gated_run())
+    r = None
+    try:
+        r = _install_runner_task(job_id, task, db=db, org_slug=org_slug,
+            move_owner=move_owner, record=record)
+        if move_owner is not None:
+            move_owner.detached = True  # refusal retains the original uncertain owner
+        await joined_thread(_validate_registration, r)
+        ready.set()
+        return r
+    except BaseException:
+        # The gate was never opened. No unregistered launch can escape even
+        # when cancellation lands while native registration validation retires.
+        task.cancel()
+        if r is not None and _RUNNER_TASKS.get(r.key) is r:
+            del _RUNNER_TASKS[r.key]
+        await asyncio.gather(task, return_exceptions=True)
+        raise
 
 
 def _interpreter_binary(interpreter: str) -> str | None:
@@ -676,6 +721,7 @@ async def run_job(
     workspace_root: str | None = None,
     move_owner=None,
     registration=None,
+    attachment=None,
 ) -> JobRunResult:
     """Spawn the script, pump streams, return JobRunResult.
 
@@ -697,10 +743,19 @@ async def run_job(
     The first established real local or successfully signalled external cause
     wins for this execution. A later Stop cannot rewrite timeout/output_cap.
     """
+    from runtime.infrastructure.async_work import joined_thread
+    current_task = asyncio.current_task()
+    async def admission_work(operation: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        with (attachment._runner_lifetime() if attachment is not None else nullcontext(True)) as admitted:
+            if not admitted:
+                from runtime.orchestrator.team_move import DeferredTeamMove
+                raise DeferredTeamMove('job_registration_unavailable')
+            return await joined_thread(operation, *args, **kwargs)
     if job_id is not None:
         if registration is None or (registration.job_id, registration.task_id, registration.owner) != (job_id, task_id, move_owner):
             raise ValueError('job_registration_unavailable')
-        _validate_registration(registration, running_task=True)
+        await admission_work(_validate_registration, registration,
+            running_task=True, current_task=current_task)
     binary = _interpreter_binary(interpreter)
     if binary is None:
         raise FileNotFoundError(f"interpreter unavailable: {interpreter}")
@@ -729,12 +784,14 @@ async def run_job(
                 child_env.pop("HAPPYRANCH_TASK_SCRATCH_MANIFEST", None)
             child_env = apply_task_scratch_environment(child_env)
         if move_owner is not None:
-            move_owner.executor = interpreter
-            move_owner.before_fifo()
-            move_owner.commit()
-            if registration is not None:
-                registration.attempt = _attempt_identity(move_owner)
-                _validate_registration(registration, running_task=True)
+            def admit_launch() -> None:
+                move_owner.executor = interpreter
+                move_owner.before_fifo()
+                move_owner.commit()
+                if registration is not None:
+                    registration.attempt = _attempt_identity(move_owner)
+                    _validate_registration(registration, running_task=True, current_task=current_task)
+            await admission_work(admit_launch)
         inherited = ()
         if registration is not None:
             from runtime.infrastructure.org_access_fence import OrgAccessHeld

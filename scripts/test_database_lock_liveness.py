@@ -5,6 +5,7 @@ import asyncio
 from contextlib import ExitStack, contextmanager
 from collections.abc import Awaitable, Callable, Iterator
 import logging
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -18,15 +19,17 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runtime.daemon.queue import TaskQueue
+from runtime.daemon.org_state import OrgState
 from runtime.daemon.zombie_reaper import zombie_reaper_loop
 from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.database import Database
 from runtime.infrastructure.db import lock_diagnostics
 from runtime.infrastructure.task_pause_controls import TaskPauseStore, install_pause_schema
-from runtime.models import TaskRecord, TaskStatus
+from runtime.models import BlockKind, JobInterpreter, JobRecord, TaskRecord, TaskStatus
 from runtime.orchestrator.task_pause import discover_pause_work, discover_root_pause_work
 from runtime.orchestrator.workflow_continuation import WorkflowContinuation
 from runtime.workflows.sequential_settlement import sweep_sequential
+from scripts.test_agent_retirement import fixture
 
 
 @contextmanager
@@ -35,6 +38,9 @@ def private_org() -> Iterator[tuple[Any, TaskQueue]]:
         db = Database(Path(temp) / 'org.db')
         queue = TaskQueue()
         org = SimpleNamespace(slug='synthetic', db=db, workflow_sequential_dispatch=None)
+        org._runner_admission_closed = False
+        org._runner_tasks = set()
+        org._runner_lifetime = lambda: OrgState._runner_lifetime(org)
         org.orchestrator = SimpleNamespace(_db=db, _queue=queue, _sessions=None)
         org.orchestrator._workflow_continuation = WorkflowContinuation(org)
         install_pause_schema(db, org_slug=org.slug)
@@ -74,6 +80,166 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_job_registration_preserves_loop_heartbeat(self) -> None:
+        # The admitted branch must also leave raw launch/callback installation
+        # on its loop while its durable registration waits for the real DB.
+        from runtime.daemon import jobs_runner
+        from runtime.daemon.routes import jobs
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, _):
+                org.db.insert_task(TaskRecord(id='TASK-901', brief='synthetic', assigned_agent='worker',
+                    team='retiring', status=TaskStatus.IN_PROGRESS, block_kind=BlockKind.DELEGATED,
+                    current_session_id='sess-synthetic'))
+                org.db.insert_job(JobRecord(id='JOB-901', task_id='TASK-901', agent_name='worker',
+                    title='synthetic', rationale='synthetic', script_text='exit 0',
+                    interpreter=JobInterpreter.BASH, created_at='2026-11-30T00:00:00+00:00'))
+                original = jobs_runner._validate_registration
+                loop = asyncio.get_running_loop()
+                heartbeats = []
+                def validate(registration: Any, **kwargs: Any) -> Any:
+                    if registration.process is None:
+                        with held_lock(org.db, seconds=.8) as release:
+                            started = time.monotonic()
+                            loop.call_soon_threadsafe(loop.call_later, .02,
+                                lambda: heartbeats.append(time.monotonic() - started))
+                            try:
+                                return original(registration, **kwargs)
+                            finally:
+                                release.set()
+                    return original(registration, **kwargs)
+                with patch.object(jobs_runner, '_validate_registration', side_effect=validate):
+                    result = await jobs._run_job_core(org, job_id='JOB-901', cwd_override=None, timeout_override=None)
+                    self.assertEqual(result['status'], 'running', result)
+                    registration = jobs_runner._RUNNER_TASKS[(org.db, 'JOB-901')]
+                    await asyncio.wait_for(asyncio.shield(registration.task), 8)
+                    await asyncio.sleep(.03)  # Observe even a timer starved until after registration.
+                self.assertEqual(result['status'], 'running')
+                self.assertEqual(org.db.get_job('JOB-901').exit_code, 0)
+                self.assertTrue(heartbeats)
+                self.assertLess(max(heartbeats), .3, 'job registration blocked the loop heartbeat')
+
+    async def test_pending_job_admission_preserves_loop_heartbeat(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, _):
+                root_id, job_id = 'TASK-901', 'JOB-901'
+                org.db.insert_task(TaskRecord(id=root_id, brief='synthetic', assigned_agent='worker',
+                    team='retiring', status=TaskStatus.IN_PROGRESS, block_kind=BlockKind.BLOCKED_ON_JOB,
+                    blocked_on_job_ids='["JOB-901"]', current_session_id='sess-synthetic'))
+                org.db.insert_job(JobRecord(id=job_id, task_id=root_id, agent_name='worker',
+                    title='synthetic', rationale='synthetic', script_text='exit 0',
+                    interpreter=JobInterpreter.BASH, created_at='2026-11-30T00:00:00+00:00'))
+                store = org.db._task_pause_store
+                from runtime.orchestrator.task_pause import fingerprint
+                with store.writer(root_id):
+                    control = store.ensure_uncommitted(root_id)
+                    control['journal']['entries'].append(dict(id=f'job:{job_id}', org=org.slug,
+                        root_task_id=root_id, task_id=root_id, agent='worker', session_id='sess-synthetic',
+                        owner='job', owner_identity={'job_id': job_id},
+                        fingerprint=fingerprint(org.db.get_task(root_id)), generation=0, phase='pending_job',
+                        retry={}, context={}, started_at=None, captured_generation=None))
+                    store.save_journal_uncommitted(control)
+                # Hold at the actual job admission boundary, after native root
+                # discovery. Delegate every read; no admission/provenance is mocked.
+                from runtime.daemon.routes import jobs
+                original = jobs._run_job_core
+                loop = asyncio.get_running_loop()
+                heartbeats = []
+                async def contended_admission(*args: Any, **kwargs: Any) -> dict:
+                    with held_lock(org.db, seconds=.8) as release:
+                        started = time.monotonic()
+                        loop.call_later(.02, lambda: heartbeats.append(time.monotonic() - started))
+                        try:
+                            return await original(*args, **kwargs)
+                        finally:
+                            release.set()
+                with patch.object(jobs, '_run_job_core', side_effect=contended_admission):
+                    await discover_root_pause_work(org, org.orchestrator._queue, root_id, 0)
+                self.assertTrue(heartbeats, 'actual pending-job admission branch was not reached')
+                self.assertLess(max(heartbeats), .3, 'pending job admission blocked the loop heartbeat')
+                self.assertEqual(org.db.get_job(job_id).status.value, 'pending')
+                with org.db.coherent_read_view():
+                    self.assertEqual(store.row_uncommitted(root_id)['journal']['entries'][0]['phase'], 'pending_job')
+
+    async def test_native_sweep_blocks_close_and_joins_shutdown(self) -> None:
+        # Distinct entrypoints share the same original-attachment contract.
+        for stage in ('sequential', 'pause', 'zombie'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, _):
+                    entered, release = threading.Event(), threading.Event()
+                    from runtime.workflows import sequential_settlement as settlement
+                    from runtime.orchestrator import task_pause
+                    from runtime.daemon import zombie_reaper
+                    target, symbol = ((settlement, '_page') if stage == 'sequential' else
+                        (task_pause, '_pause_discovery_page') if stage == 'pause' else
+                        (zombie_reaper, '_sweep_org_zombies'))
+                    native = getattr(target, symbol)
+                    errors = []
+                    def blocked(*args: Any, **kwargs: Any) -> Any:
+                        entered.set()
+                        release.wait(3)
+                        try:
+                            return native(*args, **kwargs)
+                        except BaseException as exc:
+                            errors.append(exc)
+                            raise
+                    state = SimpleNamespace(queue=org.orchestrator._queue,
+                        orgs_snapshot=lambda: {org.slug: org})
+                    operation = (lambda: sweep_sequential(org, state.queue, publish=False)) if stage == 'sequential' else (
+                        (lambda: discover_pause_work(org, state.queue)) if stage == 'pause' else
+                        (lambda: zombie_reaper_loop(state, interval_seconds=0)))
+                    with patch.object(target, symbol, side_effect=blocked):
+                        work = asyncio.create_task(operation())
+                        drain = None
+                        try:
+                            async with asyncio.timeout(2):
+                                while not entered.is_set():
+                                    await asyncio.sleep(.005)
+                            with self.assertRaisesRegex(RuntimeError, 'in_flight'):
+                                org._assert_runners_idle()
+                            with self.assertRaisesRegex(RuntimeError, 'in_flight'):
+                                org.close()
+                            self.assertIn(work, org._runner_tasks)
+                            # Existing app shutdown fences starts, cancels registered
+                            # callers, then gathers them before close_all.
+                            org._runner_admission_closed = True
+                            for runner in tuple(org._runner_tasks):
+                                runner.cancel()
+                            drain = asyncio.gather(*org._runner_tasks, return_exceptions=True)
+                            await asyncio.sleep(.02)
+                            self.assertFalse(drain.done(), 'shutdown abandoned the native DB user')
+                        finally:
+                            release.set()
+                            work.cancel()
+                            await asyncio.gather(work, return_exceptions=True)
+                            if drain is not None:
+                                await drain
+                        self.assertEqual(errors, [], 'native work resumed on a closed DB')
+                        self.assertEqual(org._runner_tasks, set())
+                        org._assert_runners_idle()
+
+    async def test_cancellation_survives_native_failure(self) -> None:
+        with private_org() as (org, queue):
+            entered, release = threading.Event(), threading.Event()
+            def failed_page(*args: Any) -> None:
+                entered.set()
+                release.wait(2)
+                raise sqlite3.OperationalError('synthetic native read failure')
+            with patch('runtime.workflows.sequential_settlement._page', side_effect=failed_page), \
+                    patch('runtime.workflows.sequential_settlement.observe_stalls') as later:
+                work = asyncio.create_task(sweep_sequential(org, queue, publish=False))
+                try:
+                    async with asyncio.timeout(1):
+                        while not entered.is_set():
+                            await asyncio.sleep(.005)
+                    work.cancel()
+                    await asyncio.sleep(.02)
+                    self.assertFalse(work.done())
+                finally:
+                    release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await work
+                later.assert_not_called()
+
     async def responsive(self, org: Any, operation: Callable[[], Awaitable[Any]]) -> None:
         with held_lock(org.db) as release:
             work = asyncio.create_task(operation())

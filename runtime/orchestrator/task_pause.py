@@ -1239,11 +1239,14 @@ def restore_pause_preparations(orch: Any) -> None:
 
 
 async def discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: int) -> bool:
-    from runtime.infrastructure.async_work import joined_thread
-    loop = asyncio.get_running_loop()
-    if queue is not None and hasattr(queue, "bind_loop"):
-        queue.bind_loop(loop)
-    return await joined_thread(_discover_root_pause_work, org, queue, root_id, generation, loop)
+    with org._runner_lifetime() as admitted:
+        if not admitted:
+            return False
+        from runtime.infrastructure.async_work import joined_thread
+        loop = asyncio.get_running_loop()
+        if queue is not None and hasattr(queue, "bind_loop"):
+            queue.bind_loop(loop)
+        return await joined_thread(_discover_root_pause_work, org, queue, root_id, generation, loop)
 
 
 def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: int,
@@ -1397,20 +1400,23 @@ def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: in
 
 async def discover_pause_work(org: Any, queue: Any) -> None:
     """Bounded durable rediscovery through the existing owner publishers."""
-    store = getattr(org.db, "_task_pause_store", None)
-    if store is None or queue is None:
-        return
-    # One bounded page per sweep, retaining cursor only as a traversal aid.
-    # Historical ended roots need traversal only while release is pending.
-    cursor = getattr(store, "_discovery_cursor", "")
-    from runtime.infrastructure.async_work import joined_thread
-    roots = await joined_thread(_pause_discovery_page, org, cursor)
-    if not roots:
-        store._discovery_cursor = ""
-        return
-    for root_id, generation in roots:
-        if await discover_root_pause_work(org, queue, root_id, generation):
-            store._discovery_cursor = root_id
+    with org._runner_lifetime() as admitted:
+        if not admitted:
+            return
+        store = getattr(org.db, "_task_pause_store", None)
+        if store is None or queue is None:
+            return
+        # One bounded page per sweep, retaining cursor only as a traversal aid.
+        # Historical ended roots need traversal only while release is pending.
+        cursor = getattr(store, "_discovery_cursor", "")
+        from runtime.infrastructure.async_work import joined_thread
+        roots = await joined_thread(_pause_discovery_page, org, cursor)
+        if not roots:
+            store._discovery_cursor = ""
+            return
+        for root_id, generation in roots:
+            if await discover_root_pause_work(org, queue, root_id, generation):
+                store._discovery_cursor = root_id
 
 
 def _pause_discovery_page(org: Any, cursor: str) -> list:
