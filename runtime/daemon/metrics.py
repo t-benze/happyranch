@@ -152,6 +152,8 @@ class MetricsRegistry:
 
     def __init__(self) -> None:
         self._start_monotonic: float = _time.monotonic()
+        from runtime.daemon.job_liveness import JobLivenessCache
+        self.job_liveness = JobLivenessCache()
         self._wall_clock_start: float = _time.time()
         # Per-loop tick store: {loop_name: dict}
         self._loops: dict[str, dict] = {}

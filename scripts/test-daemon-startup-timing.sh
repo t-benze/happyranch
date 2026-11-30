@@ -255,7 +255,7 @@ async def snapshot_startup():
     metrics_expect(state.metrics_store.row_count() == 0 and state._last_metrics_snapshot_at == 0,
                    'no-pre-serving-write')
     # Live route composes its own content; history supports an empty store.
-    assert metrics(request)['tasks'] == {'pending_and_in_flight': 0}
+    assert metrics(request)['tasks']['pending_and_in_flight'] == 0
     metrics_expect(metrics_history(request, since=None, until=None, limit=500)['snapshots'] == [],
                    'pre-serving-history-empty')
     refused = entry._DiagnosticServer(entry.uvicorn.Config(metrics_app), metrics_app)
@@ -271,7 +271,12 @@ async def snapshot_startup():
     await asyncio.sleep(0)
     metrics_expect(state.metrics_store.row_count() == 1, 'first-write-after-serving')
     # Freeze source/composition clocks while comparing the two real consumers.
+    cache = state.metrics_registry.job_liveness
+    if cache._worker is not None:
+        cache._worker.join(timeout=2)
+        assert not cache._worker.is_alive()
     with patch('time.monotonic', return_value=state._last_metrics_snapshot_at + 56), \
+            patch.object(cache, '_last_attempt', state._last_metrics_snapshot_at + 56), \
             patch('runtime.daemon.metrics.datetime', wraps=datetime) as registry_clock, \
             patch('runtime.daemon.metrics_store.datetime', wraps=datetime) as compose_clock, \
             patch('runtime.daemon.host_session_store.datetime', wraps=datetime) as host_clock:
@@ -289,6 +294,10 @@ async def snapshot_startup():
 try:
     assert metrics(request)['jobs_in_flight'] == 0
     with tempfile.TemporaryDirectory(prefix='metrics-job-count-') as scratch, ExitStack() as jobs:
+        from runtime.daemon.job_fence_observation import JobFenceObservation
+        # No observation of this machine: only the native fence seam is synthetic.
+        jobs.enter_context(patch('runtime.daemon.job_liveness.observe_job_fences',
+                                 return_value=JobFenceObservation()))
         running_total = 0
         for slug, running in (('alpha', 73), ('beta', 61)):
             db = Database(Path(scratch) / slug / 'happyranch.db')
@@ -299,7 +308,8 @@ try:
                         agent_name='worker', title='Synthetic metrics population', rationale='',
                         script_text='true', interpreter=JobInterpreter.BASH, status=status,
                         created_at='2026-11-30T00:00:00Z'))
-            state.orgs[slug] = SimpleNamespace(db=db, sessions=SimpleNamespace(count_active=lambda: 0))
+            state.orgs[slug] = SimpleNamespace(root=Path(scratch) / slug, db=db,
+                sessions=SimpleNamespace(count_active=lambda: 0, iter_active=lambda: []))
             running_total += running
             actual = metrics(request)['jobs_in_flight']
             print(f'METRICS exact-running-jobs orgs={len(state.orgs)} expected={running_total} actual={actual}')
@@ -463,6 +473,216 @@ try:
             print('REGRESSION persistence_outcomes', type(exc).__name__, str(exc))
             metrics_expect(False, 'persistence_outcomes')
 
+        # AC-H09/H11: observe the served projection, with independent SQLite totals.
+        def exclusive_workload_states() -> None:
+            from runtime.models import TaskRecord
+            from runtime.daemon.sessions import SessionTracker
+            from runtime.infrastructure.task_pause_controls import PAUSE_SCHEMA_SQL
+            with tempfile.TemporaryDirectory(prefix='health-states-') as case_root:
+                db = Database(Path(case_root) / 'happyranch.db')
+                tracker = SessionTracker()
+                original = dict(state.orgs)
+                try:
+                    state.orgs.clear()
+                    state.orgs['states'] = SimpleNamespace(root=Path(case_root), db=db, sessions=tracker)
+                    cases = [
+                        ('TASK-1', 'pending', None, None, 'internal_carrier'),
+                        ('TASK-2', 'in_progress', None, None, 'executing'),
+                        ('TASK-3', 'in_progress', 'delegated', None, 'parked_delegated'),
+                        ('TASK-4', 'escalated', None, None, 'human_waiting'),
+                        ('TASK-5', 'in_progress', 'blocked_on_job', None, 'waiting_on_jobs'),
+                        ('TASK-6', 'pending', None, None, 'queued_eligible'),
+                        ('TASK-7', 'in_progress', None, None, 'unknown'),
+                        ('TASK-8', 'in_progress', 'delegated', None, 'unknown'),
+                        ('TASK-9', 'pending', None, None, 'waiting_control'),
+                        ('TASK-10', 'pending', None, 'TASK-9', 'waiting_control'),
+                        ('TASK-SEQ-fake', 'in_progress', None, None, 'unknown'),
+                        ('TASK-11', 'pending', None, None, 'unknown'),
+                        ('TASK-12', 'in_progress', None, None, 'unknown'),
+                        ('TASK-13', 'pending', None, 'TASK-missing', 'unknown'),
+                        ('TASK-14', 'completed', None, None, None),
+                        ('TASK-15', 'pending', None, None, 'internal_carrier'),
+                        ('TASK-16', 'in_progress', None, None, 'internal_carrier'),
+                        ('TASK-17', 'pending', None, 'TASK-18', 'unknown'),
+                        ('TASK-18', 'pending', None, 'TASK-17', 'unknown'),
+                        ('TASK-19', 'in_progress', None, None, 'unknown'),
+                    ]
+                    for tid, status, block, parent, _ in cases:
+                        db.insert_task(TaskRecord(id=tid, brief='Synthetic', status=status,
+                            block_kind=block, parent_task_id=parent, assigned_agent='worker'))
+                    # Synthetic read-model tables, using the production Pause DDL.
+                    db._conn.execute('CREATE TABLE workflow_task_ownership (task_id TEXT PRIMARY KEY, kind TEXT)')
+                    db._conn.executemany('INSERT INTO workflow_task_ownership VALUES (?,?)',
+                        [(tid, 'seq_carrier' if tid == 'TASK-1' else 'coding_carrier' if tid == 'TASK-16' else 'legacy')
+                         for tid, *_ in cases if tid not in ('TASK-11', 'TASK-15', 'TASK-SEQ-fake')])
+                    db._conn.execute('CREATE TABLE workflow_seq_runs (carrier_task_id TEXT PRIMARY KEY)')
+                    db._conn.execute("INSERT INTO workflow_seq_runs VALUES ('TASK-15')")
+                    db._conn.execute(PAUSE_SCHEMA_SQL)
+                    db._conn.execute("INSERT INTO task_pause_controls VALUES ('TASK-9',1,1,1,NULL,NULL,'now','synthetic',NULL,'[]')")
+                    for tid in ('TASK-2', 'TASK-8', 'TASK-12', 'TASK-SEQ-fake', 'TASK-19'):
+                        db._conn.execute('UPDATE tasks SET current_session_id=? WHERE id=?', ('session-'+tid, tid))
+                        tracker.set_active(tid, 'worker', 'wrong' if tid == 'TASK-12' else 'session-'+tid)
+                    tracker.set_pid('TASK-2', 'worker', 'session-TASK-2', 100)
+                    db._conn.commit()
+                    body = metrics(request)
+                    expected = {key: sum(row[4] == key for row in cases) for key in
+                        ('internal_carrier','executing','parked_delegated','human_waiting',
+                         'waiting_on_jobs','queued_eligible','waiting_control','unknown')}
+                    projected = body['tasks'].get('states')
+                    assert projected == expected, ('served exclusive task states', projected, expected)
+                    with sqlite3.connect(db.db_path) as other:
+                        total = other.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('pending','in_progress','escalated')").fetchone()[0]
+                    assert sum(projected.values()) == total == body['tasks']['pending_and_in_flight']
+                    assert body['tasks']['reconciliation_delta'] == 0
+                    assert body['tasks']['conflicting'] == 2
+                    print('RECONCILE TASK STATES', projected, 'sum=', sum(projected.values()), 'SELECT_COUNT=', total)
+                    # A real carrier with a current session is contradictory, not executing.
+                    tracker.set_active('TASK-1', 'worker', 'carrier-session')
+                    assert metrics(request)['tasks']['states']['internal_carrier'] == 2
+                    assert metrics(request)['tasks']['conflicting'] == 3
+                finally:
+                    state.orgs.clear()
+                    state.orgs.update(original)
+                    db.close()
+
+        try:
+            exclusive_workload_states()
+            metrics_expect(True, 'exclusive_workload_states')
+        except AssertionError as exc:
+            print('REGRESSION exclusive_workload_states', str(exc))
+            metrics_expect(False, 'exclusive_workload_states')
+
+        def cached_job_states() -> None:
+            from threading import Event
+            from runtime.daemon.job_fence_observation import JobFenceObservation, JobFenceHolder
+            from runtime.daemon.job_liveness import JobLivenessCache
+            import runtime.daemon.job_liveness as liveness
+            with tempfile.TemporaryDirectory(prefix='health-job-cache-') as case_root:
+                db = Database(Path(case_root) / 'happyranch.db')
+                original, old_registry = dict(state.orgs), state.metrics_registry
+                release, started = Event(), Event()
+                clock, calls = [1000.0], []
+                def observed(home: Path, root: Path, ids: list[str], *, deadline: float) -> JobFenceObservation:
+                    calls.append((root, ids, deadline))
+                    if len(calls) == 2:
+                        started.set()
+                        assert release.wait(2), 'synthetic observation not released'
+                    return JobFenceObservation(status='observed', holders=[
+                        JobFenceHolder(job_id='JOB-0', pid=100, pgid=100, age_seconds=1),
+                        JobFenceHolder(job_id='JOB-1', pid=101, pgid=101, age_seconds=1)], exhausted_jobs=['JOB-1'])
+                def finish() -> None:
+                    worker = state.metrics_registry.job_liveness._worker
+                    if worker is not None:
+                        worker.join(timeout=2)
+                        assert not worker.is_alive(), 'bounded observation worker did not finish'
+                def read() -> dict:
+                    body = metrics(request)
+                    assert isinstance(body.get('jobs_liveness'), dict), 'served job liveness projection missing'
+                    assert body['jobs_liveness']['population'] == body['jobs_in_flight'] == 73
+                    return body['jobs_liveness']
+                try:
+                    for n in range(73):
+                        db.insert_job(JobRecord(id=f'JOB-{n}', task_id='TASK-1', agent_name='worker',
+                            title='Synthetic', rationale='', script_text='true', interpreter=JobInterpreter.BASH,
+                            status=JobStatus.RUNNING, created_at='2026-11-30T00:00:00Z'))
+                    state.orgs.clear()
+                    state.orgs['jobs'] = SimpleNamespace(root=Path(case_root), db=db,
+                        sessions=SimpleNamespace(count_active=lambda: 0, iter_active=lambda: []))
+                    state.metrics_registry = MetricsRegistry()
+                    with patch.object(liveness.time, 'monotonic', side_effect=lambda: clock[0]), \
+                            patch.object(liveness, 'observe_job_fences', side_effect=observed):
+                        cold = read()
+                        assert cold['counts'] == {'live': 0, 'unknown': 73} and cold['observed_at'] is None
+                        finish()
+                        fresh = read()
+                        assert fresh['counts'] == {'live': 1, 'unknown': 72}, fresh
+                        assert fresh['unknown_reasons'] == {'conflicting_evidence': 1, 'no_current_holder': 71}
+                        assert fresh['coverage'] == {'observed': 73, 'unobserved': 0, 'supported': 73}
+                        assert len(calls) == 1 and len(calls[0][1]) == 73
+                        with sqlite3.connect(db.db_path) as independent:
+                            total = independent.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
+                        assert sum(fresh['counts'].values()) == total == 73 and fresh['reconciliation_delta'] == 0
+                        print('RECONCILE JOB STATES live=1 unknown=72 sum=73 SELECT_COUNT=', total, 'list_default=50')
+                        clock[0] = 1030
+                        assert read()['age_seconds'] == 30
+                        assert started.wait(2)
+                        clock[0] = 1045
+                        equal = read()
+                        assert equal['counts']['live'] == 1 and equal['age_seconds'] == 45
+                        clock[0] = 1045.001
+                        aged = read()
+                        assert aged['counts'] == {'live': 0, 'unknown': 73} and aged['unknown_reasons'] == {'stale': 73}, aged
+                        assert aged['observed_at'] == fresh['observed_at'] == equal['observed_at']
+                        print('CACHE AGING', json.dumps(dict(original=fresh['observed_at'], refreshed=aged['observed_at'],
+                            equality_age=equal['age_seconds'], stale_age=aged['age_seconds'], counts=aged['counts'])))
+                        # Invalidate while the old worker is blocked; even returning to
+                        # the same population must not accept its old generation.
+                        cache = state.metrics_registry.job_liveness
+                        with patch.object(db, 'count_jobs_db', side_effect=sqlite3.OperationalError('synthetic')):
+                            assert metrics(request)['jobs_liveness']['status'] == 'unavailable'
+                        read()
+                        release.set()
+                        finish()
+                        assert not cache._samples, 'obsolete worker published across invalidation'
+                        read()
+                        finish()
+                        assert read()['counts']['live'] == 1
+                        with patch.object(db, 'count_jobs_db', side_effect=sqlite3.OperationalError('synthetic')):
+                            unavailable = metrics(request)
+                        assert unavailable['jobs_in_flight'] is None
+                        assert unavailable['jobs_liveness']['counts'] is None
+                        assert unavailable['jobs_liveness']['status'] == 'unavailable'
+                        # An attachment change invalidates a fresh sample too.
+                        read()
+                        finish()
+                        state.orgs['jobs'].root = Path(case_root) / 'replacement'
+                        assert read()['counts']['live'] == 0
+                        finish()
+                        assert read()['counts']['live'] == 1
+                    # Failed/unavailable observations preserve the exact unknown population.
+                    for result in (JobFenceObservation(), RuntimeError('synthetic')):
+                        state.metrics_registry.job_liveness = JobLivenessCache()
+                        with patch.object(liveness, 'observe_job_fences', side_effect=result if isinstance(result, Exception) else None,
+                                          return_value=result):
+                            read()
+                            finish()
+                            value = read()
+                            assert value['counts'] == {'live': 0, 'unknown': 73}
+                            assert value['coverage']['observed'] == 0
+                    state.metrics_registry.job_liveness = JobLivenessCache()
+                    with patch.object(liveness.Thread, 'start', side_effect=RuntimeError('synthetic')):
+                        failed_start = read()
+                        assert failed_start['counts'] == {'live': 0, 'unknown': 73}
+                        assert failed_start['unknown_reasons'] == {'probe_failed': 73}
+                    state.metrics_registry.job_liveness = JobLivenessCache()
+                    with patch.object(liveness.sys, 'platform', 'darwin'), patch.object(liveness, 'observe_job_fences') as probe:
+                        unsupported = read()
+                        assert unsupported['unknown_reasons'] == {'unsupported_platform': 73} and not probe.called
+                    for n in range(73, 1025):
+                        db.insert_job(JobRecord(id=f'JOB-{n}', task_id='TASK-1', agent_name='worker',
+                            title='Synthetic', rationale='', script_text='true', interpreter=JobInterpreter.BASH,
+                            status=JobStatus.RUNNING, created_at='2026-11-30T00:00:00Z'))
+                    with patch.object(liveness, 'observe_job_fences') as probe:
+                        overflow = metrics(request)['jobs_liveness']
+                        assert overflow['counts'] == {'live': 0, 'unknown': 1025}
+                        assert overflow['unknown_reasons'] == {'over_limit': 1025} and not probe.called
+                        assert overflow['reconciliation_delta'] == 0
+                    print('PASS JOB CACHE cold/fresh/conflict/no-holder/failed/unavailable/unsupported/over-limit/invalidation')
+                finally:
+                    release.set()
+                    finish()
+                    state.orgs.clear()
+                    state.orgs.update(original)
+                    state.metrics_registry = old_registry
+                    db.close()
+
+        try:
+            cached_job_states()
+            metrics_expect(True, 'cached_job_states')
+        except AssertionError as exc:
+            print('REGRESSION cached_job_states', str(exc))
+            metrics_expect(False, 'cached_job_states')
+
         # Disposable cost measurement: four additional real SQLite org databases, all app
         # route templates/methods and fallback labels, full HTTP sample rings,
         # 64 retained receipts, many tasks/jobs. No listeners or native probes.
@@ -480,7 +700,8 @@ try:
                 db.insert_job(JobRecord(id=f'JOB-{n}', task_id='TASK-0', agent_name='worker',
                     title='Synthetic', rationale='', script_text='true', interpreter=JobInterpreter.BASH,
                     status=JobStatus.RUNNING, created_at='2026-11-30T00:00:00Z'))
-            state.orgs[slug] = SimpleNamespace(db=db, sessions=SimpleNamespace(count_active=lambda: 10))
+            state.orgs[slug] = SimpleNamespace(root=Path(scratch) / slug, db=db,
+                sessions=SimpleNamespace(count_active=lambda: 10, iter_active=lambda: []))
         for n in range(64):
             state.host_session_store.publish(Receipt(backend='synthetic', terminal_reason='success',
                 cleanup_status=CleanupStatus.CLEAN, cleanup_duration_seconds=.012345,
@@ -497,26 +718,37 @@ try:
         for method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'):
             labels.update((route_template_label(method, None), error_label(method)))
         labels.update(set(state.metrics_registry._http) - {"__all__"})
-        for label in sorted(labels):
+        # Main gained this route after P1's 323-label reference measurement.
+        # Preserve that exact reference fixture, then measure the current inventory too.
+        added_route = 'PUT /api/v1/orgs/{slug}/custom-skills/{skill_id}/maintainer'
+        assert added_route in labels
+        for label in sorted(labels - {added_route}):
             for n in range(1024):
                 state.metrics_registry.record_http_latency(label, .00123456789 + n / 100000)
-        durations, sizes = [], []
         from starlette.responses import JSONResponse
-        for n in range(105):
-            started = time.perf_counter()
-            body = metrics(request)
-            duration = (time.perf_counter() - started) * 1000
-            size = len(JSONResponse(body).body)
-            if n >= 5:
-                durations.append(duration)
-                sizes.append(size)
-        ordered = sorted(durations)
-        p95 = ordered[94] * .95 + ordered[95] * .05
-        print('METRICS COST', json.dumps(dict(orgs=len(state.orgs), tasks=8000, running_jobs=4134,
-            route_labels=len(body["http"])-1, samples_per_route=1024, receipts=64, warmup=5, measurements=100,
-            max_payload_bytes=max(sizes), collection_p95_ms=round(p95, 3),
-            payload_target='PASS' if max(sizes) <= 131072 else 'MISS',
-            collection_target='PASS' if p95 <= 100 else 'MISS')))
+        for fixture, expected_labels in (('reference', 323), ('current', len(labels))):
+            if fixture == 'current':
+                for n in range(1024):
+                    state.metrics_registry.record_http_latency(added_route, .00123456789 + n / 100000)
+            durations, sizes = [], []
+            for n in range(105):
+                started = time.perf_counter()
+                body = metrics(request)
+                duration = (time.perf_counter() - started) * 1000
+                size = len(JSONResponse(body).body)
+                if n >= 5:
+                    durations.append(duration)
+                    sizes.append(size)
+            assert len(body['http']) - 1 == expected_labels
+            assert body['tasks']['pending_and_in_flight'] == sum(body['tasks']['states'].values()) == 8000
+            assert body['jobs_in_flight'] == sum(body['jobs_liveness']['counts'].values()) == 4134
+            ordered = sorted(durations)
+            p95 = ordered[94] * .95 + ordered[95] * .05
+            print('METRICS COST', json.dumps(dict(fixture=fixture, orgs=len(state.orgs), tasks=8000, running_jobs=4134,
+                route_labels=len(body["http"])-1, samples_per_route=1024, receipts=64, warmup=5, measurements=100,
+                max_payload_bytes=max(sizes), collection_p95_ms=round(p95, 3),
+                payload_target='PASS' if max(sizes) <= 131072 else 'MISS',
+                collection_target='PASS' if p95 <= 100 else 'MISS')))
 
 finally:
     state.orgs.clear()

@@ -264,6 +264,18 @@ class JobsMixin:
         ).fetchone()
         return row["n"]
 
+    def health_running_jobs(self) -> tuple[int, tuple[tuple, ...]]:
+        """Exact population and bounded cache identity, in one rollback-only view.
+
+        1025 is an overflow sentinel for the existing observer's 1024-job cap.
+        No scripts, output, process identities or evidence lists are returned.
+        """
+        with self.coherent_read_view() as conn:
+            total = self.count_jobs_db(status='running')
+            rows = conn.execute("SELECT id,task_id,created_at,started_at FROM jobs WHERE status='running' "
+                                "ORDER BY id LIMIT 1025").fetchall()
+            return total, tuple(tuple(row) for row in rows)
+
     @_synchronized
     def list_jobs_db(
         self,
