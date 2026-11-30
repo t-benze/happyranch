@@ -16287,6 +16287,10 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
 
     if sys.argv[1:] != ['--sequential-load']:
         with sequential_fixture() as (db, root, sql):
+            # Ledger assertions need real current bytes, not the retired
+            # empty-release reader's bookkeeping charge.
+            populate_sequential(db)
+            sql.clear()  # Observe the measured reads after fixture validation.
             with org_load_validation(db, org_slug='scratch'):
                 first = seq_read(db)
                 owner = load_guard._current.get()
