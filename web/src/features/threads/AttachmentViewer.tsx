@@ -418,7 +418,7 @@ function ImagePreview({
         <Button
           variant={zoom === 'fit' ? 'secondary' : 'ghost'}
           size="sm"
-          className="min-h-11 sm:min-h-0"
+          className={tool}
           aria-label={t(K('fit'))}
           aria-pressed={zoom === 'fit'}
           onClick={() => setZoom('fit')}
@@ -429,7 +429,7 @@ function ImagePreview({
         <Button
           variant={zoom === 1 ? 'secondary' : 'ghost'}
           size="sm"
-          className="min-h-11 sm:min-h-0"
+          className={tool}
           aria-label={t(K('originalSize'))}
           aria-pressed={zoom === 1}
           onClick={() => setZoom(1)}

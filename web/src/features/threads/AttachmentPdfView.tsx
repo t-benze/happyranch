@@ -183,7 +183,7 @@ export default function AttachmentPdfView({
         <Button
           variant={zoom === 'fit' ? 'secondary' : 'ghost'}
           size="sm"
-          className="min-h-11 sm:min-h-0"
+          className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
           aria-label={labels.fit}
           aria-pressed={zoom === 'fit'}
           onClick={() => setZoom('fit')}
