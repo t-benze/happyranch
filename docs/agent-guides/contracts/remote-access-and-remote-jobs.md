@@ -4474,7 +4474,18 @@ Turn on control. StatusV2 projects setup off/runtime unavailable. Its 1.9-second
 watchdog/2-second budget and the existing Status transport timeout stay unchanged.
 I3b/I4a project invite/cleanup
 observations, and I4b-2 reads policy/timer state through the same fixed bundled
-child into the existing policy dimension; address remains unknown. Observation ages measure time
+child into the existing policy dimension. Linux address detection compares the kernel LAN
+selection (`select_lan_dial_ip` / `collect_lan_inventory`, unchanged installer rules)
+with `dial_ip` in the validated installed Headscale publication. It reports `current`
+or `changed`; ambiguous/missing RFC1918 routes or refused publication reads report
+`failed`. No publication or unavailable/budget-exhausted read reports `unknown`.
+The optional bounded read uses the existing fixed child, never mutation admission,
+token input, writes, service changes or polkit. The existing two-second StatusV2
+deadline and v1 Status bytes are unchanged. Main projects fresh detail as optional
+`addressState`; old observations normalize to `stale`. Connection shows an EN/zh-CN
+notice only for a fresh `changed` state, warning that remote devices may not reach
+the host. No refresh control, D-Bus method or permission is added by detection.
+Observation ages measure time
 since the reads with a monotonic clock and pass through the existing stale normalization.
 No device data, IDs or receipt fields cross StatusV2. Status v1 serialization is unchanged.
 `StatusV2` requires the six dimensions

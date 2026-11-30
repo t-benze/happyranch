@@ -44,6 +44,23 @@ if (process.env.MAIN_HOST_STATUS_TRACE) test('A07 actual Main Status/StatusV2 wi
   }
 });
 
+test('Home address notice requires a fresh changed observation and adds no action', () => {
+  for (const addressState of [undefined, 'current', 'changed', 'failed', 'unknown', 'stale', 'refreshing', 'identity_changed', 'uncertain']) {
+    for (const observation of ['known', 'stale', 'unavailable']) for (const unconfirmed of [false, true]) {
+      const snapshot = host({ observation, ...(addressState === undefined ? {} : { addressState }) });
+      assert.deepEqual(conn.parseHostSnapshot(JSON.stringify(snapshot)), snapshot);
+      const view = model.hostView(snapshot, unconfirmed);
+      assert.equal(view.addressChanged, addressState === 'changed' && observation === 'known' && !unconfirmed);
+      const { addressChanged, ...rest } = view;
+      const { addressChanged: ignored, ...before } = model.hostView(host({ observation }), unconfirmed);
+      assert.deepEqual(rest, before);
+    }
+  }
+  for (const addressState of [null, true, '192.168.1.40', {}, 'CHANGED']) {
+    assert.equal(conn.parseHostSnapshot(JSON.stringify(host({ addressState }))), null);
+  }
+});
+
 test('Replace failed is offered only by a fresh helper eligibility signal', () => {
   for (const setup of ['off','failed','paused','ready','runtime_unavailable']) {
     for (const signal of [undefined,false,true]) for (const observation of ['known','stale','unavailable']) {

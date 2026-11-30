@@ -14,7 +14,11 @@ const nativeTraceSha=createHash('sha256').update(await readFile(resolve(process.
 await mkdir(output, {recursive:true});
 const sourceSha = execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
 const cases = [];
+for (const addressState of ['current','changed','failed','unknown','stale']) cases.push({
+  name:'address-'+addressState,snapshot:{addressState},mode:'address',
+});
 const active = {inviteState:'issued',expiresAt:'2099-01-01T00:00:00Z'};
+cases.push({name:'address-read-failed',snapshot:{...active,addressState:'changed'},mode:'address',readFailed:true});
 const actions = [
   ['cancel','host.cancelInvite',active],
   ['renewal','host.retryPolicyRenewal',{setup:'renewal_failed',runtime:'offline',devices:null}],
@@ -92,6 +96,15 @@ async function browserCase(page, input) {
     }
   }
   if(input.mode==='eligible' && input.command)await control(input.command).waitFor();
+  if(input.mode==='address') {
+    const copy=input.locale==='zh-CN'?'家庭地址已更改，远程设备可能已无法连接到此主机。'
+      :'Your home address changed. Remote devices may no longer be able to reach this host.';
+    const notice=host.getByText(copy,{exact:true});
+    if(input.snapshot.addressState==='changed')await notice.waitFor();
+    else if(await notice.count())throw Error('Quiet address state rendered the changed notice');
+    await absent('host.refreshHomeAddress');
+    if(await countMutations())throw Error('Address observation dispatched a mutation');
+  }
   if(input.mode==='predicate') {
     await absent('host.cancelInvite');
     if(input.spent)await control('host.recoverInvite').waitFor();else await absent('host.recoverInvite');
@@ -194,12 +207,24 @@ async function browserCase(page, input) {
     if(await countMutations()!==before)throw Error('Reopen replayed a mutation');
   }
   const check=host.getByRole('button',{name:input.locale==='zh-CN'?'重新检查':'Check again',exact:true}).first();
+  if(input.readFailed) {
+    await check.waitFor();
+    await page.evaluate(()=>{globalThis.hostActionCase.readFailure=true;});
+  }
   if(await check.count() && !['pending','second-pending'].includes(input.mode)) {
     const before=await countMutations();
     const calls=await page.evaluate(()=>globalThis.hostActionCase.calls.length);
     await check.focus();await page.keyboard.press('Enter');await tick();
     if(await countMutations()!==before)throw Error('Check again dispatched a mutation');
     if(!await page.evaluate(before=>globalThis.hostActionCase.calls.slice(before).every(x=>x.command==='host.status'),calls))throw Error('Check again was not read-only');
+    if(input.readFailed) {
+      if(!await page.evaluate(before=>globalThis.hostActionCase.calls.slice(before).some(x=>x.command==='host.status'),calls))
+        throw Error('Failed reread case never dispatched host.status');
+      const copy=input.locale==='zh-CN'?'家庭地址已更改，远程设备可能已无法连接到此主机。'
+        :'Your home address changed. Remote devices may no longer be able to reach this host.';
+      await host.getByText(copy,{exact:true}).waitFor({state:'detached'});
+      await host.locator('h4').first().waitFor();
+    }
   }
   const metrics=await page.evaluate(scale=>{
     const textOwners=()=>{
@@ -250,6 +275,20 @@ async function browserCase(page, input) {
         if(!box||box.y<0||box.y+box.height>input.viewport[1])throw Error('Combined partial heading/Recover/Check again is clipped');
       }
     }
+  }
+  if(input.mode==='address' && input.snapshot.addressState==='changed' && !input.readFailed) {
+    const copy=input.locale==='zh-CN'?'家庭地址已更改，远程设备可能已无法连接到此主机。'
+      :'Your home address changed. Remote devices may no longer be able to reach this host.';
+    const notice=host.getByText(copy,{exact:true});
+    await notice.scrollIntoViewIfNeeded();
+    const box=await notice.boundingBox();
+    if(!box||box.x<0||box.x+box.width>input.viewport[0]||box.y<0||box.y+box.height>input.viewport[1])
+      throw Error('Address notice is clipped');
+  }
+  if(input.readFailed) {
+    const copy=input.locale==='zh-CN'?'家庭地址已更改，远程设备可能已无法连接到此主机。'
+      :'Your home address changed. Remote devices may no longer be able to reach this host.';
+    if(await host.getByText(copy,{exact:true}).count())throw Error('Failed re-read retained a current address notice');
   }
   const evidence=await page.evaluate(()=>{
     const api=globalThis.hostActionCase, host=document.querySelector('[data-testid="connection-host"]');

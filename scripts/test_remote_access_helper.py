@@ -1379,6 +1379,25 @@ def test_exit_releases_name_before_quit_and_refuses_unique_name_race(venue: Any)
     assert not authority.calls and not operations.effects
 
 
+@pytest.mark.parametrize('state', ['current', 'changed', 'failed', 'unknown', 'unavailable'])
+def test_status_v2_address_readonly(venue: Any, monkeypatch: Any, state: str) -> None:
+    helper, authority, operations, client, _ = venue
+    def address(self: Any, remaining: float) -> str:
+        assert 0 < remaining <= .35
+        if state == 'unavailable':
+            raise HELPER._helper_generation.GenerationUnavailable()
+        return state
+    monkeypatch.setattr(HELPER._helper_generation.HomeLifecycleClient, 'address_status', address)
+    monkeypatch.setattr(HELPER._helper_generation.HomeLifecycleClient, 'policy_status',
+                        lambda *a: {'policy': 'current'})
+    monkeypatch.setattr(helper, '_invite_status', lambda *a: (None, None))
+    value = Call(client, 'StatusV2').finish()
+    expected = 'unknown' if state == 'unavailable' else state
+    assert value['address'] == {'state': expected, 'age_seconds': None if expected == 'unknown' else 0}
+    assert value['setup']['state'] == 'ready'
+    assert not authority.calls and not operations.effects
+
+
 @pytest.mark.parametrize('phase,expected', [('prepared', 'in_progress'), ('ready', 'ready'),
                                           ('failed_uncertain', 'failed_uncertain'), (None, 'ready')])
 def test_status_v2_bus_projection(venue: Any, monkeypatch: Any, phase: str | None, expected: str) -> None:

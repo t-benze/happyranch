@@ -274,6 +274,7 @@ export function HostSection(): JSX.Element | null {
         <div className="space-y-3">
           <h4 ref={headingRef} tabIndex={-1} className="text-base font-semibold break-words">{t(view.title, { name: view.requester ?? '' })}</h4>
           <p className="text-text-secondary text-sm break-words">{t(view.lead)}</p>
+          {state.kind === 'ready' && view.addressChanged && <Notice tone="attention">{t('connection.host.addressChanged')}</Notice>}
           {!confirm && mainControls && <Actions>
             {state.kind === 'ready' && view.replaceFailed && button('host.replaceFailed', t('connection.host.replaceFailed'), { variant: 'destructiveOutline' })}
             {view.cancelInvite && button('host.cancelInvite', t('connection.host.cancelInvite'))}

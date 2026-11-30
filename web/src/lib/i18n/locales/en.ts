@@ -4342,6 +4342,7 @@ export const en = {
   "connection.host.hLeadUnknown": "This isn’t the same as off. Check again to read the current status.",
   "connection.host.hLeadUnconfirmed": "The last action may have changed remote access, and the host couldn’t be checked. Check again to read the current status.",
   "connection.host.hStale": "This status is out of date. Current state isn’t confirmed.",
+  "connection.host.addressChanged": "Your home address changed. Remote devices may no longer be able to reach this host.",
   "connection.host.hTurnOn": "Turn on remote access",
   "connection.host.hTurnOff": "Turn off remote access",
   "connection.host.hAddDevice": "Add a device",

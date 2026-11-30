@@ -195,6 +195,40 @@ def composition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any
         v.observers.close()
 
 
+@pytest.mark.parametrize('case,expected', [('current', 'current'), ('changed', 'changed'),
+    ('multiple', 'failed'), ('no-route', 'failed'), ('missing', 'unknown'), ('corrupt', 'failed')])
+def test_address_status_readonly(composition: Any, monkeypatch: pytest.MonkeyPatch,
+                                 case: str, expected: str) -> None:
+    from runtime.remote_access import helper_generation, headscale_service
+    v = composition
+    if case != 'missing':
+        v.io.provision(release_user=v.fixture.user, data_home=v.fixture.home)
+        v.io.prepare_headscale()
+    if case == 'changed':
+        v.head.dial_ip = '192.168.1.41'
+    if case in ('multiple', 'no-route'):
+        interfaces, routes = headscale_service.collect_lan_inventory()
+        monkeypatch.setattr(headscale_service, 'collect_lan_inventory',
+            lambda: (interfaces, routes * 2 if case == 'multiple' else ()))
+    if case == 'corrupt':
+        v.path('/var/lib/happyranch-remote-access/headscale-publication.json').write_bytes(b'{}')
+    before, calls = staged_inventory(v.fixture), list(v.calls)
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail('address status entered mutation admission or token input')
+    monkeypatch.setattr(v.lifecycle, 'capture', forbidden)
+    monkeypatch.setattr(v.io, '_input', forbidden)
+    def child(command: Any, **options: Any) -> Any:
+        assert command == helper_generation.LIFECYCLE_COMMAND
+        request = json.loads(options['input'])
+        assert request['method'] == 'Enable' and request['step'] == 'address'
+        assert request['expected'] is None and request['uid'] == os.getuid()
+        result = v.lifecycle.dispatch(**request)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(result).encode())
+    monkeypatch.setattr(helper_generation.subprocess, 'run', child)
+    assert helper_generation.HomeLifecycleClient('Enable', os.getuid()).address_status(2) == expected
+    assert staged_inventory(v.fixture) == before and v.calls == calls
+
+
 def test_clean_enable_capture_without_headscale_account(composition: Any) -> None:
     v = composition
     assert v.io._headscale_shape() is None
