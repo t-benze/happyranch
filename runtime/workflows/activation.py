@@ -41,11 +41,6 @@ class WorkflowActivationError(ValueError):
         super().__init__(code)
 
 
-def refuse_document_review() -> NoReturn:
-    raise WorkflowActivationError(DOCUMENT_REVIEW_RETIRED, owner="founder",
-        required_action="The older document-review workflow is retired; no new review can start or advance.")
-
-
 class ClosedRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 

@@ -18,20 +18,12 @@ from runtime.infrastructure.workflow_schema import (
     require_author_handoff_schema, validate_workflow_schema,
 )
 from runtime.models import TaskRecord
-from runtime.workflows.activation import ClosedRecord, Token, WorkflowActivationError, _id
+from runtime.workflows.activation import WorkflowActivationError, _id
 from runtime.workflows.artifacts import (
     document_from_handoff, document_from_submission, document_review_brief, document_review_scope,
     artifact_review_scope, artifact_review_brief, context_contract, review_family,
 )
 from runtime.workflows.draft_dispatch import canonical_bytes, digest
-from runtime.workflows.templates import _review_contract
-
-
-class AuthorHandoffGraph(ClosedRecord):
-    submission_id: Token
-    round_id: Token
-    request_ids: list[Token] = Field(min_length=1, max_length=3)
-    reviewer_task_ids: list[Token] = Field(max_length=3)
 
 
 def _record(conn: sqlite3.Connection, table: str, identity: str) -> dict:
@@ -48,40 +40,6 @@ def _hex(record: dict) -> dict:
 def _insert(conn: sqlite3.Connection, table: str, record: dict) -> None:
     conn.execute(f"INSERT INTO {table} ({','.join(record)}) VALUES ({','.join('?' for _ in record)})",
                  tuple(record.values()))
-
-
-def _source_result(conn: sqlite3.Connection, intent: dict) -> dict | None:
-    """Authenticate the original INTEGER callback and committed terminal, never PID absence."""
-    if intent['state'] != 'completed' or type(intent['final_result_id']) is not int:
-        return None
-    rows = _records(conn, 'SELECT * FROM task_results WHERE id=?', (intent['final_result_id'],))
-    if len(rows) != 1:
-        return None
-    result = rows[0]
-    if (result['task_id'] != intent['task_id'] or result['agent'] != intent['assigned_principal']
-            or result['session_id'] != intent['session_id'] or result['status'] != 'completed'):
-        return None
-    callback = _records(conn, "SELECT * FROM workflow_draft_dispatch_events WHERE intent_id=? AND event_kind='callback_recorded'",
-                        (intent['id'],))
-    terminal = _records(conn, "SELECT * FROM workflow_draft_dispatch_events WHERE intent_id=? AND event_kind IN ('completed','host_reconciled') ORDER BY event_seq",
-                        (intent['id'],))
-    if len(callback) != 1 or not terminal:
-        return None
-    accepted = _stored_json(callback[0]['event_bytes'], callback[0]['event_digest'],
-                            code='workflow_author_handoff_storage_corrupt')['result']
-    last = _stored_json(terminal[-1]['event_bytes'], terminal[-1]['event_digest'],
-                        code='workflow_author_handoff_storage_corrupt')
-    task = _record(conn, 'tasks', intent['task_id'])
-    if (callback[0]['result_id'] != result['id'] or callback[0]['callback_accepted'] != 1
-            or canonical_bytes(accepted['record']) != canonical_bytes(result) or type(accepted['id']) is not int or accepted['id'] != result['id']
-            or accepted['digest'] != digest(canonical_bytes(result))
-            or last['after']['state'] != 'completed' or last['after']['final_result_id'] != result['id']
-            or canonical_bytes(last['terminal_evidence']) != canonical_bytes({'host_quiescent': True})
-            or last['result'] != accepted or task['status'] != 'completed'
-            or intent['cancellation_requested'] or task['cancelled_at'] is not None
-            or task['current_session_id'] != intent['session_id'] or task['assigned_agent'] != intent['assigned_principal']):
-        return None
-    return result
 
 
 def _reviewed_source_result(conn: sqlite3.Connection, row: dict, intent: dict) -> dict:

@@ -35,6 +35,9 @@ Dormant activation SQL and current sequential document outputs remain.
 Old template publication and submission/handoff service classes are removed
 with their retired transports; generic stored source integrity remains.
 
+Old document revision storage and template compilation models retire with their
+semantic consumers. Current sequential definitions keep their own compiler pins.
+
 ## Retired document transports — THR-336 cleanup B
 
 The legacy template publication, activation, selected review request, author
