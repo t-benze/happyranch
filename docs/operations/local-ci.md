@@ -1,5 +1,11 @@
 # Local CI
 
+THR-336 cleanup B removes the legacy Coding setup/preflight and manual v1
+reader campaign. Current schema-load selections, source-boundary checks and
+standalone sequential helpers remain supported. The campaign's old manifest,
+embedded driver and instructions are retired; no current keeper test is removed
+with them. Full workflow schema matrices remain a separately authorized check.
+
 ## Focused OpenCode v2 transport
 
 ```bash
@@ -1313,7 +1319,7 @@ The PR records attributable RED, byte-exact production restoration and GREEN.
 `full_consumer_scan` is a source audit of current/versioned history consumers,
 not behavioral proof. S9 explicitly defers naming extraction because its full
 generic consumer migration exceeds the closed set. No extraction identity test
-or new verifier/venue is introduced; `scripts/verify_coding_readers.py` keeps its
+or new verifier/venue is introduced; the retired v1 campaign formerly kept its
 original bounded legacy-read responsibility unchanged. Full Python3.12/3.14
 schema verification belongs to the manager at the final reviewed head. Local
 Source Boundary Lint and Node24 Web static equivalents remain required; no
@@ -3627,13 +3633,7 @@ ROOT TASK-12299 steps12/13/17 allocate F5-R1c/F8-R1c SYNTHETIC reader mechanics,
 separately from the four-module adapter lane above. The maintained parent is:
 
 ```bash
-python -I -S scripts/verify_coding_readers.py \
-  --source-root /absolute/registered/clean/task-worktree \
-  --expected-head FULL_40_HEX_COMMIT \
-  --case-set release-accounting \
-  --history-manifest /absolute/owned/history.json \
-  --environment-manifest /absolute/owned/frozen-environment.json \
-  --output-dir /absolute/owned/task-scratch/new-run
+# Legacy Coding reader campaign removed (THR-336 cleanup B).
 ```
 
 **Acceptance is incomplete until actual complete observations and proof exist.**

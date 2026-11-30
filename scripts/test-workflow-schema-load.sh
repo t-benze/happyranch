@@ -10911,6 +10911,30 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     assert tuple(workspace.rglob('*')) == before, label+' changed filesystem'
                     print('PASS S8b new_transport_refused', label, 'no local effects', flush=True)
         elif case in ('legacy_replay', 'old_fresh_refused'):
+            if case == 'legacy_replay':
+                from cli.commands.workflow_final_local import CodingCheckEvidence
+                valid=dict(name='Source Boundary Lint',check_id=1,run_id=2,head='b'*40,
+                    status='completed',conclusion='success',started_at='2026-01-01T00:00:00Z',
+                    completed_at='2026-01-01T00:01:00Z',observed_at='2026-01-01T00:02:00Z')
+                for name in ('Source Boundary Lint','Web Lint (Node 24)'):
+                    assert CodingCheckEvidence.model_validate(dict(valid,name=name)).model_dump()==dict(valid,name=name)
+                for label,changes in (
+                        ('check-bool',dict(check_id=True)),('run-bool',dict(run_id=True)),
+                        ('check-text',dict(check_id='1')),('run-float',dict(run_id=2.0)),
+                        ('check-zero',dict(check_id=0)),('run-negative',dict(run_id=-1)),
+                        ('other-name',dict(name='Python units')),
+                        ('wrong-head',dict(head='g'*40)),('incomplete',dict(status='pending')),
+                        ('failure',dict(conclusion='failure')),('extra',dict(unverified=True)),
+                        ('naive',dict(started_at='2026-01-01T00:00:00')),
+                        ('reverse',dict(completed_at='2025-12-31T23:59:00Z')),
+                        ('future',dict(completed_at='2026-01-01T00:03:00Z'))):
+                    try: CodingCheckEvidence.model_validate(dict(valid,**changes))
+                    except ValueError: pass
+                    else: raise AssertionError('Final evidence accepted '+label)
+                evidence=CodingCheckEvidence.model_validate(valid)
+                evidence.check_id=3
+                assert evidence.check_id==3  # Original Closed is strict/extra-forbidden, not frozen.
+                print('PASS P45 current local Final evidence: two lint names, strict IDs, SHA1, closed status, aware ordered time',flush=True)
             with s3_fixture() as f:
                 coding = release.read_coding_release()
                 definition = dict(f.conn.execute('SELECT * FROM workflow_seq_definitions WHERE identity=? AND version=2',
@@ -12877,7 +12901,6 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
                     ('daily-audit', lambda: monitor._audit(root, {'snapshot_identity': None}, time.monotonic() + 2)),
                     ('sweep-reader', lambda: Evidence(root, time.monotonic() + 2)._connection().__enter__()),
                     ('sweep-audit', lambda: _manual_audit({'orgs': []}, [str(root)], home / 'summary.json')),
-                    ('setup-preflight', lambda: importlib.import_module('scripts._coding_setup_preflight').read_database(path, org_root=root).__enter__()),
                     ('sequential-coding', lambda: setup_attempt(importlib.import_module('scripts.setup_sequential_coding'), 'operation', SimpleNamespace(runtime_root=runtime.root, org='scratch', confirm_cooperative_offline=True, action='register', operation_key=None))),
                     ('sequential-venue', lambda: setup_attempt(importlib.import_module('scripts.setup_sequential_venue'), '_publish', SimpleNamespace(runtime_root=runtime.root, org='scratch', confirm_disposable_venue=True))),
                 ]
@@ -12908,18 +12931,6 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
                         assert attempted, ('A1 gate was not reached:' + name, result)
                         assert file_state(path) == before, 'A1-no-DB-effect:' + name
                     print('PASS A1 EX refuses before open with no DB effect:', name, flush=True)
-                # The shared backup reader also owns non-org SQL sources.
-                # Its admitted global lane must remain usable without org gates.
-                global_path = home / 'runtime-audit.db'
-                global_db = Database(global_path)
-                global_db.close()
-                preflight = importlib.import_module('scripts._coding_setup_preflight')
-                try:
-                    with preflight.read_database(global_path) as conn:
-                        assert conn.execute('SELECT count(*) FROM sqlite_schema').fetchone()[0] > 0
-                except OrgAccessHeld as exc:
-                    raise AssertionError('A1 machine-global reader was wrongly org-fenced') from exc
-                print('PASS A1 shared machine-global reader preserves its non-org exclusion', flush=True)
                 # A pre-protocol original SQL owner has no usable fence. Its
                 # actual fallback must refuse before closing/reopening SQL.
                 import threading

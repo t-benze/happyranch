@@ -223,7 +223,7 @@ settings GETs and the U7b settings PUT, original-operation GET and provider cust
   can create one. Cleanup B retires the old settings HTTP transport and its
   original-key lookup. Historical rows stay dormant; no command is converted,
   re-keyed or resent, and old admission does not
-  transfer. U9a repoints both `scripts/setup_coding.py` operator prompts directly to
+  transfer. U9a repoints both the retired legacy Coding tool operator prompts directly to
   `/orgs/ORG/workflows/setup`, describes repo-free defaults and separates historical
   host preparation from sequential install/registration/admission. The historical
   guided setup does not install sequential storage or make its catalog available.

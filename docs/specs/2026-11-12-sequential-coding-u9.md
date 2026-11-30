@@ -396,7 +396,7 @@ markers refuse, and existing markers never supply Coding release or authority.
 
 ## Operator repair and evidence limits
 
-`setup_coding.Coordinator.serving` and `run` now point directly to
+the retired legacy Coding coordinator now point directly to
 `/orgs/ORG/workflows/setup`. Human confirmation still requires actual page
 rendering without a placeholder/error; catalog availability is separate. Handoff copy describes
 repo-free defaults, separate sequential registration/install/admission and

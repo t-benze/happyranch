@@ -6,6 +6,18 @@ source/history sections below do not expose those transports. Current sequential
 Start/compose/cancel-close and selected live Final retain their own APIs and
 shared local safeguards; stored pilot/history pins and dormant seed rows remain.
 
+THR-336 cleanup B also removes the old Coding host setup coordinator and v1
+reader campaign. Current sequential setup helpers, presets and bounded readers
+retain their existing contracts; historical host/campaign instructions grant no
+operation. The migration-only idle helper retires with its final setup consumer.
+
+Current local Final validates required-check evidence in
+`cli.commands.workflow_final_local`: the exact two lint names, strict positive
+INTEGER check/run IDs, SHA1 head, completed/success status and aware ordered
+timestamps retain their prior grammar and error type. Sequential Final uses the
+same GitHub-origin validator. The evidence model remains strict, extra-forbidden
+and non-frozen; this move grants no PR action or merge authority.
+
 ## R2 B2+B3 Start@2
 
 THR-336 msg472 current precedence for Coding v3: each launch must supply all four
@@ -2309,200 +2321,13 @@ manager alone owns expected-head/non-admin guarded merge and independent remote
 confirmation in its own live session before callback. No schema/auth/permission/
 grant/restart/deploy/live experiment, self-merge or cleanup is authorized here.
 
-## Guided human host coding setup — ROOT12877 / THR320seq162
+## Historical Coding host setup — retired
 
-From the reviewed published host checkout, a genuine human terminal may run
-`python3 scripts/setup_coding.py --org happyranch`, then use the printed
-`/orgs/ORG/workflows/setup` (Workflows → Setup). Settings → Coding was removed
-(THR-336); historical read-only original-save recovery is API/CLI-only.
-This explicit coordinator reuses existing lifecycle/build and saved-definition observation
-owners. Normal OrgState.load atomically adds inert coding storage without
-upgrading document layouts; the coordinator invokes no migration chain. Managed markers,
-workspace/native ancestry, current all-runtime owners and unavailable complete
-present observations refuse before setup effects. It uses the existing source environment
-for read-only F/E/G/H/I/J preflight, never live Database/OrgState constructors.
-
-After positive maintenance clearance, human confirmation and revalidation,
-private durable command intent precedes stop; result/uncertainty receipts retain
-observed exits and bounded stream digests without copying lifecycle log bodies.
-Receipt-only/partial recovery directories are incomplete; only verified, durably published manifest.json accepted in this invocation
-establishes a complete backup. Failed receipt persistence prevents later effects.
-The start-reported uv wrapper PID and daemon.pid Python PID remain distinct:
-checked executable/source/home/custody, fresh start identities and direct ancestry
-must agree, then status uses the actual daemon PID/port. Both identities are
-revalidated through serving/import; missing/moving/reused facts hold.
-
-Private complete recovery inventory and WAL-inclusive SQLite backups precede
-locked dependency/UI preparation and controlled start. Full post-start coding
-readiness is validated alongside the actual preserved document layout; no
-F/E→G→H→I→J writer is part of normal coding setup. Stop stale/KILL/unknown closure, failed backup,
-source drift or uncertain writer stops the sequence without automatic restart,
-restore or replay. This is cooperative maintenance, not a new daemon lock.
-
-Actual serving boot/source/org/UI observations precede read-only saved template
-availability. The normal coordinator lists genuine teams, then the existing
-team-scoped template listing, and compares the saved fixed definition, IDs,
-digest/pins and truthful system/human publisher. It sends no importer POST and
-creates no human operation/intent. Genuine human originals retain their exact
-readback/custody, without replay or new key. The existing twelve loaded-object
-observations, OrgState alias and import-store binding checks remain required;
-they do not attest the new registrar/resolver or prove startup invocation.
-Missing/malformed/moving coverage and unrelated observation errors still hold;
-health200/disk HEAD/index equality are insufficient.
-
-The command chooses/saves/enables no roles or settings. Workflows Setup edits
-repo-free default agents only for stored sequential definitions. First save is
-Disabled; saving preserves admission and starts no work. Missing storage or an
-empty catalog requires separately authorized sequential installation and
-registration; this historical host command supplies neither. Historical Explicit
-settings do not transfer. Use Check original save for uncertainty. U9b now
-mounts reviewed-v2 public selection and old-fresh refusal together; see the
-[operator runbook](../../operations/sequential-coding-cutover.md).
-Source/static delivery is not host acceptance.
-Real workflow, Founder persistence, scratch/rejection/revision/control,
-cross-team/two-org, backup/restore/reopen/rollback acceptance remain NOT RUN/open
-before ordinary coding use. See the ordered-coding spec and runtime/CLI guides
-for flags, recovery receipts, explicit pinned bootstrap and observation limits.
-
-Under ROOT12912 / Founder THR320seq177–178, historical job/receipt/launch
-uncertainty alone is not a migration-maintenance refusal. Preserve all original
-labels, ownership, keys, bytes and adverse evidence without cancel/relabel/settle,
-journal clearing, replay or claims of never-ran/quiescence. Account for `_pending`
-and `_archive` boundaries only: do not descend/read/copy their members, archives
-or OP evidence, move or delete them. They are untouched migration exclusions,
-not backup targets. A real present writer involving them still conflicts; unknown
-ordinary/partial orgs and actually affected uncopied material still hold.
-
-The human-controlled complete cooperative window begins before constructor
-commands/RO effects and any preceding host update. It covers all affected
-registered runtimes, normal orgs, shared-daemon stores, source/environment users
-and other hosts through backup, preparation, every migration, controlled restart,
-import checks and return. Repeat supported current owner/process/preparation/
-lifecycle/identity checks before and after effects; retain SQLite reservations.
-A one-time census, PID absence or human confirmation alone supplies no exclusion.
-Missing present attribution holds. No cross-host lock, hostile same-user or hard
-real-time guarantee is claimed; failure retains safe custody for Engineering.
-
-Running entry requires complete trustworthy current observations and one original
-stop/intent/result/status/process closure. A failed/uncertain stop in this invocation
-never falls into stopped success. Independently selected positive already-stopped/
-excluded entry uses existing lifecycle/process/cooperative controls, skips stop
-truthfully and queries no stopped HTTP service; it reconstructs no old shutdown.
-Fresh distinct wrapper/Python checks remain mandatory after original start.
-Current failed views with opening preparations[], null cutoff/no installed
-identity are incomplete and hold running entry. Engineering/serving must establish
-a supported complete running observation, or the human operator must establish
-genuine positive stopped entry with existing controls. No error bypass or memory
-endpoint/reset is supplied. Final selected loaded-source/UI acceptance remains
-after restart, with all twelve actual selected objects, full D1 list validation,
-closed identity/budgets/bookends and human rendering before import.
-
-Stop's shutdown effects precede the full stopped backup; receipt-only evidence
-is incomplete. Full affected DB/config/source/environment/UI/shared-daemon recovery
-inventory, WAL-inclusive SQLite backup/integrity/FKs and verified copy hashes,
-identities, restore mappings and original credential custody precede preparation
-or schema mutation. No WAL/SHM reset/checkpoint occurs. Accept the complete manifest
-only after verification and exclusive durable publication; retain its identity/
-digest and require that accepted custody before later stages. Existence alone is
-insufficient. Each original writer0 requires its exact post-check0 and full target
-validation before accepted-layout advance. All earlier pre/post-reservation calls
-and all three I→J idle calls, including post-DDL, use current maintenance selection;
-the nonmigration roster caller retains its original semantics. Full schema/data/
-history/types/rowids/bytes/release/FK validation, original FK policies, RO→RW
-identity, reservations/offline bookends and rollback remain unchanged. Behavioral,
-backup/restore/reopen/rollback and operational acceptance remain NOT RUN/open.
-
-C06-B/C07 public recovery uses the existing guided command, without a prewritten
-inputs/roles/selector/mapping ledger. Setup first discovers complete literal
-root/parent/object metadata, membership, inode aliases and allowed-link/referent
-closure. Separate current-custodian questions bind exact machine membership to
-known/mixed/unknown public/package/generated roles, private separation and all
-writer/shared-inode-user control. Exceptions name exact paths/subtrees and only
-deny admission, including innocently named private material. Unknown/disputed or
-conflicting roles refuse unopened. These are genuine present facts, not an
-access grant, proof of human knowledge or a historical installation certificate;
-no such host knowledge/control is supplied by source delivery. Ordinary nonmatched
-shared DB/config/state stays with its existing backup owner; ordinary private
-business state is not relabeled public code, and credential exceptions still deny.
-
-Reference custody/public role precedes reference content access. When installed
-matches require public inputs, the conversation selects a literal private local
-archive directory (default `<backup.parent>/public-origin-inputs/<source-tree>`)
-and an exact prior-reviewed full source commit only if OLD locks differ. Setup
-produces exact lock/member joins, dependencies and a retained recovery plan;
-humans supply no per-file identities or archive mapping JSON. Missing-input
-output points to exact reviewed lock URLs/hashes. Only a human later obtains
-anonymous exact-lock public archives. Setup adds no download/network client,
-cache/home/auth-config scan or installation before complete recovery.
-
-Candidate role AND independent pinned Git blob, whole-lock-verified ordinary
-wheel/tar member or supported CPython expectation precede candidate open, even a
-header/hash. Names, package prefixes, RECORD, archive membership, UID/nlink or a
-generic yes alone never admit. The finite CPython recipe uses independent paired
-public source, exact cache tag/filename, optimization0/1/2, current compiler/marshal
-configuration and magic/header flags0/1/3, exact source timestamp/size or hash, and
-in-memory compile/serialization; the paired actual source is verified first.
-It never imports/unmarshals/executes candidates or writes caches. Node selects the
-exact longest lock installation path and safe ordinary tar member. Unsupported
-wheel/platform/generation, unsafe namespace, mismatch or ambiguity refuses;
-reference bytes and rebuilds never replace ORIGINAL recovery copies.
-
-Admitted reads/copies hold no-follow parent/file descriptors with full metadata
-and path bookends, byte equality and exclusive private independent copies.
-Stable source nlink>1 requires actual complete shared-user control; no link-breaking,
-chmod/chown or preparation repair. Record unobserved external aliases honestly;
-recovery promises selected content/paths, not their topology. Allowed env/node/raw
-CLAUDE→AGENTS links, including lib64, retain every intermediate hop and close
-through admitted originals or the positively untouched usable selected external
-base interpreter/chain. Other unknown
-external dependencies refuse. The existing daemon token stays unopened/uncopied
-in original custody, with metadata rechecks and an exact unchanged-owner effect
-reason; no blanket credential exception exists. Any affected genuine credential
-blocks completeness: return its exact object/custodian/proposed operation and
-C07 remover to Engineering before access.
-
-Retain ALL actual OLD source/env/node/dist/feature state and affected shared-daemon/
-runtime/ordinary-partial-org DB/config/referents. Existing WAL-consistent SQLite
-backup/integrity/FKs/mappings remain; SHM readmarks are not byte-immutable evidence.
-Shared cooperative bounds are200000 entries,512MiB archive bytes,1GiB expanded
-members,64MiB selected member,8MiB compiler source,1MiB lock input and600s origin
-work; no hard RSS/OS-I/O time or hostile-user fence is claimed. Closing verification
-recomputes full original membership/coverage, then verifies retained inputs/plan/
-copies and exclusively publishes/readbacks the durable manifest. Every later
-uv/npm/build/migration/start/import/return gate authenticates complete accepted
-OLD recovery custody, including reference/copy membership; after legitimate C07
-replacement it does not compare the new environment with OLD contents. Any drift,
-missing copy/reference, publication or later failure clears invocation acceptance,
-retains the first cause/partial originals/receipts and secondary persistence failure,
-and permits zero next effects, with no repair/retry/new key/restore/replay/restart.
-Behavior/recovery proof remains NOT RUN/PROOF NOT RUN; setup NOT READY, Coding Disabled.
-
-Every script-originated refusal has an incident/stage, last completed stage and
-accepted layout, truthful attempted/uncertain effects, and one instruction:
-`Send this output to engineering_manager`. Main owns the in-memory context before
-the unchanged host guard, including partial constructor failures. Pre-custody
-detail exists only in output; after permitted private receipt custody, an
-exclusive bounded diagnostic is called saved only after write/readback/fsync.
-No arbitrary exception/argv/environment/transport/log/credential bodies are
-printed. Persistence/reporting failure preserves the original cause/effects and
-uses a once-only fallback; all-sink failure, kill and pre-main failure have no
-delivery guarantee. Nothing-was-changed claims require positive pre-effect proof;
-constructor temporaries and RO SQLite sidecars prevent a global inference.
-
-The serving preparation field is the complete original five-field reference LIST:
-only valid empty permits the next original check; valid nonempty retains exact
-private references and holds, including observation_pending/null-cutoff facts.
-Missing, wrong-container and malformed rows (including a bad tail) refuse without
-coercion/filtering/deduplication. Closed identity, boot/cutoff, source/runtime/org
-and every independent error remain mandatory. New selected identity may require
-fresh genuine memory qualification; no epoch/collection acceptance is performed.
-
-Receipt-only/partial custody, stop attempt versus positive closure, partial/full
-backup, individual preparation commands/UI, every attempted migration versus last
-accepted layout, start/pair/serving, and original import file/intent/send/receipt/
-readback remain distinct. Failed commands remain failed; no next effect, automatic
-restart/restore/replay or new key follows uncertainty. Source delivery leaves
-Coding Disabled and real host/workflow/Founder/backup/recovery acceptance open.
+THR-336 cleanup B removes the old host coordinator and maintenance-preflight
+command. It no longer supplies stop/build/backup/restart or saved-import
+operations. Current Workflows → Setup and the separately retained sequential
+offline helpers keep their documented boundaries. Source delivery grants no
+live action; preserve original private receipts and unresolved ownership.
 
 ## Unattached reusable storage reference (THR336 U2a)
 

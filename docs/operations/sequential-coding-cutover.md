@@ -1,5 +1,11 @@
 # Sequential Coding cutover and backout — operator draft
 
+THR-336 cleanup B removes the old Coding host coordinator, setup-preflight and
+v1 reader campaign. The current sequential offline helpers, original path and
+lifecycle checks, direct-v2 storage creator and bundled presets remain. This is
+source retirement only; no install, settings, run or live-data action is granted.
+Older setup/campaign instructions below are historical and unavailable.
+
 ## R2 unit (a) source delivery — founder operation remains separate
 
 Workflows → Setup reads Coding v3 and offers only Allow new runs / Disable new

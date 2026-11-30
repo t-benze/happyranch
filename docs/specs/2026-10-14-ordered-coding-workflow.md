@@ -1181,7 +1181,7 @@ assertion, SQL, runtime or cold-compatibility experiment was executed.
 | Existing I document @1–@4/r1/r2 and one-human histories on empty J | All old bytes, human commands, receipts/results/contributors and interpretation retain I dispatch; ordinary old chain/fanout remains native | Same _validate_draft_data/_validate_submission_data/_validate_author_handoff_data/validate_revision_storage, readiness helpers and cutover branches; future authentic archived F–I cases with J-compatible binary |
 | One row in EACH of mappings/runs/attempts/events; orphan coding pins/import/context/provenance/submitted/join/scope/native result action/audit; unsupported coding ownership/format | Every installed reader including validate_data=False refuses categorically; no partial graph admission or legacy fallback | validate_empty_coding_data called after complete layout comparison for F–J, J retained validators forced; future isolated negative source-seeded DBs only after authorization |
 | F–J × four histories × naming0/1 × Pause × team move, including cache identity and unavailable construction | Independent full five-component references preserve every old preimage; any missing reference refuses, all192 combinations have source branches | _release_schema_digest only J allowlist delta; _validate_release_database full SQL digest; future complete isolated whole-reference/cold matrix, not executed |
-| Current publication/profile/F5/draft/recovery/source-claim/Pause/host/team-move owner or unavailable complete present exclusion (retained historical uncertainty alone does not require closure certification); source DB/file/lifecycle/rows change before/after acquisition or target validation failure | Concrete current-exclusion refusal; no PID/TTL/terminal-label clearance, no DDL committed, retained rows unchanged after rollback; historical records remain byte/label/ownership-preserved | _validate_coding_source_idle + operator cooperative offline_check + BEGIN EXCLUSIVE/source equality/before-commit identity/except rollback; future isolated controlled owner/change/failure barriers |
+| Current publication/profile/F5/draft/recovery/source-claim/Pause/host/team-move owner or unavailable complete present exclusion (retained historical uncertainty alone does not require closure certification); source DB/file/lifecycle/rows change before/after acquisition or target validation failure | Concrete current-exclusion refusal; no PID/TTL/terminal-label clearance, no DDL committed, retained rows unchanged after rollback; historical records remain byte/label/ownership-preserved | historical migration-only idle validation (retired with its setup consumer) + operator cooperative offline_check + BEGIN EXCLUSIVE/source equality/before-commit identity/except rollback; future isolated controlled owner/change/failure barriers |
 | Startup/reopen/enable/current create-org and pre-J reader/downgrade | Startup validates only; create-org stays I; old reader refuses J, even empty; downgrade preflight gives coding_schema_requires_compatible_reader | OrgState guidance/unchanged install path, routes/orgs I call read-only, cutover _read/document scans/downgrade; future archived preceding-reader vs exact empty J and cold no-upgrade observation |
 
 Each row is SOURCE INSPECTED only; behavioral/security/reader/migration/upgrade
@@ -2586,9 +2586,9 @@ grant/restart/deploy/live experiment, self-merge or cleanup is authorized here.
 ## Guided host setup (THR320seq162, sole ROOT12877)
 
 The human entry from the reviewed published checkout is
-`python3 scripts/setup_coding.py --org happyranch`. This is an explicit sequential
-host coordinator in `scripts/setup_coding.py` with read-only all-layout maintenance
-composition in `scripts/_coding_setup_preflight.py`. Existing migration/validator,
+the retired legacy Coding operator/campaign command. This is an explicit sequential
+host coordinator in the retired legacy Coding tool with read-only all-layout maintenance
+composition in the retired legacy Coding tool. Existing migration/validator,
 lifecycle, human CLI and Settings owners retain their contracts. Normal startup atomically initializes inert coding storage alongside the actual
 document foundation; there is no document upgrade, browser import action or
 admission change.
