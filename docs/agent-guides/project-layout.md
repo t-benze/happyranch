@@ -444,3 +444,7 @@ validation, capture and coverage. `runtime/daemon/routes/knowledge.py` is the
 HTTP adapter; `cli/commands/knowledge.py` and `web/src/lib/api/knowledge.ts`
 mirror it. This owner installs no storage or background operation. See
 [the source contract](features-and-invariants.md#retired-knowledge-sources-s1-thr-296).
+
+THR-336 removes the cleared old Coding source-capture, mapping-admission and
+settings library providers after their final callers retire. Current sequential
+readers keep the native terminal and retained-absence providers.
