@@ -10,6 +10,52 @@ import math
 import time as _time
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
+
+from runtime.daemon import _PROCESS_START_EPOCH, _PROCESS_START_MONOTONIC
+
+# Process identity survives registry/runtime replacement, never a persisted ID.
+_BOOT_ID = str(uuid4())
+_DAEMON_STARTED_AT = (
+    datetime.fromtimestamp(_PROCESS_START_EPOCH, timezone.utc).isoformat()
+    if _PROCESS_START_EPOCH is not None else None
+)
+
+# Inventory of tasks started by app._lifespan. Recorded intervals override
+# defaults. Missing instrumentation must stay unknown; never infer a tick.
+_EXPECTED_LOOPS = {
+    "dream_scheduler": 60,
+    "work_hours_scheduler": 60,
+    "schedule_scheduler": 60,
+    "zombie_reaper": 30,
+    "exchange_reaper": 30,
+    "direct_connect_projection_sweep": 3,
+    "workspace_cleanup_scheduler": 60,
+    "thread_breaker_scheduler": 5,
+    "shared_artifacts_scheduler": 60,
+    "dashboard_projection": 10,  # one refresh task per loaded org
+    "disk_sweeper": None,  # civil-time schedule: local 03:00, DST-aware
+    "run_step_worker": 0,  # demand-driven, not periodic
+}
+
+
+def monotonic_observed_at(value: float) -> str | None:
+    """Translate a source's monotonic probe clock using fixed boot anchors."""
+    if value <= 0 or _PROCESS_START_EPOCH is None or _PROCESS_START_MONOTONIC is None:
+        return None
+    return datetime.fromtimestamp(
+        _PROCESS_START_EPOCH + value - _PROCESS_START_MONOTONIC, timezone.utc,
+    ).isoformat()
+
+
+def source_freshness(observed_at: str | None, now: datetime, *,
+                     available: bool = True, stale_after: float = 45) -> dict[str, Any]:
+    """Describe source evidence, independently of request/compose time."""
+    status = "unavailable" if not available else "missing"
+    if available and observed_at is not None:
+        age = (now - datetime.fromisoformat(observed_at)).total_seconds()
+        status = "stale" if age > stale_after else "fresh"
+    return {"status": status, "observed_at": observed_at}
 
 # Maximum number of latency samples retained per route.
 _RING_SIZE = 1024
@@ -111,6 +157,53 @@ class MetricsRegistry:
         self._loops: dict[str, dict] = {}
         # Per-route histograms: {route_key: _RouteHistogram}
         self._http: dict[str, _RouteHistogram] = {}
+        self._http_observed_at: str | None = None
+        self._source_observations: dict[str, str] = {}
+        self.last_persist_success_at: str | None = None
+        self.persist_failures_total = 0
+        self.persist_failed = False
+
+    def observe_source(self, name: str, observed_at: str | None, now: datetime,
+                       *, available: bool = True) -> dict[str, Any]:
+        """Retain only successful source clocks across a failed read."""
+        if available and observed_at is not None:
+            self._source_observations[name] = observed_at
+        return source_freshness(self._source_observations.get(name), now, available=available)
+
+    def persistence_status(self, now: datetime, *, available: bool) -> dict[str, Any]:
+        result = source_freshness(self.last_persist_success_at, now,
+                                  available=available and not self.persist_failed,
+                                  stale_after=180)
+        return {"status": result["status"], "last_success_at": self.last_persist_success_at,
+                "failures_total": self.persist_failures_total}
+
+    def loop_health(self, now: datetime) -> dict[str, Any]:
+        """Report scheduling lateness, never useful progress or a cause."""
+        expected = {}
+        late, healthy, unknown = [], [], []
+        for name, default_interval in _EXPECTED_LOOPS.items():
+            tick = self._loops.get(name, {})
+            interval = tick.get("interval_seconds", default_interval)
+            last = tick.get("last_tick_iso")
+            duration = tick.get("last_duration_seconds")
+            age = (now - datetime.fromisoformat(last)).total_seconds() if last else None
+            threshold = (max(3 * interval, 2 * duration + interval, 45)
+                         if interval is not None and interval > 0 and duration is not None else None)
+            status = "unknown"
+            if interval == 0:
+                status = "not_periodic"
+            elif last is not None and threshold is not None:
+                status = "late" if age > threshold else "healthy"
+            expected[name] = {"interval_seconds": interval, "last_tick_iso": last,
+                              "last_duration_seconds": duration, "age_seconds": age,
+                              "late_after_seconds": threshold, "status": status}
+            if status == "late":
+                late.append(name)
+            elif status == "healthy":
+                healthy.append(name)
+            elif status == "unknown":
+                unknown.append(name)
+        return {"expected": expected, "late": late, "healthy": healthy, "unknown": unknown}
 
     # ------------------------------------------------------------------
     # Uptime
@@ -164,6 +257,7 @@ class MetricsRegistry:
             agg = _RouteHistogram()
             self._http["__all__"] = agg
         agg.record(latency_s)
+        self._http_observed_at = datetime.now(timezone.utc).isoformat()
 
     # ------------------------------------------------------------------
     # Snapshot
@@ -181,6 +275,8 @@ class MetricsRegistry:
             http_snap[route] = hist.snapshot()
         return {
             "uptime_seconds": self.uptime_seconds(),
+            "daemon_started_at": _DAEMON_STARTED_AT,
+            "boot_id": _BOOT_ID,
             "loops": dict(self._loops),
             "http": http_snap,
         }

@@ -1792,7 +1792,7 @@ The daemon persists runtime metrics as a time-series of full snapshots in a
 | Store file | `<runtime_root>/metrics.db` |
 | Table | `metrics_snapshots (id INTEGER PK, captured_at TEXT NOT NULL, snapshot_json TEXT NOT NULL)` |
 | Index | `idx_metrics_snapshots_captured ON metrics_snapshots(captured_at)` |
-| Cadence | ~60s (piggybacks `work_hours_scheduler_loop`; throttled to one write per ~55s) |
+| Cadence | ~60s (piggybacks work-hours/schedule scheduler loops; throttled to one write per ~55s) |
 | Retention | 30 days (pruned on each write; module constant `_RETENTION_DAYS`) |
 | Pattern | Append-only — same durable pattern as `audit_log`, but a separate store (no `audit_log` overload) |
 
@@ -1808,11 +1808,85 @@ The snapshot payload is the same dict returned by `GET /api/v1/metrics`:
 `MetricsRegistry.snapshot()` plus live pull-gauges (`tasks`, `jobs_in_flight`,
 `executor_sessions_active`, `run_step_queue_depth`). Both the route and the
 periodic writer call the shared `compose_metrics_snapshot(state)` helper in
-`runtime/daemon/metrics_store.py` so the persisted payload stays byte-identical
-to the live route response.
+`runtime/daemon/metrics_store.py` so both consumers use the same payload schema.
+Separate compositions have their own timestamps and observations; a stored row
+describes the state before that row's successful append.
 
 `jobs_in_flight` is the exact count of jobs with `status=running` across all
 loaded orgs, without the job list's pagination limit.
+
+### Current metrics freshness and restart epochs (THR-408 P1)
+
+The current payload adds `as_of` (UTC server composition completion time),
+`daemon_started_at` (UTC pre-import process anchor), and `boot_id` (random UUID
+per daemon process). Registry/runtime replacement in the same process does not
+create a new epoch. Old history rows without these fields have no explicit
+epoch; any uptime-based inference remains an inference. No history is rewritten.
+
+`sources` describes `tasks`, `jobs`, `executor_sessions`, `run_step_queue`,
+`http`, `loops`, `host_receipts`, `host_admission`, `host_residue`, and
+`backend_probe`. Each has `observed_at` and `status`: `fresh`, `stale`,
+`missing` (no observation yet), or `unavailable` (read failed/unwired). Stale
+means age **>45s**, so equality remains fresh. Gauge clocks advance only after
+successful reads of all loaded orgs for that gauge. A failed global gauge is
+`null`, not a partial sum or zero; unrelated gauges remain usable. Unavailable
+sources retain their last successful observation time, if any.
+
+The legacy fields `tasks.pending_and_in_flight`, `jobs_in_flight`,
+`executor_sessions_active`, and `run_step_queue_depth` are therefore nullable
+when their source is unavailable at that observation; consult the corresponding
+`sources` freshness block. Health stat cards render these nulls as an em dash;
+numeric values, including measured zero, retain their existing formatting.
+
+HTTP uses its last latency recording; loops use their latest recorded tick,
+with individual loop clocks in `loops`/`loop_health`. Reading the API does not
+renew them. Host receipt/admission/residue clocks describe successful current
+in-memory reads, not event occurrence or continuous workload coverage. The
+cached backend probe's original monotonic `probed_at` is translated using fixed
+boot wall/monotonic anchors; refresh never renews it. Missing probe time stays
+unavailable. Cleanup recovery retains its own `last_checked_at` in the host block.
+Legacy host fallback shapes remain compatible; their zero/false fields must not
+be interpreted as measured observations when the corresponding source is
+unavailable. These clocks measure observation, not useful task progress.
+
+`persistence` has `last_success_at` (UTC append completion, initially null),
+`failures_total` (cumulative append/compose/prune failures since daemon boot),
+and `status`. It is `missing` before this boot's first successful append,
+`unavailable` when the store is absent or the last write cycle failed, `stale`
+at age **>180s**, otherwise `fresh`. A successful append updates its timestamp
+even if subsequent pruning fails. Failures never escape into the scheduler or
+live route; telemetry-log failures do not change a successful write outcome.
+Stopping only collection leaves live reads available, with an aging persist
+clock. A later success clears the failure state without resetting the counter.
+This is daemon-process collection evidence, not historical coverage or a
+claim that older stored rows were collected by the present boot.
+
+`loop_health.expected` is a static inventory reconciled with daemon startup:
+
+| Loop | Default interval (seconds) | Tick evidence |
+| --- | --- | --- |
+| dream/work-hours/schedule schedulers | 60 | Recorded completion |
+| zombie/exchange reapers | 30 | Recorded completion |
+| direct-connect projection sweep | 3 | Recorded completion |
+| workspace cleanup scheduler | 60 | Recorded completion, including warm-up ticks |
+| thread breaker scheduler | 5 | Unknown: no registry timestamp |
+| shared artifacts scheduler | 60, after 30s warm-up | Unknown: no registry timestamp |
+| dashboard projection | 10, per loaded org | Unknown: no registry timestamp |
+| disk sweeper | Local 03:00 civil-time schedule | Unknown: no registry timestamp/fixed interval |
+| run-step worker | 0, demand-driven | `not_periodic`; duration only |
+
+Recorded intervals take precedence over defaults. For a periodic loop with a
+completion timestamp and duration, lateness is strictly
+`age > max(3*interval, 2*last_duration + interval, 45)` seconds. Equality is not
+late. Entries include actual age, threshold, last duration and tick timestamp;
+`late`, `healthy`, and `unknown` list names separately. Missing timestamps never
+become healthy. Demand-driven producer workers and per-active-task heartbeats
+are not periodic scheduler health. A late tick does not identify a root cause.
+
+Current payload and collection targets are ≤128 KiB before compression and
+p95 ≤100ms. The disposable measurement command/method is documented in
+[local CI](../operations/local-ci.md#current-metrics-freshness-and-cost-observation).
+These are measured targets, not a source-scan timeout or an SLA.
 
 The store is constructed at daemon startup on `DaemonState` (from
 `DaemonState.from_runtime` or `DaemonState.idle`). Schema creation is

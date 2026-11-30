@@ -45,8 +45,9 @@ export type HostCommand =
   | 'host.revokeDevice'
   | MainHostAction;
 
-export type MainHostAction = 'host.cancelInvite' | 'host.retryPolicyRenewal' | 'host.recoverInvite';
+export type MainHostAction = 'host.replaceFailed' | 'host.cancelInvite' | 'host.retryPolicyRenewal' | 'host.recoverInvite';
 const MAIN_HOST_CODES = {
+  'host.replaceFailed': 'replaceFailedCompleted',
   'host.cancelInvite': 'cancelInviteCompleted',
   'host.retryPolicyRenewal': 'policyRenewalCompleted',
   'host.recoverInvite': 'recoverInviteCompleted',
@@ -128,6 +129,7 @@ const FIREWALL_PORT_STATES: readonly string[] = ['added', 'preexisting_not_owned
   'pending', 'add_intent', 'remove_intent', 'removed', 'unverified'];
 
 export interface HostSnapshot {
+  canReplaceFailed?: boolean;
   firewallWarning?: FirewallWarning;
   firewallPorts?: Record<'28443/tcp' | '23478/udp', FirewallPortState>;
   setup: HostSetup;
@@ -267,8 +269,9 @@ function isClient(value: unknown): value is ClientSnapshot {
 function isHost(value: unknown): value is HostSnapshot {
   const keys = ['setup', 'runtime', 'observation', 'devices', 'pending', 'selected', 'inviteState', 'expiresAt'];
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const optional = ['firewallWarning', 'firewallPorts'].filter((key) => key in value);
+  const optional = ['canReplaceFailed', 'firewallWarning', 'firewallPorts'].filter((key) => key in value);
   if (!closed(value, [...keys, ...optional])) return false;
+  if ('canReplaceFailed' in value && typeof value.canReplaceFailed !== 'boolean') return false;
   if ('firewallPorts' in value && (!closed(value.firewallPorts, ['28443/tcp', '23478/udp'])
       || !Object.values(value.firewallPorts).every((state) => oneOf(state, FIREWALL_PORT_STATES)))) return false;
   if ('firewallWarning' in value && !oneOf(value.firewallWarning, FIREWALL_WARNINGS)) return false;
@@ -446,7 +449,7 @@ export function parseConnectionFailure(error: unknown): ConnectionFailure {
   return failure;
 }
 
-/** The three Main rejections have their own closed v2 contract. */
+/** The Main rejections have their own closed v2 contract. */
 export function parseMainHostFailure(raw: unknown): ConnectionFailure {
   const obj = json(raw);
   if (!closed(obj, ['code', 'effect', 'recovery']) && !closed(obj, ['code', 'effect', 'recovery', 'category'])) return UNKNOWN_FAILURE;
@@ -484,7 +487,7 @@ export interface MainHostActionState {
   cleanupUnknown: boolean;
   revision: number;
   boundaryTime: number;
-  fresh: Pick<HostSnapshot, 'setup' | 'inviteState' | 'expiresAt'> | null;
+  fresh: Pick<HostSnapshot, 'setup' | 'inviteState' | 'expiresAt' | 'canReplaceFailed'> | null;
 }
 // Main-document lifetime: no dialog state or browser storage can erase an
 // original call, its partial history or its post-terminal observation fence.
@@ -502,7 +505,7 @@ function updateMainHost(patch: Partial<MainHostActionState>): void {
 }
 export function observeMainHost(snapshot: HostSnapshot, revision: number): void {
   if (revision !== mainHostState.revision || mainHostState.pending || snapshot.observation !== 'known') return;
-  updateMainHost({ fresh: { setup: snapshot.setup, inviteState: snapshot.inviteState, expiresAt: snapshot.expiresAt },
+  updateMainHost({ fresh: { setup: snapshot.setup, inviteState: snapshot.inviteState, expiresAt: snapshot.expiresAt, canReplaceFailed: snapshot.canReplaceFailed },
     partialActive: mainHostState.partialActive
     && !['issued', 'recovered', 'none'].includes(snapshot.inviteState) });
 }
@@ -561,7 +564,7 @@ export async function callConnection(command: ConnectionCommand, args: Record<st
   } finally {
     if (main && outcome) {
       const partial = outcome.failure?.code === 'lifecycleFailed' && outcome.failure.category === 'partial_cleanup'
-        && command !== 'host.retryPolicyRenewal';
+        && ['host.cancelInvite', 'host.recoverInvite'].includes(command);
       updateMainHost({ pending: null, outcome, revision: mainHostState.revision + 1,
         boundaryTime: Date.now(), fresh: null,
         partialActive: outcome.failure?.code === 'documentChanged' ? false : mainHostState.partialActive || partial,

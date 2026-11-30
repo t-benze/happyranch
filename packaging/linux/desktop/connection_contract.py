@@ -25,6 +25,7 @@ HOST_MUTATIONS = frozenset({"ApprovePending", "RejectPending", "RevokeSelected",
                             "Enable", "Disable", "IssueInvite"})
 # Main-only v2 actions never enter the v1 command/capability map.
 MAIN_HOST_ACTIONS = {"host.cancelInvite": "CancelInvite",
+                     "host.replaceFailed": "ReplaceFailed",
                      "host.retryPolicyRenewal": "RetryPolicyRenewal",
                      "host.recoverInvite": "RecoverInvite"}
 # Only these three lifecycle methods have v1 window commands.
@@ -605,9 +606,11 @@ class Protocol:
         """Fresh display detail only; v1 keeps its original bytes/vocabulary."""
         value = parse_json(raw, 16384)
         dimensions = {'setup', 'runtime', 'invite', 'address', 'policy', 'cleanup'}
-        if (type(value) is not dict or set(value) not in ({'version', *dimensions}, {'version', *dimensions, 'firewall'})
+        if (type(value) is not dict or set(value) - {'can_replace_failed'} not in ({'version', *dimensions}, {'version', *dimensions, 'firewall'})
                 or type(value['version']) is not int or value['version'] != 2):
             raise ValueError('invalid status detail')
+        if 'can_replace_failed' in value and type(value['can_replace_failed']) is not bool:
+            raise ValueError('invalid replacement detail')
         if 'firewall' in value:
             firewall = value['firewall']
             if (type(firewall) is not dict or set(firewall) not in (
@@ -641,6 +644,8 @@ class Protocol:
                         'devices': None, 'pending': None, 'selected': None}
         elif snapshot['setup'] != legacy[part['state']]:
             raise ValueError('changed status detail')  # Never promote v1 failure to ready.
+        if 'can_replace_failed' in value:
+            snapshot = {**snapshot, 'canReplaceFailed': value['can_replace_failed']}
         invitation = value['invite']
         phases = {'none', 'issued', 'expired', 'minting', 'encoding', 'pairing',
                   'refused', 'uncertain', 'recovered', 'cancelled', 'consumed', 'pending_approval'}
@@ -700,7 +705,8 @@ class MainHostProtocol(Protocol):
         self.schema = parse_json(raw.decode("utf-8"), 128 * 1024)
         names = {"host.cancelInvite": "mainHostCancelInviteResult",
                  "host.retryPolicyRenewal": "mainHostPolicyRenewalResult",
-                 "host.recoverInvite": "mainHostRecoverInviteResult"}
+                 "host.recoverInvite": "mainHostRecoverInviteResult",
+                 "host.replaceFailed": "mainHostReplaceFailedResult"}
         expected = {command: {key: {"$ref": "#/$defs/" + name} for key, name in (
             ("args", "mainHostEmptyArgs"), ("result", result), ("error", "mainHostActionError"))}
             for command, result in names.items()}

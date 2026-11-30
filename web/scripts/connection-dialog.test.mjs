@@ -44,16 +44,31 @@ if (process.env.MAIN_HOST_STATUS_TRACE) test('A07 actual Main Status/StatusV2 wi
   }
 });
 
+test('Replace failed is offered only by a fresh helper eligibility signal', () => {
+  for (const setup of ['off','failed','paused','ready','runtime_unavailable']) {
+    for (const signal of [undefined,false,true]) for (const observation of ['known','stale','unavailable']) {
+      const snapshot=host({setup,runtime:'offline',observation,...(signal===undefined?{}:{canReplaceFailed:signal})});
+      assert.deepEqual(conn.parseHostSnapshot(JSON.stringify(snapshot)),snapshot);
+      assert.equal(model.hostView(snapshot,false).replaceFailed,signal===true && observation==='known');
+      assert.equal(model.hostView(snapshot,true).replaceFailed,false);
+    }
+  }
+  for (const canReplaceFailed of [null,0,1,'true',{}]) {
+    assert.equal(conn.parseHostSnapshot(JSON.stringify(host({canReplaceFailed}))),null);
+  }
+});
+
 test('Main v2 fixed results, closed failures and firewallPorts parser boundary', () => {
   for (const [command, code] of [
     ['host.cancelInvite', 'cancelInviteCompleted'],
     ['host.retryPolicyRenewal', 'policyRenewalCompleted'],
     ['host.recoverInvite', 'recoverInviteCompleted'],
+    ['host.replaceFailed', 'replaceFailedCompleted'],
   ]) {
     const result = {schema:2,command,code,effect:'unknown',recovery:'refresh'};
     assert.deepEqual(conn.parseMainHostResult(command, JSON.stringify(result)), result);
     for (const patch of [{schema:true},{schema:'2'},{code:'enableCompleted'},{effect:'confirmed'},
-      {recovery:'none'},{secret:'SYNTHETIC_PRIVATE_CANARY'},{command:'host.replaceFailed'}]) {
+      {recovery:'none'},{secret:'SYNTHETIC_PRIVATE_CANARY'},{command:'host.refreshHomeAddress'}]) {
       assert.equal(conn.parseMainHostResult(command, JSON.stringify({...result,...patch})), null);
     }
     assert.deepEqual(conn.parseMainHostFailure(JSON.stringify(result)), conn.UNKNOWN_FAILURE);

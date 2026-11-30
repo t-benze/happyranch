@@ -74,7 +74,8 @@ class MainHostTests(unittest.TestCase):
         for version in ('v1', 'v2'):
             (desktop / f'native-connection-bridge.{version}.json').write_bytes(
                 (Path(__file__).parents[3] / f'protocol/native-connection-bridge.{version}.json').read_bytes())
-        client = SimpleNamespace(prompt=None, model=SimpleNamespace(confirming_target=False, host_prompt_document=None))
+        client = SimpleNamespace(prompt=None, dialog=lambda *args: args[-1](True),
+                                 model=SimpleNamespace(confirming_target=False, host_prompt_document=None))
         bridge = self.app.host_adapter = host_bridge.HostBridge(client, Path(scratch.name), lambda en, zh: en)
         bus = bridge.connection = Bus()
         parent = SimpleNamespace(get_display=lambda: SimpleNamespace(is_closed=lambda: False))
@@ -99,7 +100,8 @@ class MainHostTests(unittest.TestCase):
         from test_connection_cli import terminal_frame
         pairs = [('host.cancelInvite', 'CancelInvite', 'cancelInviteCompleted'),
                  ('host.retryPolicyRenewal', 'RetryPolicyRenewal', 'policyRenewalCompleted'),
-                 ('host.recoverInvite', 'RecoverInvite', 'recoverInviteCompleted')]
+                 ('host.recoverInvite', 'RecoverInvite', 'recoverInviteCompleted'),
+                 ('host.replaceFailed', 'ReplaceFailed', 'replaceFailedCompleted')]
         for command, method, code in pairs:
             for category in (None, 'failed', 'refused', 'partial_cleanup', 'uncertain'):
                 with self.subTest(command=command, category=category):
@@ -110,8 +112,8 @@ class MainHostTests(unittest.TestCase):
                     self.assertTrue(bridge.busy)
                     self.assertIs(bridge.client.model.host_prompt_document, self.app)
                     observer = bridge.enable_observer
-                    self.assertEqual(observer.deadline - observer.started, 122)
-                    self.assertEqual(observer.cutoff - observer.started, 120)
+                    self.assertEqual(observer.deadline - observer.started, 482 if method == 'ReplaceFailed' else 122)
+                    self.assertEqual(observer.cutoff - observer.started, 480 if method == 'ReplaceFailed' else 120)
                     data = dict(method=method, correlation=dict(serial=17, owner=':1.100'),
                                 outcome='completed' if category is None else 'failed')
                     if category is not None:
@@ -148,9 +150,56 @@ class MainHostTests(unittest.TestCase):
                         code='recoverInviteCompleted', effect='unknown', recovery='refresh'))])
                     self.assertEqual([entry[3] for entry in bus.calls], [method, 'RecoverInvite'])
 
+    def test_replace_failed_native_confirmation(self):
+        from client_ui import ClientUI
+        class Widget:
+            def __init__(self, **values):
+                self.values, self.buttons, self.handlers = values, [], {}
+            def __getattr__(self, name):
+                return lambda *args: None
+            def add_button(self, label, response):
+                self.buttons.append((label, response))
+            def set_default_response(self, response):
+                self.default = response
+            def get_content_area(self):
+                return self
+            def add(self, label):
+                self.text = label.values['label']
+            def connect(self, event, callback):
+                self.handlers[event] = callback
+            def response(self, value):
+                self.handlers['response'](self, value)
+        for locale in ('en', 'zh-CN'):
+            for answer in (False, True, 'retired'):
+                with self.subTest(locale=locale, answer=answer):
+                    bridge, bus, _ = self.main_bridge()
+                    bridge.tr = bridge.client.tr = lambda en, zh: zh if locale == 'zh-CN' else en
+                    bridge.client.Gtk = SimpleNamespace(Dialog=Widget, Label=Widget,
+                        ResponseType=SimpleNamespace(CANCEL=0, OK=1))
+                    bridge.client.parent = self.app.view.get_toplevel()
+                    bridge.client.dialog = lambda *args: ClientUI.dialog(bridge.client, *args)
+                    replies = self.call('host.replaceFailed')
+                    dialog = bridge.client.prompt
+                    self.assertEqual(bus.calls, [])
+                    self.assertTrue(bridge.busy)
+                    self.assertEqual(dialog.default, 0)
+                    self.assertEqual(dialog.buttons[0], ('取消' if locale == 'zh-CN' else 'Cancel', 0))
+                    self.assertEqual(dialog.text,
+                        '替换失败的远程访问设置；现有配对将丢失' if locale == 'zh-CN' else
+                        'Replace failed remote access; existing pairings will be lost')
+                    if answer == 'retired':
+                        bridge.detach(self.app)
+                    dialog.response(1 if answer is True else 0)
+                    self.drain()
+                    self.assertEqual([call[3] for call in bus.calls], ['ReplaceFailed'] if answer is True else [])
+                    if answer is False:
+                        self.assertEqual(replies, [(False, dict(code='permissionDenied', effect='none', recovery='nativePermission'))])
+                    if answer is True:
+                        self.assertEqual(bus.calls[0][7], 122000)
+
     def test_main_actions_admission(self):
         bridge, bus, desktop = self.main_bridge()
-        for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite'):
+        for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite', 'host.replaceFailed'):
             for data in (' { }', '{"schema":2}', 'null', '[]', '{"x":1,"x":2}', '{', '"{}"', ' ' * 1025):
                 with self.subTest(command=command, data=data[:24]):
                     self.assertEqual(self.call(command, data), [(False, dict(code='invalidRequest', effect='none', recovery='refresh'))])

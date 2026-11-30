@@ -192,6 +192,14 @@ class HomeLifecycleClient:
         return helper_invite.effect(LIFECYCLE_COMMAND, dict(method=self.method, uid=self.uid,
             step='renew', expected=expected, deadline=deadline), before_commit)
 
+    def replacement_status(self, remaining: float) -> bool:
+        if self.method != 'ReplaceFailed':
+            raise GenerationUnavailable()
+        value = self._call('status', None, remaining)
+        if set(value) != {'can_replace_failed'} or type(value['can_replace_failed']) is not bool:
+            raise GenerationUnavailable()
+        return value['can_replace_failed']
+
     def policy_status(self, remaining: float) -> dict:
         if self.method != 'RetryPolicyRenewal':
             raise GenerationUnavailable()

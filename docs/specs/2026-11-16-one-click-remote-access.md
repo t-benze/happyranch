@@ -284,7 +284,7 @@ m:ss countdown; expiry/close drops the text and best-effort clears only our
 unchanged clipboard content. Closing does not cancel the invite; the Linux owner
 still approves the device. Missing desktop refuses before dispatch. Loss, late
 reply or cancellation never authorizes replay. Replacement, invite cancellation/
-recovery and policy renewal were CLI-only at I5c. Current Main v2 adds CancelInvite/RecoverInvite/RetryPolicyRenewal; ReplaceFailed stays CLI-only/pending THR-387 seq212. Refresh remains B13-deferred and
+recovery and policy renewal were CLI-only at I5c. Current Main v2 adds CancelInvite/RecoverInvite/RetryPolicyRenewal/ReplaceFailed (THR-387 seq216); replacement requires the helper eligibility signal and native loss-of-pairings confirmation. Refresh remains B13-deferred and
 Mac host closed. Source delivery is not I6 native/live acceptance (NOT RUN).
 
 The remaining engineering details are recorded in the contract's
@@ -1106,6 +1106,8 @@ files, with no effects on unknown objects. Successful modern records resume idem
 healthy manual installs require explicit migration, never infer failure from a stopped unit. For
 FAILED/partial manual installs under `/etc/happyranch`, `/opt/happyranch` and the fixed service
 state paths, `ReplaceFailed()` offers one truthful destructive replacement prompt.
+The Linux app offers **Replace failed setup** only when fresh StatusV2 Boolean `can_replace_failed` is true (projected as `canReplaceFailed`). Missing/false/stale evidence never offers replacement; a stopped service proves nothing. This optional version-2 extension accepts older frames and checks the existing read-only replacement inventory plus receipt absence without release-token reads, writes, stops, polkit or capture. Eligible failed/partial installs report a failed snapshot through the existing two-second status check. The app requires a native GTK confirmation (default Cancel, EN/zh-CN) retaining “Replace failed remote access; existing pairings will be lost”, followed by fresh helper authorization. Its action budget is 482000 ms and admission timeout 122000 ms. The app re-reads host status after every action; a terminal receipt does not establish successful replacement.
+
 The CLI warning is exactly “Replace failed remote access; existing pairings will be lost”,
 followed on the controlling terminal by exactly `Continue? [y/N] ` (default No).
 Only an explicit `y` or `yes` dispatches; no tty, EOF or any other answer dispatches

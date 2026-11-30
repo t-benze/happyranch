@@ -35,6 +35,17 @@
       "error": {
         "$ref": "#/$defs/mainHostActionError"
       }
+    },
+    "host.replaceFailed": {
+      "args": {
+        "$ref": "#/$defs/mainHostEmptyArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/mainHostReplaceFailedResult"
+      },
+      "error": {
+        "$ref": "#/$defs/mainHostActionError"
+      }
     }
   },
   "oneOf": [
@@ -76,14 +87,16 @@
           "enum": [
             "host.cancelInvite",
             "host.retryPolicyRenewal",
-            "host.recoverInvite"
+            "host.recoverInvite",
+            "host.replaceFailed"
           ]
         },
         "code": {
           "enum": [
             "cancelInviteCompleted",
             "policyRenewalCompleted",
-            "recoverInviteCompleted"
+            "recoverInviteCompleted",
+            "replaceFailedCompleted"
           ]
         },
         "effect": {
@@ -124,6 +137,17 @@
             },
             "code": {
               "const": "recoverInviteCompleted"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "host.replaceFailed"
+            },
+            "code": {
+              "const": "replaceFailedCompleted"
             }
           }
         }
@@ -178,6 +202,24 @@
             },
             "code": {
               "const": "recoverInviteCompleted"
+            }
+          }
+        }
+      ]
+    },
+    "mainHostReplaceFailedResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/mainHostActionResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "host.replaceFailed"
+            },
+            "code": {
+              "const": "replaceFailedCompleted"
             }
           }
         }
