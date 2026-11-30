@@ -18,7 +18,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from contextlib import ExitStack
 import sqlite3
 
@@ -270,8 +270,12 @@ async def snapshot_startup():
     metrics_expect(state.metrics_store.row_count() == 0, 'first-write-scheduled-after-startup-return')
     await asyncio.sleep(0)
     metrics_expect(state.metrics_store.row_count() == 1, 'first-write-after-serving')
-    # Freeze only the registry clock while comparing the two real consumers.
-    with patch('time.monotonic', return_value=state._last_metrics_snapshot_at + 56):
+    # Freeze source/composition clocks while comparing the two real consumers.
+    with patch('time.monotonic', return_value=state._last_metrics_snapshot_at + 56), \
+            patch('runtime.daemon.metrics.datetime', wraps=datetime) as registry_clock, \
+            patch('runtime.daemon.metrics_store.datetime', wraps=datetime) as compose_clock, \
+            patch('runtime.daemon.host_session_store.datetime', wraps=datetime) as host_clock:
+        registry_clock.now.return_value = compose_clock.now.return_value = host_clock.now.return_value = now
         expected = metrics(request)
         maybe_persist_metrics_snapshot(state, now)
         rows = state.metrics_store.query(limit=500)
@@ -310,7 +314,210 @@ try:
             assert helper_count == sql_count == running, (slug, helper_count, sql_count, running)
             print(f'RECONCILE {slug}: count_jobs_db={helper_count} SQL_COUNT={sql_count} seeded_running={running} '
                   f'seeded_nonrunning=8 list_default={len(db.list_jobs_db(status="running"))} PASS')
+        # Each case exercises the served dict, not only an internal helper.
+        from runtime.daemon.metrics import MetricsRegistry
+        import runtime.daemon.metrics_store as metrics_module
+
+        def source_clocks():
+            fixed = datetime(2026, 11, 30, tzinfo=timezone.utc)
+            registry = state.metrics_registry
+            with patch('runtime.daemon.metrics.datetime', wraps=datetime) as clock:
+                clock.now.return_value = fixed
+                registry.record_http_latency('GET /synthetic/{id}', .012)
+                registry.record_loop_tick('dream_scheduler', 60, 200)
+            with patch.object(metrics_module, 'datetime', wraps=datetime) as clock:
+                clock.now.return_value = fixed
+                before = metrics(request)
+                clock.now.return_value = fixed + timedelta(seconds=45)
+                assert metrics(request)['sources']['http']['status'] == 'fresh'
+                clock.now.return_value = fixed + timedelta(seconds=200)
+                after = metrics(request)
+            assert after['as_of'] != before['as_of']
+            assert after['sources']['http']['status'] == 'stale'
+            for source in ('http', 'loops'):
+                assert after['sources'][source]['observed_at'] == before['sources'][source]['observed_at']
+            assert after['loops'] == before['loops']
+            assert after['sources']['tasks']['observed_at'] != before['sources']['tasks']['observed_at']
+            prior = after['sources']['jobs']['observed_at']
+            db = state.orgs['alpha'].db
+            with patch.object(db, 'count_jobs_db', side_effect=sqlite3.OperationalError('synthetic refusal')):
+                failed = metrics(request)
+            assert failed['jobs_in_flight'] is None
+            assert failed['sources']['jobs'] == dict(status='unavailable', observed_at=prior)
+            assert failed['tasks']['pending_and_in_flight'] == 0
+            assert metrics(request)['jobs_in_flight'] == 134
+
+        def loop_boundaries():
+            registry = state.metrics_registry
+            last = '2026-11-30T00:00:00+00:00'
+            # Long work changes threshold from 180 to 460 seconds.
+            registry._loops['dream_scheduler'] = dict(last_tick_iso=last,
+                interval_seconds=60, last_duration_seconds=200)
+            registry._loops['run_step_worker'] = dict(last_tick_iso=last,
+                interval_seconds=0, last_duration_seconds=10000)
+            for age, late in ((460, False), (460.001, True)):
+                with patch.object(metrics_module, 'datetime', wraps=datetime) as clock:
+                    clock.now.return_value = datetime.fromisoformat(last) + timedelta(seconds=age)
+                    body = metrics(request)
+                assert ('dream_scheduler' in body['loop_health']['late']) == late
+                assert ('dream_scheduler' in body['loop_health']['healthy']) != late
+                assert body['loop_health']['expected']['dream_scheduler']['late_after_seconds'] == 460
+                assert body['loop_health']['expected']['thread_breaker_scheduler']['status'] == 'unknown'
+                assert body['loop_health']['expected']['shared_artifacts_scheduler']['status'] == 'unknown'
+                assert body['loop_health']['expected']['disk_sweeper']['status'] == 'unknown'
+                assert body['loop_health']['expected']['dashboard_projection']['status'] == 'unknown'
+                assert 'run_step_worker' not in body['loop_health']['late']
+                assert body['loop_health']['expected']['run_step_worker']['status'] == 'not_periodic'
+
+        def boot_epochs():
+            body = metrics(request)
+            assert datetime.fromisoformat(body['daemon_started_at']).tzinfo is not None
+            import uuid
+            uuid.UUID(body['boot_id'])
+            state.metrics_registry = MetricsRegistry()
+            try:
+                same_process = metrics(request)
+                assert same_process['sources']['http']['status'] == 'missing'
+                assert same_process['sources']['loops']['status'] == 'missing'
+                assert same_process['boot_id'] == body['boot_id']
+                assert same_process['daemon_started_at'] == body['daemon_started_at']
+                other = subprocess.check_output([sys.executable, '-c',
+                    'from runtime.daemon.metrics import MetricsRegistry; import json; '
+                    'print(json.dumps(MetricsRegistry().snapshot()))'], text=True)
+                assert json.loads(other)['boot_id'] != body['boot_id']
+            finally:
+                state.metrics_registry = registry_for_cases
+
+        def host_sources():
+            from runtime.daemon.host_session_store import compose_host_sessions_block
+            before = metrics(request)
+            assert before['sources']['host_admission']['status'] == 'unavailable'
+            live = dict(backend=dict(probed_at=time.monotonic()-120), admission=dict(active=3), residue={})
+            state.host_supervisor = SimpleNamespace(health_snapshot=lambda: live)
+            try:
+                first = metrics(request)
+                second = metrics(request)
+                assert first['sources']['backend_probe']['status'] == 'stale'
+                assert first['sources']['backend_probe']['observed_at'] == second['sources']['backend_probe']['observed_at']
+                assert first['sources']['host_admission']['status'] == 'fresh'
+                assert set(compose_host_sessions_block(state, public=True)) == {
+                    'wired', 'backend', 'admission', 'residue', 'receipts'}
+                prior = second['sources']['host_admission']['observed_at']
+                with patch.object(state.host_supervisor, 'health_snapshot', side_effect=RuntimeError('synthetic')):
+                    failed = metrics(request)
+                assert failed['sources']['host_admission'] == dict(status='unavailable', observed_at=prior)
+            finally:
+                state.host_supervisor = None
+
+        registry_for_cases = state.metrics_registry
+        for case in (source_clocks, loop_boundaries, boot_epochs, host_sources):
+            try:
+                case()
+                metrics_expect(True, case.__name__)
+            except (AssertionError, KeyError) as exc:
+                print('REGRESSION', case.__name__, type(exc).__name__, str(exc))
+                metrics_expect(False, case.__name__)
         asyncio.run(snapshot_startup())
+
+        def persistence_outcomes():
+            first = metrics(request)
+            assert first['persistence']['last_success_at'] is not None
+            previous = first['persistence']['last_success_at']
+            # Only collection stops; the live route keeps answering.
+            state._metrics_serving = False
+            with patch.object(metrics_module, 'datetime', wraps=datetime) as clock:
+                clock.now.return_value = datetime.fromisoformat(previous) + timedelta(seconds=180)
+                assert metrics(request)['persistence']['status'] == 'fresh'
+                clock.now.return_value += timedelta(microseconds=1)
+                body = metrics(request)
+                assert body['persistence']['status'] == 'stale'
+                assert body['persistence']['last_success_at'] == previous
+                maybe_persist_metrics_snapshot(state, clock.now.return_value)
+                assert metrics(request)['persistence']['last_success_at'] == previous
+            state._metrics_serving = True
+            state._last_metrics_snapshot_at = 0
+            count = first['persistence']['failures_total']
+            with patch.object(state.metrics_store, 'append_snapshot', side_effect=sqlite3.OperationalError('synthetic')):
+                for attempt in range(2):
+                    maybe_persist_metrics_snapshot(state, datetime.now(timezone.utc))
+                    body = metrics(request)
+                    assert body['persistence']['failures_total'] == count + attempt + 1
+                    assert body['persistence']['last_success_at'] == previous
+                    assert body['persistence']['status'] == 'unavailable'
+            maybe_persist_metrics_snapshot(state, datetime.now(timezone.utc))
+            recovered = metrics(request)['persistence']
+            assert recovered['status'] == 'fresh' and recovered['failures_total'] == count + 2
+            assert recovered['last_success_at'] != previous
+            state._last_metrics_snapshot_at = 0
+            with patch.object(state.metrics_store, 'prune', side_effect=sqlite3.OperationalError('synthetic')):
+                maybe_persist_metrics_snapshot(state, datetime.now(timezone.utc))
+            assert metrics(request)['persistence']['failures_total'] == count + 3
+            with patch.object(state, 'metrics_store', None):
+                assert metrics(request)['persistence']['status'] == 'unavailable'
+            assert MetricsRegistry().persistence_status(datetime.now(timezone.utc), available=True)['status'] == 'missing'
+
+        try:
+            persistence_outcomes()
+            metrics_expect(True, 'persistence_outcomes')
+        except (AssertionError, KeyError) as exc:
+            print('REGRESSION persistence_outcomes', type(exc).__name__, str(exc))
+            metrics_expect(False, 'persistence_outcomes')
+
+        # Disposable cost measurement: four additional real SQLite org databases, all app
+        # route templates/methods and fallback labels, full HTTP sample rings,
+        # 64 retained receipts, many tasks/jobs. No listeners or native probes.
+        from runtime.daemon.app import create_app
+        from runtime.daemon.metrics import route_template_label, error_label
+        from runtime.models import TaskRecord
+        from runtime.platform.session_backend import Receipt, CleanupStatus
+        for index in range(4):
+            slug = f'load-{index}'
+            db = Database(Path(scratch) / slug / 'happyranch.db')
+            jobs.callback(db.close)
+            for n in range(2000):
+                db.insert_task(TaskRecord(id=f'TASK-{n}', brief='Synthetic load'))
+            for n in range(1000):
+                db.insert_job(JobRecord(id=f'JOB-{n}', task_id='TASK-0', agent_name='worker',
+                    title='Synthetic', rationale='', script_text='true', interpreter=JobInterpreter.BASH,
+                    status=JobStatus.RUNNING, created_at='2026-11-30T00:00:00Z'))
+            state.orgs[slug] = SimpleNamespace(db=db, sessions=SimpleNamespace(count_active=lambda: 10))
+        for n in range(64):
+            state.host_session_store.publish(Receipt(backend='synthetic', terminal_reason='success',
+                cleanup_status=CleanupStatus.CLEAN, cleanup_duration_seconds=.012345,
+                quiescent=True, wall_time_seconds=123.456789, invocation_kind='task'))
+        from runtime.orchestrator.host_supervisor import HostSessionSupervisor, canary_policy
+        state.host_supervisor = HostSessionSupervisor(backend=PassthroughBackend(),
+            policy=canary_policy(), publisher=state.host_session_store.publish)
+        # This real supervisor caches an inert passthrough capability report;
+        # no prepare, launch, native probe or process inspection is performed.
+        labels = set()
+        for route in create_app(state).routes:
+            for method in getattr(route, 'methods', ()):
+                labels.add(route_template_label(method, route.path))
+        for method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'):
+            labels.update((route_template_label(method, None), error_label(method)))
+        labels.update(set(state.metrics_registry._http) - {"__all__"})
+        for label in sorted(labels):
+            for n in range(1024):
+                state.metrics_registry.record_http_latency(label, .00123456789 + n / 100000)
+        durations, sizes = [], []
+        from starlette.responses import JSONResponse
+        for n in range(105):
+            started = time.perf_counter()
+            body = metrics(request)
+            duration = (time.perf_counter() - started) * 1000
+            size = len(JSONResponse(body).body)
+            if n >= 5:
+                durations.append(duration)
+                sizes.append(size)
+        ordered = sorted(durations)
+        p95 = ordered[94] * .95 + ordered[95] * .05
+        print('METRICS COST', json.dumps(dict(orgs=len(state.orgs), tasks=8000, running_jobs=4134,
+            route_labels=len(body["http"])-1, samples_per_route=1024, receipts=64, warmup=5, measurements=100,
+            max_payload_bytes=max(sizes), collection_p95_ms=round(p95, 3),
+            payload_target='PASS' if max(sizes) <= 131072 else 'MISS',
+            collection_target='PASS' if p95 <= 100 else 'MISS')))
+
 finally:
     state.orgs.clear()
     state.metrics_store.close()

@@ -38,6 +38,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections import Counter, deque
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from runtime.platform.enforcement_policy import (
@@ -229,10 +230,12 @@ def compose_host_sessions_block(state: "DaemonState", *, public: bool = False) -
     unauthenticated ``/health`` surface stays non-sensitive while keeping
     counts, aggregates, and the stable classification observable.
     """
+    observations = {}
     store = getattr(state, "host_session_store", None)
     if store is not None:
         try:
             receipts_block = store.snapshot()
+            observations["host_receipts"] = datetime.now(timezone.utc).isoformat()
         except Exception as exc:  # noqa: BLE001 — observation must not crash
             logger.warning("host_session_store snapshot failed: %s", exc)
             receipts_block = _empty_receipts_block()
@@ -251,6 +254,10 @@ def compose_host_sessions_block(state: "DaemonState", *, public: bool = False) -
     else:
         try:
             live = supervisor.health_snapshot()
+            observed_at = datetime.now(timezone.utc).isoformat()
+            probe_time = live["backend"].get("probed_at", 0)
+            observations.update(host_admission=observed_at, host_residue=observed_at,
+                                backend_probe=probe_time)
         except Exception as exc:  # noqa: BLE001 — observation must not crash
             logger.warning("host_supervisor health snapshot failed: %s", exc)
             live = {
@@ -273,6 +280,10 @@ def compose_host_sessions_block(state: "DaemonState", *, public: bool = False) -
         block["residue"].pop("survivors", None)
         block["receipts"].pop("recent", None)
         block["backend"].pop("evidence", None)
+    else:
+        # Source-read outcomes accompany legacy fallback shapes. The metrics
+        # composer owns freshness and retains previous successful timestamps.
+        block["source_observations"] = observations
     return block
 
 

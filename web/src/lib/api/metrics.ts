@@ -37,10 +37,12 @@ export interface MetricsSnapshot {
   uptime_seconds: number;
   loops: Record<string, LoopStats>;
   http: Record<string, HttpRouteStats>;
-  tasks: { pending_and_in_flight: number };
-  jobs_in_flight: number;
-  executor_sessions_active: number;
-  run_step_queue_depth: number;
+  /** These four gauges are null when their source was unavailable at this
+   *  observation; see the per-source `sources` freshness block in /metrics. */
+  tasks: { pending_and_in_flight: number | null };
+  jobs_in_flight: number | null;
+  executor_sessions_active: number | null;
+  run_step_queue_depth: number | null;
   format_version?: number;
   host_sessions?: HostSessionBlock;
 }

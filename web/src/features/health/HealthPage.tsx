@@ -189,25 +189,25 @@ const STATS: StatDef[] = [
   {
     key: 'tasks',
     label: 'health.metric.tasks',
-    value: (s) => fmtInt(s.tasks.pending_and_in_flight),
+    value: (s) => s.tasks.pending_and_in_flight === null ? '—' : fmtInt(s.tasks.pending_and_in_flight),
     hint: 'health.metric.tasksHint',
   },
   {
     key: 'jobs',
     label: 'health.metric.jobs',
-    value: (s) => fmtInt(s.jobs_in_flight),
+    value: (s) => s.jobs_in_flight === null ? '—' : fmtInt(s.jobs_in_flight),
     hint: 'health.metric.jobsHint',
   },
   {
     key: 'sessions',
     label: 'health.metric.sessions',
-    value: (s) => fmtInt(s.executor_sessions_active),
+    value: (s) => s.executor_sessions_active === null ? '—' : fmtInt(s.executor_sessions_active),
     hint: 'health.metric.sessionsHint',
   },
   {
     key: 'queue',
     label: 'health.metric.queue',
-    value: (s) => fmtInt(s.run_step_queue_depth),
+    value: (s) => s.run_step_queue_depth === null ? '—' : fmtInt(s.run_step_queue_depth),
     hint: 'health.metric.queueHint',
   },
 ];
