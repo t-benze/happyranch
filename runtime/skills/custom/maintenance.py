@@ -10,16 +10,20 @@ from runtime.orchestrator.teams import TeamsRegistry
 logger = logging.getLogger(__name__)
 
 
-def owner_team_for_agent(teams: TeamsRegistry, agent: str) -> str | None:
+def owner_team_for_agent(teams: TeamsRegistry, agent: str | None) -> str | None:
     """Prefer a manager's unambiguous managed team; never guess among teams."""
+    if not isinstance(agent, str) or not agent.strip():
+        return None
     managed = teams.teams_for_manager(agent)
     if managed:
         return managed[0] if len(managed) == 1 else None
     return teams.team_for_agent(agent)
 
 
-def authorization_basis(row: Mapping[str, Any], agent: str, teams: TeamsRegistry) -> str | None:
+def authorization_basis(row: Mapping[str, Any], agent: str | None, teams: TeamsRegistry) -> str | None:
     """Explain append authority using current roster IDs, not display names."""
+    if not isinstance(agent, str) or not agent.strip():
+        return None
     if row["origin_kind"] == "agent":
         if row["origin_agent"] == agent and teams.team_for_agent(agent) is not None:
             return "origin"
