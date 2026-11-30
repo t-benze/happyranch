@@ -1,0 +1,54 @@
+/* THR-413 attachment viewer — page-local geometry the token utilities cannot
+ * express (design v1.2 spec § Layout). Narrow: full viewport, radius 0,
+ * respects safe areas. ≥640px: min(1200px, 100% − 48px) × (100% − 64px),
+ * centred, radius 18 (rounded-lg). Only the body scrolls; the header is fixed.
+ * Imported by AttachmentViewer.tsx. */
+.attachment-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+@media (min-width: 640px) {
+  .attachment-viewer {
+    inset: 32px auto;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(1200px, calc(100% - 48px));
+    padding: 0;
+  }
+}
+
+/* Header: narrow = row 1 title + Close, row 2 metadata, row 3 actions;
+   wide = title/metadata on the left, actions and Close reserved on the right.
+   DOM order (title, metadata, Download, Supported formats, Close) equals the
+   focus order at both widths. */
+.attachment-viewer-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "title close" "meta meta" "actions actions";
+  column-gap: 12px;
+  row-gap: 6px;
+  align-items: start;
+}
+.attachment-viewer-header > [data-area="title"] { grid-area: title; }
+.attachment-viewer-header > [data-area="meta"] { grid-area: meta; }
+.attachment-viewer-header > [data-area="actions"] { grid-area: actions; }
+.attachment-viewer-header > [data-area="close"] { grid-area: close; }
+@media (min-width: 640px) {
+  .attachment-viewer-header {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "title actions close" "meta actions close";
+    column-gap: 16px;
+    row-gap: 2px;
+  }
+}
+
+/* Text/source preview: line-number gutter + escaped text. */
+.attachment-viewer-source {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 16px;
+}

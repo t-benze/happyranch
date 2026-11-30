@@ -28,7 +28,7 @@ HEALTH_TIMEOUT = 5
 MAX_BODY = 64 * 1024 * 1024
 BODY_HEADER = "X-HappyRanch-Body-Bytes"
 CSP = ("default-src 'none'; script-src 'self'; connect-src 'self'; "
-       "img-src 'self' data: blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; "
        "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
 # An allowlist, rather than an ever-growing list of identity headers to strip.
 REQUEST_HEADERS = frozenset({"accept", "accept-language", "content-type", "if-match",

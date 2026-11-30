@@ -244,7 +244,8 @@ is unchanged.
 `request()` throws `NativeRecoveryError` (a subclass of `ApiError` with the
 same status/code/detail plus `recovery`), so existing per-feature handling
 still applies. The direct-fetch artifacts calls (upload, list, download,
-thread-attachment download, delete), `tasks.uploadTaskAttachment`, the bearer
+thread-attachment download and the attachment viewer's byte fetch, which
+share one `fetchDownloadBlob` path, delete), `tasks.uploadTaskAttachment`, the bearer
 bootstrap and both SSE helpers (`subscribeSSE` and
 `features/jobs/jobEventsHook.ts`) record the same state. A recovery answer is
 never an auth failure: it never clears or re-acquires the bearer and never
@@ -981,6 +982,8 @@ unreadable storage leaves the bootstrap's light default. There is no inline scri
 handler in the built entry, so boot works with `script-src 'self'` without
 `unsafe-inline` or `unsafe-eval`. Styles still require the native main loader's
 `style-src 'self' 'unsafe-inline'`; the separate connection CSP is unchanged.
+Both main loaders also allow `media-src 'self' blob:` so the THR-413 attachment
+viewer's blob audio/video can play in the native shells.
 
 Daemon browser serving already returns existing root-level dist files through
 its GET fallback, including the new script. Linux's default `app_scheme.Bundle`
