@@ -3416,7 +3416,6 @@ export const en = {
   'skills.error.withDiagnostic': '{message} ({diagnostic})',
   'skills.source.bundled': 'bundled',
   'skills.source.custom': 'custom',
-  'skills.badge.systemContract': 'system contract',
   'skills.status.validated': 'Validated',
   'skills.status.inCatalog': 'In catalog',
   'skills.status.needsAttention': 'Needs attention',
@@ -3463,7 +3462,6 @@ export const en = {
   'skills.card.effective': 'Effective',
   'skills.card.takesEffect': 'Takes effect next session',
   'skills.card.readOnly': 'Read-only — cannot be edited or unassigned',
-  'skills.card.readOnlyContract': 'Read-only system contract',
   'skills.customList.founderWorkspace': 'Founder workspace',
   'skills.customList.overline': { one: '{label} · {count}', other: '{label} · {count}' },
   'skills.customList.title': 'Custom Skills',
@@ -3607,7 +3605,7 @@ export const en = {
   'skills.detail.editSkill': 'Edit skill',
   'skills.detail.readOnly': 'Read-only',
   'skills.detail.readOnlyContract':
-    'Read-only system contract — its guidance is applied by context and cannot be edited or unassigned.',
+    'Read-only platform skill — its guidance is applied by context and cannot be edited or unassigned.',
   'skills.detail.readOnlyBundled':
     'Bundled skill — its guidance is managed by the platform and cannot be edited here.',
   'skills.detail.attentionBody':

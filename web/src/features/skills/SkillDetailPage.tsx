@@ -157,12 +157,6 @@ export function SkillDetailPage(): JSX.Element {
                 <SourceIcon size={10} aria-hidden="true" />
                 {t(SOURCE_LABEL_KEYS[source])}
               </span>
-              {skill.system_contract && (
-                <span className="text-2xs text-text-secondary bg-surface-sunken border-border-default inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-bold tracking-wide uppercase">
-                  <Lock size={10} aria-hidden="true" />
-                  {t('skills.badge.systemContract')}
-                </span>
-              )}
               <StatusBadge {...skillStatusBadge(skill.validation_state, t)} />
               <span className="text-mono-sm text-text-muted">
                 v{skill.version}
