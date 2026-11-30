@@ -17,7 +17,6 @@ from runtime.workflows._coding_settings_records import account, parse_command
 from runtime.workflows._coding_settings_view import SettingsResolution, project, receipt
 from runtime.workflows.authority import WorkflowAuthorityError
 from runtime.workflows.coding_authority_history import _Budget
-from runtime.workflows.coding_mapping_history import _read_mapping_storage
 from runtime.workflows.profile_coordinator import ProfileCoordinatorError
 
 if TYPE_CHECKING:
@@ -41,25 +40,6 @@ def _resolve_history(history: Any, imported: Any, budget: _Budget, *,
     if history is not None and imported is None:
         raise ValueError('coding_settings_release_required')
     return project(history, budget, pinned=pinned)
-
-
-def resolve_coding_settings(conn: sqlite3.Connection, org_slug: str, *,
-                            budget: _Budget, pinned=None) -> SettingsResolution:
-    """SELECT-only complete current/pinned closure in the caller's snapshot.
-
-    Caller first admits the complete coding/shared schema. Current corruption always
-    refuses; no old pin is substituted for healthy current state or new authority.
-    No nested transaction, schema recursion, cache or per-component allowance.
-    """
-    try:
-        if type(budget) is not _Budget or type(conn) is not sqlite3.Connection or not conn.in_transaction:
-            raise ValueError('caller_owned_settings_read_required')
-        history, _ = _read_mapping_storage(conn, expected_org_slug=org_slug, budget=budget)
-        from runtime.workflows._coding_registered_release import read_registered_release
-        imported = read_registered_release(conn, expected_org_slug=org_slug, budget=budget)
-        return _resolve_history(history, imported, budget, pinned=pinned)
-    except (ValueError, TypeError, KeyError, sqlite3.Error, RecursionError, OverflowError):
-        raise CodingSettingsError('coding_settings_invalid') from None
 
 
 class CodingSettingsStore:

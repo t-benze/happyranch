@@ -33,6 +33,9 @@ K04 removes the unmounted old Coding native replay, progression history and canc
 
 K05/F03 remove the cleared old Coding cancellation, progression and revision history providers after their last callers. Current sequential native and budget helpers are retained.
 
+
+K06/F04 retain the complete `QueuedStorage`, completion-audit comparison and typed `encode_row` helpers in their original providers. Old mapping/native/source reconstruction and obsolete scan helpers retire; current retained-absence metadata discrimination and native validation remain.
+
 ## S9 shared-reader ownership
 
 Shared bounded acquisition remains in

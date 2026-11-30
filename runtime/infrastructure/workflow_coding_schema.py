@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -504,60 +503,6 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
                     raw = audit['payload']
                 _refuse_coding_metadata(raw, location='audit_log.payload', budget=budget)
     return _CodingInventory(budget, None, None, None, storage) if budget is not None else None
-
-def _coding_scan_rows(conn: sqlite3.Connection, table: str, columns: list[str], *,
-                      where: str, args: tuple, ordered: bool) -> Iterator[tuple | sqlite3.Row]:
-    """Scan non-audit metadata with original fetch/type/UTF8 failures."""
-    quoted = '"' + table.replace('"', '""') + '"'
-    projection = ','.join('"' + name.replace('"', '""') + '"' for name in columns)
-    query = ('SELECT rowid' + (',' + projection if projection else '')
-             + ' FROM ' + quoted + where + (' ORDER BY rowid' if ordered else ''))
-    cursor = conn.execute(query, args)
-    try:
-        yield from cursor
-    finally:
-        cursor.close()
-
-
-def _coding_candidate_rows(conn, table, columns, allowed, budget, *, scalar,
-                           structured, keys, known):
-    """Locate independently expected rows and reserved metadata, never admit by ID.
-
-    Ordinary shared history keeps its preceding unbounded discriminator. Known
-    coding rows bypass ONLY that ordinary scan; all coding candidates
-    are freshly acquired with the original bounded cell gates and shared budget.
-    """
-    from runtime.workflows.coding_authority_history import _bounded_rows
-    key_names = ['"' + key.replace('"', '""') + '"' for key in keys]
-    key_sql = '(' + ','.join(key_names) + ')' if len(keys) > 1 else key_names[0]
-    placeholders = '(' + ','.join('?' for _ in keys) + ')' if len(keys) > 1 else '?'
-    for identity in known:
-        selected = list(_bounded_rows(conn, table, tuple(columns), allowed, budget,
-            where=key_sql + '=' + placeholders, args=tuple(value for _, value in identity),
-            maximum=1, with_rowid=True))
-        if len(selected) != 1:
-            raise ValueError('workflow_coding_expected_row_missing')
-        row = selected[0]
-        yield (row[0], True, *row[1:len(columns) + 1])
-    metadata = list(dict.fromkeys((*scalar, *structured)))
-    predicates, args = [], ()
-    if known:
-        predicates.append('(' + ' OR '.join(name + ' IS NULL' for name in key_names)
-                          + ' OR ' + key_sql + ' NOT IN ('
-                          + ','.join(placeholders for _ in known) + '))')
-        args += tuple(value for identity in known for _, value in identity)
-    where = ' WHERE ' + ' AND '.join(predicates) if predicates else ''
-    with closing(_coding_scan_rows(conn, table, metadata, where=where, args=args, ordered=True)) as scan:
-        for rowid, *values in scan:
-            candidate = any(_coding_scalar(name, raw) if name in scalar else
-                            _coding_metadata_candidate(raw, location=f'{table}.{name}')
-                            for name, raw in zip(metadata, values, strict=True))
-            if not candidate:
-                yield (rowid, False, None)  # ordinary prefix observation, not a coding row
-                continue
-            with closing(_bounded_rows(conn, table, tuple(columns), allowed, budget,
-                    where='rowid=?', args=(rowid,), maximum=1, with_rowid=True)) as candidates:
-                yield from ((row[0], False, *row[1:len(columns) + 1]) for row in candidates)
 
 
 def _coding_column_masks(table: str, selected_columns: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:

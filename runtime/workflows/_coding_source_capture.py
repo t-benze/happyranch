@@ -19,16 +19,6 @@ from runtime.workflows.coding_source_history import (
 )
 
 
-_FIRST_BOUNDARY_COLUMNS = (
-    'id', 'status', 'assigned_agent', 'team', 'brief', 'task_type',
-    'revision_count', 'created_at', 'completed_at', 'parent_task_id',
-    'final_output_summary', 'final_output_dir', 'executor_pid', 'block_kind',
-    'note', 'orchestration_step_count', 'cancelled_at', 'revisit_of_task_id',
-    'session_timeout_seconds', 'blocked_on_job_ids', 'dispatched_from_thread_id',
-    'active_chain', 'active_fanout', 'current_session_id', 'zombie_flagged_at',
-)
-
-
 @dataclass(frozen=True)
 class SourceCaptureOwner:
     table: str
@@ -288,23 +278,3 @@ def _decode_capture(audit: NativeSourceRecord, org_slug: str, budget: _Budget) -
         SourceCaptureOwner(**owner), command, task, tuple(chain[1:]), body['session_start_audit_id'],
         result, body['callback_admission_audit_id'], claim, body['owner_invocation_id'], budgets,
         body['observed_at'])
-
-
-def _same_record(left: NativeSourceRecord, right: NativeSourceRecord, *, first_boundary: bool = False) -> None:
-    _check(len(left.columns) == len(right.columns))
-    if first_boundary:
-        _check(tuple(column.name for column in left.columns) == _TASK_COLUMNS
-               and len(_FIRST_BOUNDARY_COLUMNS) == 25
-               and set(_FIRST_BOUNDARY_COLUMNS) == set(_TASK_COLUMNS) - {'updated_at', 'last_heartbeat'})
-    for before, after in zip(left.columns, right.columns):
-        _check(before.name == after.name)
-        # BOTH independently decoded timestamp observations remain retained.
-        # Even NULL/type equality is not required for these two observations
-        # at C0->C1; native timestamp validity IS required by each decoder.
-        if first_boundary and before.name in ('last_heartbeat', 'updated_at'):
-            continue
-        _check(before.storage_class == after.storage_class)
-        if before.storage_class == 'real':
-            _check(struct.pack('>d', before.value) == struct.pack('>d', after.value))
-        else:
-            _check(before.value == after.value)
