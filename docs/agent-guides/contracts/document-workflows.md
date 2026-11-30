@@ -44,6 +44,10 @@ mounts. Their dormant rows do not regain execution or callback authority.
 Old document review/revision semantic reconstruction and its service-only
 principal models are removed. Current workflow authority retains its own model.
 
+The shared old handoff/revision readers and readiness helpers retire after
+their final library callers. The cutover reader retains its still-used
+compatible-reader guidance and original refusal boundary.
+
 ## Retired document transports — THR-336 cleanup B
 
 The legacy template publication, activation, selected review request, author
