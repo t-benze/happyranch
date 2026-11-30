@@ -10,6 +10,10 @@ terminal observation encoding used by current task invocation and Pause. Its
 old Coding dispatcher class and instruction producers are removed; retaining
 this provider does not restore old workflow execution.
 
+Org startup retains the native census provider in `coding_builtin.py` for
+current sequential registration; the old v1 registration writer and startup
+call are removed. Resource capability readers await their last old consumers.
+
 ## S9 shared-reader ownership
 
 Shared bounded acquisition remains in

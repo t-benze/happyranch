@@ -15,10 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from runtime.workflows._coding_release_history import ReleaseImportHistory
-    from runtime.workflows._coding_registered_release import RegisteredCodingRelease
     from runtime.workflows.coding_authority_history import _Budget
-    from runtime.workflows.coding_mapping_history import CodingMappingHistory
     from runtime.workflows.coding_start_history import QueuedStorage
 
 # Accepted TASK10693 step34: 3987 UTF8 bytes, SHA256
@@ -372,9 +369,9 @@ class _CodingInventory:
     """
 
     budget: _Budget
-    release: RegisteredCodingRelease | None
-    imported: ReleaseImportHistory | None
-    mappings: CodingMappingHistory | None
+    release: object | None
+    imported: object | None
+    mappings: object | None
     queued: QueuedStorage
 
 

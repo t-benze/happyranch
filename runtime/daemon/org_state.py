@@ -601,10 +601,6 @@ class OrgState:
                             logger.exception(
                                 "org %r: workflow authority startup publication remains fenced", slug,
                             )
-                # Inert definition only, after the actual recovery/authority tail.
-                # A serving-before-recovery owner must defer this call with that tail.
-                with _startup_span("org_coding_builtin", org=slug):
-                    state.workflow_coding_builtin.ensure_registered()
                 with _startup_span("org_sequential_builtin", org=slug):
                     from runtime.workflows.sequential_builtin import SequentialBuiltinStore
                     SequentialBuiltinStore(state).ensure_registered()

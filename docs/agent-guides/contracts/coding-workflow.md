@@ -26,6 +26,17 @@ timestamps retain their prior grammar and error type. Sequential Final uses the
 same GitHub-origin validator. The evidence model remains strict, extra-forbidden
 and non-frozen; this move grants no PR action or merge authority.
 
+Org load no longer calls the old Coding v1 built-in registration writer, and
+that writer is removed. Current sequential catalog registration keeps its
+existing native census instance, reservations, target/delta checks and
+selected definition/settings-chain replay with no run roots. The remaining
+v1 resource capability reader is retained only for old library consumers
+until their caller-first removal; it supplies no registration or launch.
+Dormant stored seed rows are untouched. The retained inventory temporarily
+uses `object | None` for its three old-model annotations as specified by
+r5; runtime values, frozen shape, field order and certificate custody stay
+unchanged. The later residue cut narrows those annotations to `None`.
+
 ## R2 B2+B3 Start@2
 
 THR-336 msg472 current precedence for Coding v3: each launch must supply all four

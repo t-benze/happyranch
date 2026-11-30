@@ -22,6 +22,11 @@ private executable venue or explicit isolation recipe below. See
 [temporary storage](../agent-executors-and-permissions.md#task-temporary-storage-thr-307-seq430)
 for database data, browser profiles and the short Unix-socket fallback.
 
+THR-336 cleanup removes the old v1 built-in registration call/writer. Current
+sequential registration still selects definitions and their settings chains
+through `read_write_history`, including orphan-sensitive settings, with empty
+run/source roots. Its native census, reservation and target/delta checks remain.
+
 ## R2 unit (c): supported Draft → Review bundle
 
 `release/happyranch/draft-review@1` is a supported bundled definition on generic
