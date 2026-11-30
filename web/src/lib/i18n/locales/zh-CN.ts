@@ -2424,6 +2424,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'health.work.leases': "活跃会话租约",
   'health.work.leasesValue': "{active} / {cap} 个槽位",
   'health.work.leasesNoCap': "{active} · 上限未知",
+  'health.host.unavailable': "未知：会话监管器读数不可用",
   'health.work.unwired': "未知：会话监管器未接入",
   'health.work.shutdown': "准入正在关闭",
   'health.work.queue': "准入队列",

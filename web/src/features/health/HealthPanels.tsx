@@ -124,6 +124,18 @@ export interface SourceView {
   age: number | null;
 }
 
+/**
+ * True only when the daemon reports a successful read of `name` (`fresh` or
+ * `stale`). A wired supervisor whose health read failed still returns
+ * fallback zero/false shapes; those are placeholders, not measurements, so an
+ * `unavailable`/`missing` source — or an older daemon with no `sources` block —
+ * renders Unknown.
+ */
+function sourceRead(snapshot: MetricsSnapshot | undefined, name: MetricsSourceName): boolean {
+  const status = snapshot?.sources?.[name]?.status;
+  return status === 'fresh' || status === 'stale';
+}
+
 export function sourceViews(snapshot: MetricsSnapshot | undefined, clock: LiveClock): SourceView[] {
   return SOURCE_ORDER.map((name) => {
     const src = snapshot?.sources?.[name];
@@ -383,8 +395,9 @@ export function InvestigationPanel({ snapshot, loading, clock, org }: { snapshot
 
   const residue = snapshot?.host_sessions?.residue;
   const recovery = residue?.cleanup_recovery;
+  const residueRead = !!snapshot?.host_sessions?.wired && !!residue && sourceRead(snapshot, 'host_residue');
   const cleanupValue = loading || !snapshot ? t('health.inv.loading')
-    : !snapshot.host_sessions?.wired || !residue ? t('health.inv.unknown')
+    : !residueRead ? t('health.inv.unknown')
     : residue.admission_blocked ? t('health.inv.cleanupBlocked') : t('health.inv.cleanupClear');
   const notMeasuredAge = la?.not_measured_observed_at ? liveAge(la.not_measured_observed_at, clock) : null;
 
@@ -426,7 +439,7 @@ export function InvestigationPanel({ snapshot, loading, clock, org }: { snapshot
         <Tile
           title={t('health.inv.cleanup')}
           value={cleanupValue}
-          detail={residue && snapshot?.host_sessions?.wired ? (
+          detail={residueRead && residue ? (
             <>
               <span className="block">{t('health.cleanup.counts', {
                 outstanding: recovery?.outstanding_count == null ? '—' : fmtInt(recovery.outstanding_count),
@@ -435,7 +448,7 @@ export function InvestigationPanel({ snapshot, loading, clock, org }: { snapshot
               })}</span>
               {residue.block_reason && <span className="block font-mono">{residue.block_reason}</span>}
             </>
-          ) : t('health.inv.cleanupDetail')}
+          ) : snapshot?.host_sessions?.wired ? t('health.host.unavailable') : t('health.inv.cleanupDetail')}
           link={null}
         />
         <Tile
@@ -476,7 +489,8 @@ export function WorkNowPanel({ snapshot, loading, clock }: { snapshot: MetricsSn
   const pending = loading || !snapshot;
   const num = (n: number | null | undefined): string => (pending ? t('health.inv.loading') : n == null ? t('health.inv.unknown') : fmtInt(n));
   const host = snapshot?.host_sessions;
-  const admission = host?.wired ? host.admission : undefined;
+  const admission = host?.wired && sourceRead(snapshot, 'host_admission') ? host.admission : undefined;
+  const noAdmission = host?.wired ? t('health.host.unavailable') : t('health.work.unwired');
   const sources = sourceViews(snapshot, clock);
   const freshnessOf = (name: MetricsSourceName): Freshness => sources.find((s) => s.name === name)!.freshness;
 
@@ -496,13 +510,13 @@ export function WorkNowPanel({ snapshot, loading, clock }: { snapshot: MetricsSn
       <dl className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Row label={t('health.work.leases')}>
           {pending ? t('health.inv.loading')
-            : !admission ? t('health.work.unwired')
+            : !admission ? noAdmission
             : admission.cap == null ? t('health.work.leasesNoCap', { active: fmtInt(admission.active) })
             : t('health.work.leasesValue', { active: fmtInt(admission.active), cap: fmtInt(admission.cap) })}
           {admission?.shutdown && <span className="text-text-muted block">{t('health.work.shutdown')}</span>}
         </Row>
         <Row label={t('health.work.queue')}>
-          {pending ? t('health.inv.loading') : !admission ? t('health.work.unwired') : fmtInt(admission.queue_depth)}
+          {pending ? t('health.inv.loading') : !admission ? noAdmission : fmtInt(admission.queue_depth)}
           {admission && admission.queue_depth > 0 && (
             <>
               <span className="text-text-muted block">{t('health.work.oldestWait', { age: fmtAge(admission.oldest_wait_seconds, t) })}</span>

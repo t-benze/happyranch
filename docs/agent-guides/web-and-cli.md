@@ -6819,7 +6819,11 @@ the history window. Only failed-before-start and refusal tiles link, to the
 current org's real audit filter (`action=…&since=all`), labelled as that org
 only. Work now shows leases/cap, admission queue/original oldest wait/head
 reason, exclusive task states and retained vs observed-live vs unknown jobs
-with the cached observation time. No rate, percentage or HTTP p95 history chart
+with the cached observation time. Supervisor-derived leases, admission queue
+and cleanup obstruction show Unknown unless `sources.host_admission` /
+`sources.host_residue` report a successful read (`fresh`/`stale`): a wired
+supervisor's failed read returns zero/false placeholders, never shown as
+measurements or “Not blocking”. No rate, percentage or HTTP p95 history chart
 exists; loop and HTTP tables are unchanged apart from labelled focusable
 scroll regions. Interim Sparklines read bucket maxima until the W2 time-axis
 chart. Evidence fixture: `web/scripts/w4a-browser-evidence.mjs` health row.

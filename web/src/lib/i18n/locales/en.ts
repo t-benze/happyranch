@@ -2510,6 +2510,7 @@ export const en = {
   'health.work.leases': "Active session leases",
   'health.work.leasesValue': "{active} of {cap} slots",
   'health.work.leasesNoCap': "{active} · cap unknown",
+  'health.host.unavailable': "Unknown: session supervisor reading unavailable",
   'health.work.unwired': "Unknown: session supervisor not wired",
   'health.work.shutdown': "Admission is shutting down",
   'health.work.queue': "Admission queue",
