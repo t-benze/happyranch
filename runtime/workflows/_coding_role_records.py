@@ -92,56 +92,11 @@ class MappingPin(Closed):
     digest: SHA256
 
 
-class SelectionCommand(Closed):
-    format: Literal['workflow-coding-role-selection-command@1']
-    mapping: MappingPin
-    implementer_override: AgentBinding | None
-    subject: CodeChangeDescriptor
-
-    @model_validator(mode='after')
-    def comparison_required(self) -> SelectionCommand:
-        _check(self.subject.comparison is not None)
-        return self
-
-
-class Current(Closed):
-    state: Literal['active', 'revoked']
-    reason: Token | None
-
-    @model_validator(mode='after')
-    def reason_matches(self) -> Current:
-        _check((self.state == 'revoked') == (self.reason is not None))
-        return self
-
-
-class RoleReceipt(Closed):
-    format: Literal['workflow-coding-mapping-receipt@2']
-    id: Token
-    generation: Annotated[int, Field(ge=1, le=9223372036854775807)]
-    mapping_digest: SHA256
-    mapping: RoleMapping
-    replayed: bool
-    current: Current
-
-
-class SelectionReceipt(Closed):
-    format: Literal['workflow-coding-role-selection@1']
-    mapping: MappingPin
-    roles: Roles
-    subject: CodeChangeDescriptor
-    overridden: bool
-    coding_enabled: Literal[False]
-
-
 def parse_role_command(raw: bytes, *, org_slug: str) -> dict:
     _org(org_slug)
     command = _model(RoleCommand, _json(raw, COMMAND_LIMIT)).model_dump()
     _check(command['mapping']['authority']['namespace'] == 'org/' + org_slug)
     return command
-
-
-def parse_selection(raw: bytes) -> dict:
-    return _model(SelectionCommand, _json(raw, COMMAND_LIMIT)).model_dump()
 
 
 def configuration(mapping: dict, snapshot: dict) -> None:

@@ -40,9 +40,7 @@ from runtime.orchestrator.orchestrator import Orchestrator
 from runtime.orchestrator.org_validation import validate_team_membership
 from runtime.orchestrator.teams import TeamsRegistry
 from runtime.workflows.authority import WorkflowAuthorityCoordinator
-from runtime.workflows.coding_release_import import CodingReleaseImportStore
 from runtime.workflows.coding_builtin import CodingBuiltinStore
-from runtime.workflows.coding_roles import CodingRoleStore
 from runtime.workflows.activation import WorkflowActivationStore
 from runtime.workflows.repository_artifacts import WorkflowRepositoryArtifactService
 
@@ -84,9 +82,7 @@ class OrgState:
     orchestrator: Orchestrator
     workflow_authority: WorkflowAuthorityCoordinator = field(init=False)
     workflow_activations: WorkflowActivationStore = field(init=False)
-    workflow_coding_release_import: CodingReleaseImportStore = field(init=False)
     workflow_coding_builtin: CodingBuiltinStore = field(init=False)
-    workflow_coding_roles: CodingRoleStore = field(init=False)
     workflow_sequential_dispatch: Any = field(init=False)
     workflow_repository_artifacts: WorkflowRepositoryArtifactService = field(init=False)
     memory_collection: CollectionObserver | None = field(init=False, default=None)
@@ -248,8 +244,6 @@ class OrgState:
         )
         self.workflow_activations = WorkflowActivationStore(self)
         self.workflow_coding_builtin = CodingBuiltinStore(self)
-        self.workflow_coding_release_import = CodingReleaseImportStore(self)
-        self.workflow_coding_roles = CodingRoleStore(self)
         from runtime.workflows.sequential_dispatch import SequentialDispatcher
         self.workflow_sequential_dispatch = SequentialDispatcher(self)
         self.workflow_repository_artifacts = WorkflowRepositoryArtifactService()

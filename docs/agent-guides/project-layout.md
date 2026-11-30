@@ -448,3 +448,7 @@ mirror it. This owner installs no storage or background operation. See
 THR-336 removes the cleared old Coding source-capture, mapping-admission and
 settings library providers after their final callers retire. Current sequential
 readers keep the native terminal and retained-absence providers.
+
+Old Coding import/role stores and their unused OrgState mounts retire with
+their last callers. The v1 resource capability is removed; the current native
+census and sequential catalog/settings-chain registration remain unchanged.

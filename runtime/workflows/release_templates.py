@@ -86,18 +86,6 @@ def validate_coding_release(raw: bytes) -> bytes:
     return raw
 
 
-def read_coding_release() -> bytes:
-    """Use one constant package resource in source, wheel and supported frozen loaders."""
-    try:
-        resource = resources.files("runtime").joinpath("workflows", "builtin_templates", "coding.v1.json")
-        with resource.open("rb") as source:
-            raw = source.read(_RESOURCE_LIMIT)
-    except (OSError, ImportError, NotImplementedError, TypeError, ValueError) as exc:
-        # Unsupported loaders hold the catalog; there is no filesystem fallback.
-        raise ReleaseTemplateError("resource_unavailable") from exc
-    return validate_coding_release(raw)
-
-
 def coding_release_projection(raw: bytes) -> dict[str, object]:
     """Fixed receipt without imports, allocation or mutable readiness lookup."""
     raw = validate_coding_release(raw)

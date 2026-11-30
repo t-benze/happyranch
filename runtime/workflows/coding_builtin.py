@@ -12,23 +12,9 @@ from dataclasses import dataclass
 
 from runtime.infrastructure.producer_admission import historical_disk_sweep
 from runtime.orchestrator.producer_move import owner_for
-from runtime.workflows._coding_registered_release import RegisteredCodingRelease
-from runtime.workflows.release_templates import ReleaseTemplateError, read_coding_release
 
 logger = logging.getLogger(__name__)
 
-
-@dataclass(frozen=True)
-class _Resource:
-    definition: bytes | None
-    error: str | None
-
-    @classmethod
-    def capture(cls) -> _Resource:
-        try:
-            return cls(read_coding_release(), None)
-        except ReleaseTemplateError as exc:
-            return cls(None, exc.code)
 
 
 class _Deferred(ValueError):
@@ -150,13 +136,7 @@ class _RegistrationPhase:
 class CodingBuiltinStore:
     def __init__(self, org: Any) -> None:
         self.org, self.db = org, org.db
-        # Package I/O happens once, outside every writer/lock. Saved readers
-        # never consult this process-local capability observation.
-        self._resource = _Resource.capture()
 
-    def available(self, release: RegisteredCodingRelease | None) -> bool:
-        return (release is not None and self._resource.definition is not None
-                and self._resource.definition == release.template().definition_bytes)
 
     def _native_suffix(self, conn: sqlite3.Connection, budget: _NativeCensusBudget,
                        states: dict, after: int) -> int:
