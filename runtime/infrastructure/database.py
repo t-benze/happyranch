@@ -1991,20 +1991,6 @@ class Database(
             coding_budget = _Budget()
             ownership = classify_task(self, task_id, org_slug=getattr(self, "_task_ownership_org", None),
                                       budget=coding_budget)
-            if ownership.kind == 'coding_attempt':
-                coding = getattr(self, '_workflow_coding_dispatch', None)
-                payload = dict(output_summary=output_summary, confidence_score=confidence_score, status=status,
-                               risks_flagged=risks_flagged, output_dir=output_dir, decision_json=decision_json,
-                               waiting_on_job_ids=waiting_on_job_ids, verdict=verdict, local_ci_json=local_ci_json)
-                if coding is None or v2_admission is not None or not coding.callback_uncommitted(
-                        task_id=task_id, agent=agent, session_id=session_id, payload=payload, capture=coding_admission,
-                        budget=coding_budget):
-                    self._conn.rollback()
-                    return False
-                from runtime.infrastructure.workflow_schema import _read_workflow_schema
-                _read_workflow_schema(self._conn, expected_org_slug=coding.org.slug, budget=coding_budget)
-                self._conn.commit()
-                return True
             if ownership.kind == 'seq_visit':
                 sequential = getattr(self, '_workflow_sequential_dispatch', None)
                 payload = dict(output_summary=output_summary, confidence_score=confidence_score, status=status,

@@ -43,7 +43,6 @@ from runtime.workflows.authority import WorkflowAuthorityCoordinator
 from runtime.workflows.coding_release_import import CodingReleaseImportStore
 from runtime.workflows.coding_builtin import CodingBuiltinStore
 from runtime.workflows.coding_roles import CodingRoleStore
-from runtime.workflows.coding_start import CodingStartStore
 from runtime.workflows.activation import WorkflowActivationStore
 from runtime.workflows.draft_dispatch import WorkflowDraftDispatcher
 from runtime.workflows.submissions import WorkflowSubmissionStore
@@ -93,9 +92,7 @@ class OrgState:
     workflow_coding_release_import: CodingReleaseImportStore = field(init=False)
     workflow_coding_builtin: CodingBuiltinStore = field(init=False)
     workflow_coding_roles: CodingRoleStore = field(init=False)
-    workflow_coding_start: CodingStartStore = field(init=False)
     workflow_drafts: WorkflowDraftDispatcher = field(init=False)
-    workflow_coding_dispatch: Any = field(init=False)
     workflow_sequential_dispatch: Any = field(init=False)
     workflow_submissions: WorkflowSubmissionStore = field(init=False)
     workflow_revisions: WorkflowRevisionStore = field(init=False)
@@ -263,11 +260,7 @@ class OrgState:
         self.workflow_coding_builtin = CodingBuiltinStore(self)
         self.workflow_coding_release_import = CodingReleaseImportStore(self)
         self.workflow_coding_roles = CodingRoleStore(self)
-        self.workflow_coding_start = CodingStartStore(self)
-        self.db._workflow_coding_start = self.workflow_coding_start
         self.workflow_drafts = WorkflowDraftDispatcher(self)
-        from runtime.workflows.coding_dispatch import CodingDispatcher
-        self.workflow_coding_dispatch = CodingDispatcher(self)
         from runtime.workflows.sequential_dispatch import SequentialDispatcher
         self.workflow_sequential_dispatch = SequentialDispatcher(self)
         self.workflow_submissions = WorkflowSubmissionStore(self)
@@ -276,16 +269,13 @@ class OrgState:
         self.workflow_review_receipts = WorkflowReviewReceiptStore(self)
         self.workflow_repository_artifacts = WorkflowRepositoryArtifactService()
         if self.orchestrator is not None:
-            self.orchestrator._workflow_coding_start = self.workflow_coding_start
             self.orchestrator._workflow_drafts = self.workflow_drafts
-            self.orchestrator._workflow_coding_dispatch = self.workflow_coding_dispatch
             self.orchestrator._workflow_sequential_dispatch = self.workflow_sequential_dispatch
             from runtime.orchestrator.workflow_continuation import WorkflowContinuation
             self.orchestrator._workflow_continuation = WorkflowContinuation(self)
             self.orchestrator._workflow_submissions = self.workflow_submissions
             self.orchestrator._workflow_reviews = self.workflow_reviews
         self.db._workflow_drafts = self.workflow_drafts
-        self.db._workflow_coding_dispatch = self.workflow_coding_dispatch
         self.db._workflow_sequential_dispatch = self.workflow_sequential_dispatch
         from runtime.orchestrator.workflow_continuation import WorkflowContinuation
         self.db._workflow_continuation = WorkflowContinuation(self)

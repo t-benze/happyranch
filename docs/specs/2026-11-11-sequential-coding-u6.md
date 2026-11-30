@@ -1,5 +1,10 @@
 # Sequential Coding U6: cancellation and mixed-history closure
 
+THR-336 cleanup B removes the old Coding start/callback/progression mounts.
+Historical old Coding lane descriptions below grant no operation. Current
+sequential repository/Final transports, original pins, native settlement and
+uncertain-effect rules retain their own contracts.
+
 > Status: current design; U6b2b mounted business stop and original-owner composition
 > Current Source: docs/agent-guides/contracts/reusable-workflows.md
 > Notes: TASK-15349 below supersedes earlier split/unmounted statuses; generic cancellation is retained. S6b extends the existing mixed owner to @2 source wait sets, preserving @1/legacy events and Option B UNSETTLED. Native/V3 acceptance is separate.

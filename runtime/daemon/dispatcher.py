@@ -59,8 +59,6 @@ class Dispatcher:
             return False
         from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
         ownership = classify_task(org.db, task_id, org_slug=slug)
-        if ownership.kind == 'coding_attempt':
-            return org.workflow_coding_dispatch.queue_admission_allowed(task_id)
         if ownership.kind == 'seq_visit':
             return org.workflow_sequential_dispatch.queue_admission_allowed(task_id)
         if (ownership.kind in SEQUENTIAL_HELD_KINDS or ownership.kind.startswith('coding_')
@@ -71,7 +69,6 @@ class Dispatcher:
     def worker_started(self, slug: str, task_id: str, *, attachment: OrgState | None = None) -> object:
         try:
             org = attachment if attachment is not None else self._state.get_org(slug)
-            coding = org.workflow_coding_dispatch
         except KeyError:
             return None
         from runtime.workflows.recovery import classify_task
@@ -79,7 +76,7 @@ class Dispatcher:
         if ownership.kind == 'seq_visit':
             sequential = org.workflow_sequential_dispatch
             return sequential, sequential.queue_started(task_id)
-        return coding, coding.queue_started(task_id)
+        return None
 
     def worker_finished(self, slug: str, task_id: str, owner: object) -> None:
         coding, identity = owner
@@ -97,11 +94,6 @@ class Dispatcher:
             return
         from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
         owner = classify_task(org.db, task_id, org_slug=slug)
-        if owner.kind in ('coding_source_waiting', 'coding_attempt'):
-            if queue_owner is None or queue_owner[0] is not org.workflow_coding_dispatch:
-                return
-            org.workflow_coding_dispatch.heartbeat(task_id, queue_owner[1])
-            return
         if (owner.kind in SEQUENTIAL_HELD_KINDS or owner.kind.startswith('coding_')
                 or owner.kind == 'reconciliation_required'):
             return

@@ -1,5 +1,13 @@
 # Sequential Coding U9: release selection and atomic fresh-start cutover
 
+THR-336 cleanup B disconnects the old Coding start decision, callback,
+progression, cancellation and rediscovery mounts. Singular starts accept only
+`workflow-sequential-start@1`; unsupported formats refuse before persisting a
+result. Generic Start@2 admission/continuation and current sequential callback,
+notification and cancellation custody remain with their original owners.
+Dormant old rows grant no operation; sequential original pins and uncertainty
+remain intact.
+
 Current R2 unit (b) addendum: @2 discovery/compose remain read-only; public
 admission, source continuation and initiator-owned recovery are supported through
 an eligible manager task's genuine completion callback. @1 bytes and historical

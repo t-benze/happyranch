@@ -1,5 +1,10 @@
 # Sequential Coding U5: current evidence and local Final capability
 
+THR-336 cleanup B removes the old Coding start/callback/progression mounts.
+Historical old Coding lane descriptions below grant no operation. Current
+sequential repository/Final transports, original pins, native settlement and
+uncertain-effect rules retain their own contracts.
+
 Current R2 unit (b) addendum: @2 discovery/compose remain read-only; public
 admission, source continuation and initiator-owned recovery are supported through
 an eligible manager task's genuine completion callback. @1 bytes and historical

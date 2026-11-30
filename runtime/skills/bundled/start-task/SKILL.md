@@ -685,11 +685,12 @@ and the genuine FINAL completion callback below.
 Obey the actually bound trusted supplement and immutable output contract, using
 only its addressed inputs and your actual task/agent/SID. Do not select a lane by
 reconstructing rollout history. `workflow-sequential-node-brief@2` uses generic
-callback@2 and agent-owned Coding v3 role duties; original @1/v2 and legacy
+callback@2 and agent-owned Coding v3 role duties; original sequential @1/v2
 bindings retain their own callback grammar, subject, original keys/bytes/pins,
 limits and replay rules. V3 does not inherit historical special repository or
-finalize adapters. Fresh old coding start@1/@2 refuses
-`coding_fresh_start_retired`; later cap changes/Disable never replace admitted pins.
+finalize adapters. Old Coding start@1/@2 formats are unsupported; their callback,
+progression and cancellation mounts are retired. Later cap changes/Disable never
+replace admitted sequential pins.
 Coding starts still require the selected reviewed definition, latest Allowed NEW
 settings, compatible storage, mounted native engine and eligible current roles.
 Required genuine scratch/pilot acceptance precedes ordinary use; source/static

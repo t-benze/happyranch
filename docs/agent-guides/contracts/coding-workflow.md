@@ -1,5 +1,13 @@
 # Coding workflow contracts
 
+THR-336 cleanup B disconnects the old Coding start decision, callback,
+progression, cancellation and rediscovery mounts. Singular starts accept only
+`workflow-sequential-start@1`; unsupported formats refuse before persisting a
+result. Generic Start@2 admission/continuation and current sequential callback,
+notification and cancellation custody remain with their original owners.
+Dormant old rows grant no operation; sequential original pins and uncertainty
+remain intact.
+
 THR-336 cleanup B retires the legacy Coding catalog/import, mappings/role
 selection, run/final-manager HTTP routes and Coding CLI family. The older
 source/history sections below do not expose those transports. Current sequential

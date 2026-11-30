@@ -796,7 +796,7 @@ def returned_storage_absence():
                 with patch.object(sequential_return, 'read_sequential_history',
                                   side_effect=AssertionError('absent storage entered complete reader')) as reader:
                     assert sequential_return.returned_run_ids(dispatcher) == ()
-                    rediscover_returned(dispatcher, sequential=True)
+                    rediscover_returned(dispatcher)
                     reader.assert_not_called()
                 print('PASS returned absence skips complete reader:', 'legacy' if installed else 'native-only')
 
@@ -811,7 +811,7 @@ def returned_storage_absence():
                 db._conn.commit()
                 try:
                     for consume in (sequential_return.returned_run_ids,
-                                    lambda owner: rediscover_returned(owner, sequential=True)):
+                                    lambda owner: rediscover_returned(owner)):
                         with patch.object(sequential_return, 'read_sequential_history',
                                           side_effect=ValueError('complete-reader-refusal')) as reader:
                             try:
@@ -1178,7 +1178,7 @@ def returned_tail_cases(selected):
                 def deliver():
                     return sequential_return.notify_returned(dispatcher, 'run', queue=queue)
                 def restart():
-                    rediscover_returned(dispatcher, sequential=True, queue=queue)
+                    rediscover_returned(dispatcher, queue=queue)
                 def snapshot():
                     asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop).result(3)
                     messages = [json.loads(row[0]) for row in db._conn.execute(
@@ -1488,7 +1488,7 @@ if sys.argv[1:] in ([], ['--bundled-catalog'], ['--start-context'], ['--start-co
     from runtime.workflows.sequential_definition import compile_definition, parse_start
     from runtime.workflows.sequential_history import StorageSettings, _ReadBudget, _bytes
     from runtime.workflows.sequential_venue import SequentialVenueUnavailable
-    from runtime.workflows.coding_start import require_start_ready
+    from runtime.models import NextStep
     from scripts.setup_sequential_coding import _write
 
     def r1c_refuses(label, action, expected):
@@ -2124,8 +2124,36 @@ if sys.argv[1:] in ([], ['--bundled-catalog'], ['--start-context'], ['--start-co
                         cmd, _ = command(coding)
                         r1c_refuses('coding_v1', lambda: start._fresh_start(org, cmd.model_copy(update={'definition': old})), 'coding_fresh_start_retired')
                         for version in (1, 2):
-                            r1c_refuses('legacy_start_' + str(version), lambda: require_start_ready(conn, org,
-                                dict(format='workflow-coding-start@' + str(version))), 'coding_fresh_start_retired')
+                            before, changes = inventory(), conn.total_changes
+                            decision = dict(action='workflow_start', workflow=dict(format='workflow-coding-start@' + str(version),
+                                operation_key='synthetic-retired-start', release=dict(identity='release/happyranch/coding', version=1,
+                                    definition_digest='6ee02be98738d3c95fe584b165abe07d0dbef66e510133c117ee0d62c953cad8'),
+                                mapping=dict(id='synthetic', generation=1, digest='a' * 64), implementer_override=None,
+                                work=dict(brief='Synthetic', repository_id='workflow-repository:' + 'a' * 64,
+                                    object_format='sha1', base='a' * 40, paths=['runtime'])))
+                            if version == 2:
+                                decision['workflow']['settings'] = dict(generation=1, snapshot_digest='a' * 64)
+                            try:
+                                NextStep.model_validate(decision)
+                            except ValueError as exc:
+                                assert 'workflow_start_format_invalid' in str(exc), str(exc)
+                            else:
+                                raise AssertionError('legacy_start_' + str(version) + ': unsupported format parsed')
+                            assert conn.total_changes == changes and inventory() == before
+                            import httpx
+                            from runtime.daemon.app import create_app
+                            from runtime.daemon.state import DaemonState
+                            state = DaemonState(runtime=runtime, settings=Settings())
+                            state.orgs['scratch'] = org
+                            app = create_app(state)
+                            (home / 'daemon.token').write_text('synthetic-retired-format-founder')
+                            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://asgi') as client:
+                                response = await client.post('/api/v1/orgs/scratch/tasks/private-source/completion',
+                                    headers={'x-happyranch-surface': 'cli', 'authorization': 'Bearer synthetic-retired-format-founder'}, json=dict(session_id='synthetic-retired-sid',
+                                        agent='r1c_manager', status='completed', confidence=80, output_summary='Synthetic', decision=decision))
+                            assert response.status_code == 422 and response.json()['detail']['code'] == 'workflow_invalid_decision', response.text
+                            assert conn.total_changes == changes and inventory() == before, 'unsupported format persisted callback'
+                            print('PASS R1c legacy_start_' + str(version) + ' model/HTTP unsupported format; zero writes', flush=True)
                         fixture = cmd.model_copy(update={'definition': coding.pin.model_copy(update={'identity': 'release/synthetic/fixture'})})
                         # No live home is opened or changed: the production fence
                         # classifies the real account home from metadata first.

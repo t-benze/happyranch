@@ -68,10 +68,6 @@ def route_owned_task(orch: Any, task_id: str) -> bool:
         reviewer = getattr(orch, '_workflow_reviews', None)
         if reviewer is not None:
             reviewer.dispatch(task_id)
-    elif ownership.kind == "coding_attempt":
-        coding = getattr(orch, "_workflow_coding_dispatch", None)
-        if coding is not None and coding.queue_admission_allowed(task_id):
-            coding.dispatch(task_id)
     # An unavailable dispatcher/host is pending execution, never permission
     # to call legacy launch, retry, delegation or parent propagation. Existing
     # F5 producers remain deferred and reconciliation-owned.
@@ -87,14 +83,7 @@ def recover_owned_task(db: Any, queue: Any, slug: str, task_id: str, *, orchestr
         # startup/periodic business sweep consumes only original closed proofs,
         # including terminal tasks that this ordinary enumeration never visits.
         return True
-    if ownership.kind in ('coding_attempt', 'coding_source_waiting', 'coding_carrier'):
-        coding = getattr(orchestrator, '_workflow_coding_dispatch', None)
-        if coding is not None:
-            from runtime.workflows.coding_progression import reconcile_run
-            reconcile_run(coding, ownership.intent_id, queue)
-            if ownership.kind == 'coding_attempt':
-                coding.notify_queued(task_id, queue)
-    elif ownership.kind in ('draft', 'f5') and ownership.state == "queued":
+    if ownership.kind in ('draft', 'f5') and ownership.state == "queued":
         # This is discovery of the committed intent, not reinsertion or host
         # launch. All ownership effects occur at the dispatcher claim seam.
         queue.enqueue_if_absent(slug, task_id)
@@ -115,33 +104,10 @@ def recover_owned_task(db: Any, queue: Any, slug: str, task_id: str, *, orchestr
     return True
 
 
-def rediscover_returned(coding: Any, *, queue: Any = None, sequential: bool = False) -> None:
-    """Replay only committed caller notifications, never a stage or PR action.
-
-    Terminal coding and sequential sources are absent from nonterminal startup scans.
-    Complete reader validation precedes any notification; literal old complete
-    records without the additive return are deliberately left alone.
-    """
-    if sequential:
-        if not isinstance(coding, SequentialDispatcher):
-            raise ValueError('sequential_return_owner_required')
-        from runtime.workflows.sequential_return import notify_returned, returned_run_ids
-        for run_id in returned_run_ids(coding):
-            notify_returned(coding, run_id, queue=queue)
-        return
-    from runtime.workflows.coding_authority_history import _Budget
-    from runtime.workflows.coding_progression import notify_returned
-    db = coding.db
-    with db.coherent_read_view() as conn:
-        if conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workflow_coding_runs'").fetchone() is None:
-            return
-        from runtime.infrastructure.workflow_schema import _read_workflow_schema
-        from runtime.infrastructure.workflow_schema_load import read_org_layout
-        budget = _Budget()
-        _, inventory = read_org_layout(conn, expected_org_slug=coding.org.slug, budget=budget,
-            legacy=lambda: _read_workflow_schema(conn, expected_org_slug=coding.org.slug, budget=budget))
-        if inventory is None:
-            return
-        returned = tuple(key for key, entry in inventory.queued.runs.items() if entry['native'].get('returned'))
-    for instance in returned:
-        notify_returned(coding, instance, queue=queue)
+def rediscover_returned(sequential: Any, *, queue: Any = None) -> None:
+    """Replay committed sequential caller notifications outside startup scans."""
+    if not isinstance(sequential, SequentialDispatcher):
+        raise ValueError('sequential_return_owner_required')
+    from runtime.workflows.sequential_return import notify_returned, returned_run_ids
+    for run_id in returned_run_ids(sequential):
+        notify_returned(sequential, run_id, queue=queue)

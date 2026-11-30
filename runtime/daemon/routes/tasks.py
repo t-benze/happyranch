@@ -39,7 +39,6 @@ from runtime.task_attribute_filters import AttributeFilter, AttributeFilterError
 from runtime.daemon.runner import enqueue_task
 from runtime.daemon.state import DaemonState
 from runtime.daemon.work_status import derive_work_status
-from runtime.workflows.coding_start_records import start_decision_schema
 from runtime.workflows.sequential_start import sequential_start_decision_schema
 from runtime.infrastructure.db.tasks import InvalidLineage, TaskThreadOriginUnavailable, _RetryEvidenceRefusal
 from runtime.infrastructure.db.task_reconciliation import (
@@ -1228,7 +1227,7 @@ class CompletionBody(BaseModel):
     # on the orchestrator side when the parser runs.
     decision: dict | None = Field(default=None, json_schema_extra={
         'if': {'type': 'object', 'properties': {'action': {'enum': ['workflow_start', 'workflow_control', 'workflow_wait']}}, 'required': ['action']},
-        'then': {'anyOf': [start_decision_schema(), sequential_start_decision_schema(), *continuation_decision_schemas()]},
+        'then': {'anyOf': [sequential_start_decision_schema(), *continuation_decision_schemas()]},
     })
     # Manager-only S6a semantic evidence. Kept raw at the HTTP boundary so a
     # malformed attempt can be reduced to a digest-only durable diagnostic;
@@ -1352,10 +1351,10 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
         )
     from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
     ownership = classify_task(org.db, task_id, org_slug=getattr(org, "slug", None))
-    workflow_draft = ownership.kind in {"draft", "f5", "coding_attempt", "seq_visit"}
-    workflow_owner = (org.workflow_sequential_dispatch if ownership.kind == "seq_visit" else org.workflow_coding_dispatch if ownership.kind == "coding_attempt" else org.workflow_reviews if ownership.kind == "f5" else org.workflow_drafts) if workflow_draft else None
+    workflow_draft = ownership.kind in {"draft", "f5", "seq_visit"}
+    workflow_owner = (org.workflow_sequential_dispatch if ownership.kind == "seq_visit" else org.workflow_reviews if ownership.kind == "f5" else org.workflow_drafts) if workflow_draft else None
     if (ownership.kind in SEQUENTIAL_HELD_KINDS - {"seq_visit", "seq_source_waiting"}
-            or ownership.kind not in {"legacy", "draft", "f5", "coding_attempt", "coding_source_waiting", "seq_visit", "seq_source_waiting", "seq_source_wait_set"}):
+            or ownership.kind not in {"legacy", "draft", "f5", "seq_visit", "seq_source_waiting", "seq_source_wait_set"}):
         raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
     draft_prior = org.db.get_latest_task_result(task_id, body.agent, body.session_id) if workflow_draft or ownership.kind == 'seq_source_waiting' else None
     # Task-active gate runs BEFORE session ownership (see _require_task_active).
@@ -1402,26 +1401,24 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
         except ValueError:
             raise HTTPException(status_code=422, detail={'code': 'workflow_invalid_decision'}) from None
     if decision_payload is not None and decision_payload.get('action') == 'workflow_start' and not plural_start:
-        from runtime.workflows.coding_start_records import CodingStartDecision
         workflow = decision_payload.get('workflow')
         sequential_start = isinstance(workflow, dict) and workflow.get('format') == 'workflow-sequential-start@1'
-        if sequential_start:
-            # A source label grants no authority. The original tracker binding,
-            # native callback and committed INTEGER result remain mandatory.
-            if (request is None or 'origin' in request.headers
-                    or request.headers.get('x-happyranch-surface') != 'cli'):
-                raise HTTPException(status_code=403, detail={'code': 'sequential_start_source_required'})
-            from runtime.workflows.sequential_start import SequentialStartDecision
-        validator = SequentialStartDecision if sequential_start else CodingStartDecision
-        prefix = 'sequential' if sequential_start else 'coding'
+        if not sequential_start:
+            raise HTTPException(status_code=422, detail={'code': 'workflow_invalid_decision'})
+        # A source label grants no authority. The original tracker binding,
+        # native callback and committed INTEGER result remain mandatory.
+        if (request is None or 'origin' in request.headers
+                or request.headers.get('x-happyranch-surface') != 'cli'):
+            raise HTTPException(status_code=403, detail={'code': 'sequential_start_source_required'})
+        from runtime.workflows.sequential_start import SequentialStartDecision
         try:
-            validator.model_validate(decision_payload)
+            SequentialStartDecision.model_validate(decision_payload)
         except ValueError:
-            raise HTTPException(status_code=422, detail={'code': prefix + '_start_invalid_decision'}) from None
+            raise HTTPException(status_code=422, detail={'code': 'sequential_start_invalid_decision'}) from None
         owner = org.db.get_task(task_id)
         if (owner is None or owner.task_type != 'task' or owner.assigned_agent != body.agent
                 or org.teams.executable_manager_for_team(owner.team) != body.agent):
-            raise HTTPException(status_code=409, detail={'code': prefix + '_start_manager_result_required'})
+            raise HTTPException(status_code=409, detail={'code': 'sequential_start_manager_result_required'})
     v2_admission: dict | None = None
     mse_present = "manager_self_evaluation" in body.model_fields_set
     _teams = getattr(org, "teams", None)
@@ -1530,23 +1527,6 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                     valid = False
                 if not valid:
                     raise HTTPException(status_code=409, detail={"code": "workflow_callback_payload_mismatch"})
-            if ownership.kind == 'coding_source_waiting':
-                from runtime.infrastructure.database import completion_result_payload_matches
-                from runtime.workflows.coding_start import queued_storage
-                with org.db._lock:
-                    saved = queued_storage(org.db._conn, org.slug)
-                    selected = saved.runs.get(ownership.intent_id)
-                    source = None if selected is None else selected['source']
-                    if (source is None or source['result']['id'] != prior['id']
-                            or (source['task_id'], source['principal'], source['session_id']) !=
-                               (task_id, body.agent, body.session_id)
-                            or not completion_result_payload_matches(prior,
-                                output_summary=body.output_summary, confidence_score=body.confidence,
-                                status=body.status, risks_flagged=body.risks_flagged, output_dir=body.output_dir,
-                                decision_json=_json.dumps(decision_payload) if decision_payload is not None else None,
-                                waiting_on_job_ids=body.waiting_on_job_ids or None, verdict=body.verdict,
-                                local_ci_json=_json.dumps(body.local_ci) if body.local_ci is not None else None)):
-                        raise HTTPException(status_code=409, detail={'code': 'coding_start_operation_conflict'})
             if ownership.kind == 'seq_source_waiting':
                 from runtime.infrastructure.database import completion_result_payload_matches
                 from runtime.workflows.sequential_start import source_callback_replay
@@ -1724,11 +1704,10 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
     await asyncio.to_thread(decision_attachments, org.root, org.db, body.decision)
     local_ci_json = _json.dumps(local_ci.model_dump()) if local_ci is not None else None
     decision_json = _json.dumps(decision_payload) if decision_payload is not None else None
-    from runtime.workflows.coding_start import CodingStartError
     from runtime.workflows.sequential_engine import SequentialRefusal
     from runtime.workflows.sequential_definition import SequentialContractError
     sequential_owner = org.workflow_sequential_dispatch if ownership.kind == 'seq_visit' else None
-    coding_owner = sequential_owner or (org.workflow_coding_dispatch if ownership.kind == 'coding_attempt' else None)
+    coding_owner = sequential_owner
     continuation = getattr(org.db, '_workflow_continuation', None) if ownership.kind == 'seq_source_wait_set' or plural_start else None
 
     @contextmanager
@@ -1785,13 +1764,6 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                                     waiting_on_job_ids=body.waiting_on_job_ids)
                             except (ValueError, OSError, sqlite3.Error):
                                 raise HTTPException(status_code=409, detail={'code': 'sequential_start_unavailable'}) from None
-                        else:
-                            from runtime.workflows.coding_start import CodingStartError, require_start_ready
-                            try:
-                                require_start_ready(org.db._conn, org, workflow)
-                            except CodingStartError as exc:
-                                # Refuse before persisting a fresh unsupported start result.
-                                raise HTTPException(status_code=409, detail={'code': exc.code}) from None
                     if not org.db.admit_task_completion_callback(
                         task_id=task_id,
                         agent=body.agent,
@@ -1823,10 +1795,6 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
         raise HTTPException(status_code=422, detail={'code': 'workflow_sequential_callback_invalid'}) from None
     except SequentialRefusal as exc:
         if sequential_owner is None and continuation is None:
-            raise
-        raise HTTPException(status_code=409, detail={'code': exc.code}) from None
-    except CodingStartError as exc:
-        if coding_owner is None:
             raise
         raise HTTPException(status_code=409, detail={'code': exc.code}) from None
     except (ValueError, sqlite3.Error) as exc:
@@ -2812,7 +2780,7 @@ async def cancel_task(
         from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
         ownership = classify_task(org.db, task_id, org_slug=getattr(org, "slug", None))
         sequential = ownership.kind in SEQUENTIAL_HELD_KINDS or ownership.kind == 'seq_source_wait_set'
-        if not sequential and ownership.kind != "legacy" and not ownership.kind.startswith("coding_"):
+        if not sequential and ownership.kind != "legacy":
             if ownership.kind not in {"draft", "f5"}:
                 raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
             # Workflow-owned execution has no ordinary delegated subtree. Its durable fence
@@ -2824,13 +2792,12 @@ async def cancel_task(
                 finally:
                     root_tail_failed |= delivery['teardown_incomplete']
         if root.status in _TERMINAL_TASK_STATUSES and not (
-                root.status == TaskStatus.CANCELLED and (sequential or ownership.kind.startswith("coding_"))):
+                root.status == TaskStatus.CANCELLED and sequential):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={"code": "task_already_terminal", "current_status": root.status.value},
             )
 
-        coding = getattr(org, 'workflow_coding_start', None)
         to_cancel: list[str] = []
         prior_statuses: dict[str, TaskStatus] = {}
         prior_block_kinds: dict[str, BlockKind | None] = {}
@@ -2893,56 +2860,31 @@ async def cancel_task(
                     _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
                     raise HTTPException(status_code=409, detail={'code': 'sequential_cancellation_reconciliation_required'}) from None
                 cancellation = None
-                try:
-                    if coding is not None:
-                        cancellation = coding.guard_cancellation(task_id, cascade=body.cascade,
-                            rationale=rationale, actor=actor, transitions=root_transitions)
-                    else:
-                        # Retained ownership during disabled admission/rollback
-                        # still belongs to the cancellation owner, never legacy.
-                        from runtime.workflows.coding_cancellation import cancel_locked
-                        cancellation = cancel_locked(org, task_id, cascade=body.cascade,
-                            rationale=rationale, actor=actor, transitions=root_transitions)
-                except (ValueError, TypeError, KeyError, sqlite3.Error) as exc:
-                    _log_cancellation_refusal(task_id, 'coding_cancellation_reconciliation_required', exc)
-                    raise HTTPException(status_code=409, detail={'code': 'coding_cancellation_reconciliation_required'}) from None
-                if cancellation is not None:
-                    to_cancel = cancellation['tasks']
-                    prior_statuses = cancellation['prior']
-                    prior_block_kinds = cancellation['block_kinds']
-                    root_tail_failed |= cancellation.get('teardown_incomplete', False)
-                else:
-                    # Rediscover ordinary membership after the actual lock wait too.
-                    to_cancel, prior_statuses, prior_block_kinds = [], {}, {}
-                    stack, visited = [task_id], set()
-                    while stack:
-                        tid = stack.pop()
-                        if tid in visited:
-                            continue
-                        visited.add(tid)
-                        t = org.db.get_task(tid)
-                        if t is None or t.status in _TERMINAL_TASK_STATUSES:
-                            if tid == task_id:
-                                raise HTTPException(status_code=409, detail={'code': 'task_already_terminal'})
-                            continue
-                        to_cancel.append(tid)
-                        prior_statuses[tid], prior_block_kinds[tid] = t.status, t.block_kind
-                        if body.cascade:
-                            stack.extend(org.db.get_children(tid))
+                # Rediscover ordinary membership after the actual lock wait too.
+                to_cancel, prior_statuses, prior_block_kinds = [], {}, {}
+                stack, visited = [task_id], set()
+                while stack:
+                    tid = stack.pop()
+                    if tid in visited:
+                        continue
+                    visited.add(tid)
+                    t = org.db.get_task(tid)
+                    if t is None or t.status in _TERMINAL_TASK_STATUSES:
+                        if tid == task_id:
+                            raise HTTPException(status_code=409, detail={'code': 'task_already_terminal'})
+                        continue
+                    to_cancel.append(tid)
+                    prior_statuses[tid], prior_block_kinds[tid] = t.status, t.block_kind
+                    if body.cascade:
+                        stack.extend(org.db.get_children(tid))
                 for tid in to_cancel:
-                    if cancellation is None:
-                        with _capture_root_worktree_transition(org.orchestrator, tid, 'cancel_task', root_transitions):
-                            org.db.update_task(tid, status=TaskStatus.CANCELLED, block_kind=None,
-                                note=note, cancelled_at=now, completed_at=now)
-                        audit.log_task_cancelled(task_id=tid, rationale=rationale, cascade=body.cascade, actor=actor)
+                    with _capture_root_worktree_transition(org.orchestrator, tid, 'cancel_task', root_transitions):
+                        org.db.update_task(tid, status=TaskStatus.CANCELLED, block_kind=None,
+                            note=note, cancelled_at=now, completed_at=now)
+                    audit.log_task_cancelled(task_id=tid, rationale=rationale, cascade=body.cascade, actor=actor)
                     from runtime.orchestrator.task_pause import prepared_cancel_controls
                     controls_by_agent = dict(org.sessions.iter_task_cancel_controls(tid))
                     controls_by_agent.update(prepared_cancel_controls(org.db, tid))
-                    coding_task = cancellation is not None and tid in cancellation.get('coding_tasks', ())
-                    if (coding_task and not controls_by_agent
-                            and prior_statuses[tid] == TaskStatus.IN_PROGRESS
-                            and prior_block_kinds[tid] is None):
-                        root_tail_failed = True
                     for agent, control in controls_by_agent.items():
                         controls_to_invoke.append((tid, agent, control))
                     # THR-207: a wired session's PID is diagnostic/restart evidence
@@ -2953,9 +2895,7 @@ async def cancel_task(
                     # the control is registered before launch).
                     for agent, pid in org.sessions.iter_task_pids(tid):
                         if agent not in controls_by_agent:
-                            root_tail_failed |= cancellation is not None
-                            if not coding_task:
-                                pids_without_control.append((tid, agent, pid))
+                            pids_without_control.append((tid, agent, pid))
 
         # Notify only the parent above the committed cancellation batch, outside
         # DB locks. Workflow owners can include ancestors of the requested node
@@ -3019,7 +2959,7 @@ async def cancel_task(
                     "cancel %s: opaque cancel control invocation failed: %s",
                     tid, exc,
                 )
-            # Coding batches retain both coding and ordinary outer owners.
+            # Sequential batches retain workflow and ordinary outer owners.
             # A control return cannot substitute for their owned settlement.
             # Preserve the ordinary-only route's existing tracker semantics.
             if cancellation is None:

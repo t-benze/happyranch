@@ -1,5 +1,13 @@
 # Reusable workflow contracts
 
+THR-336 cleanup B disconnects the old Coding start decision, callback,
+progression, cancellation and rediscovery mounts. Singular starts accept only
+`workflow-sequential-start@1`; unsupported formats refuse before persisting a
+result. Generic Start@2 admission/continuation and current sequential callback,
+notification and cancellation custody remain with their original owners.
+Dormant old rows grant no operation; sequential original pins and uncertainty
+remain intact.
+
 The bundled [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md)
 owns agent operating procedure: choosing workflows versus chains, discovery,
 explicit launch assignments, composition/submission, node reports and initiator

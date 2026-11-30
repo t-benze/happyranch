@@ -2894,15 +2894,6 @@ def _consume_completion_report(
             except SequentialRefusal as exc:
                 logger.warning("sequential start held for %s: %s", task_id, exc.code)
             return
-        from runtime.workflows.coding_start import CodingStartError
-        coding = getattr(orch, "_workflow_coding_start", None)
-        if coding is None:
-            logger.warning("coding start unavailable for %s", task_id)
-            return
-        try:
-            coding.consume(RetryClaim.from_task(task, result_row_id=resolved_row_id), decision, report)
-        except CodingStartError as exc:
-            logger.warning("coding start held for %s: %s", task_id, exc.code)
         return
     outcome = _v2_decision_dispatch_gate(orch, task_id, report, resolved_row_id, agent)
     if outcome.kind == _V2_DECISION_DISPATCH_SKIP:
@@ -5860,15 +5851,7 @@ def _enqueue_parent_if_waiting(
         if not returned_source(orch._db, orch._slug, ownership.intent_id, task_id):
             return
     elif ownership.kind != 'legacy':
-        if ownership.kind != 'coding_source_waiting':
-            return
-        # The original source may notify its ordinary caller only after the
-        # independent complete reader admits the committed structural return.
-        from runtime.workflows.coding_start import queued_storage
-        with orch._db._lock:
-            entry = queued_storage(orch._db._conn, orch._slug).runs[ownership.intent_id]
-            if not entry['native'].get('returned') or entry['source']['task_id'] != task_id:
-                return
+        return
     parent_kind = classify_task(orch._db, task.parent_task_id, org_slug=getattr(orch, "_slug", None)).kind
     if parent_kind not in ('legacy', 'seq_source_wait_set'):
         return
