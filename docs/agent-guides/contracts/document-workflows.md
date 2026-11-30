@@ -29,6 +29,9 @@ library definitions retire after their final old callers. Current native
 completion, typed storage and retained-absence helpers remain in their existing
 providers with unchanged validation and allowance.
 
+The old activation store and its unused OrgState construction are removed.
+Dormant activation SQL and current sequential document outputs remain.
+
 ## Retired document transports — THR-336 cleanup B
 
 The legacy template publication, activation, selected review request, author

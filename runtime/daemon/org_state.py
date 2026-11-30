@@ -41,7 +41,6 @@ from runtime.orchestrator.org_validation import validate_team_membership
 from runtime.orchestrator.teams import TeamsRegistry
 from runtime.workflows.authority import WorkflowAuthorityCoordinator
 from runtime.workflows.coding_builtin import CodingBuiltinStore
-from runtime.workflows.activation import WorkflowActivationStore
 from runtime.workflows.repository_artifacts import WorkflowRepositoryArtifactService
 
 logger = logging.getLogger(__name__)
@@ -81,7 +80,6 @@ class OrgState:
     settings: Settings
     orchestrator: Orchestrator
     workflow_authority: WorkflowAuthorityCoordinator = field(init=False)
-    workflow_activations: WorkflowActivationStore = field(init=False)
     workflow_coding_builtin: CodingBuiltinStore = field(init=False)
     workflow_sequential_dispatch: Any = field(init=False)
     workflow_repository_artifacts: WorkflowRepositoryArtifactService = field(init=False)
@@ -242,7 +240,6 @@ class OrgState:
             root=self.root,
             teams=self.teams,
         )
-        self.workflow_activations = WorkflowActivationStore(self)
         self.workflow_coding_builtin = CodingBuiltinStore(self)
         from runtime.workflows.sequential_dispatch import SequentialDispatcher
         self.workflow_sequential_dispatch = SequentialDispatcher(self)

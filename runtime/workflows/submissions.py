@@ -70,47 +70,11 @@ def source_actions(intent: dict) -> set[str]:
     return {'stage-immutable-document', 'submit-immutable-document'}
 
 
-class AuthorHandoffCore(ClosedRecord):
-    handoff_id: Token
-    reserved_submission_id: Token
-    instance_id: Token
-    revision: StrictInt = Field(ge=1, le=1)
-    candidate_digest: SHA256
-    request_digest: SHA256
-    created_at: str = Field(min_length=27, max_length=27)
-
-
 class AuthorHandoffGraph(ClosedRecord):
     submission_id: Token
     round_id: Token
     request_ids: list[Token] = Field(min_length=1, max_length=3)
     reviewer_task_ids: list[Token] = Field(max_length=3)
-
-
-class AuthorHandoffCurrent(ClosedRecord):
-    state: Literal['pending', 'held', 'consumed', 'failed', 'cancelled']
-    pending: StrictBool
-    reconciliation_required: StrictBool
-    reason: Literal['awaiting_callback', 'awaiting_terminal_proof', 'authority_not_current',
-                    'source_not_current', 'new_runs_disabled', 'source_uncertain',
-                    'source_failed', 'source_cancelled', 'consumed', 'noncurrent_successor']
-    graph: AuthorHandoffGraph | None
-
-
-class AuthorHandoffReceipt(ClosedRecord):
-    format: Literal['workflow-author-handoff-receipt@1']
-    core: AuthorHandoffCore
-    replayed: StrictBool
-    current: AuthorHandoffCurrent
-
-
-class ArtifactHandoffCore(AuthorHandoffCore):
-    artifact_kind: Literal['document']
-
-
-class ArtifactHandoffReceipt(AuthorHandoffReceipt):
-    format: Literal['workflow-author-handoff-receipt@2']
-    core: ArtifactHandoffCore
 
 
 def _record(conn: sqlite3.Connection, table: str, identity: str) -> dict:
