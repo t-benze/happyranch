@@ -34,6 +34,7 @@ class HostCleanupRecovery:
         # Slice 3 installs the exact-final-row + original-producer closure owner.
         self.publish_evidence = publish_evidence
         self._evidence_retired: Callable[[HostCleanupRecord], None] | None = None
+        self._capture_task_boundaries: Callable[[], None] | None = None
         self.monotonic = monotonic
         self._lock = threading.RLock()
         self._io = threading.Lock()
@@ -63,8 +64,8 @@ class HostCleanupRecovery:
     def bind_orgs(self, state: Any, lock_proof: Any) -> None:
         """Install the org publisher before current-boot admission.
 
-        Only this pre-admission population can use prior-daemon exclusion.
-        Dynamic attachments and missing/corrupt/oversized histories gain none.
+        Only these pre-admission orgs/boundaries can use prior-daemon exclusion.
+        Dynamic attachments and incomplete/corrupt proof gain none.
         """
         from runtime.daemon.lifetime_lock import LockProof
         from runtime.infrastructure.thread_admission import CLOSURE_ACTION, ThreadProducerClosure, PreviousDaemonProof
@@ -73,12 +74,13 @@ class HostCleanupRecovery:
             if type(lock_proof) is LockProof and lock_proof.proven is True else None)
         from runtime.daemon.task_cleanup_recovery import TaskCleanupPublisher
         previous, task_publishers = {}, {}
+        pending_captures: deque[TaskCleanupPublisher] = deque()
+        capture_generation = self.accountant.note_measurement_failure(
+            "task_cleanup_capture_pending", cause_id="task_cleanup_capture")
         for org in state.orgs_snapshot().values():
-            try:
-                task_publishers[(org.slug, str(Path(org.db.db_path).resolve(strict=True)))] = (
-                    org, TaskCleanupPublisher(org, self.store.runtime, exclusion))
-            except Exception:
-                logger.warning("Cleanup previous-task population unavailable")
+            publisher = TaskCleanupPublisher(org, self.store.runtime, exclusion)
+            task_publishers[(org.slug, publisher.database)] = (org, publisher)
+            pending_captures.append(publisher)
             admission = org.db._team_move_coordinator.threads
             admission.cleanup_runtime = self.store.runtime
             admission.cleanup_database = str(Path(org.db.db_path).resolve(strict=True))
@@ -104,6 +106,22 @@ class HostCleanupRecovery:
                 previous[(org.slug, str(Path(org.db.db_path).resolve(strict=True)))] = captured
             except Exception:
                 logger.warning("Cleanup previous-producer population unavailable")
+
+        def capture_task_boundary() -> None:
+            if pending_captures:
+                publisher = pending_captures.popleft()
+                try:
+                    publisher.capture_boundary()
+                except Exception:
+                    pending_captures.append(publisher)
+            if not pending_captures:
+                self.accountant.handle_successful_reprobe(
+                    cause_id="task_cleanup_capture", generation=capture_generation)
+                self._capture_task_boundaries = None
+
+        self._capture_task_boundaries = capture_task_boundary
+        for _ in range(len(pending_captures)):
+            capture_task_boundary()
 
         def publish(record: HostCleanupRecord, observation: CleanupObservation) -> bool:
             owner = record.owner
@@ -457,6 +475,8 @@ class HostCleanupRecovery:
         with self._io:
             if self._closed:
                 return
+            if self._capture_task_boundaries is not None:
+                self._capture_task_boundaries()
             self._discover()
             # A failed prelaunch write may have created no inode at all. Retain
             # its exact descriptor in this original daemon and retry publication

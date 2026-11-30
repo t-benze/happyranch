@@ -27,6 +27,18 @@ abstracts bounded identity coverage into `readable`; escaped-identity coverage,
 byte limits, uncertain SQLite COMMIT and job-row preservation remain executable
 contracts, not claims made by TLC.
 
+The #1993 round-2 history fix does not change model assumptions or transitions.
+Production freezes one pre-admission audit high-water ID, then resolves only
+outstanding exact owners through resumable bounded pages with no lifetime-history
+ceiling. Initial watermark failures retain a separate global cause until capture
+succeeds, so delayed capture is still before current-boot admission. Incomplete
+or failed lookups stutter at the existing discovery/retry boundary; `TaskClose`
+still requires the same exact prior-boot owner, exclusion and fresh native proof.
+The existing eventual-storage-availability condition remains necessary for
+`Recovery`. History sizing, cursor progress and transient read recovery are
+executable regression evidence, outside this finite model. Model/config bytes
+and the retained TLC evidence below are unchanged; TLC was not rerun for this fix.
+
 | Model action/state | Production correspondence |
 | --- | --- |
 | Initial `due` obligations / `Owner` | `HostCleanupStore`, supervisor arm-before-launch and immutable Linux descriptor/binding; initial model boundary is already armed, unresolved and producer-settled lifecycle history |

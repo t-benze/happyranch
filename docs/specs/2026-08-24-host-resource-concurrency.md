@@ -491,14 +491,25 @@ projects the live recovery owner as described below; queued-drain closure follow
 
 ### Prior-boot task host-cleanup closure (#1993)
 
-The initial org population also captures exact `task_native_launch_boundary`
-started rows only under genuine pre-admission `LockProof.proven is True`. Legacy
-v1 cleanup owners lack a task ID: the exact agent/session/preparation/attempt tuple
-in that captured boundary supplies the real task audit scope; unit names and
-`native_launch_attempt_started` telemetry (which has a separate UUID) supply none.
-Dynamic org attachments, missing/ambiguous history and unproven boots gain no
-closure authority. Capture reads at most 1024 rows per page, with a complete
-4096-row/2-MiB/100-ms population cap. Exhaustion retains the global block.
+Initial orgs retain genuine `LockProof.proven is True` custody and freeze one
+`audit_log` high-water ID before current-boot admission. A dedicated daemon-wide
+capture cause stays closed until every initial org has that boundary. An
+unavailable scalar read keeps its publisher installed and retries at most one
+pending org per turn, still before admission; dynamic attachments gain no custody.
+Legacy v1 cleanup owners lack a task ID: only the exact agent/session/preparation/
+attempt tuple in a strict `task_native_launch_boundary` started row supplies the
+task audit scope. Unit names and `native_launch_attempt_started` telemetry (which
+has a separate UUID) supply none.
+
+For each outstanding task owner, lookup scans the indexed launch stream only to
+that frozen ID, retaining one in-progress cursor and at most 64 completed owner
+results. Each call consumes at most 1024 rows/2 MiB and yields between rows after
+100 ms. There is no lifetime-history ceiling: later turns resume at the last
+validated row, and no match grants authority until the entire frozen history has
+excluded duplicate exact owners. A failed page retains its cursor and the global
+block for retry. Missing/ambiguous/corrupt history and unproven boots gain no
+closure authority. The completed cache may evict results, but never the active
+cursor; rotating more than 64 records cannot restart an unfinished scan.
 
 `task_original_producer_closed` is a strict, duplicate-key rejecting fact, bounded
 to the actual 16-KiB ASCII-escaped audit bytes. It binds org/database/runtime,

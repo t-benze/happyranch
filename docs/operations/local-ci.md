@@ -484,7 +484,12 @@ uv run --frozen python -B -m unittest scripts.test_thread_startup_release.TaskCl
 
 It covers prior-boot closure, exact launch/current-row binding, incomplete native
 coverage, later owners, same-key uncertain COMMIT/unlink recovery, preserved budgets
-and independent job rows. It starts no live daemon, provider or general integration.
+and independent job rows. Production-shaped history adds 16,384 unrelated starts
+(over 4 MiB), observes the closed gate while bounded lookup is incomplete, then
+eventual exact retirement. Transient page and initial watermark failures retry
+without rebinding; an empty spool cannot clear the watermark-capture fence.
+Post-boundary starts and duplicate exact owners beyond a page remain blocked.
+It starts no live daemon, provider or general integration.
 
 ```bash
 uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests -v
