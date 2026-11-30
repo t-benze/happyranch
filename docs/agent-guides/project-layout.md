@@ -1,5 +1,10 @@
 # Project Layout
 
+THR-336 cleanup B keeps the authority package exports while retiring the old
+template-service re-exports. Current local Final owns its strict check-evidence,
+aware-time and GitHub-origin grammar; sequential Final imports that owner.
+Old operational models remain only until their remaining legacy consumers retire.
+
 ## S9 shared-reader ownership
 
 Shared bounded acquisition remains in

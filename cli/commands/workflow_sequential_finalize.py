@@ -15,7 +15,7 @@ from cli.commands import workflow_final_local as local
 from cli.commands.workflow_sequential_final_journal import _current, _sync_directory, reserve_attempt
 from runtime.daemon import pr_ci_merge, pr_ci_waiter
 from runtime.workflows.coding_saved_records import _check, _hash
-from runtime.workflows.coding_start_records import github_origin
+from cli.commands.workflow_final_local import github_origin
 from runtime.workflows.sequential_coding_final_records import (
     CodingFinalCommandResult, CodingFinalIntent, CodingFinalRemoteObservation, CodingFinalSelection,
     FinalLintObservation, final_disposition, read_final_command, read_final_intent,

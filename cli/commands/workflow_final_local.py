@@ -14,10 +14,52 @@ import subprocess
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from runtime.daemon import pr_ci_merge, pr_ci_waiter
 from runtime.workflows.coding_saved_records import _canonical, _check, _hash, _pairs, _constant
-from runtime.workflows.coding_start_records import CodingCheckEvidence
+
+class Closed(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+
+
+def aware_time(value: str) -> str:
+    _check(type(value) is str and 0 < len(value) <= 128
+           and datetime.fromisoformat(value.replace('Z', '+00:00')).utcoffset() is not None)
+    return value
+
+
+
+class CodingCheckEvidence(Closed):
+    name: Literal['Source Boundary Lint', 'Web Lint (Node 24)']
+    check_id: Annotated[StrictInt, Field(gt=0)]
+    run_id: Annotated[StrictInt, Field(gt=0)]
+    head: str = Field(pattern=r'^[0-9a-f]{40}$')
+    status: Literal['completed']
+    conclusion: Literal['success']
+    started_at: str
+    completed_at: str
+    observed_at: str
+
+    @model_validator(mode='after')
+    def times(self) -> CodingCheckEvidence:
+        times = [datetime.fromisoformat(aware_time(v).replace('Z', '+00:00'))
+                 for v in (self.started_at, self.completed_at, self.observed_at)]
+        _check(times[0] <= times[1] <= times[2])
+        return self
+
+
+
+def github_origin(origin: str) -> str:
+    # No normalization: the configured raw UTF8 origin digest is checked separately.
+    match = re.fullmatch(r'(?:https://github\.com/|git@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?', origin)
+    _check(match is not None)
+    return match[1]
+
+
 
 CHECKS = ('Source Boundary Lint', 'Web Lint (Node 24)')
 
