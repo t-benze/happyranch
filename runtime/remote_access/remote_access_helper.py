@@ -269,8 +269,15 @@ class RemoteAccessHelper:
                 uid = self._uid(sender)
                 self._binding(uid)  # Same B8 custody gate as Status v1; no polkit.
                 setup = None
+                can_replace_failed = None
                 try:
-                    observed = self.generations.current_generation(min(.75, deadline - time.monotonic()))
+                    can_replace_failed = _helper_generation.HomeLifecycleClient('ReplaceFailed', uid).replacement_status(
+                        min(.75, deadline - time.monotonic()))
+                except Exception:
+                    pass  # Older/unavailable child never supplies eligibility.
+                try:
+                    observed = (None if can_replace_failed else self.generations.current_generation(
+                        min(.75, deadline - time.monotonic())))
                 except _helper_generation.GenerationUnavailable:
                     observed = None
                 observed_at = time.monotonic()
@@ -281,13 +288,20 @@ class RemoteAccessHelper:
                              'uncertain' if observed.phase == 'failed_uncertain' else 'in_progress')
                     setup = _status_v2.SetupObservation(_status_v2.SetupPhase(phase), 0)
                 closed = False
-                if observed is None:
-                    snapshot, closed, phase, ports = self._status_snapshot(uid, deadline)
+                if can_replace_failed:
+                    # A recognized failed installer has no connector snapshot.
+                    # Return the signal instead of losing it to Enable's refusal.
+                    # This display snapshot never enters mutation admission.
+                    snapshot = Snapshot(0, uid, False, 'failed', False, None, ())
+                    phase, ports = 'failed', None
                 else:
                     try:
                         snapshot, closed, phase, ports = self._status_snapshot(uid, deadline)
                     except Refused as error:
-                        if error.category != 'unavailable':
+                        if (not v1 and can_replace_failed is not None
+                                and error.category.startswith('host-state-unrecognized-')):
+                            setup = _status_v2.SetupObservation(_status_v2.SetupPhase.SETUP_UNVERIFIED, 0)
+                        elif error.category != 'unavailable' or observed is None:
                             raise
                         snapshot, ports = None, None
                 if snapshot is not None:
@@ -321,21 +335,22 @@ class RemoteAccessHelper:
                     return settled(raw, None)
                 if setup is not None:
                     setup = _status_v2.SetupObservation(setup.state, int(time.monotonic() - observed_at))
-                invite, cleanup = self._invite_status(uid, observed, deadline)
+                invite, cleanup = ((None, None) if can_replace_failed else self._invite_status(uid, observed, deadline))
                 policy = None
-                try:
-                    state = _helper_generation.HomeLifecycleClient('RetryPolicyRenewal', uid).policy_status(
-                        deadline - time.monotonic())
-                    policy = _status_v2.PolicyObservation(_status_v2.PolicyState(state['policy']), 0)
-                except Exception:
-                    pass  # Unavailable evidence remains unknown, never current.
+                if not can_replace_failed:
+                    try:
+                        state = _helper_generation.HomeLifecycleClient('RetryPolicyRenewal', uid).policy_status(
+                            deadline - time.monotonic())
+                        policy = _status_v2.PolicyObservation(_status_v2.PolicyState(state['policy']), 0)
+                    except Exception:
+                        pass  # Unavailable evidence remains unknown, never current.
                 firewall = (_status_v2.FirewallObservation(_status_v2.FirewallState.UNVERIFIED, 0, ports)
                             if ports is not None else None)
                 try:
                     # Keep encoding/delivery ahead of the 1.9s watchdog within
                     # the original 2s deadline. Advice must not erase facts.
                     remaining = deadline - time.monotonic() - .3
-                    if remaining > .1:
+                    if remaining > .1 and not can_replace_failed:
                         firewall_client = _helper_generation.HomeLifecycleClient('Enable', uid)
                         state = firewall_client.firewall_status(remaining)
                         ports = getattr(firewall_client, 'firewall_ports', None) or ports
@@ -345,7 +360,8 @@ class RemoteAccessHelper:
                 except Exception:
                     pass  # No firewall evidence must not change setup or runtime.
                 raw = _status_v2.encode(_status_v2.build_status(now_utc_seconds=int(time.time()),
-                    setup=setup, connector=connector, runtime=runtime, invite=invite, cleanup=cleanup, policy=policy, firewall=firewall))
+                    setup=setup, connector=connector, runtime=runtime, invite=invite, cleanup=cleanup, policy=policy,
+                    firewall=firewall, can_replace_failed=can_replace_failed))
             except Exception as error:
                 category = error.category if isinstance(error, (Refused, OwnerRefused)) else 'unavailable'
             settled(raw, category)

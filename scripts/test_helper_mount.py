@@ -3057,3 +3057,57 @@ def test_thr327_firewall_rule_files_enable(mount: Any, ufw_rules: dict[str, Path
     assert not v.helper._error.called
     assert {name: path.read_bytes() for name, path in ufw_rules.items()} == before
     assert v.reader.effect.call_count == 1 and not v.effects
+
+
+@pytest.mark.parametrize('method', ['Status', 'StatusV2'])
+@pytest.mark.parametrize('case', ['failed', 'clean', 'receipt', 'unsafe'])
+def test_replace_failed_status_survives_unrecognized_path(
+        composition: Any, mount: Any, monkeypatch: pytest.MonkeyPatch, method: str, case: str) -> None:
+    from scripts.test_home_activation_backend import corrupt_composition
+    v, m = composition, mount
+    if case == 'receipt':
+        expected = v.lifecycle.capture('Enable', os.getuid())
+        assert v.lifecycle.dispatch('Enable', os.getuid(), 'enable', expected,
+            deadline=time.monotonic() + 480)['outcome'] == 'ready'
+    elif case != 'clean':
+        corrupt_composition(v, case)
+    eligible = case == 'failed'
+    m.helper.connection.call_sync.return_value = Variant('', (os.getuid(),))
+    m.helper.control = m.h.ControlClient(str(v.root / 'absent-connector.sock'))
+    m.helper.cursors = {}
+    m.helper.generations = SimpleNamespace(current_generation=Mock(return_value=None))
+    m.reader.current_generation.side_effect = lambda remaining: v.lifecycle.capture('Enable', os.getuid())
+    m.reader.setup_status.side_effect = lambda remaining: v.lifecycle.setup_status(os.getuid())
+    m.reader.replacement_status = Mock(side_effect=lambda remaining:
+        v.lifecycle.dispatch('ReplaceFailed', os.getuid(), 'status', None)['can_replace_failed'])
+    m.message.get_member = lambda: method
+    monkeypatch.setattr(m.h.threading, 'Thread', lambda target, args=(), **kw:
+        SimpleNamespace(start=lambda: target(*args)))
+    monkeypatch.setattr(m.h.threading, 'Timer', lambda *args: SimpleNamespace(start=lambda: None, cancel=lambda: None))
+    m.h.Gio.DBusSendMessageFlags = SimpleNamespace(NONE=0)
+    reply = SimpleNamespace(set_body=lambda body: setattr(reply, 'body', body))
+    m.message.new_method_reply = lambda: reply
+    m.message.new_method_error_literal = Mock()
+    m.helper.connection.send_message = Mock()
+    m.helper._reply = m.h.RemoteAccessHelper._reply.__get__(m.helper)
+    m.helper._error = m.h.RemoteAccessHelper._error.__get__(m.helper)
+    before, calls = staged_inventory(v.fixture), list(v.calls)
+    m.helper._dispatch(m.message)
+    if method == 'Status' and case == 'unsafe':
+        m.message.new_method_error_literal.assert_called_once()
+    else:
+        m.message.new_method_error_literal.assert_not_called()
+        frame = json.loads(reply.body.unpack()[0])
+        if method == 'StatusV2':
+            assert frame['can_replace_failed'] is eligible
+            expected_phase = {'failed': 'failed', 'clean': 'off', 'receipt': 'runtime_unavailable', 'unsafe': 'setup_unverified'}[case]
+            assert frame['setup'] == dict(state=expected_phase, age_seconds=0)
+            assert frame['runtime'] == dict(state='unavailable', age_seconds=0)
+        else:
+            assert frame == dict(phase='off' if case == 'clean' else 'failed', ready=False, devices=[], pending=None, selected=None)
+    if eligible:
+        m.reader.current_generation.assert_not_called()  # Never capture Enable for eligibility.
+        m.reader.setup_status.assert_not_called()
+    m.helper.authority.call.assert_not_called()
+    assert staged_inventory(v.fixture) == before and v.calls == calls
+    assert not m.helper.audit.path.exists()

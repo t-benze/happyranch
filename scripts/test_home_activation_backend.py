@@ -615,6 +615,45 @@ def test_thr327_old_headscale_intent_never_renews(
     assert (unit_config_bytes(v), v.audit, v.native.calls) == before
 
 
+@pytest.mark.parametrize('case,eligible', [
+    ('clean', False), ('staged-inert', False), ('failed', True), ('partial', True),
+    ('receipt', False), ('missing-generation', False),
+])
+def test_replacement_status_readonly(composition: Any, monkeypatch: pytest.MonkeyPatch,
+                                     case: str, eligible: bool) -> None:
+    from runtime.remote_access import helper_generation
+    v = composition
+    if case == 'receipt':
+        expected = v.lifecycle.capture('Enable', os.getuid())
+        assert v.lifecycle.dispatch('Enable', os.getuid(), 'enable', expected,
+            deadline=time.monotonic() + 480)['outcome'] == 'ready'
+    elif case != 'clean':
+        corrupt_composition(v, 'failed' if case == 'missing-generation' else case)
+    if case == 'missing-generation':
+        candidate = v.io.replacement_inventory()
+        monkeypatch.setattr(v.io, 'replacement_inventory', lambda: replace(candidate,
+            journal_generation=None, inventory_generation=None))
+    before, calls = staged_inventory(v.fixture), list(v.calls)
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail('status entered a mutating capture or release-token input')
+    monkeypatch.setattr(v.lifecycle, 'capture', forbidden)
+    monkeypatch.setattr(v.io, '_input', forbidden)
+    if case == 'receipt':
+        monkeypatch.setattr(v.io, 'replacement_inventory', forbidden)
+    # Exercise the actual fixed client request shape and backend dispatch. Only
+    # subprocess transport is isolated; the installer/receipt readers are real.
+    def child(command: Any, **options: Any) -> Any:
+        assert command == helper_generation.LIFECYCLE_COMMAND
+        request = json.loads(options['input'])
+        assert request['method'] == 'ReplaceFailed' and request['step'] == 'status'
+        assert request['expected'] is None and request['uid'] == os.getuid()
+        result = v.lifecycle.dispatch(**request)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(result).encode())
+    monkeypatch.setattr(helper_generation.subprocess, 'run', child)
+    assert helper_generation.HomeLifecycleClient('ReplaceFailed', os.getuid()).replacement_status(2) is eligible
+    assert staged_inventory(v.fixture) == before and v.calls == calls
+
+
 def test_composed_replace_failed_then_enable(composition: Any) -> None:
     v = composition
     v.io.provision(release_user=v.fixture.user, data_home=v.fixture.home)
@@ -626,6 +665,7 @@ def test_composed_replace_failed_then_enable(composition: Any) -> None:
     # Existing B17 deliberately advances one bounded phase per fresh-auth call;
     # its exact source/config/unit/staging/closure owner is unchanged here.
     for _ in range(8):
+        assert v.lifecycle.replacement_status() == {'can_replace_failed': True}
         expected = v.lifecycle.capture('ReplaceFailed', os.getuid())
         try:
             result = v.lifecycle.dispatch('ReplaceFailed', os.getuid(), 'replace', expected)
@@ -637,6 +677,7 @@ def test_composed_replace_failed_then_enable(composition: Any) -> None:
             phases.append(phase)
         else:
             assert result == {'outcome': 'off', 'residue': []}
+            assert v.lifecycle.replacement_status() == {'can_replace_failed': False}
             break
     else:
         pytest.fail('existing replacement closure did not finish within its documented phases')

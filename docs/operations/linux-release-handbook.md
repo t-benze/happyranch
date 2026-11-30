@@ -1032,6 +1032,8 @@ current summaries retire clearance, and document loss with unresolved work
 retains a process-lifetime unknown latch. No lifecycle keep/proceed decisions
 are consumed here (S7-L3); unknown/unissued gate IDs are refused.
 
+The Connection host screen also offers **Replace failed setup** only when the helper reports fresh StatusV2 `can_replace_failed=true` (`canReplaceFailed` in the app). This is a read-only replacement-inventory/receipt check under the existing two-second status deadline, including recognized failed/partial installs without a working connector. Native GTK confirmation defaults to Cancel and warns in EN/zh-CN that existing pairings will be lost; fresh system authorization follows. The existing 482-second action budget and 122-second admission timeout remain. The app rechecks host status afterward and never infers eligibility from a stopped service or success from admission/completion. No install, release, restart or deploy is part of this source change.
+
 Focused checks, with Node 24 on PATH:
 
 ```sh

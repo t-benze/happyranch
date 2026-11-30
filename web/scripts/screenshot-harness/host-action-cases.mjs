@@ -19,6 +19,7 @@ const actions = [
   ['cancel','host.cancelInvite',active],
   ['renewal','host.retryPolicyRenewal',{setup:'renewal_failed',runtime:'offline',devices:null}],
   ['recover','host.recoverInvite',{inviteState:'expired'}],
+  ['replace','host.replaceFailed',{setup:'failed',runtime:'offline',devices:null,canReplaceFailed:true}],
 ];
 for (const initial of ['loading','absent','unsupported','no-current']) cases.push({name:'S0-'+initial,initial});
 for (const [name,command,snapshot] of actions) {
@@ -33,12 +34,14 @@ for (const [name,command,snapshot] of actions) {
   for (const read of ['failed','stale','unknown','held']) cases.push({
     name:'S6-'+name+'-'+read,snapshot,command,mode:'read',read,
   });
-  const finals = name==='renewal'
+  const finals = name==='replace' ? [{setup:'off',canReplaceFailed:false},{setup:'failed',canReplaceFailed:true}] : name==='renewal'
     ? [{setup:'ready',runtime:'available'},{setup:'ready',runtime:'offline'},{setup:'renewal_failed',runtime:'offline'}]
     : [{inviteState:'none'},{inviteState:'issued',expiresAt:'2099-01-01T00:00:00Z'},
       {inviteState:'cancelled'},{inviteState:'recovered'},{inviteState:'expired'}];
   for (const after of finals) cases.push({name:'S7-'+name+'-'+Object.values(after).join('-'),snapshot,command,mode:'final',after});
 }
+for (const canReplaceFailed of [undefined, false]) cases.push({name:'replace-not-eligible-'+canReplaceFailed,
+  snapshot:{setup:'failed',runtime:'offline',canReplaceFailed},mode:'no-new-action'});
 cases.push({name:'K02-pending-approval-projection',snapshot:active,pendingDevice:true,command:'host.cancelInvite',mode:'eligible'});
 cases.push({name:'K02-partial-pending-retained',snapshot:active,pendingDevice:true,command:'host.cancelInvite',mode:'partial'});
 cases.push({name:'K01-approved-devices',snapshot:active,devices:true,command:'host.cancelInvite',mode:'eligible'});
@@ -88,12 +91,13 @@ async function browserCase(page, input) {
       if(await host.locator('[data-command]').count())throw Error('Failed initial read offered a host action');
     }
   }
+  if(input.mode==='eligible' && input.command)await control(input.command).waitFor();
   if(input.mode==='predicate') {
     await absent('host.cancelInvite');
     if(input.spent)await control('host.recoverInvite').waitFor();else await absent('host.recoverInvite');
   }
   if(input.mode==='no-renewal')await absent('host.retryPolicyRenewal');
-  if(input.mode==='no-new-action')for(const command of ['host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite'])await absent(command);
+  if(input.mode==='no-new-action')for(const command of ['host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite','host.replaceFailed'])await absent(command);
   const perform = async command => {
     await control(command).focus();
     await page.keyboard.press('Enter');
@@ -267,7 +271,8 @@ async function browserCase(page, input) {
 const vite=await startViteHarness({importPath:'/scripts/screenshot-harness/host-action-fixture.tsx',exportName:'HostActionCases',render:'<HostActionCases/>'});
 const manifest=[];
 const proof=process.env.HOST_ACTION_CASE_PROOF==='1';
-const selected=proof?cases.filter(x=>['Q01-Q02-cancel-valid','Q01-Q02-recover-valid','SQ8-contextless','S1-renewal'].includes(x.name)):cases;
+const filter=process.env.HOST_ACTION_CASE_FILTER?.split(',');
+const selected=filter?cases.filter(x=>filter.includes(x.name)):proof?cases.filter(x=>['Q01-Q02-cancel-valid','Q01-Q02-recover-valid','SQ8-contextless','S1-renewal'].includes(x.name)):cases;
 try {
   for(const item of selected)for(const locale of proof?['en']:['en','zh-CN'])
     for(const theme of proof?['light']:['light','dark'])

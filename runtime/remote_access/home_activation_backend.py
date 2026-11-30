@@ -361,6 +361,20 @@ class HelperLifecycleBackend:
         finally:
             self.io._headscale_preparing = preparing
 
+    def replacement_status(self) -> dict:
+        """Read-only offer predicate; admission still captures its own inventory.
+
+        Do not use capture('Enable'): its preparation custody is unnecessary
+        here. Receipt presence refuses before inspecting installer generations.
+        replacement_inventory neither reads the release token nor stops/writes.
+        """
+        if self.store.current() is not None:
+            return {'can_replace_failed': False}
+        candidate = self.io.replacement_inventory()
+        return {'can_replace_failed': (
+            candidate.installation.state == 'known-failed-or-partial'
+            and (candidate.journal_generation or candidate.inventory_generation) is not None)}
+
     def capture(self, method: str, uid: int) -> str:
         if method in ('IssueInvite', 'CancelInvite', 'RecoverInvite'):
             if self.store.current() is None:
@@ -540,6 +554,8 @@ class HelperLifecycleBackend:
             if expected is not None:
                 raise ActivationRefused()
             return {'snapshot': self.capture(method, uid)}
+        if method == 'ReplaceFailed' and step == 'status' and expected is None:
+            return self.replacement_status()
         if method == 'RetryPolicyRenewal' and step == 'status' and expected is None:
             return self.policy_status(uid)
         if method == 'Enable' and step == 'firewall' and expected is None:

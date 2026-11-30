@@ -284,7 +284,15 @@ class HostBridge:
                         waiter(None, "unavailable")
                 waiters.clear()
 
+        confirmation_pending = False
+
         def cancel() -> None:
+            if confirmation_pending:
+                dismiss = self.client.prompt_cancel
+                complete(None, "unavailable")
+                if dismiss is not None:
+                    dismiss()
+                return
             if main_action and self.enable_observer is not None:
                 self.enable_observer.close()
             complete(None, "outcomeUnknown", "unknown", "nativeRecovery")
@@ -313,12 +321,34 @@ class HostBridge:
         def observe(snapshot: dict) -> None:
             if observation_epoch == self.host_epoch:
                 self.observe_host(snapshot)
-        _contract.request_host(self, method, complete,
-                               lambda: self.active_operation is operation and current(), observe,
-                               display_invite=show_invite,
-                               terminal=terminal if subscriber is not None else None,
-                               terminal_current=terminal_live if method == "Enable" else None,
-                               main_action=main_action)
+        def begin(confirmed: bool = True) -> None:
+            nonlocal confirmation_pending
+            confirmation_pending = False
+            if self.active_operation is not operation:
+                return
+            if not current():
+                complete(None, "unavailable")
+                return
+            if not confirmed:
+                complete(None, "permissionDenied", "none", "nativePermission")
+                return
+            _contract.request_host(self, method, complete,
+                                   lambda: self.active_operation is operation and current(), observe,
+                                   display_invite=show_invite,
+                                   terminal=terminal if subscriber is not None else None,
+                                   terminal_current=terminal_live if method == "Enable" else None,
+                                   main_action=main_action)
+
+        if main_action and method == 'ReplaceFailed':
+            # ClientUI.dialog is app-owned GTK, with Cancel as its default.
+            # Only its live response can start the fresh helper/polkit action.
+            confirmation_pending = True
+            self.client.dialog(self.tr("Replace failed setup", "替换失败的设置"),
+                self.tr("Replace failed remote access; existing pairings will be lost",
+                        "替换失败的远程访问设置；现有配对将丢失"),
+                self.tr("Replace failed setup", "替换失败的设置"), begin)
+        else:
+            begin()
 
     def show_invite(self, text: str, expires_at: int, deadline: float, window: object) -> None:
         if self.invite_sheet is not None:

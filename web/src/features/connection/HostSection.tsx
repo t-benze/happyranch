@@ -160,8 +160,8 @@ export function HostSection(): JSX.Element | null {
   // An uncertain action with no successful observation since: the retained snapshot proves nothing.
   const fresh = main.fresh;
   const freshMatches = fresh !== null && snapshot?.observation === 'known' && snapshot.setup === fresh.setup
-    && snapshot.inviteState === fresh.inviteState && snapshot.expiresAt === fresh.expiresAt;
-  const mainUncertain = main.outcome !== null && (!fresh || !freshMatches || (main.outcome.command === 'host.retryPolicyRenewal'
+    && snapshot.inviteState === fresh.inviteState && snapshot.expiresAt === fresh.expiresAt && snapshot.canReplaceFailed === fresh.canReplaceFailed;
+  const mainUncertain = main.outcome !== null && (!fresh || !freshMatches || (main.outcome.command === 'host.replaceFailed' ? false : main.outcome.command === 'host.retryPolicyRenewal'
     ? ['unknown', 'paused'].includes(fresh.setup) : fresh.inviteState === 'unknown'));
   const uncertain = pending === null && (mainUncertain || (uncertainSince !== null && reads.observed <= uncertainSince));
   const view = snapshot ? hostView(snapshot, uncertain, main.partialActive) : null;
@@ -241,7 +241,7 @@ export function HostSection(): JSX.Element | null {
   })();
 
   const mainOutcome = main.outcome;
-  const mainControls = view && (view.cancelInvite || view.retryPolicyRenewal || view.recoverInvite || mainOutcome || main.partialActive);
+  const mainControls = view && (view.cancelInvite || view.retryPolicyRenewal || view.recoverInvite || view.replaceFailed || mainOutcome || main.partialActive);
   const mainFailureView = mainOutcome?.failure ? outcomeView(mainOutcome.command, { failure: mainOutcome.failure }, null) : null;
   const cleanupMessage = !main.cleanupUnknown ? null
     : main.pending === 'host.recoverInvite' ? 'connection.host.recoveringUnverified'
@@ -256,7 +256,7 @@ export function HostSection(): JSX.Element | null {
     <Section title={t('connection.host.hostEyebrow')} testId="connection-host" aside={view && <ToneBadge tone={view.tone} label={t(view.badge)} />}>
       {state.kind === 'loading' && <p className="text-text-secondary text-sm">{t('connection.host.loading')}</p>}
       {!snapshot && main.pending && <Notice tone="progress">{t(main.pending === 'host.cancelInvite' ? 'connection.host.cancellingInvite'
-        : main.pending === 'host.retryPolicyRenewal' ? 'connection.host.renewingPolicy' : 'connection.host.recoveringInvite')}</Notice>}
+        : main.pending === 'host.replaceFailed' ? 'connection.host.replacingFailed' : main.pending === 'host.retryPolicyRenewal' ? 'connection.host.renewingPolicy' : 'connection.host.recoveringInvite')}</Notice>}
       {!snapshot && cleanupMessage && <Notice tone="attention">{t(cleanupMessage)}</Notice>}
       {!snapshot && mainOutcome?.result && <Notice tone="attention" announce>{t('connection.client.resultUnknown', { action: t(ACTION_LABEL[mainOutcome.command]) })}</Notice>}
       {!snapshot && mainOutcome && mainFailureView && <OutcomeNotice testId="connection-host-main-outcome"
@@ -275,6 +275,7 @@ export function HostSection(): JSX.Element | null {
           <h4 ref={headingRef} tabIndex={-1} className="text-base font-semibold break-words">{t(view.title, { name: view.requester ?? '' })}</h4>
           <p className="text-text-secondary text-sm break-words">{t(view.lead)}</p>
           {!confirm && mainControls && <Actions>
+            {state.kind === 'ready' && view.replaceFailed && button('host.replaceFailed', t('connection.host.replaceFailed'), { variant: 'destructiveOutline' })}
             {view.cancelInvite && button('host.cancelInvite', t('connection.host.cancelInvite'))}
             {view.retryPolicyRenewal && button('host.retryPolicyRenewal', t('connection.host.retryPolicyRenewal'))}
             {view.recoverInvite && button('host.recoverInvite', t('connection.host.recoverInvite'))}
@@ -284,7 +285,7 @@ export function HostSection(): JSX.Element | null {
           {view.stale && <Notice tone="attention">{t('connection.host.hStale')}</Notice>}
           {outcomeNode}
           {main.pending && <Notice tone="progress">{t(main.pending === 'host.cancelInvite' ? 'connection.host.cancellingInvite'
-            : main.pending === 'host.retryPolicyRenewal' ? 'connection.host.renewingPolicy' : 'connection.host.recoveringInvite')}</Notice>}
+            : main.pending === 'host.replaceFailed' ? 'connection.host.replacingFailed' : main.pending === 'host.retryPolicyRenewal' ? 'connection.host.renewingPolicy' : 'connection.host.recoveringInvite')}</Notice>}
           {mainOutcome?.result && <Notice tone="attention" announce>{t('connection.client.resultUnknown', { action: t(ACTION_LABEL[mainOutcome.command]) })}</Notice>}
           {mainOutcome && mainFailureView && <OutcomeNotice testId="connection-host-main-outcome"
             view={{ ...mainFailureView, retry: false, checkAgain: !mainControls }}
@@ -332,7 +333,7 @@ export function HostSection(): JSX.Element | null {
           {view.inviteNotice && !main.partialActive && <Notice tone="attention">{t(view.inviteNotice)}</Notice>}
           {view.invite === 'expired' && <Notice tone="attention">{t('connection.host.hInviteExpired')}</Notice>}
           {view.invite === 'used' && <Notice tone="neutral">{t('connection.host.hInviteUsed')}</Notice>}
-          {!confirm && (view.enable || view.approve || view.createInvite || view.checkAgain || view.cancelInvite || view.retryPolicyRenewal || view.recoverInvite) && (
+          {!confirm && (view.enable || view.approve || view.createInvite || view.checkAgain || view.cancelInvite || view.retryPolicyRenewal || view.recoverInvite || view.replaceFailed) && (
             <>
               <Actions>
                 {view.enable && button('host.enable', t('connection.host.hTurnOn'), { variant: 'default' })}
@@ -345,7 +346,7 @@ export function HostSection(): JSX.Element | null {
                   </Button>
                 )}
               </Actions>
-              {(view.enable || view.approve || view.createInvite || view.cancelInvite || view.retryPolicyRenewal || view.recoverInvite) && <Hint>{t('connection.client.systemAsks')}</Hint>}
+              {(view.enable || view.approve || view.createInvite || view.cancelInvite || view.retryPolicyRenewal || view.recoverInvite || view.replaceFailed) && <Hint>{t('connection.client.systemAsks')}</Hint>}
               {view.recoverInvite && main.partialActive && <Hint>{t('connection.host.recoveryAuthorization')}</Hint>}
             </>
           )}
