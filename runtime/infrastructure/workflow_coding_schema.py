@@ -411,8 +411,9 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
     storage, sources = QueuedStorage(), {}
     dormant = {'workflow_template_identities', 'workflow_template_drafts',
                'workflow_template_versions', 'workflow_template_identity_versions'}
+    # Retired native Coding owners remain unsupported even without old replay.
     for table in sorted(tables):
-        if not (table.startswith('workflow_') or table in ('tasks', 'task_results')):
+        if not (table.startswith('workflow_') or table in ('tasks', 'task_results', 'task_pause_controls')):
             continue
         columns = [row[1] for row in conn.execute(f'PRAGMA table_xinfo("{table}")')]
         scalar = [name for name in columns if name in CODING_PREFIXES

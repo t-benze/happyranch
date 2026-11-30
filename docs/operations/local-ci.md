@@ -12,6 +12,11 @@ a retired operational document row refuses the complete and cutover readers,
 with its original durable row, cutover history and transaction ownership unchanged.
 It uses disposable SQLite storage and starts no daemon or provider.
 
+The complete retained reader also rejects a Pause admission journal with a
+retired Coding owner. Generic metadata discrimination and the original retained
+budget preserve that refusal without restoring old operational reconstruction;
+`--s7a=mixed_fallback` keeps the native-journal and unchanged-storage checks.
+
 Private dormant F+Coding fixtures use the retained canonical SQL primitives;
 the old fresh-install/reopen API is removed. Their SQL shape and stored workflow
 input bytes are unchanged. Fresh-org tests use the current creator, and reopened
