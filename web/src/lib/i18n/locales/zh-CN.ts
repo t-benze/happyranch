@@ -4129,6 +4129,8 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "connection.host.hStatePartial": "关闭未完成。连接器信任和设备状态可能仍被保留。请先检查本机安装，再尝试操作。",
   "connection.host.hStateRuntime": "必需的远程服务已停止，或连接器无法提供服务。再次开启会启动现有设置，你也可以关闭远程访问。",
   "connection.host.hStateUnverified": "无法验证当前远程服务状态或安装。请检查本机安装；此时不会显示为访问已就绪。",
+  "connection.host.replaceFailed": "替换失败的设置",
+  "connection.host.replacingFailed": "正在替换失败的设置…",
   "connection.host.cancelInvite": "取消邀请",
   "connection.host.retryPolicyRenewal": "重试策略续期",
   "connection.host.recoverInvite": "恢复邀请",

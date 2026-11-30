@@ -162,7 +162,7 @@ contexts.forEach((c,i)=>c.callbacks=handlers[i].get('message'));
  vm.runInContext('hrAppBridge.admit(hrAppBridge.token)',contexts[1]);
  if(sources.case==='main-host'){
   vm.runInContext("globalThis.hosts=[];happyranchConnection.on('host.stateChanged',raw=>hosts.push(raw));",contexts[0]);
-  for(const [command,code] of [['host.cancelInvite','cancelInviteCompleted'],['host.retryPolicyRenewal','policyRenewalCompleted'],['host.recoverInvite','recoverInviteCompleted']]){
+  for(const [command,code] of [['host.cancelInvite','cancelInviteCompleted'],['host.retryPolicyRenewal','policyRenewalCompleted'],['host.recoverInvite','recoverInviteCompleted'],['host.replaceFailed','replaceFailedCompleted']]){
    contexts[0].command=command;
    const before=native.length, count=contexts[0].hosts.length;
    const pending=vm.runInContext("happyranchConnection.call(command,'{}')",contexts[0]);
@@ -356,7 +356,7 @@ contexts.forEach((c,i)=>c.callbacks=handlers[i].get('message'));
             Path(target).write_text(json.dumps(trace, sort_keys=True) + "\n")
 
     def retirement_boundary(self, case: str) -> None:
-        for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite',
+        for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite', 'host.replaceFailed',
                         'host.revokeDevice', 'host.enable', 'host.turnOff', 'host.createInvite',
                         'host.approveDevice', 'host.rejectDevice', 'client.removeSaved', 'client.retrySave',
                         'client.acceptInvite', 'client.retry', 'client.connectSaved', 'client.cancelAttempt',
@@ -388,7 +388,8 @@ assert.ok(root({}),JSON.stringify(root.errors));
 assert.ok(root(JSON.parse(fs.readFileSync(0,'utf8'))),JSON.stringify(root.errors));
 for(const [command,code,name] of [['host.cancelInvite','cancelInviteCompleted','mainHostCancelInviteResult'],
  ['host.retryPolicyRenewal','policyRenewalCompleted','mainHostPolicyRenewalResult'],
- ['host.recoverInvite','recoverInviteCompleted','mainHostRecoverInviteResult']]){
+ ['host.recoverInvite','recoverInviteCompleted','mainHostRecoverInviteResult'],
+ ['host.replaceFailed','replaceFailedCompleted','mainHostReplaceFailedResult']]){
  const valid=ajv.getSchema('bridge#/definitions/'+name);
  const result={schema:2,command,code,effect:'unknown',recovery:'refresh'};
  assert.ok(valid(result),JSON.stringify(valid.errors));assert.ok(root(result),JSON.stringify(root.errors));

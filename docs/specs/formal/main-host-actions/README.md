@@ -13,6 +13,8 @@ owner's partial-continuation retirement. Wrong-owner/serial traffic stutters in
 this abstraction; native tests own the actual envelope/correlation checks.
 Retire ends that document's pending attempt and permanently fences later reads,
 clicks and terminal delivery; RetiredContextEmpty checks that old context.
+ReplaceFailed is not enumerated by this invitation model; TASK-20157 keeps its existing lifecycle admission and budgets unchanged. Its read-only eligibility and native Cancel-first confirmation are exercised at the helper/GTK/Node boundaries. This model does not claim to verify replacement recognition or confirmation.
+
 Renewal uses the same attempt/cutoff machinery but its named setup predicate is
 covered by native/Node/component tests rather than this invitation model.
 

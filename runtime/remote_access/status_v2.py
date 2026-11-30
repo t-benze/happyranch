@@ -192,6 +192,9 @@ class StatusV2:
     policy: PolicyObservation = field(default_factory=PolicyObservation)
     cleanup: CleanupObservation = field(default_factory=CleanupObservation)
     firewall: FirewallObservation = field(default_factory=FirewallObservation)
+    # Optional v2 extension, scoped to the fresh setup observation. Absence
+    # means unavailable/older helper, never permission to offer replacement.
+    can_replace_failed: bool | None = None
 
     def __post_init__(self) -> None:
         _validate_status(self)
@@ -247,6 +250,10 @@ def _validate_status(value: StatusV2) -> None:
                 and observation.age_seconds > STALE_AFTER_SECONDS
                 and observation.state != 'stale'):
             raise StatusError()
+    if value.can_replace_failed is not None and (
+            type(value.can_replace_failed) is not bool
+            or value.setup.age_seconds is None or value.setup.age_seconds > STALE_AFTER_SECONDS):
+        raise StatusError()
 
 
 def _fresh(value: O | None, kind: type[O], states: type[_StringEnum]) -> O:
@@ -266,7 +273,8 @@ def build_status(*, now_utc_seconds: int, connector: ConnectorObservation | None
                  invite: InviteObservation | None = None, address: AddressObservation | None = None,
                  policy: PolicyObservation | None = None,
                  cleanup: CleanupObservation | None = None,
-                 firewall: FirewallObservation | None = None) -> StatusV2:
+                 firewall: FirewallObservation | None = None,
+                 can_replace_failed: bool | None = None) -> StatusV2:
     """Normalize supplied facts without querying services or changing authority.
 
     A fresh stopped/unreachable connector proves runtime unavailable only.
@@ -288,17 +296,22 @@ def build_status(*, now_utc_seconds: int, connector: ConnectorObservation | None
     invitation = _fresh(invite, InviteObservation, InvitePhase)
     if invitation.state in _ACTIVE_INVITE and invitation.deadline_utc_seconds <= now_utc_seconds:
         invitation = InviteObservation(InvitePhase.EXPIRED, invitation.age_seconds)
-    return StatusV2(_fresh(setup, SetupObservation, SetupPhase), availability, invitation,
+    setup = _fresh(setup, SetupObservation, SetupPhase)
+    if setup.age_seconds is None or setup.age_seconds > STALE_AFTER_SECONDS:
+        can_replace_failed = None
+    return StatusV2(setup, availability, invitation,
                     _fresh(address, AddressObservation, AddressState),
                     _fresh(policy, PolicyObservation, PolicyState),
                     _fresh(cleanup, CleanupObservation, CleanupState),
-                    _fresh(firewall, FirewallObservation, FirewallState))
+                    _fresh(firewall, FirewallObservation, FirewallState), can_replace_failed)
 
 
 def encode(status: StatusV2) -> bytes:
     """Canonical compact sorted JSON, one newline, cap includes framing."""
     _validate_status(status)
     value = {'version': 2}
+    if status.can_replace_failed is not None:
+        value['can_replace_failed'] = status.can_replace_failed
     for name, _, _ in _DIMENSIONS:
         observation = getattr(status, name)
         if name == 'firewall' and observation.state == FirewallState.UNKNOWN:
@@ -340,12 +353,14 @@ def decode(raw: bytes) -> StatusV2:
         value = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique, parse_constant=_constant)
     except (ValueError, RecursionError):
         value = None
-    if (type(value) is not dict or set(value) not in (
+    if (type(value) is not dict or set(value) - {'can_replace_failed'} not in (
             {'version', *(d[0] for d in _DIMENSIONS)},
             {'version', *(d[0] for d in _DIMENSIONS if d[0] != 'firewall')})
             or type(value['version']) is not int or value['version'] != 2):
         raise StatusError()
     observations = {}
+    if 'can_replace_failed' in value and type(value['can_replace_failed']) is not bool:
+        raise StatusError()
     for name, kind, states in _DIMENSIONS:
         if name == 'firewall' and name not in value:
             continue
@@ -359,4 +374,4 @@ def decode(raw: bytes) -> StatusV2:
         if state is None:
             raise StatusError()
         observations[name] = kind(**{**part, 'state': state})
-    return StatusV2(**observations)
+    return StatusV2(**observations, can_replace_failed=value.get('can_replace_failed'))

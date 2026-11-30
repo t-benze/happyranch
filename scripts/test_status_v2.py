@@ -230,3 +230,19 @@ def test_wire_byte_cap_refuses_without_truncation(monkeypatch: Any) -> None:
     monkeypatch.setattr(v2, 'MAX_BYTES', len(UNKNOWN_WIRE) - 1)
     with pytest.raises(v2.StatusError):
         v2.encode(v2.StatusV2())
+
+
+@pytest.mark.parametrize('eligible', [True, False])
+def test_replacement_extension_compatible_and_fresh(eligible: bool) -> None:
+    status = v2.build_status(now_utc_seconds=0,
+        setup=v2.SetupObservation(v2.SetupPhase.FAILED, 0), can_replace_failed=eligible)
+    wire = v2.encode(status)
+    assert json.loads(wire)['can_replace_failed'] is eligible
+    assert v2.decode(wire) == status
+    assert v2.encode(v2.decode(UNKNOWN_WIRE)) == UNKNOWN_WIRE
+    stale = v2.build_status(now_utc_seconds=0,
+        setup=v2.SetupObservation(v2.SetupPhase.FAILED, 31), can_replace_failed=True)
+    assert 'can_replace_failed' not in json.loads(v2.encode(stale))
+    for invalid in (None, 0, 1, 'true', {}):
+        with pytest.raises(v2.StatusError):
+            v2.decode(json.dumps({**json.loads(wire), 'can_replace_failed': invalid}).encode())

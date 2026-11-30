@@ -17,7 +17,7 @@ class ConnectionBoundaryTests(unittest.TestCase):
         except ValueError:
             self.fail("The fixed literal Main resource must be admissible")
         pairs = (("host.cancelInvite", "cancelInviteCompleted"), ("host.retryPolicyRenewal", "policyRenewalCompleted"),
-                 ("host.recoverInvite", "recoverInviteCompleted"))
+                 ("host.recoverInvite", "recoverInviteCompleted"), ("host.replaceFailed", "replaceFailedCompleted"))
         self.assertEqual(set(protocol.commands), {command for command, _ in pairs})
         for command, code in pairs:
             good = dict(schema=2, command=command, code=code, effect="unknown", recovery="refresh")
@@ -28,7 +28,7 @@ class ConnectionBoundaryTests(unittest.TestCase):
             self.assertEqual(actual, good)
             self.assertNotIn(command, self.protocol.commands)
             for changes in (dict(schema=True), dict(schema="2"), dict(code="enableCompleted"),
-                            dict(command="host.replaceFailed"), dict(effect="confirmed"), dict(extra="synthetic")):
+                            dict(command="host.refreshHomeAddress"), dict(effect="confirmed"), dict(extra="synthetic")):
                 with self.subTest(command=command, changes=changes), self.assertRaises(ValueError):
                     protocol.result(command, good | changes)
             for other, _ in pairs:
@@ -53,7 +53,7 @@ class ConnectionBoundaryTests(unittest.TestCase):
         resource.write_bytes(original)
         MainHostProtocol(resource)
         corrupt = json.loads(original)
-        corrupt["mainHostCommands"]["host.replaceFailed"] = corrupt["mainHostCommands"]["host.cancelInvite"]
+        corrupt["mainHostCommands"]["host.refreshHomeAddress"] = corrupt["mainHostCommands"]["host.cancelInvite"]
         unsupported = json.loads(original)
         unsupported["$defs"]["mainHostActionResult"]["if"] = {}
         open_result = json.loads(original)
@@ -218,6 +218,16 @@ class ConnectionBoundaryTests(unittest.TestCase):
                       address=dict(state='unknown', age_seconds=None),
                       policy=dict(state='unknown', age_seconds=None),
                       cleanup=dict(state='unknown', age_seconds=None))
+        for eligible in (True, False):
+            result = self.protocol.host_details(snapshot, json.dumps(detail | dict(can_replace_failed=eligible)))
+            self.assertEqual(result, snapshot | dict(canReplaceFailed=eligible))
+            self.protocol.validate(result, self.protocol.schema['$defs']['host'])
+        for invalid in (None, 0, 1, 'true', {}):
+            with self.assertRaises(ValueError):
+                self.protocol.host_details(snapshot, json.dumps(detail | dict(can_replace_failed=invalid)))
+        with self.assertRaises(ValueError):
+            self.protocol.host_details(snapshot, json.dumps(detail | dict(can_replace_failed=True,
+                setup=dict(state='ready', age_seconds=31))))
         for state in ('likely_blocked', 'unverified', 'clear'):
             with self.subTest(state=state):
                 raw = json.dumps(detail | dict(firewall=dict(state=state, age_seconds=0)))

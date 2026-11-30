@@ -328,6 +328,7 @@ export const ACTION_LABEL: Record<ConnectionCommand, MessageKey> = {
   'host.nextDevice': 'connection.host.hNextDevice',
   'host.revokeDevice': 'connection.host.hRevoke',
   'host.cancelInvite': 'connection.host.cancelInvite',
+  'host.replaceFailed': 'connection.host.replaceFailed',
   'host.retryPolicyRenewal': 'connection.host.retryPolicyRenewal',
   'host.recoverInvite': 'connection.host.recoverInvite',
 };
@@ -498,6 +499,7 @@ export interface HostView {
   cancelInvite: boolean;
   retryPolicyRenewal: boolean;
   recoverInvite: boolean;
+  replaceFailed: boolean;
   checkAgain: boolean;
   /** Devices list, selection and Turn off apply (ready / paused). */
   manage: boolean;
@@ -562,7 +564,7 @@ export function hostView(snapshot: HostSnapshot, unconfirmed: boolean, partialAc
       : 'connection.host.firewallLikelyBlocked');
   }
   if (phase === 'pending') hints.push('connection.host.hCancelNative');
-  if (phase === 'failed') hints.push('connection.host.hRepairUnavailable', 'connection.client.nativeRecoveryHint');
+  if (phase === 'failed' && snapshot.canReplaceFailed !== true) hints.push('connection.host.hRepairUnavailable', 'connection.client.nativeRecoveryHint');
   if (phase === 'paused') hints.push('connection.host.hRenewUnavailable');
   return {
     badge,
@@ -575,6 +577,7 @@ export function hostView(snapshot: HostSnapshot, unconfirmed: boolean, partialAc
     createInvite: phase === 'ready' && requester === null && !issued,
     cancelInvite: !unconfirmed && snapshot.observation === 'known' && phase === 'ready' && issued
       && snapshot.expiresAt !== null && Date.parse(snapshot.expiresAt) > Date.now(),
+    replaceFailed: !unconfirmed && snapshot.observation === 'known' && snapshot.canReplaceFailed === true,
     retryPolicyRenewal: !unconfirmed && snapshot.observation === 'known' && phase === 'renewal_failed',
     recoverInvite: !unconfirmed && snapshot.observation === 'known' && phase === 'ready' && snapshot.expiresAt === null
       && (['used', 'expired', 'minting', 'encoding', 'pairing', 'refused', 'uncertain'].includes(snapshot.inviteState)

@@ -4318,6 +4318,8 @@ export const en = {
   "connection.host.hStatePartial": "Turn off did not finish. Connector trust and device state may still be retained. Check the local installation before trying again.",
   "connection.host.hStateRuntime": "A required remote service is down or the connector is not serving. Turn on again restarts the existing setup, or choose Turn off.",
   "connection.host.hStateUnverified": "The current remote service state or installation could not be verified. Check the local installation; access is not shown as ready.",
+  "connection.host.replaceFailed": "Replace failed setup",
+  "connection.host.replacingFailed": "Replacing failed setup…",
   "connection.host.cancelInvite": "Cancel invite",
   "connection.host.retryPolicyRenewal": "Retry policy renewal",
   "connection.host.recoverInvite": "Recover invite",
