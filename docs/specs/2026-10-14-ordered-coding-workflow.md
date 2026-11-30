@@ -2034,6 +2034,10 @@ operator/rollback acceptance. No automatic held-manager reallocation exists.
 
 ## Canonical Founder settings backend (R2 source)
 
+THR-336 cleanup B retires this backend's GET/options/PUT HTTP routes and
+TypeScript client. The following is historical storage/source context; current
+Workflows → Setup uses sequential settings. Dormant rows are not rewritten.
+
 The dedicated Founder GET/PUT `/api/v1/orgs/{slug}/settings/coding` consumes
 existing settings bearer authentication and the existing human principal proof.
 It accepts no task, SID or caller-actor query/body path. Configuration does not

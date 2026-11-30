@@ -220,10 +220,9 @@ settings GETs and the U7b settings PUT, original-operation GET and provider cust
   editor, no custody panel).
 - **Settings → Coding.** The historical repo-bearing editor is replaced by a pointer to
   Workflows → Setup. Its send fence was provider memory only and nothing in the new bundle
-  can create one, so any earlier pending/uncertain historical save is recovered by its
-  original operation key through the existing read-only GET `/settings/coding?operation_key=`
-  (committed receipt vs current generation, absent, or error; none of them resends). The
-  historical command is never converted, re-keyed or resent and old admission does not
+  can create one. Cleanup B retires the old settings HTTP transport and its
+  original-key lookup. Historical rows stay dormant; no command is converted,
+  re-keyed or resent, and old admission does not
   transfer. U9a repoints both `scripts/setup_coding.py` operator prompts directly to
   `/orgs/ORG/workflows/setup`, describes repo-free defaults and separates historical
   host preparation from sequential install/registration/admission. The historical

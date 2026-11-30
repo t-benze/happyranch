@@ -2052,6 +2052,10 @@ operator/rollback acceptance. No automatic held-manager reallocation exists.
 
 ## Canonical Founder coding settings backend — R2
 
+THR-336 cleanup B retires its GET/options/PUT HTTP transport and TypeScript
+client. The following records the historical storage contract; it exposes no
+current settings API. Current Workflows → Setup uses sequential settings.
+
 Founder-only GET/PUT `/api/v1/orgs/{slug}/settings/coding` owns one canonical
 DB coding section, two-generation CAS, original-key replay and a genuine human
 mapping/publication suffix. No YAML/default fallback, task/SID impersonation,
@@ -2093,8 +2097,8 @@ collectors/publication remain removed per THR-308 seq403. Source/static evidence
 does not establish runtime behavior or clear historical uncertainty.
 
 Since U8b (TASK-15605) that page no longer edited; THR-336 removed it (the URL redirects to
-Workflows → Setup) and historical saves are recoverable only by the read-only original-key
-GET through API/CLI. Historically, the
+Workflows → Setup). Cleanup B also retires the old settings transport and
+original-key lookup; historical rows stay dormant. Historically, the
 Founder page was `/orgs/:slug/settings/coding` (TASK12632): org-keyed view,
 four org-wide cross-team selectors, one explicit frozen key/body per Save, 409
 draft retention with explicit adoption, a provider-lifetime per-org send fence

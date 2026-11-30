@@ -56,8 +56,8 @@ a conflict read below the known committed generation. For `generation_stale` the
 read must be strictly newer than the refused basis; for `operation_conflict` it
 may equal that basis (both also respect the committed floor). The former
 Settings → Coding tab was removed (THR-336): `/orgs/:slug/settings/coding`
-redirects to Workflows → Setup, and the historical original-key lookup
-(GET `/settings/coding?operation_key=KEY`) is reachable only via API/CLI. See
+redirects to Workflows → Setup. Cleanup B also retires the old settings routes,
+client/DTOs and original-key lookup; historical rows remain dormant. See
 `docs/specs/2026-11-12-sequential-coding-u8.md`.
 
 ## Layers (strict)

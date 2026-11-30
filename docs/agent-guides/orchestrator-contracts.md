@@ -6376,6 +6376,8 @@ operator/rollback acceptance. No automatic held-manager reallocation exists.
 
 ### Coding settings publication ownership
 
+Historical library context only: cleanup B retires its HTTP transport.
+
 R2's human settings owner establishes the existing native org_settings reservation
 outside authority→teams→DB async locks, recaptures after awaits, then uses the sole
 authority admission transaction. Independent complete old/new closure and final

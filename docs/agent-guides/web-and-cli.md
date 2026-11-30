@@ -348,7 +348,7 @@ app is detected only by origin `happyranch-app://app` with the
   operation, before any preparatory await (bearer bootstrap, multipart
   preparation), and keep it across the 401 clear/re-bootstrap/re-send. If the
   generation changed before a send, a change is never sent to the new target:
-  this includes explicit-token callers (Workflow Setup and Coding settings
+  this includes the explicit-token Workflow Setup caller (its
   saves pass `auth: { token: getToken }`, so the bearer is prepared after the
   pin and still sent once, including on 401, without clearing the bearer);
   `NotSentError` / Not sent (that send never left the page; a 401 is a
@@ -5653,23 +5653,15 @@ SKIPPED24342. Genuine final-head executable QA/live-manager action stays root-ow
 
 ### Founder coding settings API
 
-The real TypeScript mirror provides `settings.getCodingSettings(slug, operationKey?)`
-and `settings.putCodingSettings(slug, command)` for GET/PUT `/settings/coding`.
-PUT sends the complete canonical settings command, including both expected
-generations, once through the existing bearer client. Keep its original key/body
-and explicitly GET that key after transport uncertainty; current configuration
-may be newer than the returned original receipt. Unsafe JavaScript integers
-refuse rather than round a CAS. This backend has no new CLI command;
-existing agent mapping publication cannot replace Founder-owned defaults after
-S1. Since THR-336 no web page consumes this client (the mirror stays for the
-route contract; routes stay for API/CLI). No configuration save enables the currently disabled engine. See
-[R2](../specs/2026-10-14-ordered-coding-workflow.md#canonical-founder-settings-backend-r2-source).
+THR-336 cleanup B removes the old GET/options/PUT routes, their TypeScript
+client and DTOs. Current Workflows → Setup retains its sequential settings and
+original-save lookup. Historical coding rows stay dormant without a transport.
 
 ### Founder coding settings page
 
 Historical (THR-320). Since U8b (TASK-15605) `CodingSection` no longer edited; THR-336
 removed the Settings → Coding tab entirely (the URL redirects to Workflows → Setup and
-the original-key lookup is API/CLI-only, § U8b). The editor contract below is retained
+the original-key lookup is retired with the old transport, § U8b). The editor contract below is retained
 as history for its saved records.
 
 `/orgs/:slug/settings/coding` mounted `CodingSection` outside the general settings
@@ -6322,10 +6314,8 @@ yet" and does not fence the org; every other 403/404 keeps the U8a org-wide fenc
 applies to the settings read. `/orgs/:slug/settings/coding` no longer edits. Since
 THR-336 the Settings → Coding tab is removed and that URL redirects to
 `/orgs/:slug/workflows/setup` (in the desktop dialog host an unknown Settings page opens
-Capacity). Historical repo-bearing saves stay recoverable only via API/CLI with the
-read-only GET `/settings/coding?operation_key=KEY` (the old send fence was memory-only,
-so recovery is by the original key the old page displayed). Nothing in the web app
-sends that PUT, converts or resends the historical command. See the
+Capacity). Cleanup B retires the old settings transport and original-key lookup;
+historical saved rows remain dormant. No historical command is converted or resent. See the
 [U8 specification](../specs/2026-11-12-sequential-coding-u8.md).
 
 ## U7b repo-free settings and original save (TASK-15482)

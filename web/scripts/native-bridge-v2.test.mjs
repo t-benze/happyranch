@@ -1173,7 +1173,6 @@ test('R3-1: g1 no_target bootstrap body pending, switch to g2/ready -> mounted o
 // R3-2 — explicit-token callers pin the save's generation before preparing the
 // bearer. Mirrors reviewer probe explicit-token-pin.mjs (TASK-18189).
 const sequential = await import('../src/lib/api/workflowSequential.ts');
-const settingsApi = await import('../src/lib/api/settings.ts');
 const SEQ_COMMAND = {
   format: 'workflow-sequential-settings-put@1', operation_key: 's5-w1-test-key', expected_generation: 1,
   definition: { identity: 'review/synthetic', version: 1, definition_digest: 'a'.repeat(64), source_digest: 'b'.repeat(64),
@@ -1185,7 +1184,6 @@ const SEQ_COMMAND = {
 
 for (const [name, save] of [
   ['Workflow Setup putSequentialSettings', () => sequential.putSequentialSettings('demo', SEQ_COMMAND)],
-  ['Coding settings putCodingSettings', () => settingsApi.putCodingSettings('demo', { org_slug: 'demo' })],
 ]) {
   test(`R3-2: ${name} authored under g1, bootstrap resolves after switch to g2 -> Not sent, no PUT`, async () => {
     const bridge = desktop(state('g1'));
