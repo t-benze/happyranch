@@ -60,6 +60,9 @@ def main() -> int:
     parser.add_argument("--snapshot-digest", required=True)
     parser.add_argument("--positive-graph", action="store_true", help="Separate positive-control graph setup/admission after the measured capture; old-source execution requires the finite disposable release")
     args = parser.parse_args()
+    # Only the separately selected historical reader owns old graph admission.
+    if args.positive_graph and args.source_sha != "b3179b123fddbb0f0f604ed9e0d148f1b23455f3":
+        raise ValueError("positive_graph_requires_pinned_historical_reader")
     if args.positive_graph and args.expect != "admitted":
         raise ValueError("negative_probe_cannot_write_a_graph")
     sys.dont_write_bytecode = True

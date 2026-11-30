@@ -1827,19 +1827,17 @@ if sys.argv[1:] in ([], ['--bundled-catalog'], ['--start-context'], ['--start-co
                             await read(status=409, code='sequential_history_unverified')
                 elif case == 'zero_writes':
                     # Historical native current-pointer bytes retain their old
-                    # grammar. This is model-valid Explicit snapshot input, not
+                    # grammar. These fixed historical bytes are input, not
                     # a fabricated legacy execution/admission authority graph.
-                    from runtime.workflows._coding_settings_records import SettingsSnapshot
-                    from runtime.workflows._coding_role_records import Release
-                    legacy = SettingsSnapshot(format='workflow-coding-settings-snapshot@1',
+                    legacy = dict(format='workflow-coding-settings-snapshot@1',
                         org_slug='scratch', generation=7, admission='explicit',
-                        release=Release(identity='release/happyranch/coding', version=1,
+                        release=dict(identity='release/happyranch/coding', version=1,
                             definition_digest='6ee02be98738d3c95fe584b165abe07d0dbef66e510133c117ee0d62c953cad8'),
                         mapping=dict(id='historical-mapping', generation=7, digest='1'*64),
                         operation_key='historical-save', request_digest='2'*64, previous_snapshot_digest='3'*64,
                         published_at='2026-11-14T00:00:00.000000Z', published_by='human:founder')
                     conn.execute('INSERT INTO org_settings(section,value_json,updated_at,updated_by) VALUES (?,?,?,?)',
-                        ('coding', legacy.model_dump_json(), legacy.published_at, 'founder'))
+                        ('coding', json.dumps(legacy, separators=(',', ':')), legacy['published_at'], 'founder'))
                     conn.commit()
                     assert (await read())['definitions'][0]['pin']['version'] == 2
                     await read('unknown', status=403, code='sequential_task_session_required')
@@ -13359,14 +13357,18 @@ def inline_sql_observation(case, *, collected_failures=None):
             record = active[-1]
             if statement == 'pragma foreign_key_check':
                 record['fk'].append(conn)
-            if not statement.startswith('select rowid'):
+            # The retained full workflow metadata iterator uses bounded
+            # rowid pages. Count its first page once, alongside direct native
+            # metadata scans; repeated complete traversals remain detectable.
+            bounded_start = (statement.startswith('with candidate as (select rowid')
+                and 'where (1) and rowid>=-9223372036854775808' in statement)
+            if not statement.startswith('select rowid') and not bounded_start:
                 return
             frame = sys._getframe(1)
             while frame is not None:
                 name = frame.f_code.co_name
                 file = Path(frame.f_code.co_filename).name
-                if ((file == 'coding_start_history.py' and name == '_reserved_rows') or
-                        (file == 'workflow_coding_schema.py' and name == '_coding_scan_rows')):
+                if file == 'workflow_coding_schema.py' and name == '_read_retained_coding':
                     table = frame.f_locals['table']
                     if table in ('task_results', 'workflow_task_results'):
                         record['scans'].append((name, table, conn, statement))
@@ -13433,13 +13435,12 @@ def inline_sql_observation(case, *, collected_failures=None):
             (budget.consumed, budget.accepted_rows, budget.traversed), before))
         assert all(value >= 0 for value in record['charges']) and any(record['charges']), case + ' lost logical charges'
         assert record['fk'] == [conn], case + ' whole FK count per complete candidate: ' + str(len(record['fk']))
-        queued = [row for row in record['scans'] if row[:2] == ('_reserved_rows', 'task_results')]
-        metadata = [row for row in record['scans'] if row[:2] == ('_coding_scan_rows', 'task_results')]
-        assert len(queued) == len(metadata) == 1, case + ' native result scans per candidate: ' + str([(r[0],r[1]) for r in record['scans']])
+        metadata = [row for row in record['scans'] if row[1] == 'task_results']
+        assert len(metadata) == 1, case + ' native result scans per candidate: ' + str([(r[0],r[1]) for r in record['scans']])
         assert all(row[2] is conn for row in record['scans']), case + ' result scan on different connection'
         # The old substring counter also included this DIFFERENT workflow table.
         workflow = [row for row in record['scans'] if row[1] == 'workflow_task_results']
-        assert len(workflow) == 1 and workflow[0][0] == '_coding_scan_rows', case + ' workflow result metadata scan'
+        assert len(workflow) == 1 and workflow[0][0] == '_read_retained_coding', case + ' workflow result metadata scan: ' + repr([(row[0], row[1], row[3]) for row in workflow])
         budgets = record['budgets']
         assert {key: value.sql_limit for key, value in budgets.items()} == dict(
             observed=2000000, reference=2000000, budget=2000000, legacy=32000000), case + ' changed A/B/C/L limits'
@@ -13448,7 +13449,7 @@ def inline_sql_observation(case, *, collected_failures=None):
         assert all(value.deadline > time.monotonic() for value in budgets.values()), case + ' complete reader exceeded deadline'
         reads.append(record)
         print('PASS', case, 'candidate', len(reads), 'connection', connections.index(conn),
-            'whole-FK=1; scans=task_results:queued1,metadata1; workflow_task_results:metadata1;',
+            'whole-FK=1; scans=task_results:metadata1; workflow_task_results:metadata1;',
             'cumulative-logical-delta', record['charges'], 'SQL', {key: value.sql_steps for key,value in budgets.items()}, flush=True)
         return result
 
@@ -13467,7 +13468,7 @@ def inline_sql_observation(case, *, collected_failures=None):
         print('FAIL', message, flush=True)
         return
     print('PASS', case, 'whole-native-connections', len(connections), 'complete-reads', len(reads),
-          ('whole-FK/native-queued/native-metadata/workflow-metadata=1/1/1/1 per complete candidate; physical=0'
+          ('whole-FK/native-metadata/workflow-metadata=1/1/1 per complete candidate; physical=0'
            if reads else 'physical=0; no sequential complete reader in this case'), flush=True)
 
 

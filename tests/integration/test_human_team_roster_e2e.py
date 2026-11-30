@@ -610,16 +610,6 @@ if administration:
         reply = httpx.post(base + '/agents/manage', json=body, headers=headers)
         assert reply.status_code == 403 and reply.json()['detail'] == 'manage-agent requires an active team-manager session', reply.text
         observed.append({'action': action, 'status': reply.status_code, 'detail': reply.json()['detail']})
-    # Fixed valid product contract from feature-authored historical DATA.
-    # Actual current worker session must reach manager_required.
-    from tests.helpers.human_team_history_fixture import PRODUCT_DESIGN_DEFINITION
-    from runtime.workflows.templates import _validate_definition
-    assert hashlib.sha256(_validate_definition(PRODUCT_DESIGN_DEFINITION)).hexdigest() == '0d815497899d1e6f43022ec8c88574a36bbf295a05fbf00f411c8a8e324c7f57'
-    reply = httpx.post(base + '/workflows/templates/publish', params={'session_id': S}, json={
-        'operation_key': 'worker-denied-' + T, 'template_name': 'product-design',
-        'expected_current_version': 0, 'definition': PRODUCT_DESIGN_DEFINITION})
-    assert reply.status_code == 403 and reply.json()['detail']['code'] == 'manager_required', reply.text
-    observed.append({'action': 'template-publish', 'status': reply.status_code, 'detail': reply.json()['detail']})
     # Token here belongs solely to the synthetic fixture harness. It reaches
     # the actual target eligibility boundary, without attributing operator
     # bearer authority to this worker's session or changing auth semantics.
@@ -1204,7 +1194,7 @@ def test_c3_worker_lifecycle_and_denials(human_daemon: tuple[int, Path], agent: 
             for path in (root / 'org').rglob('*.md') if path.is_file()} == canonical_before
     if operation == 'administration':
         evidence = json.loads(Path(str(plan) + '.calls.jsonl.administration.json').read_text())
-        assert [row['action'] for row in evidence] == ['enroll', 'update', 'terminate', 'template-publish',
+        assert [row['action'] for row in evidence] == ['enroll', 'update', 'terminate',
             'agent-manager-policy-control', 'worker-policy-read', 'worker-policy-create-activate',
             'worker-policy-existing-activate']
         assert not (root / 'org/agents/ungranted_worker.md').exists()
@@ -1414,8 +1404,8 @@ def test_c4_normal_and_recovered_verdict_attribution(
 
 
 
-def _c5_shipping_graph_process(tmp_path: Path, *, restore: bool, explicit_profile: bool) -> None:
-    """Finite real route/registration process. Restore requires separate M venue.
+def _c5_shipping_authority_process(tmp_path: Path, *, restore: bool, explicit_profile: bool) -> None:
+    """Finite ordinary authority/registration process. Restore requires separate M venue.
 
     This is authored source, not a successful restore or utility receipt. The
     clean parent supplies source/interpreter isolation; no new runner is added.
@@ -1443,8 +1433,6 @@ from runtime.daemon.org_state import OrgState
 from runtime.daemon.state import DaemonState
 from runtime.runtime import RuntimeDir
 from runtime.workflows.authority import WorkflowAuthorityError
-from runtime.workflows.draft_dispatch import DraftOwnershipError
-from tests.helpers.human_team_history_fixture import C5_SCHEMA1_HISTORY,C5_SCHEMA1_COMPLETED,seed_c5_schema1_history
 from tests.helpers.human_team_incompatible_reader_probe import _closed_files
 home=venue/'daemon-home';home.mkdir(mode=0o700)
 os.environ['HAPPYRANCH_DAEMON_HOME']=str(home)
@@ -1520,17 +1508,6 @@ def measured_preflight(org,stage):
         logical_rows_and_declared_file_metadata_content_unchanged=True,
         physical_no_write='not proved; transient writes require independent observers'))
     return preflight
-def history(org):
-    f=C5_SCHEMA1_HISTORY
-    with closing(sqlite3.connect(org.db.path.resolve().as_uri()+'?mode=ro',uri=True)) as reader:
-        assert reader.execute('SELECT snapshot_bytes,snapshot_digest FROM workflow_publication_journals WHERE id=?',('c5-fixed-schema1-history',)).fetchone()==(f['snapshot_bytes'],f['snapshot_digest'])
-        for table,prefix in [('workflow_authorization_revisions','authorization'),('workflow_binding_snapshots','binding'),('workflow_contexts','context')]:
-            column='authority' if prefix=='authorization' else prefix
-            assert reader.execute('SELECT '+column+'_bytes,'+column+'_digest FROM '+table+' WHERE id=?',(f[prefix+'_id'],)).fetchone()==(f[prefix+'_bytes'],f[prefix+'_digest'])
-        reader.row_factory=sqlite3.Row
-        assert dict(reader.execute('SELECT * FROM task_results WHERE id=901').fetchone())==C5_SCHEMA1_COMPLETED['result']
-        assert [dict(row) for row in reader.execute('SELECT * FROM workflow_draft_dispatch_events WHERE intent_id=? ORDER BY event_seq',(f['receipt']['intent_id'],))]==C5_SCHEMA1_COMPLETED['events']
-        return {prefix:(f[prefix+'_id'],f[prefix+'_digest']) for prefix in ('authorization','binding','context')}
 def profile_closure():
     from runtime.orchestrator.runtime_executor_store import load_runtime_profiles
     from runtime.orchestrator.executor_registry import get_registry
@@ -1581,18 +1558,6 @@ try:
     else: raise AssertionError('missing-reviewer empty org was admitted')
     for name,team,role in [('engineering_manager','engineering','manager'),('code_reviewer','engineering','worker'),('dev_agent','engineering','worker'),('qa_engineer','engineering','worker'),('product_lead','product','manager')]:
         checked('post',base+'/agents',dict(name=name,role=role,executor='claude',description='C5 fixture',system_prompt='Bounded documents.',**({'new_team':team} if role=='manager' else {'team':team})))
-    template=checked('post',base+'/workflows/templates/publish',dict(operation_key='c5-template',team_slug='product',template_name='product-design',expected_current_version=0,definition=json.loads(C5_SCHEMA1_HISTORY['context_bytes'])['template']),201)
-    assert template['definition_digest']=='0d815497899d1e6f43022ec8c88574a36bbf295a05fbf00f411c8a8e324c7f57'
-    assert checked('post',base+'/workflows/cutover/requests',dict(operation_key='c5-enable',action='enable',expected_generation=1))['state']=='enabled'
-    f=seed_c5_schema1_history(org,completed=True)
-    original=checked('post',base+'/workflows/activations',f['request'])
-    assert {key:original[key] for key in f['receipt']}==f['receipt']
-    assert original['state']=='completed' and original['pending'] is False
-    from tests.helpers.human_team_history_fixture import C5_SCHEMA1_COMPLETED
-    with closing(sqlite3.connect(org.db.path.resolve().as_uri()+'?mode=ro',uri=True)) as reader:
-        reader.row_factory=sqlite3.Row
-        assert dict(reader.execute('SELECT * FROM task_results WHERE id=901').fetchone())==C5_SCHEMA1_COMPLETED['result']
-    preserved=history(org)
     with ExitStack() as profile_stack:
         if explicit:
             # Integration-owned inert adapter with real durable profile registration.
@@ -1602,29 +1567,8 @@ try:
         for name in ('consultant_head','consultant_codex'):
             checked('post',base+'/agents',dict(name=name,team='default',role='worker',executor='codex' if name.endswith('codex') else 'claude',description='C5 worker',system_prompt='Bounded documents.'))
         r=ready(org)
-        request=copy.deepcopy(f['request']);request.update(operation_key='c5-schema2',instance_id='c5-schema2')
-        request['authority']=dict(namespace=r.namespace,generation=r.generation,snapshot_digest=r.snapshot_digest)
-        request['bindings']['product-lead']=dict(kind='agent',principal='consultant_head',team='default')
-        sibling=copy.deepcopy(request);sibling.update(operation_key='c5-product-schema2',instance_id='c5-product-schema2')
-        sibling['bindings']['product-lead']=dict(kind='agent',principal='product_lead',team='product')
-        sibling_receipt=checked('post',base+'/workflows/activations',sibling,201)
-        assert org.db.get_task(sibling_receipt['root_task_id']).assigned_agent=='product_lead'
-        current=checked('post',base+'/workflows/activations',request,201)
-        assert current['root_task_id']!=f['receipt']['root_task_id']
-        assert org.db.get_task(current['root_task_id']).assigned_agent=='consultant_head'
-        with closing(sqlite3.connect(org.db.path.resolve().as_uri()+'?mode=ro',uri=True)) as reader:
-            raw,sha=reader.execute('SELECT context_bytes,context_digest FROM workflow_contexts WHERE id=(SELECT context_id FROM workflow_draft_dispatch_intents WHERE id=?)',(current['intent_id'],)).fetchone()
-            assert hashlib.sha256(raw).hexdigest()==sha==current['context_digest']
-            assert json.loads(raw)['authority_snapshot']==json.loads(r.snapshot_bytes)
-            assert reader.execute("SELECT COUNT(*) FROM tasks WHERE assigned_agent='founder'").fetchone()[0]==0
-            assert reader.execute('SELECT COUNT(*) FROM task_results WHERE task_id=?',(current['root_task_id'],)).fetchone()[0]==0
-            assert reader.execute('SELECT state,session_id,final_result_id,host_launch_started FROM workflow_draft_dispatch_intents WHERE id=?',(current['intent_id'],)).fetchone()==('queued',None,None,0)
-            sibling_context=reader.execute('SELECT context_bytes,context_digest FROM workflow_contexts WHERE id=(SELECT context_id FROM workflow_draft_dispatch_intents WHERE id=?)',(sibling_receipt['intent_id'],)).fetchone()
-            assert hashlib.sha256(sibling_context[0]).hexdigest()==sibling_context[1]==sibling_receipt['context_digest']
-            assert json.loads(sibling_context[0])['authority_snapshot']==json.loads(r.snapshot_bytes)
-        # Current unknown-version negative is distinct from pinned old-reader
-        # capture mismatch. Coherent adverse fixture bytes; no parser/cache patch.
-        negative=copy.deepcopy(request);negative.update(operation_key='c5-unknown-version',instance_id='c5-unknown-version')
+        # Current authority still rejects unknown snapshot versions before any
+        # admission. Old activation routing is no longer the owner of this case.
         corrupt=json.loads(r.snapshot_bytes);corrupt['schema_version']=999
         corrupt_raw=json.dumps(corrupt,sort_keys=True,separators=(',',':')).encode();corrupt_sha=hashlib.sha256(corrupt_raw).hexdigest()
         pointer=org.db.execute('SELECT journal_id FROM workflow_authority_pointers WHERE namespace=?',(r.namespace,)).fetchone()[0]
@@ -1633,37 +1577,20 @@ try:
         org.workflow_authority.canonical_path.write_bytes(corrupt_raw)
         assert org.workflow_authority.recover()=='rehydrated_coherent'
         refused_before=rows(org)
-        refused=client.post(base+'/workflows/activations',json=negative)
-        assert refused.status_code==409 and refused.json()['detail']['code']=='authority_snapshot_version_unsupported',refused.text
+        try: org.workflow_authority.capture_admission()
+        except WorkflowAuthorityError as exc: assert exc.code=='authority_snapshot_version_unsupported'
+        else: raise AssertionError('unknown authority snapshot version was admitted')
         assert rows(org)==refused_before
         org.db.execute('UPDATE workflow_publication_journals SET snapshot_bytes=?,snapshot_digest=? WHERE id=?',(r.snapshot_bytes,r.snapshot_digest,pointer))
         org.db.execute('UPDATE workflow_authority_pointers SET snapshot_digest=? WHERE namespace=?',(r.snapshot_digest,r.namespace));org.db._conn.commit()
         org.workflow_authority.canonical_path.write_bytes(r.snapshot_bytes)
         assert org.workflow_authority.recover()=='rehydrated_coherent'
-        before=rows(org)
-        assert asyncio.run(org.workflow_drafts.claim(f['receipt']['root_task_id'])) is None
-        # The completed interpretation is fixture history, never fresh callback
-        # evidence. Actual current queued work revalidates after the next writer.
         checked('post',base+'/agents',dict(name='c5_unrelated_worker',role='worker',team='engineering',executor='claude',description='C5 unrelated writer',system_prompt='worker'))
-        before=rows(org)
-        try: asyncio.run(org.workflow_drafts.claim(current['root_task_id']))
-        except DraftOwnershipError as exc: assert str(exc)=='workflow_activation_authority_stale'
-        else: raise AssertionError('stale schema2 queued draft was claimed')
-        try: asyncio.run(org.workflow_drafts.claim(sibling_receipt['root_task_id']))
-        except DraftOwnershipError as exc: assert str(exc)=='workflow_activation_authority_stale'
-        else: raise AssertionError('stale unrelated-team draft was claimed')
-        assert tuple(org.db.execute('SELECT context_bytes,context_digest FROM workflow_contexts WHERE id=(SELECT context_id FROM workflow_draft_dispatch_intents WHERE id=?)',(sibling_receipt['intent_id'],)).fetchone())==sibling_context
-        assert rows(org)==before
-        assert history(org)==preserved
-        for task_id in (current['root_task_id'],sibling_receipt['root_task_id']):
-            checked('post',base+'/tasks/'+task_id+'/cancel',{'rationale':'close the disposable C5 fixture','cascade':False})
-        # Native cancellations precede the closed-copy baseline. Drain only stale
-        # local queue notifications after both tasks are terminal; no launch.
-        while not state.queue._queue.empty(): state.queue._queue.get_nowait()
+        assert org.db.execute('SELECT COUNT(*) FROM tasks').fetchone()[0] == 0
         before=rows(org)
         preflight=measured_preflight(org,'before-close')
         assert rows(org)==before
-        retained=history(org);coherent=ready(org);retained_profiles=profile_closure()
+        coherent=ready(org);retained_profiles=profile_closure()
         client.close()
         asyncio.run(state.close_all())
         state.metrics_store.close()
@@ -1694,7 +1621,6 @@ try:
         reopened=state.orgs['alpha']
         assert reopened.root.resolve()==(target.root/'orgs/alpha').resolve()
         owned.append(reopened)
-        assert history(reopened)==retained
         assert ready(reopened)==coherent
         # Shared profile requirements remain at owned, unchanged registered
         # paths. This checks same-machine restore, not an invented path rewrite.
@@ -1702,19 +1628,10 @@ try:
         assert state.profile_coordinator._closure_coherent(reopened)
         client=TestClient(create_app(state));client.headers.update({'Authorization':'Bearer '+paths.ensure_token()})
         frozen=rows(reopened)
-        for old_request,receipt in ((f['request'],f['receipt']),(request,current),(sibling,sibling_receipt)):
-            replay=checked('post',base+'/workflows/activations',old_request)
-            assert replay['replayed']
-            for key in ('activation_id','root_task_id','intent_id','context_digest','template','original_request_digest'):
-                assert replay[key]==receipt[key]
-            fetched=checked('get',base+'/workflows/activations/'+receipt['activation_id'])
-            assert fetched['context_digest']==receipt['context_digest']
+        assert reopened.db.execute('SELECT COUNT(*) FROM tasks').fetchone()[0] == 0
+        preflight=measured_preflight(reopened,'after-reopen')
         assert rows(reopened)==frozen
-        with closing(sqlite3.connect(reopened.db.path.resolve().as_uri()+'?mode=ro',uri=True)) as reader:
-            assert reader.execute('SELECT COUNT(*) FROM task_results WHERE task_id IN (?,?)',(current['root_task_id'],sibling_receipt['root_task_id'])).fetchone()[0]==0
-        preflight=measured_preflight(reopened,'after-reopen-replay')
-        assert rows(reopened)==frozen
-        print(json.dumps(dict(source_sha=revision,python=sys.executable,version=sys.version,action='compatible-closed-restore' if restore else 'current-graph-reopen',portability_preflight_eligible=preflight['eligible'],portability_reason='eligible' if restore else 'eight generated CLAUDE.md -> AGENTS.md links rejected as nonregular',preflight_observations=preflight_observations,profile='explicit' if explicit else 'none',schema1=retained,schema2_digest=coherent.snapshot_digest,registered_root=str(runtimes.load().active),graph=current['activation_id'],actual_result_rows=0,execution='schema1 completed fixture data only; no current provider/callback or migration utility execution',physical_no_write='not proved by row/file readback'),sort_keys=True))
+        print(json.dumps(dict(source_sha=revision,python=sys.executable,version=sys.version,action='compatible-closed-restore' if restore else 'current-authority-reopen',portability_preflight_eligible=preflight['eligible'],portability_reason='eligible' if restore else 'eight generated CLAUDE.md -> AGENTS.md links rejected as nonregular',preflight_observations=preflight_observations,profile='explicit' if explicit else 'none',schema2_digest=coherent.snapshot_digest,registered_root=str(runtimes.load().active),actual_result_rows=0,execution='ordinary authority/roster/profile preservation; no workflow graph or provider/callback',physical_no_write='not proved by row/file readback'),sort_keys=True))
 finally:
     client.close()
     asyncio.run(state.close_all())
@@ -1741,29 +1658,28 @@ finally:
     assert actual.returncode == 0, (actual.stdout,actual.stderr)
     receipt = json.loads(actual.stdout.splitlines()[-1])
     assert receipt['source_sha'] == binding['revision']
-    assert receipt['action'] == ('compatible-closed-restore' if restore else 'current-graph-reopen')
+    assert receipt['action'] == ('compatible-closed-restore' if restore else 'current-authority-reopen')
     assert receipt['profile'] == ('explicit' if explicit_profile else 'none')
     assert receipt['actual_result_rows'] == 0
     (tmp_path / 'C5-graph-process-receipt.json').write_text(json.dumps({'receipt':receipt,'exit':actual.returncode},sort_keys=True))
 
 @pytest.mark.parametrize('roster_kind,reader_kind', [
     ('human', 'current'), ('legacy-agent-control', 'current'),
-    ('human','current-graph'), ('human','current-graph-explicit-profile'),
+    ('human','current-authority'), ('human','current-authority-explicit-profile'),
     ('human','compatible-restore'), ('human','compatible-restore-explicit-profile'),
     ('legacy-agent-control', 'pinned-b317-schema2-refusal'),
     ('legacy-agent-control', 'pinned-b317-schema1-control'),
-], ids=['human-current', 'legacy-agent-current', 'current-graph', 'current-graph-explicit-profile',
+], ids=['human-current', 'legacy-agent-current', 'current-authority', 'current-authority-explicit-profile',
         'compatible-restore', 'compatible-restore-explicit-profile', 'b317-schema2-refusal', 'b317-schema1-control'])
 def test_c5_schema_history_publication_and_portability(runtime: Path, tmp_path: Path,
                                                        roster_kind: str, reader_kind: str) -> None:
     """Real current publication/cold reader plus a pinned admission input.
 
-    This L subcase owns current JSON/cold-process admission. Historical
-    activation/receipt fixtures, compatible M restore and old-source execution
-    are separately required; this case does not substitute for those proofs.
+    This L subcase owns current JSON/cold-process admission. Compatible M
+    restore and pinned historical graph execution are separately required; this case does not substitute for those proofs.
     """
-    if reader_kind.startswith(('current-graph','compatible-restore')):
-        _c5_shipping_graph_process(tmp_path,restore=reader_kind.startswith('compatible-restore'),
+    if reader_kind.startswith(('current-authority','compatible-restore')):
+        _c5_shipping_authority_process(tmp_path,restore=reader_kind.startswith('compatible-restore'),
                                    explicit_profile=reader_kind.endswith('explicit-profile'))
         return
     from tests.helpers.integration_stub_guard.guard import manifest
@@ -1838,12 +1754,12 @@ def test_c5_schema_history_publication_and_portability(runtime: Path, tmp_path: 
                '--source-sha', reader_sha, '--root', str(runtime), '--org', 'test',
                '--operation', 'capture-admission', '--expect', expected,
                '--snapshot-digest', hashlib.sha256(raw).hexdigest()]
-    if expected == 'admitted': command.append('--positive-graph')
+    if old_control: command.append('--positive-graph')
     actual = subprocess.run(command, env=reader_environment, capture_output=True, text=True, timeout=90)
     assert actual.returncode == 0, (actual.stdout, actual.stderr)
     receipt = json.loads(actual.stdout.splitlines()[-1])
     assert receipt['actual'] == expected and receipt['persisted_readback_unchanged']
-    if expected == 'admitted':
+    if old_control:
         assert receipt['positive_graph_receipt']['root_task_id']
         assert receipt['positive_graph_receipt']['execution_started'] is False
     else:

@@ -1143,8 +1143,9 @@ an exact-clean-head durable job; required hosted checks remain lint/static only.
 I2 extends the same keeper: `--sequential-load` observes native SQL from before
 Database construction through real recovery, projection, profile reconciliation
 and all currently eligible selectors, including auxiliary/reference connections.
-Each complete candidate executes one whole FK check and one native queued-result
-and metadata-result scan. The separate `workflow_task_results` metadata scan is
+Each complete candidate executes one whole FK check and one native
+metadata-result scan. The retired Coding queued-result scan is removed with
+its operational reader. The separate `workflow_task_results` metadata scan is
 also observed by its exact table and connection. `--sequential-freshness` selects
 the retained freshness, cumulative-counter, refusal and transaction-custody table
 plus these load cases, without the separate fault/corruption matrices.
@@ -2571,37 +2572,22 @@ before the original unforced click. Diagnostic JSON, CLI output and screenshots
 survive failure. Locator/component correction awaits that actual admitted
 observation; no hidden-role, force-click or synthetic submission fallback exists.
 
-The retained integration-only `tests/helpers/human_team_history_fixture.py`
-owns feature-authored C5 schema1 history DATA and unchanged seeding. Historical
-IDs, bytes and digests are fixed independently of current writers; they are not
-new callback or migration receipts. C3 uses its independently literal valid
-product-design definition and still requires the actual worker request to return
-403 `manager_required`. C5's explicit-profile case registers an owned inert
-executable through the existing adapter/profile stores and registry validation,
-records bytes/hash/mode and cleanup, and binds the profile through the real API.
-No retired unit module is imported or read by any released L/W selection.
-Two deleted fixture dependencies remain solely in HELD M paths: authority
-`_seed_org` and remote-runner row helpers. They must be resolved before any M
-release; this entry provides no M source-completeness or maintenance proof.
+The integration-only `tests/helpers/human_team_history_fixture.py` retains
+feature-authored schema1 literal DATA and inert explicit-profile setup. Cleanup
+B removes its current old-document graph seeder and C3's template-publish denial
+with the removed compiler/route. Ordinary worker management/policy denials remain.
+The current C5 cases retain real human/default/legacy-agent roster publication,
+unknown-version authority refusal, profile registration, exact eight workspace
+link classifications, unchanged row/file readbacks and closed same-runtime
+reopen. Their result is `current-authority-reopen`; they create no workflow graph.
+Compatible cross-root restore retains its separate HELD positive prerequisite.
+Current-source capture probes do not request old graph admission. Only the
+independently selected exact b317 schema1 positive control runs its historical
+migration/activation path, after the unchanged measured capture. The b317 schema2
+negative remains read-only and refuses. Candidate source is never used to fill
+missing historical runtime services. General integration remains SKIPPED; these
+source changes supply no execution, maintenance or portability qualification.
 
-C5 positive graph admission binds the actual existing fixture runtime
-container to its selected-source API state. Capture and unchanged-domain/file
-readbacks precede that separate graph setup; negative authority admission never
-enters it. TASK10394 corrects the two same-root current-graph preflight assertions:
-the exact eight generated `workspaces/<agent>/CLAUDE.md -> AGENTS.md` links are
-independently checked and must classify as `reject/nonregular`, with top-level
-`eligible=false`, quiescent nested liveness, exact empty blockers and no zombies
-or additional rejection. File/link metadata and non-database contents plus
-logical database rows must remain unchanged across each read-only request;
-SQLite physical pages/sidecars and transient writes are not proved by readback.
-Every existing history/graph/profile/replay assertion still executes after
-closing all owners, including each test-owned read-only SQLite connection,
-and reopening the same registered runtime. Connection transaction contexts
-alone do not close their handles; the unchanged no-WAL assertion precedes
-reopen. This is
-`current-graph-reopen`, never export/restore/migration eligibility or readiness.
-The HELD cross-root `restore=True` branch retains its own positive prerequisite.
-Old empty-rejections assertion failures remain failures at their actual heads.
 
 The selected mode retains passing and failing temporary scenario evidence
 before parent teardown, including real screenshots, C5/C7/refusal receipts,
