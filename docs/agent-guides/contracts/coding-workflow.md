@@ -262,7 +262,8 @@ old layouts/pins/journals, installed owner indexes and complete independent
 schema comparisons remain intact. Marked storage requires compatible readers;
 this source change authorizes no live migration, enablement or workflow start.
 
-## Current built-in coding definition — ROOT13509 / THR320seq304
+<a id="current-built-in-coding-definition--root13509--thr320seq304"></a>
+## Historical Coding v1 built-in definition — ROOT13509 / THR320seq304
 
 Normally admitted orgs receive the unchanged packaged coding v1 definition
 without a human import. Normal org recovery constructs the private immutable
@@ -336,7 +337,8 @@ The twelve-object loaded observer does not attest this registrar/resolver.
 Source/static delivery is not deployment, loaded identity, settings persistence
 or scratch acceptance. Those and ordinary coding admission remain root-owned.
 
-## Current coding storage and setup — ROOT13150 / THR320seq261/267
+<a id="current-coding-storage-and-setup--root13150--thr320seq261267"></a>
+## Historical Coding v1 storage and setup — ROOT13150 / THR320seq261/267
 
 THR-404 group 6 scopes sequential Setup Save/Allow/Disable and immutable operation
 lookup to the selected definition identity's full settings/operation/receipt chain,
@@ -538,7 +540,8 @@ SessionTracker SKIPPED24342; Swift UNEXECUTED/FOUNDER-EXEMPTED/NONBLOCKING32093.
 
 
 <!-- K3a result-owned queued bootstrap: TASK12003 / ROOT10693 step87 -->
-## Result-owned coding start and queued ownership (K3a)
+<a id="result-owned-coding-start-and-queued-ownership-k3a"></a>
+## Historical Coding v1 start and queued ownership (K3a)
 
 The new closed manager decision is exactly `{action:workflow_start,workflow:COMMAND}`.
 `COMMAND` is canonical `workflow-coding-start@1` with exactly
@@ -727,7 +730,8 @@ remain on sole ROOT10693. No live migration/assignment/deploy/restart/enable/cut
 
 
 <!-- Active coding contract: Founder THR139 seq640 / ROOT10693 step79 -->
-## Active coding contract — agent-read subjects (seq640)
+<a id="active-coding-contract--agent-read-subjects-seq640"></a>
+## Historical Coding v1 contract — agent-read subjects (seq640)
 
 Founder THR139 seq640 supersedes the earlier seq559/562 coding content-serving
 prerequisites and the historical K2b setup/mapping/source checkpoints below.
@@ -1342,7 +1346,8 @@ QA and Source Boundary Lint + Web Lint(Node24)/local all remain required, follow
 by manager guarded merge. Root owns K2a2–K6 and operational/real-agent acceptance.
 
 
-## Saved coding grammar source — K2a2a
+<a id="saved-coding-grammar-source--k2a2a"></a>
+## Historical saved Coding grammar — K2a2a
 
 Sole ROOT TASK10693, manager step48 and Founder THR139seq562/559/329
 bound `runtime/workflows/coding_saved_records.py` to pure, unmounted saved-record
@@ -1395,7 +1400,8 @@ no behavioral or test-authoring PASS. Fresh FULL independent review then
 same-final-head scoped SOURCE QA and manager guarded merge remain required.
 
 
-## Retained native setup issuance history — K2a2b1
+<a id="retained-native-setup-issuance-history--k2a2b1"></a>
+## Historical native setup issuance — K2a2b1
 
 Sole ROOT TASK10693 step50 / Founder THR139seq562/559/329 adds unmounted
 `coding_authority_history.read_setup_issuance_history`. The caller must admit
@@ -1449,7 +1455,8 @@ Fresh FULL independent review then same-final-head scoped SOURCE QA return to
 sole ROOT10693; no operational action or trial renewal is authorized.
 
 
-## Retained mapping history and setup links — K2a2b2
+<a id="retained-mapping-history-and-setup-links--k2a2b2"></a>
+## Historical mapping and setup links — K2a2b2
 
 Sole ROOT TASK10693 step53 / Founder THR139seq562/559/329 adds unmounted
 `coding_mapping_history.read_mapping_history`. Caller admission of the complete
@@ -1512,7 +1519,8 @@ Fresh FULL independent review then same-final-head scoped SOURCE QA return to
 sole ROOT10693; no maker verdict/merge/operational action or trial renewal.
 
 
-## Retained native capability ancestry — K2a2b3
+<a id="retained-native-capability-ancestry--k2a2b3"></a>
+## Historical native capability ancestry — K2a2b3
 
 Sole ROOT TASK10693 step56 / Founder THR139seq562/559/329 accepts capability
 encoding contract SHA25638d80c7a4cc7a3283fdea37dd6f21fb366df9c2eba5fc47415ebe2061051fc7f
@@ -1585,7 +1593,8 @@ checks, normal publication/hooks and manager guarded merge. Root retains full
 K2a2–K6 and real-agent/two-org/override/backup-copy operational acceptance; human
 trial remains retired and no live operation is authorized.
 
-## Retained native source identities — K2a2b4
+<a id="retained-native-source-identities--k2a2b4"></a>
+## Historical native source identities — K2a2b4
 
 Sole ROOT10693 step60 / Founder THR139seq562/559/329 accepts TASK11484
 source appendix SHA2564ee1d1819d3b58ff1350b192d6438fa8ed8bf99ba7cc06abfb0fe315fb4312e1
@@ -2120,7 +2129,8 @@ entitlement and native constructor/isolation/scopes/scratch/installed-serving/
 operator/rollback acceptance. No automatic held-manager reallocation exists.
 <!-- /TASK12509 / ROOT12299 live final-manager source -->
 
-## Canonical Founder coding settings backend — R2
+<a id="canonical-founder-coding-settings-backend--r2"></a>
+## Historical Founder Coding v1 settings backend — R2
 
 THR-336 cleanup B retires its GET/options/PUT HTTP transport and TypeScript
 client. The following records the historical storage contract; it exposes no
@@ -2271,7 +2281,8 @@ reassignment and operational/scratch/Founder/two-org/rollback/live acceptance
 remain separately bounded root work. No DDL/release/auth/permission/live effect.
 
 
-## Coding-owned cancellation — ROOT12568 C11/F5/F8
+<a id="coding-owned-cancellation--root12568-c11f5f8"></a>
+## Historical Coding v1 cancellation — ROOT12568 C11/F5/F8
 
 The existing authorized task-cancel route now composes a coding cancellation
 writer even while coding admission is disabled. Under the real DB lock it

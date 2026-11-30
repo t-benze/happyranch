@@ -6,8 +6,8 @@ progression, cancellation and rediscovery mounts. Singular starts accept only
 result. Generic Start@2 admission/continuation and current sequential callback,
 notification and cancellation custody remain with their original owners.
 Dormant old rows grant no operation; sequential original pins and uncertainty
-remain intact. Ordinary cancellation first authenticates the retained
-complete workflow reader before discovering descendants. Structurally unreadable
+remain intact. Ordinary cancellation authenticates the retained complete workflow reader
+in the same locked interval as the ordinary ancestor guard and task mutation. Structurally unreadable
 storage refuses with HTTP409 `sequential_cancellation_reconciliation_required`,
 unchanged database, no wake and one categorical log without private bytes or a
 traceback. Malformed definition validation belongs to current sequential owners;

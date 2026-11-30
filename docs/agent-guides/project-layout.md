@@ -189,12 +189,11 @@ Request changes AND Sign off remain root-owned UNOBSERVED. This current C1
 section supersedes historical C1-pending/fresh-H checkpoint descriptions below.
 
 
-U3a(b) internal producers are `runtime/workflows/submissions.py` (immutable
-original-author H reservation, SAME-operation fulfillment, graph validation and
-completed-source discovery) and `review_dispatch.py` (actual F5 review ownership
-through the existing draft/native-host lifecycle). OrgState attaches them to the
-org Database and orchestrator. U3a(c) mounts workflow_submissions/workflow_reviews and provides the workflows CLI,
-legacy document TS modules (removed), with historical OpenAPI and native denial evidence.
+Historical U3a(b/c) document submission/review producers, mounts, CLI verbs and
+browser mirrors are removed by THR-336 cleanup B. Their dormant SQL capsules
+receive generic storage integrity only. Current sequential documents and native
+ownership retain their existing providers; original stored bytes grant no
+retired publication, dispatch, callback or replay operation.
 
 HappyRanch is an org-agnostic runtime for operating a multi-agent organization supervised by a single human founder. The repo provides the system kernel: orchestrator, daemon and CLI, audit, KB, threads, revisit, and escalation primitives. The organization it runs is loaded per runtime from `<runtime>/orgs/<slug>/org/`.
 

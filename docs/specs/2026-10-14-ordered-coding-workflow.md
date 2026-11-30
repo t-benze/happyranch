@@ -1,5 +1,13 @@
 # Ordered coding workflow — agent-read contract
 
+> Historical Coding v1 design. THR-336 cleanup B removes its operational
+> services, transports, semantic readers, resource loader and packaged v1 JSON.
+> Dormant stored seed bytes and SQL remain untouched. Current Coding v2/v3,
+> Draft → Review and native/reader keepers are defined by the
+> [current contracts](../agent-guides/contracts/reusable-workflows.md).
+> The implementation paths and K0 resource protocol below are historical
+> attribution, not current imports, package contents or operating instructions.
+
 > Supersession — 2026-11-16, I2 / Founder THR-336 msg194: full SQLite physical checks are removed from every load/revalidation, cutover recovery/projection/request/replay/get/downgrade and native constructor helper. Full foreign keys and parts 2–7, all budgets/deadlines and callers remain. Explicit install-time full checks and the daily advisory monitor remain separate. See [current policy](2026-11-14-automatic-workflow-setup.md#i2-load-and-revalidation-policy).
 
 THR-308 seq403 removes the generic `audit_log` coding scan, its process-local
@@ -1639,7 +1647,8 @@ UNEXECUTED/FOUNDER-WAIVED139429/430, never PASS. No live operation follows.
 <!-- K3b native development: TASK12023 / ROOT10693 step91 -->
 ## Disabled first-development native ownership (K3b)
 
-The production CodingDispatcher is mounted beside the coding start owner. Actual
+Historical K3b (retired by cleanup B): the CodingDispatcher was mounted beside
+the old coding start owner. The following records that retired delivery. Actual
 owned routing, queue admission and TaskInvocation use the explicit `coding`
 owner; source-wait and carrier remain structural. Both global start/callback
 readiness and actual coding queue/dispatch admission remain unconditionally

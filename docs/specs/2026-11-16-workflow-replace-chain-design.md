@@ -450,47 +450,22 @@ Explicitly out of scope: the genuine four-agent Coding run (R2), actual scratch 
 
 ## Appendix A. Exhaustive module and contract-format dispositions
 
-The following tables are generated from the pinned source module inventory. Grouped rows above explain behavior; these rows close the mechanical path/format inventory. “History” never authorizes a fresh legacy run.
+The following tables retain the current providers from the original pinned
+module inventory. Cleanup B removes old Coding operational providers; dormant
+stored bytes and current keepers remain. “History” never authorizes a fresh
+legacy run. Removed providers no longer appear as required runtime files.
 
 | Module | Disposition | Reason |
 | --- | --- | --- |
-| `runtime/workflows/_coding_cancellation_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_import_support.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_mapping_admission.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_registered_release.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_release_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_role_admission.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_role_records.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_settings_execution.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_settings_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_settings_options.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_settings_publication.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_settings_records.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_settings_view.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_source_admission.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/_coding_source_capture.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
+| `runtime/workflows/_coding_release_history.py` | Keep current shared helpers | Cleanup B removes old operational siblings; current native/reader consumers retain their original allowance and custody. |
 | `runtime/workflows/coding_authority_history.py` | Keep generic acquisition; keep Coding authority/history | Extract only actually shared bounded primitives; original authority/history stays available. |
-| `runtime/workflows/coding_bootstrap.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_builtin.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
+| `runtime/workflows/coding_bootstrap.py` | Keep current shared helpers | Cleanup B removes old operational siblings; current native/reader consumers retain their original allowance and custody. |
+| `runtime/workflows/coding_builtin.py` | Keep current shared helpers | Cleanup B removes old operational siblings; current native/reader consumers retain their original allowance and custody. |
 | Former standalone Coding cancellation provider | Retired by THR-336 cleanup B | Current mixed cancellation and native ownership stay with their sequential owners; retained cancellation-history helpers remain separately. |
-| `runtime/workflows/coding_capability_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_dispatch.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_mapping_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_native_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `the retired old Coding progression provider` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_progression_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_release_import.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_revision.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_revision_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `the retired old Coding revision writer` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_roles.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_saved_records.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_settings.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_source_admission_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_source_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `the retired old Coding start provider` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_start_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_start_records.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
+| `runtime/workflows/coding_dispatch.py` | Keep current shared helpers | Cleanup B removes old operational siblings; current native/reader consumers retain their original allowance and custody. |
+| `runtime/workflows/coding_saved_records.py` | Keep current shared helpers | Cleanup B removes old operational siblings; current native/reader consumers retain their original allowance and custody. |
+| `runtime/workflows/coding_source_history.py` | Keep current shared helpers | Cleanup B removes old operational siblings; current native/reader consumers retain their original allowance and custody. |
+| `runtime/workflows/coding_start_history.py` | Keep current shared helpers | Cleanup B removes old operational siblings; current native/reader consumers retain their original allowance and custody. |
 | `runtime/workflows/repository_artifact_objects.py` | Keep generic/shared artifact owner | Not a sequential repository merge capability; other consumers remain. |
 | `runtime/workflows/repository_artifacts.py` | Keep generic/shared artifact owner | Not a sequential repository merge capability; other consumers remain. |
 | `runtime/workflows/sequential_coding_evidence.py` | Remove from new engine; keep for history; relocate duties to role brief | Repository/exact-head/assessment/Final semantics leave progression; preserve original bytes and old selected replay. |

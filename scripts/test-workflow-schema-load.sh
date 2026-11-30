@@ -13788,7 +13788,6 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
 
     if a2_case in (None, 'registration'):
         from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
-        from runtime.workflows._coding_registered_release import read_registered_release
 
         with tempfile.TemporaryDirectory(prefix='a2-retained-cutover-') as scratch:
             home = Path(scratch).resolve()
@@ -13809,7 +13808,7 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                     history = read_sequential_history(db._conn, expected_org_slug='scratch')
                     assert history.layout.document == 'J' and history.layout.coding and history.layout.sequential and history.layout.ownership == 2
                     with _schema_snapshot(db._conn):
-                        assert read_registered_release(db._conn, expected_org_slug='scratch') is None
+                        assert db._conn.execute('SELECT 1 FROM workflow_template_versions LIMIT 1').fetchone() is None
                 finally:
                     db.close()
 
@@ -13837,7 +13836,7 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                     assert observations == ['scratch'], 'A2 cold load omitted the real registrar'
                     assert conn.execute('SELECT count(*) FROM workflow_seq_definitions').fetchone()[0] == 0
                     with _schema_snapshot(conn):
-                        assert read_registered_release(conn, expected_org_slug='scratch') is None
+                        assert conn.execute('SELECT 1 FROM workflow_template_versions LIMIT 1').fetchone() is None
                     retained = WorkflowCutoverStore(db, org_slug='scratch').get()
                     assert (retained['state'], retained['generation'], retained['blockers']) == (cutover['state'], cutover['generation'], cutover['blockers'])
                     assert db.get_task('TASK-a2-cutover') is not None

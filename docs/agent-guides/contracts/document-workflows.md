@@ -355,7 +355,7 @@ enablement, deployment or a Phase1-completion claim.
   S2 now connects initial activation, draft dispatch and callback ownership as
   described below; operator UI and full Phase1 acceptance remain deferred. U1B adds only
   inert, immutable `product-design` template authoring/versioning in
-  `runtime/workflows/templates.py`: current active managers publish only in
+  the historical template publisher (removed by cleanup B): active managers published only in
   their uniquely registered team's org namespace through verified task/session
   provenance, while Founder uses the existing bearer. One synchronized
   `BEGIN IMMEDIATE` revalidates authority and appends canonical JSON bytes,

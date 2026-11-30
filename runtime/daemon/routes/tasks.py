@@ -2810,9 +2810,6 @@ async def cancel_task(
             async with org.db_lock:
                 from runtime.workflows.sequential_mixed_cancel import has_sequential_descendant
                 try:
-                    from runtime.infrastructure.workflow_schema import _read_workflow_schema
-                    with org.db.coherent_read_view() as conn:
-                        _read_workflow_schema(conn, expected_org_slug=org.slug)
                     mixed = has_sequential_descendant(org, task_id)
                 except (ValueError, TypeError, KeyError, sqlite3.Error) as exc:
                     _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
@@ -2849,6 +2846,9 @@ async def cancel_task(
             async with org.db_lock:
                 from runtime.workflows.sequential_cancel import guard_ordinary_ancestor
                 try:
+                    from runtime.infrastructure.workflow_schema import _read_workflow_schema
+                    with org.db.coherent_read_view() as conn:
+                        _read_workflow_schema(conn, expected_org_slug=org.slug)
                     guard_ordinary_ancestor(org, task_id)
                 except (ValueError, TypeError, KeyError, sqlite3.Error) as exc:
                     _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
