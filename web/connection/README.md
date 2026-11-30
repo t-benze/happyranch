@@ -7,6 +7,8 @@ Mac still builds and packages this shell through `app/mac/scripts/build-app.sh`.
 The main SPA build also imports this directory's `resource-manifest.ts`, so the
 shared source and `build:connection` command remain.
 
+Current Linux Main adds a separate fixed v2 map for Cancel invite, Retry policy renewal and Recover invite (TASK-19975). Their state/EN/zh-CN copy lives in the SPA, not this retained shell. Exact empty args, terminal-awaited unknown-effect outcomes, fresh interactive helper authorization and newer-read fences apply. A retained own partial terminal plus a newer cancelled read allows a separate Recover across dialog close/locale; cancelled alone offers checking/native guidance with cleanup unverified. ReplaceFailed stays CLI-only/pending, H20 absent, Mac hosting deferred and Mac Relaunch/keep-running dropped. V1 remains unchanged; this note adds no Mac host capability.
+
 See the maintained [bridge command/event inventory](../../docs/specs/connection-bridge-inventory.md) for current platform and CLI coverage.
 Any PR changing the schema command/event list or a platform's command implementation must update that inventory in the same PR.
 

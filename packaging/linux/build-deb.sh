@@ -130,6 +130,7 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
                      'share/happyranch/desktop/host_bridge.py',
                      'share/happyranch/desktop/connection_contract.py',
                      'share/happyranch/desktop/native-connection-bridge.v1.json',
+                     'share/happyranch/desktop/native-connection-bridge.v2.json',
                      'share/applications/happyranch.desktop.in', 'licenses/HappyRanch-LICENSE'):
         if not (payload / required).is_file():
             parser.error('incomplete desktop payload: ' + required)
@@ -138,6 +139,8 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
     try:
         runpy.run_path(str(packaging / 'desktop/connection_contract.py'))['Assets'](
             payload / 'web/dist')
+        runpy.run_path(str(packaging / 'desktop/connection_contract.py'))['MainHostProtocol'](
+            payload / 'share/happyranch/desktop/native-connection-bridge.v2.json')
     except (OSError, ValueError, UnicodeError):
         parser.error('invalid main resource manifest or assets')
 

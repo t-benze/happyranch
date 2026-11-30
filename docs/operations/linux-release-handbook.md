@@ -604,8 +604,24 @@ Close. The web gets issuance/expiry
 metadata only. Expiry/close drops native text and best-effort clears only our
 unchanged clipboard content; Close does not cancel, and clipboard history/other
 apps may retain a copy. Missing/closed desktop refuses before dispatch with
-unavailable/nativePermission. Failed-install replacement, invite cancellation/
-recovery and policy renewal remain CLI-only; address refresh is B13-deferred.
+unavailable/nativePermission. Main v2 adds explicit Cancel invite, Recover invite and Retry policy renewal using
+existing helper authorization and original 120/122-second cutoff/deadline. Offers
+require known active/spent invitation or named renewal_failed observations. A
+validated own partial Cancel/Recover plus a newer known cancelled read permits a
+separate Recover; cancelled without that context keeps cleanup unverified and
+only checking/native guidance. Close/reopen/locale and Check again preserve the
+partial outcome, while new authority/context retires its continuation. No automatic
+issuance/restart follows. Failed-install replacement stays CLI-only/pending
+THR-387 seq212; address refresh is B13-deferred.
+
+The payload includes native-connection-bridge.v2.json beside v1. HostBridge uses
+its separate fixed Main map via bounded/no-follow admission; build-deb requires
+and validates the installed resource using trusted source code. relaunch_assets
+also validates/fingerprints its exact bytes; missing/corrupt/aliased input refuses.
+V1 and F3 port behavior are unchanged; the web parser accepts the existing optional
+closed firewallPorts export. Supported verification: the native Connection suites,
+Node connection-dialog checks (including Ajv), web lint/typecheck and Source Boundary
+Lint; real-component bilingual text-scaling captures are separate app evidence.
 These are source capabilities; I6 native/live acceptance remains NOT RUN. The existing
 native RemoteAccessPanel remains until slice 6; source wiring is not native
 helper/polkit or end-to-end acceptance.

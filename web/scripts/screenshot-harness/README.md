@@ -40,6 +40,25 @@ surfaces such as Work Hours; to capture them, build with
 
 ## Quick start (the worked example)
 
+Linux Main's three host-action cases use the same real-dialog/provider/native-IO
+composition in host-action-fixture.tsx. From web after locked dependency setup,
+run node scripts/screenshot-harness/host-action-cases.mjs /absolute/task-output/screenshots /absolute/task-output/native-status-wire.json.
+Produce that wire file by setting MAIN_HOST_STATUS_TRACE on the documented
+test_app_host_bridge.py command. Q01/Q02 absent/valid F3 follow-up strings come
+directly from that actual Main/HostBridge/Status/StatusV2 callback trace.
+HOST_ACTION_CASE_PROOF=1 selects the partial Cancel/Recover, renewal and contextless
+controls for a focused proof. The full matrix includes EN/zh-CN, both Main themes,
+760×560 with individually measured 2× computed text, 390×844 and 1440×900.
+Scaling snapshots the deduplicated parents of rendered nonblank text nodes,
+including direct-text Notice DIVs, before applying any font changes. The ratio
+audit independently walks text nodes again and refuses any visible text owner
+without the requested computed font-size ratio (±0.02); offscreen scroll content
+is included and hidden text is excluded.
+Preparation stdout records actual DOM, request ledgers, focus and font ratios
+beside each PNG; the manifest pins the source SHA and image digest. Files over
+1 MB are immediately gzipped. This is synthetic app presentation; native bus,
+polkit challenge freshness, actual cleanup/grants/renewal remain separate.
+
 Enable failure cases use the same harness with test-side native IO and the real
 ConnectionDialogBody/HostSection, providers, parser and read hook. Produce the
 synthetic trace through the retained helper mount, native Main and relay

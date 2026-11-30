@@ -2542,7 +2542,7 @@ class StartupLifecycleTests(unittest.TestCase):
                     (desktop / source.name).write_bytes(source.read_bytes())
             (desktop / "invite_v2.py").write_bytes(
                 (Path(window.__file__).parents[3] / "runtime/remote_access/invite_v2.py").read_bytes())
-            for name in ("native-connection-bridge.v1.json", "remote-client-config-policy.v1.json"):
+            for name in ("native-connection-bridge.v1.json", "native-connection-bridge.v2.json", "remote-client-config-policy.v1.json"):
                 (desktop / name).write_bytes((Path(window.__file__).parents[3] / "protocol" / name).read_bytes())
             (prefix / "web/dist").mkdir(parents=True)
             (prefix / "web/dist/index.html").write_text("<html></html>")
@@ -2552,6 +2552,7 @@ class StartupLifecycleTests(unittest.TestCase):
             self.assertRegex(digest, r"^[0-9a-f]{64}$")
             for name, corruptions in (
                 ("native-connection-bridge.v1.json", ("{", "{}", '{"commands":[],"events":{}}')),
+                ("native-connection-bridge.v2.json", ("{", "{}", '{"mainHostCommands":{}}')),
                 ("remote-client-config-policy.v1.json", ("{", "{}", '{"version":1,"entries":[{}]}')),
             ):
                 resource = desktop / name
@@ -2565,6 +2566,18 @@ class StartupLifecycleTests(unittest.TestCase):
                 finally:
                     resource.write_bytes(original)
             self.assertEqual(window.relaunch_assets(prefix, known), digest)
+            resource = desktop / "native-connection-bridge.v2.json"
+            original = resource.read_bytes()
+            resource.unlink()
+            with self.assertRaises(window.LaunchError):
+                window.relaunch_assets(prefix, known)
+            resource.symlink_to(Path(window.__file__).parents[3] / "protocol/native-connection-bridge.v2.json")
+            with self.assertRaises(window.LaunchError):
+                window.relaunch_assets(prefix, known)
+            resource.unlink()
+            resource.write_bytes(original + b"\n")
+            self.assertNotEqual(window.relaunch_assets(prefix, known), digest)
+            resource.write_bytes(original)
             (prefix / "web/dist/app.js").write_text("// changed installed UI\n")
             changed = window.relaunch_assets(prefix, known)
             self.assertNotEqual(changed, digest)

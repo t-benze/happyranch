@@ -68,6 +68,8 @@ def relaunch_assets(prefix: Path, contract: object) -> str:
         raise LaunchError("Compatible installed desktop assets could not be verified.")
     directory = prefix / "share/happyranch/desktop"
     try:
+        if directory.resolve(strict=True) != directory:
+            raise ValueError("aliased installed desktop")
         def read(path: Path, limit: int) -> bytes:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
             with os.fdopen(fd, "rb") as stream:
@@ -112,6 +114,9 @@ def relaunch_assets(prefix: Path, contract: object) -> str:
             raise ValueError("invalid installed bridge structure")
         protocol.hello()
         protocol.host_unavailable()
+        digest.update(raw)
+        raw = read(directory / "native-connection-bridge.v2.json", 128 * 1024)
+        _contract.MainHostProtocol.from_bytes(raw)
         digest.update(raw)
         raw = read(directory / "remote-client-config-policy.v1.json", 4 * 1024 * 1024)
         policy = _contract.parse_json(raw.decode("utf-8"), 4 * 1024 * 1024)

@@ -1,8 +1,9 @@
 /**
  * Native reads for the Connection dialog (THR-387 S6-W3).
  *
- * Component state only: closing the dialog drops it, and reopening reads
- * native state again. Reads never mutate; no action is replayed. The newest
+ * Snapshots stay component-local; Main retains only bounded action history
+ * and read-fence metadata across close. Reopening reads native state again.
+ * Reads never mutate; no action is replayed. The newest
  * read wins (a revision fence), and reads triggered by `app.stateChanged`
  * are coalesced: at most one in flight plus one trailing read.
  */
@@ -16,6 +17,9 @@ import {
   parseHostSnapshot,
   subscribeHostState,
   UNKNOWN_FAILURE,
+  mainHostActionSnapshot,
+  observeMainHost,
+  beginMainHostRead,
   type ClientSnapshot,
   type ConnectionFailure,
   type Health,
@@ -149,6 +153,7 @@ export function useHostSnapshot(): HostReadApi {
     (snapshot: HostSnapshot) => {
       revision.current += 1;
       last.current = snapshot;
+      observeMainHost(snapshot, mainHostActionSnapshot().revision);
       if (snapshot.observation === 'known') succeeded();
       setState({ kind: 'ready', snapshot });
     },
@@ -157,19 +162,22 @@ export function useHostSnapshot(): HostReadApi {
 
   const refresh = useCallback(async (): Promise<HostSnapshot | null> => {
     const token = ++revision.current;
+    const actionRevision = mainHostActionSnapshot().revision;
+    beginMainHostRead();
     try {
       const next = parseHostSnapshot(await callConnection('host.status'));
-      if (!alive.current || token !== revision.current) return null;
+      if (!alive.current || token !== revision.current || actionRevision !== mainHostActionSnapshot().revision) return null;
       if (!next) {
         setState({ kind: 'failed', failure: UNKNOWN_FAILURE, snapshot: last.current });
         return null;
       }
       last.current = next;
+      observeMainHost(next, actionRevision);
       if (next.observation === 'known') succeeded();
       setState({ kind: 'ready', snapshot: next });
       return next;
     } catch (error) {
-      if (!alive.current || token !== revision.current) return null;
+      if (!alive.current || token !== revision.current || actionRevision !== mainHostActionSnapshot().revision) return null;
       const failure = failureOf(error);
       if (failure.code === 'unsupportedCommand') setState({ kind: 'unsupported' });
       else setState({ kind: 'failed', failure, snapshot: last.current });
@@ -180,7 +188,8 @@ export function useHostSnapshot(): HostReadApi {
   useEffect(() => {
     void refresh();
     const off = subscribeHostState((event) => {
-      if (alive.current && Date.parse(event.observedAt) > eventFence.current) apply(event.snapshot);
+      if (alive.current && Date.parse(event.observedAt) > Math.max(eventFence.current, mainHostActionSnapshot().boundaryTime)
+          && !mainHostActionSnapshot().pending) apply(event.snapshot);
     });
     return () => off?.();
   }, [alive, apply, refresh]);

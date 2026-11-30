@@ -224,6 +224,13 @@ cp "$WORK/source/packaging/linux/desktop/client_session.py" \
     "$WORK/source/packaging/linux/desktop/client_ui.py" \
     "$WORK/source/runtime/remote_access/invite_v2.py" "$PAYLOAD/share/happyranch/desktop/"
 cp "$WORK/source/protocol/native-connection-bridge.v1.json" "$PAYLOAD/share/happyranch/desktop/"
+cp "$WORK/source/protocol/native-connection-bridge.v2.json" "$PAYLOAD/share/happyranch/desktop/"
+"$PAYLOAD/python/bin/python3" -I - "$WORK/source" <<'PYBRIDGE'
+import pathlib, runpy, sys
+source = pathlib.Path(sys.argv[1])
+runpy.run_path(str(source / 'packaging/linux/desktop/connection_contract.py'))['MainHostProtocol'](
+    source / 'protocol/native-connection-bridge.v2.json')
+PYBRIDGE
 cp "$WORK/source/protocol/remote-client-config-policy.v1.json" "$PAYLOAD/share/happyranch/desktop/"
 cp "$WORK/source/packaging/linux/desktop/happyranch.desktop.in" "$PAYLOAD/share/applications/"
 # Reuse the existing clay brand artwork; no generated/new icon design.

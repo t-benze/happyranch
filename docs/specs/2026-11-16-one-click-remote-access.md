@@ -179,9 +179,9 @@ is unchanged; outside-home key delivery remains an open founder/security gate (Â
 | `ReplaceFailed()` / `replace-failed` | Replace only a recognized failed/partial installation, with the verbatim loss-of-pairings warning and terminal confirmation in section 7 below. |
 | `Disable()` / `turn-off` (polkit action `disable`) | Stop admission, revoke devices, stop/disable/unlink owned remote units, then clean owned activation config/state/credentials. Renewal units remain package payload; install-scope policy/provision survive. Never stop/delete the release daemon or package. |
 | `IssueInvite()` / `create-invite` (polkit action `issue-invite`) | Public on the helper in I5a; Linux CLI delivered in I5b, bridge delivered in I5c (source only; I6 native/live acceptance pending). Fresh auth mints one-use join key and pairing secret, invalidates old invite, and delivers once in the sole terminal `(s)` JSON reply after B16 settlement within the original 120 seconds; no prior accepted reply. |
-| `CancelInvite()` / `cancel-invite` | Public on the helper in I5a; Linux CLI delivered in I5b (no v1 bridge command). Fresh auth invalidates the current protected invite in the connector, then expires its key; report network cleanup separately. |
-| `RecoverInvite()` / `recover-invite` | Public on the helper in I5a; Linux CLI delivered in I5b (no v1 bridge command). Fresh auth proves no usable key remains and consumes the old ceremony; only a later IssueInvite creates fresh authority. |
-| `RetryPolicyRenewal()` / `retry-policy-renewal` **R2-approved** | Public on the helper in I5a; Linux CLI delivered in I5b (no v1 bridge command). Fresh auth retries only fixed shipped-policy renewal under the original 120 seconds and B16 intent/outcome, with final deadline validation after audit. No connector restart; all readiness gates must pass before access resumes. |
+| `CancelInvite()` / `cancel-invite` | Public on the helper in I5a; Linux CLI delivered in I5b; current Linux Main v2 adds the fixed app consumer (v1 unchanged, TASK-19975). Fresh auth invalidates the current protected invite in the connector, then expires its key; report network cleanup separately. |
+| `RecoverInvite()` / `recover-invite` | Public on the helper in I5a; Linux CLI delivered in I5b; current Linux Main v2 adds the fixed app consumer (v1 unchanged, TASK-19975). Fresh auth proves no usable key remains and consumes the old ceremony; only a later IssueInvite creates fresh authority. |
+| `RetryPolicyRenewal()` / `retry-policy-renewal` **R2-approved** | Public on the helper in I5a; Linux CLI delivered in I5b; current Linux Main v2 adds the fixed app consumer (v1 unchanged, TASK-19975). Fresh auth retries only fixed shipped-policy renewal under the original 120 seconds and B16 intent/outcome, with final deadline validation after audit. No connector restart; all readiness gates must pass before access resumes. |
 | `ApprovePending()` / `approve-pending` | Approve the sole redeemed pending identity captured before authentication, then atomically pin and issue its credential. |
 | `RejectPending()` / `reject-pending` | Permanently reject that captured pending identity and consume its invite. |
 | `NextDevice()` / none | Cycle a helper-owned per-bus-caller cursor over the protected device list; select nothing supplied by the caller. |
@@ -227,11 +227,11 @@ method reply remains admission-only accepted. The closed 512-byte signal carries
 failed/completed and an optional failed category; Enable may also carry optional
 closed `firewallWarning` display advice (see F2 below). Enable preserves B9's typed
 preparation categories, including both dial spellings; Disable preserves its
-partial_cleanup/failed/uncertain categories. The four CLI-only methods report
+partial_cleanup/failed/uncertain categories. The four additional CLI methods report
 replaceFailedCompleted, cancelInviteCompleted, recoverInviteCompleted or
 policyRenewalCompleted with exit 0; known failure reports lifecycleFailed with
 failed/refused/partial_cleanup and exit 1. All retain effect unknown. Uncertain
-work maps to outcomeUnknown for the four CLI-only methods; valid Enable/Disable
+work maps to outcomeUnknown for those four CLI methods; valid Enable/Disable
 receipts preserve typed uncertainty, while a lost/invalid/late receipt or transport
 loss retains outcomeUnknown/exit 1.
 The caller fallback margin supplies no acceptance grace. No polling, replay,
@@ -266,7 +266,9 @@ observation with its original age, expiry and generation guards. Fresh-helper
 journal observation and dispatched uncertainty remain unchanged; no new
 privileged read or invite delivery is added.
 
-I5c / bridge slice 2b delivers only host.enable, host.turnOff and host.createInvite
+Current Linux Main v2 (TASK-19975) adds only Cancel invite, Retry policy renewal and Recover invite via the existing interactive helper methods. No extra app consent, cached authorization, helper/policy change or automatic retry/issuance is introduced. Completion receipts report effect unknown. Retained own-call partial Cancel/Recover plus a newer known ready/cancelled observation permits a separate fresh Recover; cancelled without that context offers read-only checking/native guidance and never claims cleanup. Context retirement, a new invitation or unrelated host mutation retires the continuation. See the bridge spec Main-only v2 section for closed args/results/errors, read epochs and contextless limits. Native/live cleanup and renewal acceptance remain I6 work.
+
+Historical I5c / bridge slice 2b delivered only host.enable, host.turnOff and host.createInvite
 in the Linux packaged window, using the same validator and fixed zero-input
 Enable/Disable/IssueInvite methods with 482/302/122-second transport deadlines.
 Enable/Disable acceptance leaves effect, host denial and host/network cleanup
@@ -282,7 +284,7 @@ m:ss countdown; expiry/close drops the text and best-effort clears only our
 unchanged clipboard content. Closing does not cancel the invite; the Linux owner
 still approves the device. Missing desktop refuses before dispatch. Loss, late
 reply or cancellation never authorizes replay. Replacement, invite cancellation/
-recovery and policy renewal remain CLI-only; refresh remains B13-deferred and
+recovery and policy renewal were CLI-only at I5c. Current Main v2 adds CancelInvite/RecoverInvite/RetryPolicyRenewal; ReplaceFailed stays CLI-only/pending THR-387 seq212. Refresh remains B13-deferred and
 Mac host closed. Source delivery is not I6 native/live acceptance (NOT RUN).
 
 The remaining engineering details are recorded in the contract's

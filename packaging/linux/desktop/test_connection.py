@@ -7,10 +7,72 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from connection_contract import Assets, Protocol, parse_json
+from connection_contract import Assets, Protocol, MainHostProtocol, parse_json
 
 
 class ConnectionBoundaryTests(unittest.TestCase):
+    def test_main_host_contract(self) -> None:
+        try:
+            protocol = MainHostProtocol(Path(__file__).resolve().parents[3] / "protocol/native-connection-bridge.v2.json")
+        except ValueError:
+            self.fail("The fixed literal Main resource must be admissible")
+        pairs = (("host.cancelInvite", "cancelInviteCompleted"), ("host.retryPolicyRenewal", "policyRenewalCompleted"),
+                 ("host.recoverInvite", "recoverInviteCompleted"))
+        self.assertEqual(set(protocol.commands), {command for command, _ in pairs})
+        for command, code in pairs:
+            good = dict(schema=2, command=command, code=code, effect="unknown", recovery="refresh")
+            try:
+                actual = protocol.result(command, good)
+            except ValueError:
+                self.fail("A valid literal Main completion must validate: " + command)
+            self.assertEqual(actual, good)
+            self.assertNotIn(command, self.protocol.commands)
+            for changes in (dict(schema=True), dict(schema="2"), dict(code="enableCompleted"),
+                            dict(command="host.replaceFailed"), dict(effect="confirmed"), dict(extra="synthetic")):
+                with self.subTest(command=command, changes=changes), self.assertRaises(ValueError):
+                    protocol.result(command, good | changes)
+            for other, _ in pairs:
+                if other != command:
+                    with self.assertRaises(ValueError):
+                        protocol.result(other, good)
+        for category in ("failed", "refused", "partial_cleanup"):
+            good = dict(code="lifecycleFailed", category=category, effect="unknown", recovery="nativeRecovery")
+            self.assertEqual(protocol.error(good), good)
+            for changes in (dict(effect="none"), dict(recovery="refresh"), dict(category="uncertain"),
+                            dict(message="SYNTHETIC_PRIVATE_CANARY")):
+                with self.assertRaises(ValueError):
+                    protocol.error(good | changes)
+        for value in (None, [], {"schema": 2}, {"target": "synthetic"}):
+            with self.assertRaises(ValueError):
+                protocol.validate(value, protocol.commands["host.cancelInvite"]["args"])
+        self.assertEqual((len(self.protocol.commands), len(self.protocol.events)), (19, 3))
+
+    def test_main_host_resource_admission(self) -> None:
+        original = (Path(__file__).parents[3] / "protocol/native-connection-bridge.v2.json").read_bytes()
+        resource = self.root / "main.json"
+        resource.write_bytes(original)
+        MainHostProtocol(resource)
+        corrupt = json.loads(original)
+        corrupt["mainHostCommands"]["host.replaceFailed"] = corrupt["mainHostCommands"]["host.cancelInvite"]
+        unsupported = json.loads(original)
+        unsupported["$defs"]["mainHostActionResult"]["if"] = {}
+        open_result = json.loads(original)
+        open_result["$defs"]["mainHostActionResult"] = {"description": "corrupt empty validator"}
+        open_error = json.loads(original)
+        open_error["$defs"]["mainHostActionError"]["anyOf"][0]["required"] = ["code"]
+        for raw in (b"{", b"{}", b"x" * (128 * 1024 + 1),
+                    json.dumps(corrupt).encode(), json.dumps(unsupported).encode(),
+                    json.dumps(open_result).encode(), json.dumps(open_error).encode()):
+            resource.write_bytes(raw)
+            with self.assertRaises((ValueError, KeyError)):
+                MainHostProtocol(resource)
+        resource.unlink()
+        with self.assertRaises(OSError):
+            MainHostProtocol(resource)
+        resource.symlink_to(Path(__file__).resolve().parents[3] / "protocol/native-connection-bridge.v2.json")
+        with self.assertRaises(ValueError):
+            MainHostProtocol(resource)
+
     def test_enable_completion_protocol_closed(self) -> None:
         good = dict(code="enablePreparationFailed", category="inventory", effect="unknown", recovery="nativeRecovery")
         error_schema = self.protocol.schema["$defs"]["error"]
