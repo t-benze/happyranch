@@ -365,8 +365,28 @@ function cssHasExternalRef(css: string): boolean {
 }
 
 /**
+ * CSS animation (`@keyframes`, `animation`/`animation-*`) in a <style> body or
+ * a style attribute. Comments are dropped and CSS escapes decoded first, so
+ * escaped (`anim\\61tion`) or comment-split names still count; this errs
+ * toward refusal. Transitions are not matched: an <img> SVG gets no
+ * hover/focus/script state change to fire them.
+ */
+function cssHasAnimation(css: string): boolean {
+  const plain = css
+    .replace(/\/\*[\s\S]*?(\*\/|$)/g, '')
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
+    })
+    .replace(/\\([^\n0-9a-f])/gi, '$1')
+    .toLowerCase();
+  if (/@(-[a-z]+-)?keyframes/.test(plain)) return true;
+  return /(^|[\s;{])(-[a-z]+-)?animation(-[a-z-]+)?\s*:/.test(plain);
+}
+
+/**
  * Bounded static-SVG inspection before the bytes reach <img>: 'ok',
- * 'unsafe' (V08: script, event handlers, foreign content, animation, entity
+ * 'unsafe' (V08: script, event handlers, foreign content, SMIL or CSS animation, entity
  * declarations, or any non-fragment reference), 'tooComplex' (V07: element
  * cap) or 'malformed' (V10: not well-formed SVG). Unsafe constructs are
  * reported, never silently stripped.
@@ -387,13 +407,14 @@ export function inspectSvg(text: string): 'ok' | 'unsafe' | 'tooComplex' | 'malf
     const element = elements[i];
     const name = element.localName.toLowerCase();
     if (SVG_UNSAFE_ELEMENTS.has(name)) return 'unsafe';
-    if (name === 'style' && cssHasExternalRef(element.textContent ?? '')) return 'unsafe';
+    if (name === 'style' && (cssHasExternalRef(element.textContent ?? '') || cssHasAnimation(element.textContent ?? ''))) return 'unsafe';
     for (const attribute of Array.from(element.attributes)) {
       const attr = attribute.localName.toLowerCase();
       const value = attribute.value.trim();
       if (attr.startsWith('on')) return 'unsafe';
       if ((attr === 'href' || attr === 'src') && !value.startsWith('#')) return 'unsafe';
       if (cssHasExternalRef(value)) return 'unsafe';
+      if (attr === 'style' && cssHasAnimation(value)) return 'unsafe';
     }
   }
   return 'ok';

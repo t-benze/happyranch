@@ -119,14 +119,46 @@ function markdownAsText(text: string, limit: PartialLimit): ViewState {
   return { kind: 'text', text: bounded.text, lineCount: bounded.lineCount, partial: bounded.limit ?? limit };
 }
 
-/** Resolve the preview for one attachment. Object URLs are pushed to `urls`. */
+/**
+ * Object URLs for one preview load. `create` returns null once the load is
+ * cancelled (close, navigation, Retry or a refusal), so no URL is ever made
+ * after cleanup; `revokeAll` runs at cleanup.
+ */
+interface UrlSink {
+  create: (blob: Blob) => string | null;
+  revokeAll: () => void;
+}
+
+function urlSink(live: () => boolean): UrlSink {
+  const urls: string[] = [];
+  let closed = false;
+  return {
+    create(blob) {
+      if (closed || !live()) return null;
+      const url = URL.createObjectURL(blob);
+      urls.push(url);
+      return url;
+    },
+    revokeAll() {
+      closed = true;
+      for (const url of urls.splice(0)) URL.revokeObjectURL(url);
+    },
+  };
+}
+
+/** After every await: stop a cancelled load before it does any more work. */
+function fence(signal: AbortSignal): void {
+  if (signal.aborted) throw new DOMException('Preview load cancelled', 'AbortError');
+}
+
+/** Resolve the preview for one attachment. Object URLs come only from `urls`. */
 async function loadPreview(
   slug: string,
   threadId: string,
   attachment: ThreadAttachment,
   family: PreviewFamily,
   signal: AbortSignal,
-  urls: string[],
+  urls: UrlSink,
   onAccessGranted: () => void,
 ): Promise<ViewState> {
   const budget = fetchBudget(family);
@@ -143,6 +175,7 @@ async function loadPreview(
     const reason = accessFailureOf(error);
     return reason ? { kind: 'access', reason } : { kind: 'failed' };
   }
+  fence(signal);
   if (budget === null) return { kind: 'notice', notice: 'unsupported' };
   if (knownOver) return { kind: 'notice', notice: 'tooLarge' };
   const { blob, truncated } = fetched;
@@ -152,7 +185,9 @@ async function loadPreview(
     case 'text':
     case 'html': {
       if (blob.size === 0 && !truncated) return { kind: 'empty' };
-      const text = decodeText(new Uint8Array(await blob.arrayBuffer()), truncated);
+      const raw = new Uint8Array(await blob.arrayBuffer());
+      fence(signal);
+      const text = decodeText(raw, truncated);
       if (text === null) return { kind: 'notice', notice: 'notText' };
       if (text.length === 0 && !truncated) return { kind: 'empty' };
       if (family === 'markdown' && !truncated && blob.size <= PREVIEW_BUDGETS.markdownBytes) {
@@ -175,6 +210,7 @@ async function loadPreview(
       // frames from the header (V07/V10); static SVG by bounded inspection
       // (V07/V08/V10). SVG is still only ever shown as <img> from a blob URL.
       const bytes = new Uint8Array(await blob.arrayBuffer());
+      fence(signal);
       let width: number | null = null;
       let height: number | null = null;
       if (family === 'svg') {
@@ -191,22 +227,24 @@ async function loadPreview(
         width = header.width;
         height = header.height;
       }
-      const url = URL.createObjectURL(new Blob([bytes], { type: renderMimeType(attachment.display_name, attachment.content_type, family) }));
-      urls.push(url);
+      const url = urls.create(new Blob([bytes], { type: renderMimeType(attachment.display_name, attachment.content_type, family) }));
+      if (url === null) throw new DOMException('Preview load cancelled', 'AbortError');
       return { kind: 'image', url, svg: family === 'svg', width, height };
     }
     case 'pdf': {
       if (truncated) return { kind: 'notice', notice: 'tooLarge' };
       if (blob.size === 0) return { kind: 'notice', notice: 'decode' };
-      return { kind: 'pdf', data: new Uint8Array(await blob.arrayBuffer()) };
+      const data = new Uint8Array(await blob.arrayBuffer());
+      fence(signal);
+      return { kind: 'pdf', data };
     }
     case 'audio':
     case 'video': {
       if (truncated) return { kind: 'notice', notice: 'tooLarge' };
       if (blob.size === 0) return { kind: 'notice', notice: 'decode' };
       const mime = renderMimeType(attachment.display_name, attachment.content_type, family);
-      const url = URL.createObjectURL(new Blob([blob], { type: mime }));
-      urls.push(url);
+      const url = urls.create(new Blob([blob], { type: mime }));
+      if (url === null) throw new DOMException('Preview load cancelled', 'AbortError');
       return { kind: 'media', url, video: family === 'video', mime };
     }
     default:
@@ -526,7 +564,8 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
     const gen = ++generation.current;
     const controller = new AbortController();
     previewController.current = controller;
-    const urls: string[] = [];
+    // URLs are made only while this generation is live and not aborted.
+    const urls = urlSink(() => generation.current === gen && !controller.signal.aborted);
     setState({ kind: 'loading' });
     setViewGeneration(gen);
     setAccessKnown(false);
@@ -551,7 +590,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
       // Ends this generation: late completions are dropped by the check above.
       if (generation.current === gen) generation.current += 1;
       controller.abort();
-      for (const url of urls) URL.revokeObjectURL(url);
+      urls.revokeAll();
     };
   }, [slug, threadId, attachment, family, attempt]);
 

@@ -3389,9 +3389,12 @@ downloads. Download is an explicit button in the viewer header. Contract:
   re-send after a 401, pinned-target fencing and `parseArtifactError`. No new
   route or public URL. Reads are bounded by the family budget
   (`web/src/lib/attachmentPreview.ts`; the reader is cancelled past it); object
-  URLs are revoked on change and close.
+  URLs are revoked on change and close, and a load cancelled by close, change,
+  Retry or a refusal stops after its next await and never creates an object
+  URL (image, SVG, audio, video; PDF bytes go to pdf.js without one).
 - Families: formatted Markdown (≤ 262,144 bytes, ≤ 200,000 code points /
-  10,000 lines, ≤ 10,000 parsed and ≤ 10,000 generated nodes; syntax
+  10,000 lines, ≤ 10,000 parsed and ≤ 10,000 generated nodes, the generated
+  cap checked again on the final tree after syntax highlighting; syntax
   highlighting only up to 2,000 lines; past any bound it is shown as bounded
   escaped text with the partial notice naming the reached bound, never a
   half-formatted view), escaped text/code/JSON/CSV/YAML/log/diff and HTML
@@ -3400,8 +3403,8 @@ downloads. Download is an explicit button in the viewer header. Contract:
   from the PNG/JPEG/GIF/WebP header before any byte reaches the decoder;
   over → "too complex", unreadable header → decode failure), static SVG only as
   `<img>` from a blob URL (≤ 1 MiB; bounded inspection first: ≤ 10,000
-  elements, and script, event handlers, foreign content, animation,
-  DOCTYPE/entities or any non-fragment `href`/`url()`/`@import` → "This SVG
+  elements, and script, event handlers, foreign content, SMIL animation, CSS
+  `@keyframes`/`animation*` in a `<style>` or style attribute, DOCTYPE/entities or any non-fragment `href`/`url()`/`@import` → "This SVG
   cannot be safely previewed", never silently stripped), PDF (≤ 50 MiB;
   pdfjs-dist, lazy chunk, bundled same-origin worker, current page only,
   ≤ 16 MP per page), native `<audio>`/`<video>` without autoplay (a policy or

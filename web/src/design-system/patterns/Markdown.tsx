@@ -234,7 +234,8 @@ function DocumentPre(props: ComponentProps<'pre'> & { node?: unknown }): JSX.Ele
 
 /**
  * Work budget for an attachment document: the parsed tree (mdast) and the
- * generated tree (hast) may each hold at most `max` nodes. Over budget, the
+ * generated tree (hast) may each hold at most `max` nodes; the hast check
+ * runs before highlighting and again on the final tree after it. Over budget, the
  * tree is replaced by an empty root (never a half-parsed formatted view) and
  * `exceeded` is set so the caller can fall back to bounded plain text.
  */
@@ -257,7 +258,7 @@ function overNodeBudget(tree: unknown, max: number): boolean {
   return false;
 }
 
-function nodeBudgetPlugin(budget: NodeBudget) {
+function nodeBudgetTransform(budget: NodeBudget) {
   return (tree: unknown) => {
     if (budget.exceeded || overNodeBudget(tree, budget.max)) {
       budget.exceeded = true;
@@ -266,6 +267,13 @@ function nodeBudgetPlugin(budget: NodeBudget) {
     return undefined;
   };
 }
+
+// One attacher per pipeline stage. react-markdown runs remark and rehype in a
+// single unified processor, and unified keeps only the FIRST position of a
+// plugin function that is used twice, so each stage needs its own function.
+const parsedNodeBudget = (budget: NodeBudget) => nodeBudgetTransform(budget);
+const generatedNodeBudget = (budget: NodeBudget) => nodeBudgetTransform(budget);
+const finalNodeBudget = (budget: NodeBudget) => nodeBudgetTransform(budget);
 
 function AttachmentDocument({
   body,
@@ -287,14 +295,17 @@ function AttachmentDocument({
   useEffect(() => {
     if (budget.exceeded) onBudgetExceeded?.();
   });
-  const rehypePlugins: MarkdownOptions['rehypePlugins'] = [[nodeBudgetPlugin, budget]];
+  const rehypePlugins: MarkdownOptions['rehypePlugins'] = [[generatedNodeBudget, budget]];
   // Highlighting is skipped past the line guard: escaped plain code instead.
-  if (highlight) rehypePlugins.push([rehypeHighlight, { ignoreMissing: true, detect: false }]);
+  // The cap is enforced again on the FINAL generated tree, after every
+  // expanding transform (highlight spans included): the early check only
+  // saves work, the last one is the limit.
+  if (highlight) rehypePlugins.push([rehypeHighlight, { ignoreMissing: true, detect: false }], [finalNodeBudget, budget]);
   return (
     <div className="gl-prose gl-prose-document">
       <DocumentLabelsContext.Provider value={{ remoteImage: remoteImageLabel, externalLink: externalLinkLabel }}>
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, [nodeBudgetPlugin, budget]]}
+          remarkPlugins={[remarkGfm, [parsedNodeBudget, budget]]}
           rehypePlugins={rehypePlugins}
           components={{ code: DocumentCode, a: DocumentLink, img: DocumentImage, table: DocumentTable, pre: DocumentPre }}
         >
