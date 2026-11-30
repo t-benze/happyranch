@@ -49,7 +49,7 @@ legacy expression after ending only the selector's own snapshot. The SAME full
 read returns its genuine retained tuple with original caller budget, delta
 accounting, absolute deadline and provisional advances. No shared-reader/global
 recognition, reference/DDL/cap change, cached target or escaped authenticated
-context is added. OrgState ordering, install_or_recover, rollback/close ownership,
+context is added. OrgState ordering, current fresh creation, rollback/close ownership,
 and native builtin-registration safety remain unchanged.
 
 Real-installer J document-workload and J Coding-schema-only layouts are the

@@ -32,7 +32,7 @@ _schema_sqlite_temp.mkdir(mode=0o700)
 os.environ['SQLITE_TMPDIR'] = str(_schema_sqlite_temp)
 
 from runtime.infrastructure.database import Database
-from runtime.infrastructure.workflow_schema import install_or_recover, validate_workflow_schema, initialize_complete_org_schema
+from runtime.infrastructure.workflow_schema import validate_workflow_schema, initialize_complete_org_schema
 from runtime.infrastructure.workflow_schema_load import org_load_validation, read_workflow_schema_for_org_load
 from runtime.infrastructure.team_move_store import install_team_move_schema, TeamMoveStore
 from runtime.infrastructure.task_pause_controls import install_pause_schema, TaskPauseStore
@@ -54,6 +54,17 @@ from runtime.config import Settings
 from runtime.identities import registry as names
 from runtime.orchestrator import producer_move
 from runtime.orchestrator.agent_def import AgentDef, render_agent_text
+
+def dormant_coding_fixture(database, *, expected_org_slug):
+    """Build only private dormant F+Coding inputs from the retained SQL capsule."""
+    from runtime.infrastructure.workflow_schema import _install_foundation, _execute_ddl, _install_owner_indexes
+    from runtime.infrastructure.workflow_coding_schema import CANONICAL_WORKFLOW_CODING_DDL
+    with database.workflow_schema_transaction() as conn:
+        _install_foundation(conn, expected_org_slug=expected_org_slug)
+        _execute_ddl(conn, CANONICAL_WORKFLOW_CODING_DDL)
+        _install_owner_indexes(conn, 'F', coding_extension=True, existing=frozenset())
+        validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
+
 
 # A focused phase selects the same retained corruption rows/assertions. The
 # default/full matrix remains all four phases; no case is skipped or weakened.
@@ -792,7 +803,7 @@ def returned_storage_absence():
         try:
             for installed in (False, True):
                 if installed:
-                    install_or_recover(db, expected_org_slug='scratch')
+                    dormant_coding_fixture(db, expected_org_slug='scratch')
                 with patch.object(sequential_return, 'read_sequential_history',
                                   side_effect=AssertionError('absent storage entered complete reader')) as reader:
                     assert sequential_return.returned_run_ids(dispatcher) == ()
@@ -1064,7 +1075,7 @@ def returned_tail_cases(selected):
                             absent = SequentialDispatcher(SimpleNamespace(db=empty, slug='scratch'))
                             for installed in (False, True):
                                 if installed:
-                                    install_or_recover(empty, expected_org_slug='scratch')
+                                    dormant_coding_fixture(empty, expected_org_slug='scratch')
                                 assert not sequential_return.returned_source(empty, 'scratch', 'absent', 'source')
                                 assert not sequential_return.notify_returned(absent, 'absent', queue=queue)
                         finally:
@@ -15216,7 +15227,7 @@ if sys.argv[1:] not in (['--bounded-acquisition'], ['--sequential-reuse'], ['--s
                     assert not fresh.failed, 'finished delivery failure leaked into a fresh interval'
                 print('PASS A0b trace custody: sticky delivery failure', failure.__name__)
 
-            install_or_recover(db, expected_org_slug='scratch')
+            dormant_coding_fixture(db, expected_org_slug='scratch')
             def read():
                 return read_workflow_schema_for_org_load(db._conn, expected_org_slug='scratch')
             import asyncio
@@ -17850,7 +17861,7 @@ with tempfile.TemporaryDirectory(prefix='workflow-load-') as scratch:
     db = Database(paths.db_path)
     trace_observers = ExitStack()
     try:
-        install_or_recover(db, expected_org_slug='scratch')
+        dormant_coding_fixture(db, expected_org_slug='scratch')
         install_team_move_schema(db, org_slug='scratch')
         install_pause_schema(db, org_slug='scratch')
         install_task_ownership(db, org_slug='scratch')

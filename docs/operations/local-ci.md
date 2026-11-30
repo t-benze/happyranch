@@ -12,6 +12,11 @@ a retired operational document row refuses the complete and cutover readers,
 with its original durable row, cutover history and transaction ownership unchanged.
 It uses disposable SQLite storage and starts no daemon or provider.
 
+Private dormant F+Coding fixtures use the retained canonical SQL primitives;
+the old fresh-install/reopen API is removed. Their SQL shape and stored workflow
+input bytes are unchanged. Fresh-org tests use the current creator, and reopened
+knowledge fixtures use the complete read-only validator.
+
 ## Focused OpenCode v2 transport
 
 ```bash

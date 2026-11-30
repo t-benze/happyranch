@@ -36,7 +36,8 @@ from runtime.daemon.queue import TaskQueue
 from runtime.daemon.state import DaemonState
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.database import Database
-from runtime.infrastructure.workflow_schema import install_or_recover
+from runtime.infrastructure.workflow_schema import _install_foundation, _execute_ddl, _install_owner_indexes, validate_workflow_schema
+from runtime.infrastructure.workflow_coding_schema import CANONICAL_WORKFLOW_CODING_DDL
 from runtime.infrastructure.workflow_task_ownership import install_task_ownership
 from runtime.knowledge.curation import capture_digest
 from runtime.knowledge.sources import RetiredSource
@@ -71,6 +72,11 @@ def run(selected: str | None = None) -> None:
             (root / 'workspaces' / name).mkdir()
         teams = TeamsRegistry.load(root)
         db = Database(root / 'happyranch.db')
+        with db.workflow_schema_transaction() as conn:
+            _install_foundation(conn, expected_org_slug='synthetic')
+            _execute_ddl(conn, CANONICAL_WORKFLOW_CODING_DDL)
+            _install_owner_indexes(conn, 'F', coding_extension=True, existing=frozenset())
+            validate_workflow_schema(conn, expected_org_slug='synthetic')
         org = SimpleNamespace(slug='synthetic', root=root, db=db, teams=teams,
                               db_lock=asyncio.Lock(), sessions=SessionTracker(),
                               event_bus=EventBus(lambda _: []))
@@ -79,7 +85,7 @@ def run(selected: str | None = None) -> None:
         state.orgs['synthetic'] = org
 
         def orchestrator() -> None:
-            install_or_recover(org.db, expected_org_slug='synthetic')
+            validate_workflow_schema(org.db._conn, expected_org_slug='synthetic')
             install_task_ownership(org.db, org_slug='synthetic')
             org.orchestrator = Orchestrator(org.db, Settings(), OrgPaths(root), 'synthetic', teams)
             org.orchestrator.attach_queue(state.queue)

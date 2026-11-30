@@ -265,7 +265,8 @@ def canonical(root: Path) -> object:
 
 def fixture(base: Path, name: str, *, historical: bool = True, pause: bool = True) -> object:
     from runtime.infrastructure.database import Database
-    from runtime.infrastructure.workflow_schema import install_or_recover
+    from runtime.infrastructure.workflow_schema import _install_foundation, _execute_ddl, _install_owner_indexes, validate_workflow_schema
+    from runtime.infrastructure.workflow_coding_schema import CANONICAL_WORKFLOW_CODING_DDL
     from runtime.infrastructure.task_pause_controls import install_pause_schema
     root = base / name
     root.mkdir()
@@ -281,7 +282,11 @@ def fixture(base: Path, name: str, *, historical: bool = True, pause: bool = Tru
     db = Database(seed)
     db._conn.set_trace_callback(lambda sql: trace_setup(str(seed),sql))
     save(name + '-S1-constructor', observe(SimpleNamespace(root=root,db=db)))
-    install_or_recover(db, expected_org_slug=SLUG)
+    with db.workflow_schema_transaction() as conn:
+        _install_foundation(conn, expected_org_slug=SLUG)
+        _execute_ddl(conn, CANONICAL_WORKFLOW_CODING_DDL)
+        _install_owner_indexes(conn, 'F', coding_extension=True, existing=frozenset())
+        validate_workflow_schema(conn, expected_org_slug=SLUG)
     if pause:
         install_pause_schema(db, org_slug=SLUG)
     c = db._conn

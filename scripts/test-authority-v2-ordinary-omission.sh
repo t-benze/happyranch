@@ -18,7 +18,8 @@ from runtime.daemon.sessions import SessionTracker
 from fastapi import HTTPException
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.database import Database
-from runtime.infrastructure.workflow_schema import install_or_recover
+from runtime.infrastructure.workflow_schema import _install_foundation, _execute_ddl, _install_owner_indexes, validate_workflow_schema
+from runtime.infrastructure.workflow_coding_schema import CANONICAL_WORKFLOW_CODING_DDL
 from runtime.infrastructure.workflow_task_ownership import install_task_ownership
 from runtime.infrastructure.task_pause_controls import install_pause_schema, TaskPauseStore
 from runtime.models import authority_policy_v2_attempt_id, AUTHORITY_POLICY_V2_CONTRACT_ID, AUTHORITY_POLICY_V2_CONTRACT_VERSION, AuthorityPolicyV2SessionBinding, TaskRecord, TaskStatus, authority_policy_v2_contract_digest
@@ -32,7 +33,11 @@ from runtime.workflows.sequential_release import read_coding_release
 
 def fixture(path):
     db = Database(path)
-    install_or_recover(db, expected_org_slug='scratch')
+    with db.workflow_schema_transaction() as conn:
+        _install_foundation(conn, expected_org_slug='scratch')
+        _execute_ddl(conn, CANONICAL_WORKFLOW_CODING_DDL)
+        _install_owner_indexes(conn, 'F', coding_extension=True, existing=frozenset())
+        validate_workflow_schema(conn, expected_org_slug='scratch')
     install_task_ownership(db, org_slug='scratch')
     selector = db.ensure_authority_selector('Engineering')
     receipt = db.create_and_activate_authority_policy_v2(dict(
