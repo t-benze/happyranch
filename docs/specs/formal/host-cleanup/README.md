@@ -208,9 +208,21 @@ metadirs. The initial extension run used `-Xmx512m`.
 
 The two heap failures prove neither safety nor liveness. Their last progress
 reports were 1,566,678 and 1,498,757 distinct states respectively, with queued
-states remaining. Retry the same unchanged model/configs with the larger heap in
-the recipe above; do not remove properties or infer a result from progress counts.
-The positive model result and finite-retry temporal counterexample remain pending.
-Exact argv, bytes/hashes, durations and retained transcripts are in
-`output/TASK-20293/verification-results.json`, `job-10586-receipt.json` and
+states remaining. The unchanged model/configs were retried with `-Xmx16g` using
+the recipe above; all invariants, fairness and properties remained enabled.
+
+| Config / job | Exit | Generated | Distinct | Seconds | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `finite-retry.cfg` / JOB-10588 | 13 | 26138560 | 2851612 | 652.698 | Intended `Recovery` temporal violation |
+| `current.cfg` / JOB-10588 | — | — | — | 3000.757 | Deadline reached; incomplete |
+| `current.cfg` / JOB-10590 | 0 | 170947606 | 17061792 | 5353.234 | All safety, `AppendOnly` and conditional `Recovery`; no errors |
+
+The positive retry changed only its deadline from 3000 to 14400 seconds and
+used a fresh state directory. It completed on 2026-11-30 UTC; its terminal
+receipt was authenticated on 2026-12-01 Asia/Shanghai. The model/config bytes
+remain identical after the sibling #1992 rebase. Neither earlier heap failure
+nor timeout is counted as a passing check. Exact argv, stream bytes/SHA-256,
+durations and transcripts are retained under `output/TASK-20293/` in
+`verification-results.json`, `verification-retry-results.json`,
+`verification-current-long-result.json`, `job-10590-receipt.json` and
 `tlc-*.log` (retrieve via task recall).

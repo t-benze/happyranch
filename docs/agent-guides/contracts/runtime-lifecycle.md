@@ -74,9 +74,10 @@ These checks cover host arming/binding/pending-write windows. The companion
 selection also covers org transaction windows and remembered survivors after
 reconstruction.
 
-`HostCleanupRecovery.publish_evidence(record, observation)` is installed with
-strict original-return/preparation closure and exact-final-lifecycle-row companion
-commit/readback. Its absence keeps uncertain launched records pending.
+For thread owners, `HostCleanupRecovery.publish_evidence(record, observation)`
+requires strict original-return/preparation closure and exact-final-lifecycle-row
+companion commit/readback. Task owners use the exact launch-boundary closure below.
+An absent publisher keeps uncertain launched records pending.
 The cleanup reader validates the entire thread lifecycle family in bounded
 pages, retaining only a cursor and the selected owner's last validated state.
 Incomplete pages cannot bind a final row; later turns continue the append-only

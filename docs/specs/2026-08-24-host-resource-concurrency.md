@@ -462,9 +462,10 @@ refuses new scans until one completes. Completed-cursor eviction restarts
 validation. Each fact
 contains the full target, typed fresh native observations and separate original
 producer proof. Same-key retries reuse the committed fact even after uncertain
-COMMIT. Prior-daemon recovery additionally needs a genuinely proven lifetime
+COMMIT. Prior-daemon thread recovery additionally needs a genuinely proven lifetime
 lock and the closure population captured before current-boot admission; missing
-legacy closure evidence stays blocked.
+legacy thread closure evidence stays blocked. Task owners use the exact launch
+boundary and task closure described in the #1993 subsection below.
 
 Every uncertain settled attempt needs its own companion. Before publishing the
 first new companion, the writer requires coverage of every such attempt by
