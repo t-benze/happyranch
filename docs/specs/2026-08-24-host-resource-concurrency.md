@@ -488,6 +488,39 @@ append-only history, cause generations, discovery, FIFO and indefinite retry,
 with intended negative configurations. It is not Python/systemd proof. Health
 projects the live recovery owner as described below; queued-drain closure follows.
 
+### Prior-boot task host-cleanup closure (#1993)
+
+The initial org population also captures exact `task_native_launch_boundary`
+started rows only under genuine pre-admission `LockProof.proven is True`. Legacy
+v1 cleanup owners lack a task ID: the exact agent/session/preparation/attempt tuple
+in that captured boundary supplies the real task audit scope; unit names and
+`native_launch_attempt_started` telemetry (which has a separate UUID) supply none.
+Dynamic org attachments, missing/ambiguous history and unproven boots gain no
+closure authority. Capture reads at most 1024 rows per page, with a complete
+4096-row/2-MiB/100-ms population cap. Exhaustion retains the global block.
+
+`task_original_producer_closed` is a strict, duplicate-key rejecting fact, bounded
+to the actual 16-KiB ASCII-escaped audit bytes. It binds org/database/runtime,
+task/agent/session/preparation/attempt, original launch audit ID/digest, current
+task fingerprint and spent step count, exact record/descriptor, remembered
+identities and fresh typed native observations, and prior-daemon exclusion.
+Complete discovery and fresh complete checks for every outstanding same-session
+target precede publication. Native absence alone cannot close a later live attempt.
+The exact current SID and latest launch boundary must still match; conflicting
+live controls, held/workflow/v2/recovery ownership and unsupported states refuse.
+Every remembered identity must have an identity-safe terminal/absent check;
+missing coverage remains UNKNOWN. Fact history is capped at 128 rows/2 MiB.
+
+The publisher reuses startup's existing dead-session FAILED/audit/parent-wake
+path, with the closure as exact native death proof and an owner recheck at the
+writer. It preserves history and spent budgets and never revives a task. Running
+jobs are neither signalled nor settled by this path; their independent contract
+remains controlling. Existing terminal exact owners can retire, while current
+results retain their existing consumption path. Same-key retries after uncertain
+COMMIT or failed unlink reuse the original fact and require fresh observations,
+current-row revalidation and terminal handoff before exact unlink. Original
+thread closure/companion behavior and the daemon-wide admission block are unchanged.
+
 An absent aggregate slice is materialized before arming, including on a fresh
 host. Start/query/path/identity readback failure refuses launch with a fixed WHY
 and retains the admission block; no user-manager path is guessed and no unarmed

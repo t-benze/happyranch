@@ -24,7 +24,7 @@ import signal
 import socket
 import sys
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from types import FrameType
@@ -508,23 +508,8 @@ def _sweep_on_startup(
                     reason = (
                         "session died on daemon restart -- executor pid not alive"
                     )
-                with unknown_owner.writer() if unknown_owner is not None else nullcontext(True) as current_owner:
-                    if not current_owner:
-                        continue
-                    with _capture_root_worktree_transition(orchestrator, task_id, '_sweep_on_startup.failure', root_transitions):
-                        db.update_task(task_id, status=TaskStatus.FAILED, note=reason)
-                    audit.log_daemon_restart_failure(task_id, t.assigned_agent or "daemon")
-                if unknown_owner is not None:
-                    unknown_owner.settle()
-                if orchestrator is not None:
-                    _enqueue_parent_if_waiting(
-                        orchestrator, task_id,
-                        root_auto_revisit_spawned=False,
-                    )
-                    from runtime.orchestrator.run_step import (
-                        _reclaim_terminal_task_worktree,
-                    )
-                    _reclaim_terminal_task_worktree(orchestrator, task_id, original_task=t)
+                from runtime.daemon.task_cleanup_recovery import fail_dead_session
+                fail_dead_session(db, orchestrator, t, reason, unknown_owner, root_transitions)
 
             # Branch 2 — parked on children (delegated). Re-enqueue only when all
             # children are terminal (orphaned wake-up); else leave it parked.

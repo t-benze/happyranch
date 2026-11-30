@@ -46,6 +46,7 @@ class HostCleanupRecovery:
         self._schedule: deque[str] = deque()
         self._due: dict[str, float] = {}
         self._cursor = None
+        self._inventory_complete = False
         self._rotation = 0
         self._retry_indices: dict[str, int] = {}
         self._pending: dict[str, HostCleanupRecord] = {}
@@ -70,8 +71,14 @@ class HostCleanupRecovery:
         exclusion = (PreviousDaemonProof(proven=True, transition_boot=lock_proof.transition_boot,
             reason=lock_proof.reason, previous_pid=lock_proof.previous_pid)
             if type(lock_proof) is LockProof and lock_proof.proven is True else None)
-        previous = {}
+        from runtime.daemon.task_cleanup_recovery import TaskCleanupPublisher
+        previous, task_publishers = {}, {}
         for org in state.orgs_snapshot().values():
+            try:
+                task_publishers[(org.slug, str(Path(org.db.db_path).resolve(strict=True)))] = (
+                    org, TaskCleanupPublisher(org, self.store.runtime, exclusion))
+            except Exception:
+                logger.warning("Cleanup previous-task population unavailable")
             admission = org.db._team_move_coordinator.threads
             admission.cleanup_runtime = self.store.runtime
             admission.cleanup_database = str(Path(org.db.db_path).resolve(strict=True))
@@ -100,7 +107,7 @@ class HostCleanupRecovery:
 
         def publish(record: HostCleanupRecord, observation: CleanupObservation) -> bool:
             owner = record.owner
-            if (owner.runtime != self.store.runtime or owner.thread_id is None
+            if (owner.runtime != self.store.runtime
                     or record.latest_observation != observation or not observation.quiescent
                     or record.phase not in ("publish_pending", "retiring")
                     or self.store.read(record.record_id) != record):
@@ -119,6 +126,20 @@ class HostCleanupRecovery:
                     return False
                 if self._records.get(key) == candidate and self.store.read(key) == candidate:
                     checked[key] = candidate
+            if owner.thread_id is None:
+                captured = task_publishers.get((owner.org, owner.database))
+                if captured is None or captured[0] is not org or not self._inventory_complete:
+                    return False
+                # Do not fail a task while a later same-session target remains
+                # live/unknown, including a launch whose PID audit never landed.
+                related = (*self._records.values(), *self._live.values(), *self._pending.values(),
+                           *(value[0] for value in self._unpublished.values()))
+                for other in related:
+                    if (other.owner.org, other.owner.database, other.owner.agent_id, other.owner.session_id) == (
+                            owner.org, owner.database, owner.agent_id, owner.session_id):
+                        if checked.get(other.record_id) != other:
+                            return False
+                return captured[1].publish(record, observation)
             return admission.publish_cleanup_evidence(record, observation,
                 previous=previous.get((owner.org, owner.database), {}), exclusion=exclusion,
                 checked_records=checked)
@@ -126,6 +147,8 @@ class HostCleanupRecovery:
         self.publish_evidence = publish
 
         def retired(record: HostCleanupRecord) -> None:
+            if record.owner.thread_id is None:
+                return
             # Keep current-original acknowledgement custody until every related
             # outstanding record is gone, including an earlier failed unlink.
             owner = record.owner
@@ -383,6 +406,7 @@ class HostCleanupRecovery:
     def _discover(self) -> None:
         try:
             if self._cursor is None:
+                self._inventory_complete = False
                 self._cursor = self.store.discover()
             page = next(self._cursor)
             records, complete = page.records, page.complete
@@ -417,9 +441,11 @@ class HostCleanupRecovery:
                 except StopIteration:
                     pass
                 self._cursor = None
+                self._inventory_complete = True
                 self.accountant.handle_successful_reprobe(cause_id="cleanup_discovery",
                                                           generation=self._discovery_generation)
         except (OSError, HostCleanupError, StopIteration) as exc:
+            self._inventory_complete = False
             if self._cursor is not None:
                 self._cursor.close()
             self._cursor = None
