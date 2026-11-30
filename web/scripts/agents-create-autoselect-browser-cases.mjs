@@ -1,5 +1,5 @@
 /**
- * THR-402 Create team / Create agent vs. the Agents page's first-roster
+ * THR-402 Create agent (one entry point, seq51) vs. the Agents page's first-roster
  * auto-selection, for `w4a-browser-evidence.mjs --slice agents-create`
  * (evidence tooling only; not a required check, not wired into CI).
  *
@@ -12,7 +12,9 @@
  * reads the URL, the DOM the founder sees, or the server-side ledger.
  *
  *   AC-W   dirty Worker draft, late roster -> no navigation/prompt; one POST
- *   AC-T   dirty Create team manager draft, same
+ *   AC-T   dirty Manager draft (Create agent -> Manager), same; no Create team
+ *          action anywhere, the team hint is shown, the action reads
+ *          "Create manager and team"
  *   AC-AUTO creation closed -> the first agent's detail is still auto-selected
  *   AC-CLOSE creation open across the settle, then closed -> no replayed navigation
  *   AC-MGR  Create agent -> Manager of a new team -> "Team created" + Create agent in that team
@@ -143,12 +145,21 @@ export async function runAgentsCreateCases(h, { org, only = '' }) {
     for (const mode of ['agent', 'team']) {
       const id = `${mode === 'agent' ? 'AC-W' : 'AC-T'}-${tag}`;
       if (selected && !selected.has(mode === 'agent' ? 'AC-W' : 'AC-T')) continue;
-      beginCase(id, `${mode === 'agent' ? 'dirty Worker draft' : 'dirty Create team manager draft'}, first roster released late: no navigation or prompt; one ordinary submit sends one POST`);
+      beginCase(id, `${mode === 'agent' ? 'dirty Worker draft' : 'dirty Manager draft (Create agent -> Manager)'}, first roster released late: no navigation or prompt; one ordinary submit sends one POST`);
       const page = await openAgents(locale, width, height, true);
-      await clickSrc(page, buttonByText(tr(locale, mode === 'agent' ? 'agents.page.createAgent' : 'agents.page.createTeam')));
+      // THR-402 seq51: one creation entry point. The removed action's former
+      // labels must not appear on any button; the team hint is on the page.
+      check(`${id} no Create team action on the page`, await evaluate(page, `[...document.querySelectorAll('button')].filter((b) => ['Create team', '创建团队'].includes(b.textContent.trim())).length`), 0);
+      check(`${id} team hint shown with the Create agent action`, await evaluate(page, `document.querySelector('[data-testid="agents-team-hint"]')?.textContent.trim()`), tr(locale, 'agents.create.teamHint'));
+      await clickSrc(page, buttonByText(tr(locale, 'agents.page.createAgent')));
       check(`${id} creation form opened`, await waitTrue(page, `!!document.querySelector('#agent-name')`, 'form'), true);
+      check(`${id} role choice shown with Worker checked by default`, await waitTrue(page, `document.querySelector('input[name="create-role"]:checked')?.value === 'worker'`, 'role default', 3000), true);
       const name = mode === 'agent' ? 'Research-Bot' : 'Growth-Lead';
       await pause(300); // the dialog's open animation and focus settle, as for a person
+      if (mode === 'team') {
+        await evaluate(page, `(() => { document.querySelector('#create-role-manager').click(); return true; })()`);
+        check(`${id} Manager shows the new team name field and the team copy`, await waitTrue(page, `!!document.querySelector('#agent-new-team') && document.querySelector('[data-testid="create-manager-team"]')?.textContent.trim() === ${JSON.stringify(tr(locale, 'agents.create.managerCreatesTeam'))}`, 'manager branch', 3000), true);
+      }
       await type(page, '#agent-name', name);
       if (mode === 'team') check(`${id} team name suggested from the manager name`, await waitTrue(page, `document.querySelector('#agent-new-team')?.value === 'growth'`, 'suggestion', 3000), true);
       if (mode === 'agent') {
@@ -158,6 +169,7 @@ export async function runAgentsCreateCases(h, { org, only = '' }) {
       }
       await type(page, '#agent-description', 'Synthetic draft');
       await type(page, '#agent-system-prompt', 'You are a synthetic draft.');
+      check(`${id} final action reads ${mode === 'agent' ? 'Create agent' : 'Create manager and team'}`, await evaluate(page, `${SUBMIT}?.textContent.trim()`), tr(locale, mode === 'agent' ? 'agents.page.createAgent' : 'agents.create.submitManager'));
       check(`${id} Create is enabled before the roster settles`, await waitTrue(page, `${SUBMIT} && !${SUBMIT}.disabled`, 'submit enabled', 5000), true);
       const postsBefore = rosterPosts().length;
       await heldRosterThenRelease(id, page);
@@ -246,8 +258,9 @@ export async function runAgentsCreateCases(h, { org, only = '' }) {
       const id = `AC-TEAMS-${tag}`;
       beginCase(id, 'team-list read fails after a confirmed create: the completion explains it and Refresh re-reads (never creates), restoring the follow-on');
       const page = await openAgents(locale, width, height, false, { teamsFailAfterCreate: true });
-      await clickSrc(page, buttonByText(tr(locale, 'agents.page.createTeam')));
-      await waitTrue(page, `!!document.querySelector('#agent-name')`, 'form');
+      await clickSrc(page, buttonByText(tr(locale, 'agents.page.createAgent')));
+      await waitTrue(page, `!!document.querySelector('#create-role-manager')`, 'role choice');
+      await evaluate(page, `(() => { document.querySelector('#create-role-manager').click(); return true; })()`);
       await fillManager(page, id, 'Growth-Lead', 'growth');
       await clickSrc(page, SUBMIT);
       check(`${id} navigated to the created manager`, await waitTrue(page, pathIs(`${agentsPath}/growth_lead`), 'success navigation', 8000), true);

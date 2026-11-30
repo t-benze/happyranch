@@ -14,7 +14,7 @@ import { IdentityName } from '@/shared/identities/IdentityName';
  * NO autonomy toggle (founder ruling). NO permission-model changes.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CircleCheck, Plus, Users } from 'lucide-react';
+import { CircleCheck, Plus } from 'lucide-react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { NewThreadDialog } from '@/shared/threads/NewThreadDialog';
 import { useThreadRoutes } from '@/hooks/threads';
@@ -60,12 +60,11 @@ export function AgentsPage(): JSX.Element {
   const identityPresentation = useIdentityPresentation();
   const { density } = useDensity();
   const rowPad = density === 'compact' ? 'py-1.5' : 'py-2.5';
-  // THR-402: Create team and Create agent open the ONE shared form in its two modes.
+  // THR-402 seq51: Create agent is the ONE creation entry point; its role
+  // choice (Manager) decides whether a team is created.
   const [addOpen, setAddOpen] = useState(false);
-  const [addMode, setAddMode] = useState<'team' | 'agent'>('agent');
   const [addPreselect, setAddPreselect] = useState('');
-  const openCreate = (mode: 'team' | 'agent', preselect = '') => {
-    setAddMode(mode);
+  const openCreate = (preselect = '') => {
     setAddPreselect(preselect);
     setAddOpen(true);
   };
@@ -130,8 +129,8 @@ export function AgentsPage(): JSX.Element {
   // Direction-A `a-agents` reference). A ref latches this to fire once — so
   // closing the detail pane (→ inbox) still returns to the calm empty state
   // instead of immediately re-selecting. Deep-links, the empty roster, and
-  // the pending view are all left untouched. THR-402: while Create team /
-  // Create agent is open the settle still consumes the latch but issues no
+  // the pending view are all left untouched. THR-402: while Create agent
+  // is open the settle still consumes the latch but issues no
   // navigation — a dirty draft's owner gate would block it and its prompt
   // would intercept Create — and closing creation later does not replay it.
   const didAutoSelect = useRef(false);
@@ -177,8 +176,11 @@ export function AgentsPage(): JSX.Element {
           title={t('agents.page.title')}
           lede={t('agents.page.meta')}
         />
+        {/* THR-402 seq51: the team-creation hint next to the page's Create
+            agent action (which lives in the AppBar and is described by it). */}
+        <p id="agents-create-team-hint" data-testid="agents-team-hint" className="text-text-muted mt-1 text-xs">{t('agents.create.teamHint')}</p>
         {/* AGENTS-03 / THR-376 r2 A1b: the creation actions live in the AppBar.
-            THR-402 A1: Create team and Create agent are explicit actions. */}
+            THR-402 seq51: one Create agent action; a manager creates the team. */}
         <TopbarActions>
           {held && (
             <Button
@@ -194,11 +196,7 @@ export function AgentsPage(): JSX.Element {
               <span className="bg-surface-canvas text-text-primary rounded-full px-2 py-0.5 text-xs">{t('agents.create.held.open')}</span>
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={() => openCreate('team')}>
-            <Users aria-hidden="true" />
-            {t('agents.page.createTeam')}
-          </Button>
-          <Button size="sm" onClick={() => openCreate('agent')}>
+          <Button size="sm" aria-describedby="agents-create-team-hint" onClick={() => openCreate()}>
             <Plus aria-hidden="true" />
             {t('agents.page.createAgent')}
           </Button>
@@ -381,7 +379,7 @@ export function AgentsPage(): JSX.Element {
                         onClick={() => {
                           const team = completion.team;
                           setCompletion(null);
-                          openCreate('agent', team);
+                          openCreate(team);
                         }}
                       >
                         <Plus aria-hidden="true" />
@@ -420,17 +418,15 @@ export function AgentsPage(): JSX.Element {
                     ? t('agents.select.body')
                     : t('agents.empty.body')}
                 </p>
-                {/* THR-402 A1: the empty roster offers both creation actions
-                    here, where they stay visible at every width (the roster
-                    rail is height-capped below md). */}
+                {/* THR-402 A1: the empty roster offers Create agent here, where
+                    it stays visible at every width (the roster rail is
+                    height-capped below md); a manager creates the team. */}
                 {agents.length === 0 && !agentsQuery.isLoading && !agentsQuery.isError && (
-                  <div className="mt-4 flex flex-wrap justify-center gap-2">
-                    <Button size="sm" variant="secondary" onClick={() => openCreate('team')}>
-                      {t('agents.page.createTeam')}
-                    </Button>
-                    <Button size="sm" onClick={() => openCreate('agent')}>
+                  <div className="mt-4 flex flex-col items-center gap-2">
+                    <Button size="sm" aria-describedby="agents-empty-team-hint" onClick={() => openCreate()}>
                       {t('agents.page.createAgent')}
                     </Button>
+                    <p id="agents-empty-team-hint" className="text-text-muted text-xs">{t('agents.create.teamHint')}</p>
                   </div>
                 )}
               </div>
@@ -441,7 +437,6 @@ export function AgentsPage(): JSX.Element {
 
       <AddAgentDialog
         open={addOpen}
-        mode={addMode}
         preselectTeam={addPreselect}
         onOpenChange={setAddOpen}
         onCreated={setCompletion}

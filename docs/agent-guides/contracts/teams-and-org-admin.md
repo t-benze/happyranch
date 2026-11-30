@@ -1,7 +1,10 @@
 # Teams and org administration contracts
 
-The canonical [Create team and Create agent Product build specification](../../product/prds/2026-11-26-team-and-agent-creation.md)
-consolidates creation UX and acceptance under THR-402 seq5. PR1901/PR1902 delivered
+The canonical [Create agent (a manager creates its team) Product build specification](../../product/prds/2026-11-26-team-and-agent-creation.md)
+consolidates creation UX and acceptance under THR-402 seq5. Founder seq51 made
+**Create agent** the single creation entry point: there is no separate Create
+team action, and choosing the Manager role creates the manager and its new team
+(same `new_team` manager enrollment). PR1901/PR1902 delivered
 the original entry points and recovery. Founder seq16 requested a later design
 handoff; seq33 then authorized the v1.1 build, delivered by
 [PR1935](https://github.com/t-benze/happyranch/pull/1935) at reviewed/QA head

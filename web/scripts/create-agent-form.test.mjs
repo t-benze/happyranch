@@ -1,4 +1,4 @@
-// Focused Node 24 check for the THR-402 Create team / Create agent form rules
+// Focused Node 24 check for the THR-402 Create agent form rules
 // (`web/src/features/agents/createAgentForm.ts`): the new-input grammars the
 // backend shares, the editable team suggestion, the one-team-field request
 // body, the outcome classes (refused / setup incomplete / unknown) and the
