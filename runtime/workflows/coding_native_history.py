@@ -14,29 +14,12 @@ from copy import deepcopy
 from typing import Any
 
 from runtime.platform.session_backend import CleanupStatus, TerminalReason
-from runtime.workflows.coding_authority_history import _decoded
-from runtime.workflows.coding_bootstrap import decode_row, encode_row, identity
-from runtime.workflows._coding_settings_execution import _read_authority, _read_json
+from runtime.workflows.coding_bootstrap import decode_row
+from runtime.workflows._coding_settings_execution import _read_json
 from runtime.workflows.coding_saved_records import (
     _canonical, _check, _closed, _hash, _integer, _timestamp, _token,
 )
 from runtime.workflows.coding_source_history import _TASK_COLUMNS, _TASK_TYPES
-
-KINDS = ('session_bound', 'launch_reserved', 'launch_observed', 'callback_recorded',
-         'terminal_recorded', 'cleanup_settled', 'held', 'host_reconciled')
-FACTS = {
-    'session_bound': 'claim session_start_audit_id session_purpose session_id',
-    'launch_reserved': 'host retry',
-    'launch_observed': 'host',
-    'callback_recorded': 'accepted attempt_id session_id callback_digest historical_only',
-    'terminal_recorded': 'host accepted_result_id terminal_class positive_no_launch outer_cleanup_pending',
-    'cleanup_settled': 'host_identity claim_token pause_entry_id disposition_bytes_base64 disposition_digest settled execution_unknown settlement_error',
-    'held': 'reason owner_event_ids resume_state required_owner required_action',
-    'host_reconciled': 'host source_owner_event_ids observation_bytes_base64 observation_digest recovery_owner',
-}
-HOST_KEYS = ('logical_request_key execution_key invocation_id host_attempt session_id claim_token claim_owner '
-             'launch_started request_bytes_base64 request_digest handle_id backend terminal_receipt cleanup')
-CLAIM_KEYS = 'token owner invocation_id pause_entry_id pause_generation task_fingerprint claimed_at'
 
 
 def _row(value: Any) -> dict:
@@ -48,38 +31,6 @@ def _row(value: Any) -> dict:
                   'real' if type(item) is float else 'text' if type(item) is str else 'invalid')
         _check(actual in types)
     return row
-
-
-def _audit(conn: Any, budget: Any, row: dict, storage: Any) -> None:
-    from runtime.workflows.coding_start_history import rows, same
-    _integer(row['id'], 1)
-    actual = list(rows(conn, 'audit_log', budget, where='id=?', args=(row['id'],), maximum=1))
-    _check(len(actual) == 1 and same(actual[0], row))
-    storage.add('audit_log', row)
-
-
-def _host(value: Any, claim: dict, sid: str, principal: str, org: str, attempt_id: str, budget: Any) -> dict:
-    host = _closed(value, HOST_KEYS)
-    _check(host['claim_token'] == claim['token'] and host['claim_owner'] == claim['owner']
-           and host['invocation_id'] == claim['invocation_id'] and host['session_id'] == sid
-           and host['host_attempt'] == 0 and type(host['host_attempt']) is int
-           and host['launch_started'] is True)
-    raw = base64.b64decode(host['request_bytes_base64'], validate=True)
-    request = _closed(_read_json(raw, budget, 1048576),
-                      'org invocation_kind logical_id executor_profile enqueued_at retry_attempt agent_id')
-    _check(host['request_digest'] == _hash(raw) and _canonical(request) == raw
-           and request['org'] == org and request['invocation_kind'] == 'task'
-           and request['logical_id'] == host['logical_request_key']
-           and request['retry_attempt'] == 0 and type(request['retry_attempt']) is int)
-    _token(host['logical_request_key'])
-    _check(host['execution_key'] == host['logical_request_key'])
-    _check(request['agent_id'] == principal
-           and host['logical_request_key'] == identity('host', attempt_id, claim['invocation_id'])
-           and type(request['enqueued_at']) in (int, float) and request['enqueued_at'] >= 0)
-    for name in ('handle_id', 'backend'):
-        if host[name] is not None:
-            _token(host[name])
-    return host
 
 
 def _queue_owner(value: Any, *, kind: str, task: dict, source: dict,
@@ -112,161 +63,6 @@ def _queue_owner(value: Any, *, kind: str, task: dict, source: dict,
     if expected is not None:
         _check(owner == expected)
     return owner
-
-
-def _admission(conn: Any, org: str, budget: Any, value: Any, *, callback: bool,
-               command: dict, mapping: dict, roles: dict, source: dict, tasks: dict,
-               run: dict, attempt: dict, native: dict, claim: dict | None, source_ancestors: list, storage: Any) -> None:
-    """Independent original-time predicates; no current roster substitution."""
-    from runtime.workflows._coding_settings_execution import _current_configuration, _native_format, _settings_family
-    from runtime.workflows.coding_start_records import effective_mapping
-    from runtime.workflows.coding_authority_history import _capture_admission
-    from runtime.infrastructure.task_pause_controls import decode_journal
-    from runtime.workflows.coding_start_history import rows, same
-    new = _settings_family(command)
-    value = _closed(value, 'format phase authority manager_teams tasks bindings pause invocation move capacity '
-                    'max_revise_rounds effective_bindings_base64 record'
-                    + (' settings mapping' if new and attempt['stage'] == 'development' else '')
-                    + (' attempt_id revision' if attempt['revision'] > 1 or attempt['attempt_sequence'] > 1 else ''))
-    if new and attempt['stage'] == 'development':
-        _check(same(value['settings'], command['settings']) and same(value['mapping'], command['mapping']))
-    if attempt['revision'] > 1 or attempt['attempt_sequence'] > 1:
-        _check(value['attempt_id'] == attempt['id'] and type(value['revision']) is int and value['revision'] == attempt['revision'])
-    _check(value['format'] == ('workflow-coding-successor-native-admission@1' if attempt['attempt_sequence'] > 1 else 'workflow-coding-revision-native-admission@1' if attempt['revision'] > 1 else _native_format(command, attempt['stage']))
-           and value['phase'] == ('callback' if callback else 'launch'))
-    original_native = value['invocation']
-    _check(same(original_native, native))
-    native = original_native
-    authority = value['authority']
-    grant, snapshot = _read_authority(authority, org, budget)
-    _check(grant == _canonical(command) and authority['admission_record_id'] == identity(
-        'native-admission', attempt['id'], native['id'], run['cas_version']))
-    pin = authority['pin']
-    expected_record = dict(id=authority['admission_record_id'], namespace=pin['namespace'],
-        generation=pin['generation'], request_digest=_hash(grant), admitted_by='service:coding-dispatcher:' + org)
-    _check(same(value['record'], expected_record))
-    _capture_admission(conn, expected_record, authority, budget)
-    storage.add('workflow_admission_records', expected_record)
-    _current_configuration(mapping, snapshot, command, budget)
-    _check(roles == effective_mapping(mapping, command)['roles']
-           and value['manager_teams'] == [roles['agent_manager']['team']]
-           and roles['agent_manager']['principal'] == source['principal'])
-    from runtime.workflows.coding_bootstrap import effective_bindings
-    _check(base64.b64decode(value['effective_bindings_base64'], validate=True) ==
-           effective_bindings(run['instance_id'], roles))
-    _check(type(value['tasks']) is list and 1 <= len(value['tasks']) <= 512)
-    closure = {}
-    for encoded in value['tasks']:
-        row = _row(encoded)
-        _check(row['id'] not in closure)
-        closure[row['id']] = row
-    for key, row in tasks.items():
-        _check(key in closure and same(closure[key], row) and row['cancelled_at'] is None
-               and row['zombie_flagged_at'] is None)
-    leaf = tasks[attempt['task_id']]
-    role = {'development': 'implementer', 'code_review': 'code_reviewer',
-            'qa': 'qa_engineer', 'manager_closeout': 'agent_manager'}[attempt['stage']]
-    _check((leaf['assigned_agent'], leaf['team']) ==
-           (roles[role]['principal'], roles[role]['team']))
-    chain, seen = [], set()
-    current = leaf
-    while True:
-        _check(current['id'] not in seen and len(chain) < 23)
-        seen.add(current['id'])
-        chain.append(current)
-        _check(current['cancelled_at'] is None and current['zombie_flagged_at'] is None
-               and current['team'] == (roles[role]['team'] if new and current['id'] == leaf['id']
-                                       else roles['agent_manager']['team'])
-               and current['status'] not in ('completed', 'failed', 'cancelled', 'superseded'))
-        if current['parent_task_id'] is None:
-            break
-        _check(current['parent_task_id'] in closure)
-        current = closure[current['parent_task_id']]
-    _check(chain[-1]['id'] == source['root_ancestor_id'] and chain[2]['id'] == source['task_id']
-           and same(chain[3:], source_ancestors))
-    for task in closure.values():
-        for key in ('parent_task_id', 'revisit_of_task_id'):
-            _check(task[key] is None or task[key] in closure)
-    pause = _closed(decode_row(value['pause']), 'root_task_id schema_version held generation paused_at resumed_at updated_at actor release_pending_generation admission_journal_json')
-    _check(type(pause['schema_version']) is int)
-    _check(pause['root_task_id'] == source['root_ancestor_id'] and pause['schema_version'] == 1)
-    _integer(pause['generation'])
-    _integer(pause['held'])
-    _check(pause['held'] in (0, 1) and pause['held'] == pause['generation'] % 2
-           and native['generation'] <= pause['generation'])
-    journal = decode_journal(pause['admission_journal_json'])
-    matches = [e for e in journal['entries'] if e['id'] == native['id']]
-    _check(matches == [native] and native['owner'] == 'coding' and native['owner_identity'] == {}
-           and native['task_id'] == leaf['id'] and native['agent'] == attempt['principal']
-           and native['org'] == org and native['root_task_id'] == source['root_ancestor_id']
-           and not native['context'].get('execution_unknown') and not native['context'].get('producer_settled'))
-    f = native['fingerprint']
-    _check(f['brief_digest'] == _hash(leaf['brief'].encode('utf8')) and f['parent'] == leaf['parent_task_id']
-           and f['agent'] == leaf['assigned_agent'] == attempt['principal'])
-    limits = source['budgets']
-    _check(type(value['max_revise_rounds']) is int and value['max_revise_rounds'] == limits['max_revise_rounds']
-           and 1 <= attempt['revision'] <= min(3, limits['coding_revision_limit'])
-           and (attempt['attempt_sequence'] == 1 or attempt['attempt_sequence'] == 2
-                and attempt['stage'] == 'manager_closeout' and limits['coding_same_principal_retry_limit'] >= 1)
-           and limits['coding_attempt_limit'] >= ({'manager_closeout': 4, 'qa': 3, 'code_review': 2}.get(attempt['stage'], 1))
-           and leaf['session_timeout_seconds'] == limits['session_timeout_seconds']
-           and tasks[source['task_id']]['orchestration_step_count'] == limits['source_step']
-           and tasks[source['task_id']]['revision_count'] == limits['source_revision']
-           and run['state'] == attempt['stage'] and run['cas_version'] + (1 if callback else 2) <= limits['coding_event_limit'])
-    if callback:
-        _check(value['capacity'] is None and claim is not None
-               and native['id'] == claim['invocation_id'] == claim['pause_entry_id']
-               and native['fingerprint'] == claim['task_fingerprint'] and native['generation'] == claim['pause_generation']
-               and leaf['status'] == 'in_progress' and leaf['block_kind'] is None
-               and leaf['current_session_id'] == native['session_id'] == attempt['session_id']
-               and leaf['orchestration_step_count'] == f['count'] + 1
-               and native['phase'] in ('possible_launch', 'running', 'result_processing'))
-    else:
-        _check(pause['held'] == 0 and native['generation'] == pause['generation']
-               and native['phase'] == 'prepared' and leaf['status'] == 'pending'
-               and leaf['current_session_id'] is None and leaf['block_kind'] is None
-               and f['count'] == leaf['orchestration_step_count'] and f['session_id'] is None)
-        capacity = _closed(value['capacity'], 'sessions tasks work_hours')
-        _check(type(capacity['sessions']) is list and len(capacity['sessions']) <= 1024
-               and capacity['tasks'] == [] and capacity['work_hours'] == [])
-        for session in capacity['sessions']:
-            _check(type(session) is list and len(session) == 3 and all(type(v) is str and v for v in session)
-                   and (session[1] != attempt['principal'] or session[0] == leaf['id']))
-    if value['move'] is not None:
-        from runtime.infrastructure.team_move_store import MoveRequest, _decode
-        move = decode_row(value['move'])
-        request = _decode(MoveRequest, move['request_bytes'])
-        actual = list(rows(conn, 'team_move_operations', budget,
-            where='operation_id=?', args=(move['operation_id'],), maximum=1))
-        _check(len(actual) == 1 and actual[0]['request_bytes'] == move['request_bytes']
-               and actual[0]['request_digest'] == move['request_digest'] == _hash(move['request_bytes'])
-               and request.org_slug == org and move['active_slot'] == 1)
-        affected = set(request.affected_agents)
-        def referenced(item):
-            if type(item) is dict:
-                return (any(item.get(k) in affected for k in ('agent', 'manager_agent', 'principal')
-                            if type(item.get(k)) is str) or item.get('team') == request.source_team
-                        or any(referenced(v) for v in item.values()))
-            return type(item) is list and any(referenced(v) for v in item)
-        _check(not referenced(roles))
-        for task in closure.values():
-            _check(task['team'] != request.source_team and task['assigned_agent'] not in affected)
-            if task['assigned_agent'] is None and task['status'] not in ('completed', 'failed', 'cancelled', 'superseded'):
-                team = next(t for t in snapshot['teams'] if t['name'] == task['team'])
-                manager = team['manager']
-                _check((manager if type(manager) is str else manager['principal']) not in affected)
-            for name in ('active_chain', 'active_fanout'):
-                if task[name] is not None:
-                    _check(not referenced(json.loads(task[name])))
-        _check(type(value['bindings']) is list and len(value['bindings']) <= 512)
-        for bound in value['bindings']:
-            _closed(bound, 'instance_id binding')
-            binding = decode_row(bound['binding'])
-            _check(_hash(binding['binding_bytes']) == binding['binding_digest'])
-            payload = _read_json(binding['binding_bytes'], budget, 1048576)
-            # Coding bindings carry unselected replacements as history. Only
-            # the independently reconstructed effective four-role set is live.
-            _check(not referenced(roles if bound['instance_id'] == run['instance_id'] else payload))
 
 
 def fold_heartbeats(conn: Any, org: str, budget: Any, storage: Any, tasks: dict,

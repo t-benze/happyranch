@@ -27,68 +27,6 @@ def task_brief(work: dict) -> str:
             'no developer head or approval exists.\n' + work['brief'])
 
 
-def review_brief(work: dict) -> str:
-    return ('Independently review the exact coding subject in the bound supplement.\n'
-            'Use existing authorized repository tools; unavailable access requires BLOCK.\n'
-            'Return genuine APPROVE, REQUEST_CHANGES or BLOCK with findings.\n' + work['brief'])
-
-
-def review_scope(*, org: str, instance: str, command: dict, roles: dict,
-                 developer: dict, subject: dict) -> dict:
-    """Same-team first-edge scope; unrelated cross-team @3 pins stay reserved."""
-    return dict(format='workflow-coding-review-scope@1', org_slug=org, instance_id=instance,
-        attempt_id=identity('attempt', instance, 2), stage='code_review', role='code_reviewer',
-        principal=roles['code_reviewer']['principal'], team=roles['code_reviewer']['team'],
-        revision=1, attempt_sequence=1, assignment_generation=1, release=command['release'],
-        mapping_digest=command['mapping']['digest'], context_id=identity('context', instance),
-        authorization=identity('authorization', instance), work_scope=command['work'],
-        subject=subject, developer=dict(attempt_id=developer['id'], task_id=developer['task_id'],
-            session_id=developer['session_id'], result_id=developer['result_id'], principal=developer['principal']))
-
-
-def qa_brief(work: dict) -> str:
-    return ('Independently QA the exact produced and approved coding subject in the bound supplement.\n'
-            'Use existing authorized repository tools; unavailable access or proof requires BLOCK.\n'
-            'Return genuine PASS, REVISE or BLOCK with your own findings.\n' + work['brief'])
-
-
-def qa_scope(*, org: str, instance: str, command: dict, roles: dict, developer: dict,
-             reviewer: dict, subject: dict, task_id: str) -> dict:
-    return dict(format='workflow-coding-qa-scope@1', org_slug=org, instance_id=instance,
-        attempt_id=identity('attempt', instance, 3), task_id=task_id, stage='qa', role='qa_engineer',
-        principal=roles['qa_engineer']['principal'], team=roles['qa_engineer']['team'],
-        revision=1, attempt_sequence=1, assignment_generation=1, release=command['release'],
-        mapping=command['mapping'], mapping_digest=command['mapping']['digest'], context_id=identity('context', instance),
-        authorization=identity('authorization', instance), work_scope=command['work'], subject=subject,
-        developer=dict(attempt_id=developer['id'], task_id=developer['task_id'],
-            session_id=developer['session_id'], result_id=developer['result_id'],
-            principal=developer['principal'], outcome='produced', subject=subject),
-        reviewer=dict(attempt_id=reviewer['id'], task_id=reviewer['task_id'],
-            session_id=reviewer['session_id'], result_id=reviewer['result_id'],
-            principal=reviewer['principal'], outcome='APPROVE', subject=subject))
-
-
-def final_brief(work: dict) -> str:
-    return ('Finalize only your own exact coding subject using the consumed final-manager supplement.\n'
-            'Use the LOCAL workflows coding finalize command once, current original SID, no decisions/jobs.\n'
-            'Preserve intent/action/remote receipts before your FINAL genuine callback; unavailable authority holds.\n'
-            + work['brief'])
-
-
-def final_scope(*, org: str, instance: str, command: dict, roles: dict, qa: dict,
-                subject: dict, task_id: str, upstream: dict, repository_reference: dict | None = None) -> dict:
-    scope = dict(format='workflow-coding-final-scope@1', org_slug=org, instance_id=instance,
-        attempt_id=identity('attempt', instance, 4), task_id=task_id, stage='agent_manager', role='agent_manager',
-        principal=roles['agent_manager']['principal'], team=roles['agent_manager']['team'],
-        revision=1, attempt_sequence=1, assignment_generation=1, release=command['release'],
-        mapping=command['mapping'], mapping_digest=command['mapping']['digest'], context_id=identity('context', instance),
-        authorization=identity('authorization', instance), work_scope=command['work'], subject=subject,
-        predecessor_id=qa['id'], upstream_results=upstream)
-    if repository_reference is not None:
-        scope.update(format='workflow-coding-final-scope@2', repository_reference=repository_reference)
-    return scope
-
-
 def pinned_rows(*, org: str, command: dict, source: dict, native_source: dict,
                 authority: dict, mapping: dict, roles: dict, template: dict,
                 carrier_id: str, instance_id: str, created_at: str) -> tuple[dict, dict, dict]:
@@ -176,7 +114,3 @@ def journal_rows(pins: dict) -> list:
                 key = row.get('id', row.get('namespace', row.get('instance_id')))
             records.append(dict(table=table, id=key, record=encode_row(row)))
     return records
-
-
-def effective_bindings(instance: str, roles: dict) -> bytes:
-    return _canonical(dict(format='workflow-coding-effective-bindings@1', instance_id=instance, bindings=roles))

@@ -30,6 +30,9 @@ K03/F02 remove the cleared old Coding start, progression and revision-writer mod
 
 K04 removes the unmounted old Coding native replay, progression history and cancellation reconstruction definitions. Current native observations, sequential source recognition and retained-absence helpers keep their original providers.
 
+
+K05/F03 remove the cleared old Coding cancellation, progression and revision history providers after their last callers. Current sequential native and budget helpers are retained.
+
 ## S9 shared-reader ownership
 
 Shared bounded acquisition remains in
