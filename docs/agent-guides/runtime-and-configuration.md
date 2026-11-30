@@ -1839,6 +1839,58 @@ loaded orgs, without the job list's pagination limit.
 
 ### Current metrics freshness and restart epochs (THR-408 P1)
 
+Health P3 adds exclusive `tasks.states` and `jobs_liveness` without changing
+the legacy numeric/nullable population gauges. `tasks.reconciliation_delta`
+and `jobs_liveness.reconciliation_delta` are zero on complete reads; null means
+the source population could not be read. Terminal tasks are excluded.
+
+Task mapping uses current lifecycle, ownership and SessionTracker bindings:
+authoritative sequential/coding carriers → `internal_carrier`; exact current
+session + in_progress/NULL block + known noncarrier ownership → `executing`;
+delegated block → `parked_delegated`; escalated → `human_waiting`; job block →
+`waiting_on_jobs`; held pending → `waiting_control`; other known-owned pending →
+`queued_eligible`; missing/conflicting evidence → `unknown`. Carrier evidence
+comes from workflow ownership or `workflow_seq_runs.carrier_task_id`, never an
+ID prefix. A tracked carrier/wait or mismatched session is unknown, with
+`tasks.conflicting` disclosing that subset. Root-held controls propagate through
+the parent chain (maximum depth 64); missing/cyclic/deeper ancestry is unknown.
+A held root can still have a genuinely executing session while Pause drains it;
+held alone is not contradictory execution evidence. Pending eligibility means
+record eligibility only, not a supervisor queue slot. Provider/admission reasons
+are not inferred. None of these states proves useful progress.
+
+`jobs_liveness.counts.live + counts.unknown` equals `jobs_in_flight`, the exact
+persisted running population, including beyond the list route's default 50.
+Unknown reasons partition unknown (stale is a reason, not a third state).
+The existing Linux `observe_job_fences` is the sole native observer; only a
+successful fresh sample's positive recorded holders without timeout conflict
+count live. No holder is unresolved, never dead. Unavailable/failed observation,
+unsupported platform and >1024 running jobs in one org all remain unknown.
+
+Observation runs off the request/collector path in one per-registry background
+worker, sharing a 1s deadline across loaded orgs. Refresh is demand-driven, at
+least 30s apart; maximum trustworthy age is 45s (equality fresh, strictly greater
+stale/unknown). This advisory horizon allows 15s scheduling jitter after a
+30s refresh opportunity, without claiming continuous liveness. Cold/expired
+reads do not block. The actual probe's start time and monotonic age survive API
+refresh; a slow refresh cannot make old evidence live. `observed_at` is the
+oldest attempted sample across included orgs and `age_seconds` its elapsed age.
+`coverage.observed` counts jobs in complete observations, including no-holder
+results; `unobserved` and `supported` disclose gaps. Stale coverage remains
+historical; each stale sample contributes no live jobs. Partial sources can
+coexist with fresh live observations elsewhere. Method, refresh/age/job/time
+limits and fixed reason counts are explicit. No per-job/process IDs or lists
+are added to the dashboard. These clocks are independent of `as_of` and
+`sources.jobs` (the persisted status read time).
+
+Root/DB attachment and running-row identity/population changes, failed source
+reads, registry replacement and daemon restart invalidate cached liveness.
+An invalidated in-flight worker cannot republish old evidence, even if the
+previous population returns. Cache state is advisory only, changes no source
+record or job-fence semantics, and authorizes no cleanup/recovery. See the
+[observability contract](contracts/observability.md) and focused standalone
+metrics check in [local CI](../operations/local-ci.md#current-metrics-freshness-and-cost-observation).
+
 The current payload adds `as_of` (UTC server composition completion time),
 `daemon_started_at` (UTC pre-import process anchor), and `boot_id` (random UUID
 per daemon process). Registry/runtime replacement in the same process does not

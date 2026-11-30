@@ -16,6 +16,38 @@ The legacy gauge fields `tasks.pending_and_in_flight`, `jobs_in_flight`,
 source is unavailable at that observation; see each source's freshness block.
 The Health stat cards display null as an em dash and preserve numeric formatting.
 
+Health's additive `tasks.states` partitions exactly the nonterminal
+`pending`/`in_progress`/`escalated` population: `internal_carrier`, `executing`,
+`parked_delegated`, `human_waiting`, `waiting_on_jobs`, `waiting_control`,
+`queued_eligible`, `unknown`. `conflicting` is a subset of unknown, never another
+state to sum. `reconciliation_delta` is zero after a complete read; unavailable
+reads return null counts. Ownership tables identify carriers, never task names.
+Execution requires a matching current tracked session and known ownership;
+eligible pending records do not establish supervisor queue admission.
+
+`jobs_in_flight` remains the exact persisted running count. `jobs_liveness`
+partitions it into `counts.live` and `counts.unknown`, with zero reconciliation
+delta, fixed unknown-reason counts and observation coverage. A positive sampled
+recorded flock holder is advisory liveness only; no holder never proves dead.
+Conflicting, failed, unsupported and over-limit evidence stays unknown.
+`observed_at`/`age_seconds` refer to the oldest actual cached probe attempt,
+independent of response `as_of` and the persisted-status `sources.jobs` clock.
+Coverage counts jobs examined by a complete observation, including jobs with no
+holder; stale coverage is historical, not current-live coverage.
+
+The per-registry cache refreshes on demand no sooner than 30s, with at most one
+background worker and one shared 1s observer deadline. Each org is capped at
+1024 jobs; an over-limit org is entirely unknown while its exact count survives.
+Cold/invalidation reads return unknown without waiting. At age **>45s** the
+sample contributes only unknown/stale, even during a refresh; equality is fresh.
+The 30s cadence leaves 15s of scheduling allowance within this advisory horizon;
+it promises neither continuous observation nor cleanup authority. A cache read
+never renews time. Root/DB attachment or running identity/population changes
+invalidate immediately; failed source reads invalidate too. Late workers cannot
+publish across invalidation, even if the same population returns. Registry or
+process replacement starts cold. No job/source records are mutated, no new probe
+is invented and public `/health` remains unchanged. No evidence list is added.
+
 `persistence.last_success_at` advances only after append returns successfully;
 `failures_total` accumulates contained write-cycle failures. The persistence
 clock becomes stale above 180s even while live reads succeed. `boot_id` is a

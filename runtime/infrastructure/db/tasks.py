@@ -3779,6 +3779,64 @@ class TasksMixin:
         )
         return [row["id"] for row in cursor.fetchall()]
 
+    def health_task_counts(self, active_sessions: list[tuple[str, str, str]]) -> dict:
+        """Exclusive advisory states in one read snapshot; never admission authority."""
+        states = dict.fromkeys(("internal_carrier", "executing", "parked_delegated",
+            "human_waiting", "waiting_on_jobs", "waiting_control", "queued_eligible", "unknown"), 0)
+        with self.coherent_read_view() as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            ownership = ("SELECT task_id,kind FROM workflow_task_ownership" if "workflow_task_ownership" in tables
+                         else "SELECT NULL task_id,NULL kind WHERE 0")
+            carriers = ("SELECT carrier_task_id task_id FROM workflow_seq_runs" if "workflow_seq_runs" in tables
+                        else "SELECT NULL task_id WHERE 0")
+            controls = ("SELECT root_task_id,held FROM task_pause_controls" if "task_pause_controls" in tables
+                        else "SELECT NULL root_task_id,0 held WHERE 0")
+            rows = conn.execute(f"""
+                WITH RECURSIVE ownership AS ({ownership}), carriers AS ({carriers}), controls AS ({controls}),
+                tree(id,held,depth) AS (
+                    SELECT t.id,COALESCE(p.held,0),0 FROM tasks t
+                    LEFT JOIN controls p ON p.root_task_id=t.id WHERE t.parent_task_id IS NULL
+                    UNION ALL SELECT t.id,r.held,r.depth+1 FROM tasks t JOIN tree r ON t.parent_task_id=r.id
+                    WHERE r.depth<64
+                ), active AS (
+                    SELECT json_extract(value,'$[0]') id, COUNT(*) n,
+                        MAX(json_extract(value,'$[1]')) agent, MAX(json_extract(value,'$[2]')) session
+                    FROM json_each(?) GROUP BY json_extract(value,'$[0]')
+                ), facts AS (
+                    SELECT t.status,t.block_kind,r.held,r.depth,o.kind,
+                        (o.kind IN ('seq_carrier','coding_carrier') OR c.task_id IS NOT NULL) carrier,
+                        COALESCE(a.n,0) active,
+                        (a.n=1 AND a.agent=t.assigned_agent AND a.session=t.current_session_id) matching,
+                        (c.task_id IS NOT NULL AND o.kind IS NOT NULL AND o.kind!='seq_carrier') owner_conflict
+                    FROM tasks t LEFT JOIN tree r ON r.id=t.id
+                    LEFT JOIN ownership o ON o.task_id=t.id LEFT JOIN carriers c ON c.task_id=t.id
+                    LEFT JOIN active a ON a.id=t.id
+                    WHERE t.status IN ('pending','in_progress','escalated')
+                ), conflicts AS (
+                    SELECT *, CASE WHEN owner_conflict OR
+                        (active>0 AND (carrier OR status!='in_progress' OR block_kind IS NOT NULL
+                                     OR NOT COALESCE(matching,0))) OR
+                        (status!='in_progress' AND block_kind IS NOT NULL)
+                        THEN 1 ELSE 0 END conflicting FROM facts
+                ), classified AS (
+                    SELECT conflicting, CASE
+                        WHEN conflicting OR depth IS NULL THEN 'unknown'
+                        WHEN carrier THEN 'internal_carrier'
+                        WHEN status='in_progress' AND block_kind IS NULL AND matching
+                             AND kind IS NOT NULL THEN 'executing'
+                        WHEN status='in_progress' AND block_kind='delegated' THEN 'parked_delegated'
+                        WHEN status='escalated' THEN 'human_waiting'
+                        WHEN status='in_progress' AND block_kind='blocked_on_job' THEN 'waiting_on_jobs'
+                        WHEN status='pending' AND held THEN 'waiting_control'
+                        WHEN status='pending' AND kind IS NOT NULL THEN 'queued_eligible'
+                        ELSE 'unknown' END state FROM conflicts
+                ) SELECT state,COUNT(*) n,SUM(conflicting) conflicting FROM classified GROUP BY state
+            """, (json.dumps(active_sessions),)).fetchall()
+        for row in rows:
+            states[row['state']] = row['n']
+        return {"states": states, "population": sum(row['n'] for row in rows),
+                "conflicting": sum(row['conflicting'] for row in rows)}
+
     @_synchronized
     def list_blocked_with_kind(self, kind) -> list[str]:
         """Return IDs of parked tasks with the given block_kind.
