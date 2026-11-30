@@ -208,6 +208,12 @@ export interface FetchBlobOptions {
   maxBytes?: number;
   /** Abort the request/read (e.g. the viewer closed). */
   signal?: AbortSignal;
+  /**
+   * Called once the final response is known to grant access (2xx status,
+   * target still current), before the body is read. Lets the viewer leave its
+   * "checking access" state without waiting for the whole body.
+   */
+  onAccessGranted?: () => void;
 }
 
 export interface FetchedBlob {
@@ -263,7 +269,7 @@ async function fencedBoundedBlob(fenced: Fenced, maxBytes: number): Promise<Fetc
  * never creates an object URL or touches the DOM.
  */
 async function fetchDownloadBlob(path: string, options: FetchBlobOptions = {}): Promise<FetchedBlob> {
-  const { maxBytes, signal } = options;
+  const { maxBytes, signal, onAccessGranted } = options;
   const pinned = await pinTarget(true);
   let token = await pinnedToken(true);
   let fenced = await downloadWithToken(path, token, pinned, signal);
@@ -286,6 +292,8 @@ async function fetchDownloadBlob(path: string, options: FetchBlobOptions = {}): 
     throw parseArtifactError(fenced.res.status, body);
   }
 
+  if (isStaleTarget(fenced.captured)) throw staleOutcome(true);
+  onAccessGranted?.();
   if (maxBytes !== undefined) return fencedBoundedBlob(fenced, maxBytes);
   return { blob: await fencedBlob(fenced), truncated: false };
 }

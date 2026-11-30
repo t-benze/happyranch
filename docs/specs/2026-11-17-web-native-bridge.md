@@ -13,7 +13,9 @@ connection build. Its theme bootstrap is a same-origin blocking classic
 `/theme-boot.js`, leaving the built entry free of inline scripts and event
 handlers. This supports the opt-in main loader's `script-src 'self'`;
 its `style-src 'self' 'unsafe-inline'`, `connect-src 'self'`,
-`img-src 'self' data: blob:` and `font-src 'self'` are unchanged. The existing
+`img-src 'self' data: blob:` and `font-src 'self'` are unchanged (THR-413 later
+added `media-src 'self' blob:` to both main loaders for the attachment viewer's
+audio/video; nothing else changed). The existing
 Linux main loader inventoried the manifest as a normal dist file; packaging
 consumption was later cutover work. S7-L1 now validates the Main manifest during
 Debian packaging with the trusted Assets reader. This preparation changed

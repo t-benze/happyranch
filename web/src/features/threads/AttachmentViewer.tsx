@@ -15,6 +15,15 @@
  *   - A source-access failure (sign-in, denied, missing, expired, deleted)
  *     takes precedence over any renderer fallback, so even unsupported or
  *     over-budget files are probed before their fallback is shown.
+ *   - Access generations: every deliberate access attempt (open, Retry) starts
+ *     a new generation. A refusal returned by any request (preview or
+ *     Download) ends the generation: in-flight preview reads are aborted and
+ *     every older preview/renderer completion is dropped, so a late 200 body
+ *     can never restore the filename, content or Download. Download stays
+ *     disabled while access is still being checked (V01).
+ *   - Work budgets run before rendering/decoding: Markdown code-point/line and
+ *     node caps, the highlighting line guard, image header dimensions/frames
+ *     and a bounded static-SVG inspection.
  */
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
@@ -29,6 +38,7 @@ import {
   LogIn,
   RotateCcw,
   Scan,
+  ShieldAlert,
   TriangleAlert,
   X,
   ZoomIn,
@@ -50,8 +60,12 @@ import { artifacts as artifactsApi } from '@/lib/api';
 import type { ThreadAttachment } from '@/lib/api/types';
 import {
   accessFailureOf,
+  admitImage,
   boundText,
+  countLines,
   decodeText,
+  inspectSvg,
+  readImageHeader,
   fetchBudget,
   PREVIEW_BUDGETS,
   previewFamily,
@@ -67,7 +81,7 @@ import './attachmentViewer.css';
 
 const AttachmentPdfView = lazy(() => import('./AttachmentPdfView'));
 
-type Notice = 'unsupported' | 'tooLarge' | 'tooComplex' | 'codec' | 'decode' | 'notText' | 'passwordPdf';
+type Notice = 'unsupported' | 'tooLarge' | 'tooComplex' | 'unsafeSvg' | 'codec' | 'decode' | 'notText' | 'passwordPdf';
 
 type ViewState =
   | { kind: 'loading' }
@@ -75,11 +89,11 @@ type ViewState =
   | { kind: 'failed' }
   | { kind: 'notice'; notice: Notice }
   | { kind: 'empty' }
-  | { kind: 'markdown'; text: string }
+  | { kind: 'markdown'; text: string; highlight: boolean }
   | { kind: 'text'; text: string; lineCount: number; partial: PartialLimit | null }
-  | { kind: 'image'; url: string; svg: boolean }
+  | { kind: 'image'; url: string; svg: boolean; width: number | null; height: number | null }
   | { kind: 'pdf'; data: Uint8Array }
-  | { kind: 'media'; url: string; video: boolean };
+  | { kind: 'media'; url: string; video: boolean; mime: string };
 
 type DownloadState = 'idle' | 'starting' | 'started' | 'failed';
 
@@ -91,10 +105,18 @@ function fetchBytes(
   attachment: ThreadAttachment,
   maxBytes: number,
   signal: AbortSignal,
+  onAccessGranted: () => void,
 ) {
+  const options = { maxBytes, signal, onAccessGranted };
   return attachment.thread_attachment_id
-    ? artifactsApi.fetchThreadAttachmentBlob(slug, threadId, attachment.thread_attachment_id, { maxBytes, signal })
-    : artifactsApi.fetchArtifactBlob(slug, attachment.artifact_name, { maxBytes, signal });
+    ? artifactsApi.fetchThreadAttachmentBlob(slug, threadId, attachment.thread_attachment_id, options)
+    : artifactsApi.fetchArtifactBlob(slug, attachment.artifact_name, options);
+}
+
+/** Bounded plain-text fallback for a Markdown file that exceeds a formatting budget. */
+function markdownAsText(text: string, limit: PartialLimit): ViewState {
+  const bounded = boundText(text);
+  return { kind: 'text', text: bounded.text, lineCount: bounded.lineCount, partial: bounded.limit ?? limit };
 }
 
 /** Resolve the preview for one attachment. Object URLs are pushed to `urls`. */
@@ -105,6 +127,7 @@ async function loadPreview(
   family: PreviewFamily,
   signal: AbortSignal,
   urls: string[],
+  onAccessGranted: () => void,
 ): Promise<ViewState> {
   const budget = fetchBudget(family);
   const declared = attachment.size_bytes;
@@ -114,7 +137,7 @@ async function loadPreview(
     && family !== 'markdown' && family !== 'text' && family !== 'html';
   let fetched;
   try {
-    fetched = await fetchBytes(slug, threadId, attachment, budget === null || knownOver ? 0 : budget, signal);
+    fetched = await fetchBytes(slug, threadId, attachment, budget === null || knownOver ? 0 : budget, signal, onAccessGranted);
   } catch (error) {
     if (signal.aborted) throw error;
     const reason = accessFailureOf(error);
@@ -133,7 +156,10 @@ async function loadPreview(
       if (text === null) return { kind: 'notice', notice: 'notText' };
       if (text.length === 0 && !truncated) return { kind: 'empty' };
       if (family === 'markdown' && !truncated && blob.size <= PREVIEW_BUDGETS.markdownBytes) {
-        return { kind: 'markdown', text };
+        // Formatted only within the text display bounds too (200k code points
+        // / 10k lines); otherwise bounded text with the reached-limit notice.
+        if (boundText(text).limit) return markdownAsText(text, 'markdownBytes');
+        return { kind: 'markdown', text, highlight: countLines(text) <= PREVIEW_BUDGETS.highlightLines };
       }
       const bounded = boundText(text);
       const partial: PartialLimit | null = bounded.limit
@@ -145,9 +171,29 @@ async function loadPreview(
     case 'svg': {
       if (truncated) return { kind: 'notice', notice: 'tooLarge' };
       if (blob.size === 0) return { kind: 'notice', notice: 'decode' };
-      const url = URL.createObjectURL(new Blob([blob], { type: renderMimeType(attachment.display_name, attachment.content_type, family) }));
+      // Admission before any byte reaches a decoder: raster dimensions and
+      // frames from the header (V07/V10); static SVG by bounded inspection
+      // (V07/V08/V10). SVG is still only ever shown as <img> from a blob URL.
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let width: number | null = null;
+      let height: number | null = null;
+      if (family === 'svg') {
+        const text = decodeText(bytes, false);
+        const verdict = text === null ? 'malformed' : inspectSvg(text);
+        if (verdict === 'unsafe') return { kind: 'notice', notice: 'unsafeSvg' };
+        if (verdict === 'tooComplex') return { kind: 'notice', notice: 'tooComplex' };
+        if (verdict === 'malformed') return { kind: 'notice', notice: 'decode' };
+      } else {
+        const header = readImageHeader(bytes);
+        const verdict = admitImage(header);
+        if (verdict === 'tooComplex') return { kind: 'notice', notice: 'tooComplex' };
+        if (verdict === 'malformed' || !header) return { kind: 'notice', notice: 'decode' };
+        width = header.width;
+        height = header.height;
+      }
+      const url = URL.createObjectURL(new Blob([bytes], { type: renderMimeType(attachment.display_name, attachment.content_type, family) }));
       urls.push(url);
-      return { kind: 'image', url, svg: family === 'svg' };
+      return { kind: 'image', url, svg: family === 'svg', width, height };
     }
     case 'pdf': {
       if (truncated) return { kind: 'notice', notice: 'tooLarge' };
@@ -158,9 +204,10 @@ async function loadPreview(
     case 'video': {
       if (truncated) return { kind: 'notice', notice: 'tooLarge' };
       if (blob.size === 0) return { kind: 'notice', notice: 'decode' };
-      const url = URL.createObjectURL(new Blob([blob], { type: renderMimeType(attachment.display_name, attachment.content_type, family) }));
+      const mime = renderMimeType(attachment.display_name, attachment.content_type, family);
+      const url = URL.createObjectURL(new Blob([blob], { type: mime }));
       urls.push(url);
-      return { kind: 'media', url, video: family === 'video' };
+      return { kind: 'media', url, video: family === 'video', mime };
     }
     default:
       return { kind: 'notice', notice: 'unsupported' };
@@ -171,6 +218,7 @@ const NOTICE_COPY: Record<Notice, { title: string; detail?: string; icon: Lucide
   unsupported: { title: 'unsupported', icon: FileQuestion, tone: 'neutral' },
   tooLarge: { title: 'tooLargeTitle', detail: 'tooLargeDetail', icon: FileX, tone: 'neutral' },
   tooComplex: { title: 'tooComplexTitle', detail: 'tooComplexDetail', icon: FileX, tone: 'neutral' },
+  unsafeSvg: { title: 'unsafeSvgTitle', detail: 'unsafeSvgDetail', icon: ShieldAlert, tone: 'warn' },
   codec: { title: 'codecTitle', detail: 'codecDetail', icon: FileX, tone: 'neutral' },
   decode: { title: 'decodeTitle', detail: 'decodeDetail', icon: TriangleAlert, tone: 'bad', retry: true },
   notText: { title: 'notTextTitle', detail: 'notTextDetail', icon: FileX, tone: 'neutral' },
@@ -220,12 +268,15 @@ const IMAGE_ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 
 function ImagePreview({
   url,
+  svg,
   name,
   onTooComplex,
   onDecodeFailed,
   onDimensions,
 }: {
   url: string;
+  /** Static SVG: an <img> from a blob URL only (already inspected); never inline. */
+  svg: boolean;
   name: string;
   onTooComplex: () => void;
   onDecodeFailed: () => void;
@@ -314,13 +365,16 @@ function ImagePreview({
           src={url}
           alt=""
           className={zoom === 'fit' ? 'max-h-full max-w-full object-contain' : 'block'}
+          data-svg={svg ? '' : undefined}
           onLoad={(event) => {
             const img = event.currentTarget;
-            if (img.naturalWidth * img.naturalHeight > PREVIEW_BUDGETS.imagePixels) {
+            // Rasters were admitted from their header before decode; this is a
+            // backstop. SVG intrinsic size is a layout size, not decoded pixels.
+            if (!svg && img.naturalWidth * img.naturalHeight > PREVIEW_BUDGETS.imagePixels) {
               onTooComplex();
               return;
             }
-            onDimensions(img.naturalWidth, img.naturalHeight);
+            if (!svg) onDimensions(img.naturalWidth, img.naturalHeight);
             measure();
           }}
           onError={onDecodeFailed}
@@ -330,13 +384,76 @@ function ImagePreview({
   );
 }
 
+/**
+ * Native audio/video, paused until Play. A load failure (a content-security
+ * policy refusal, a network/read error) is reported as the retryable preview
+ * failure; only a real "can't play this type/encoding" result is the codec
+ * state (V09), and a decode error is V10.
+ */
+function MediaPreview({
+  url,
+  video,
+  mime,
+  onFailure,
+}: {
+  url: string;
+  video: boolean;
+  mime: string;
+  onFailure: (next: ViewState) => void;
+}): JSX.Element {
+  const policyBlocked = useRef(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const onViolation = (event: SecurityPolicyViolationEvent) => {
+      const directive = event.effectiveDirective || event.violatedDirective;
+      if (directive.startsWith('media-src') || event.blockedURI === 'blob' || event.blockedURI.startsWith('blob:')) {
+        policyBlocked.current = true;
+      }
+    };
+    document.addEventListener('securitypolicyviolation', onViolation);
+    return () => {
+      document.removeEventListener('securitypolicyviolation', onViolation);
+      window.clearTimeout(timer.current);
+    };
+  }, []);
+  const onError = (element: HTMLMediaElement) => {
+    // The policy-violation event is queued separately; let it land first.
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      const code = element.error?.code;
+      if (policyBlocked.current) onFailure({ kind: 'failed' });
+      else if (code === MediaError.MEDIA_ERR_DECODE) onFailure({ kind: 'notice', notice: 'decode' });
+      // SRC_NOT_SUPPORTED is the codec state only when the policy did not
+      // refuse the load (a refusal is reported through the event above).
+      else if (code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED || element.canPlayType(mime) === '') {
+        onFailure({ kind: 'notice', notice: 'codec' });
+      }
+      else onFailure({ kind: 'failed' });
+    }, 0);
+  };
+  return video ? (
+    <div className="bg-surface-sunken aspect-video w-full max-w-4xl">
+      <video
+        src={url}
+        controls
+        preload="metadata"
+        playsInline
+        className="size-full object-contain"
+        onError={(event) => onError(event.currentTarget)}
+      />
+    </div>
+  ) : (
+    <audio src={url} controls preload="metadata" className="w-full max-w-xl" onError={(event) => onError(event.currentTarget)} />
+  );
+}
+
 function SourceText({ text, lineCount, name }: { text: string; lineCount: number; name: string }): JSX.Element {
   const { t } = useTranslation();
   const gutter = useMemo(() => Array.from({ length: Math.max(1, lineCount) }, (_, i) => i + 1).join('\n'), [lineCount]);
   return (
     <div
-      role="region"
-      aria-label={t(K('previewRegion'), { name })}
+      role="group"
+      aria-label={t(K('wideContent'), { name })}
       tabIndex={0}
       className="focus-visible:ring-ring overflow-x-auto px-4 py-3 focus-visible:ring-2 focus-visible:outline-none sm:px-6"
     >
@@ -351,18 +468,21 @@ function SourceText({ text, lineCount, name }: { text: string; lineCount: number
 export interface AttachmentViewerProps {
   /** The attachment to preview; `null` = closed. */
   attachment: ThreadAttachment | null;
+  /** The org/thread the selection was opened under (never the current route's). */
   slug: string;
   threadId: string;
+  /** Identity of the source (org/thread/native target); a change is a fresh viewer. */
+  sourceKey?: string;
   onClose: () => void;
 }
 
-export function AttachmentViewer({ attachment, slug, threadId, onClose }: AttachmentViewerProps): JSX.Element {
+export function AttachmentViewer({ attachment, slug, threadId, sourceKey = '', onClose }: AttachmentViewerProps): JSX.Element {
   return (
     <Dialog open={attachment !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
       {attachment && (
         <ViewerContent
           // A different attachment is a fresh viewer: state, fetch and URLs reset.
-          key={attachment.thread_attachment_id ?? `artifact:${attachment.artifact_name}`}
+          key={`${sourceKey}|${attachment.thread_attachment_id ?? `artifact:${attachment.artifact_name}`}`}
           attachment={attachment}
           slug={slug}
           threadId={threadId}
@@ -380,24 +500,56 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   const [download, setDownload] = useState<DownloadState>('idle');
   const [helpOpen, setHelpOpen] = useState(false);
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
+  // V01 "checking access": Download stays disabled until the preview request
+  // has a granting response (or has settled without an access refusal).
+  const [accessKnown, setAccessKnown] = useState(false);
   const titleRef = useRef<HTMLParagraphElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<Element | null>(typeof document === 'undefined' ? null : document.activeElement);
   const helpId = useId();
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
+  // Access generation (see the module comment). `generation.current` is the
+  // live one; `viewGeneration` is the generation whose result is on screen, so
+  // renderer callbacks created for it are dropped once it has ended.
+  const generation = useRef(0);
+  const previewController = useRef<AbortController | null>(null);
+  const [viewGeneration, setViewGeneration] = useState(0);
+
+  /** Apply a preview/renderer outcome only if its generation is still live. */
+  const settle = useCallback((gen: number, next: ViewState) => {
+    if (!mounted.current || generation.current !== gen) return;
+    setState(next);
+  }, []);
 
   useEffect(() => {
+    const gen = ++generation.current;
     const controller = new AbortController();
+    previewController.current = controller;
     const urls: string[] = [];
-    let live = true;
     setState({ kind: 'loading' });
+    setViewGeneration(gen);
+    setAccessKnown(false);
     setDimensions(null);
-    loadPreview(slug, threadId, attachment, family, controller.signal, urls).then(
-      (next) => { if (live) setState(next); },
-      () => { if (live && !controller.signal.aborted) setState({ kind: 'failed' }); },
+    const granted = () => { if (generation.current === gen) setAccessKnown(true); };
+    loadPreview(slug, threadId, attachment, family, controller.signal, urls, granted).then(
+      (next) => {
+        if (generation.current !== gen) return;
+        if (next.kind === 'image' && next.width !== null && next.height !== null) {
+          setDimensions({ width: next.width, height: next.height });
+        }
+        setAccessKnown(true);
+        setState(next);
+      },
+      () => {
+        if (generation.current !== gen || controller.signal.aborted) return;
+        setAccessKnown(true);
+        setState({ kind: 'failed' });
+      },
     );
     return () => {
-      live = false;
+      // Ends this generation: late completions are dropped by the check above.
+      if (generation.current === gen) generation.current += 1;
       controller.abort();
       for (const url of urls) URL.revokeObjectURL(url);
     };
@@ -405,10 +557,22 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
 
   const access = state.kind === 'access' ? state.reason : null;
   const showMetadata = access !== 'signIn' && access !== 'denied';
+  const checkingAccess = state.kind === 'loading' && !accessKnown;
+  // Retry is a deliberate fresh access attempt: the only way out of a refusal.
   const retry = () => setAttempt((n) => n + 1);
 
+  /** A returned access/lifecycle refusal ends the live generation and wins. */
+  const refuseAccess = (reason: AccessFailure) => {
+    generation.current += 1;
+    previewController.current?.abort();
+    setViewGeneration(generation.current);
+    setDimensions(null);
+    setState({ kind: 'access', reason });
+  };
+
   const onDownload = () => {
-    if (download === 'starting') return;
+    if (download === 'starting' || access !== null || checkingAccess) return;
+    const gen = generation.current;
     setDownload('starting');
     const run = attachment.thread_attachment_id
       ? artifactsApi.downloadThreadAttachment(slug, threadId, attachment.thread_attachment_id, attachment.display_name)
@@ -418,11 +582,28 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
       (error: unknown) => {
         if (!mounted.current) return;
         const reason = accessFailureOf(error);
-        // A returned access/lifecycle result wins: it becomes the viewer state.
-        if (reason) setState({ kind: 'access', reason });
+        // A refusal for the generation it was launched in becomes the viewer
+        // state; one superseded by a deliberate Retry is dropped.
+        if (reason && generation.current === gen) refuseAccess(reason);
         setDownload('failed');
       },
     );
+  };
+
+  // F7 / D8: initial focus is on the (non-tabbable) title; Shift+Tab from it
+  // wraps to the last focusable control in the dialog.
+  const onTitleKeyDown = (event: React.KeyboardEvent<HTMLParagraphElement>) => {
+    if (event.key !== 'Tab' || !event.shiftKey) return;
+    const surface = surfaceRef.current;
+    if (!surface) return;
+    const candidates = Array.from(surface.querySelectorAll<HTMLElement>(
+      'a[href], button, input, select, textarea, audio[controls], video[controls], [tabindex]',
+    )).filter((el) => el.tabIndex >= 0 && !el.hasAttribute('disabled') && el.getClientRects().length > 0);
+    const last = candidates[candidates.length - 1];
+    if (last) {
+      event.preventDefault();
+      last.focus();
+    }
   };
 
   // Live announcements: polite for progress/ready, assertive for actionable errors.
@@ -493,16 +674,16 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
     case 'empty':
       body = <StatePanel icon={Info} tone="neutral" title={t(K('empty'))} />;
       break;
-    case 'markdown':
+    case 'markdown': {
+      const text = state.text;
       body = (
-        <div
-          role="region"
-          aria-label={t(K('previewRegion'), { name: attachment.display_name })}
-          className="px-4 py-6 sm:px-8"
-        >
+        <div className="px-4 py-6 sm:px-8">
           <Markdown
             attachmentDocument
-            body={state.text}
+            body={text}
+            highlight={state.highlight}
+            maxNodes={PREVIEW_BUDGETS.markdownNodes}
+            onBudgetExceeded={() => settle(viewGeneration, markdownAsText(text, 'markdownNodes'))}
             mermaidLoadingLabel={t('common.mermaidLoading')}
             remoteImageLabel={t(K('remoteImage'))}
             externalLinkLabel={t(K('externalLink'))}
@@ -510,6 +691,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
         </div>
       );
       break;
+    }
     case 'text':
       body = (
         <>
@@ -532,10 +714,11 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
       body = (
         <ImagePreview
           url={state.url}
+          svg={state.svg}
           name={attachment.display_name}
-          onTooComplex={() => setState({ kind: 'notice', notice: 'tooComplex' })}
-          onDecodeFailed={() => setState({ kind: 'notice', notice: 'decode' })}
-          onDimensions={(width, height) => setDimensions({ width, height })}
+          onTooComplex={() => settle(viewGeneration, { kind: 'notice', notice: 'tooComplex' })}
+          onDecodeFailed={() => settle(viewGeneration, { kind: 'notice', notice: 'decode' })}
+          onDimensions={(width, height) => { if (generation.current === viewGeneration) setDimensions({ width, height }); }}
         />
       );
       break;
@@ -546,7 +729,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
             data={state.data}
             labels={pdfLabels}
             onReady={() => undefined}
-            onFailure={(failure: PdfFailure) => setState({
+            onFailure={(failure: PdfFailure) => settle(viewGeneration, {
               kind: 'notice',
               notice: failure === 'password' ? 'passwordPdf' : failure === 'tooComplex' ? 'tooComplex' : 'decode',
             })}
@@ -558,37 +741,25 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
       body = (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 sm:p-6">
           <p className="text-body-sm text-text-secondary">{t(K('mediaHint'))}</p>
-          {state.video ? (
-            <div className="bg-surface-sunken aspect-video w-full max-w-4xl">
-              <video
-                src={state.url}
-                controls
-                preload="metadata"
-                playsInline
-                className="size-full object-contain"
-                onError={() => setState({ kind: 'notice', notice: 'codec' })}
-              />
-            </div>
-          ) : (
-            <audio
-              src={state.url}
-              controls
-              preload="metadata"
-              className="w-full max-w-xl"
-              onError={() => setState({ kind: 'notice', notice: 'codec' })}
-            />
-          )}
+          <MediaPreview
+            url={state.url}
+            video={state.video}
+            mime={state.mime}
+            onFailure={(next) => settle(viewGeneration, next)}
+          />
         </div>
       );
       break;
   }
 
   const dlReason = access ? t(K(`dlUnavailable.${access}`)) : null;
+  const reading = state.kind === 'markdown' || state.kind === 'text';
 
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogSurface
+        ref={surfaceRef}
         aria-modal="true"
         className="attachment-viewer bg-surface-overlay border-border-default shadow-pasture-lg sm:rounded-lg sm:border focus:outline-none"
         onOpenAutoFocus={(event) => {
@@ -616,6 +787,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
             <p
               ref={titleRef}
               tabIndex={-1}
+              onKeyDown={onTitleKeyDown}
               data-area="title"
               className="text-body text-text-primary focus-visible:ring-ring wrap-anywhere rounded-sm font-semibold focus:outline-none focus-visible:ring-2 sm:line-clamp-3"
               title={title}
@@ -642,7 +814,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
                 variant="outline"
                 className={touch}
                 onClick={onDownload}
-                disabled={access !== null}
+                disabled={access !== null || checkingAccess}
                 loading={download === 'starting'}
               >
                 <Download aria-hidden="true" />
@@ -689,7 +861,17 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
         )}
         {!helpOpen && <span id={helpId} hidden />}
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-auto">{body}</div>
+        {/* The reading scroller itself is the focusable, named preview region
+            for documents, so Tab reaches it and PageDown/arrows scroll it even
+            when the document has no links (F6 / D8). */}
+        <div
+          className="focus-visible:ring-ring flex min-h-0 flex-1 flex-col overflow-auto focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+          role={reading ? 'region' : undefined}
+          aria-label={reading ? t(K('previewRegion'), { name: attachment.display_name }) : undefined}
+          tabIndex={reading ? 0 : undefined}
+        >
+          {body}
+        </div>
 
         <div className="sr-only" aria-live="polite" aria-atomic="true">{polite}</div>
         <div className="sr-only" aria-live="assertive" aria-atomic="true">{assertive}</div>

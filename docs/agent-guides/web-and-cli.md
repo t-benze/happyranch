@@ -982,6 +982,8 @@ unreadable storage leaves the bootstrap's light default. There is no inline scri
 handler in the built entry, so boot works with `script-src 'self'` without
 `unsafe-inline` or `unsafe-eval`. Styles still require the native main loader's
 `style-src 'self' 'unsafe-inline'`; the separate connection CSP is unchanged.
+Both main loaders also allow `media-src 'self' blob:` so the THR-413 attachment
+viewer's blob audio/video can play in the native shells.
 
 Daemon browser serving already returns existing root-level dist files through
 its GET fallback, including the new script. Linux's default `app_scheme.Bundle`

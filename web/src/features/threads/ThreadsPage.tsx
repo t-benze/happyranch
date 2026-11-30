@@ -68,6 +68,7 @@ import { InviteDialog } from './InviteDialog';
 import { GuestInviteDialog } from './GuestInviteDialog';
 import { GuestSeats } from './GuestSeats';
 import { AttachmentViewer } from './AttachmentViewer';
+import { useTargetGeneration } from '@/lib/native/hooks';
 import {
   guestEndCauseLabel,
   guestErrorKey,
@@ -1290,8 +1291,27 @@ function DetailColumn({
   // Computed before the early returns so the hook order stays stable.
   const artifacts = useMemo(() => collectThreadArtifacts(messages), [messages]);
   // THR-413: the attachment shown in the in-page viewer (message chips and the
-  // rail Attachments list open the same viewer); null = closed.
-  const [viewerAttachment, setViewerAttachment] = useState<ThreadAttachment | null>(null);
+  // rail Attachments list open the same viewer); null = closed. The selection
+  // is bound to the org, thread and native target generation it was opened
+  // under: it is shown (and fetched) only while all three are still current,
+  // and is cleared on departure, so it is never refetched against a new source.
+  const targetGeneration = useTargetGeneration();
+  const [viewerSelection, setViewerSelection] = useState<{
+    attachment: ThreadAttachment;
+    slug: string;
+    threadId: string;
+    generation: string | null;
+  } | null>(null);
+  const viewerCurrent = viewerSelection !== null
+    && viewerSelection.slug === slug
+    && viewerSelection.threadId === threadId
+    && viewerSelection.generation === targetGeneration;
+  useEffect(() => {
+    if (viewerSelection && !viewerCurrent) setViewerSelection(null);
+  }, [viewerSelection, viewerCurrent]);
+  const openViewer = useCallback((attachment: ThreadAttachment) => {
+    if (slug && threadId) setViewerSelection({ attachment, slug, threadId, generation: targetGeneration });
+  }, [slug, threadId, targetGeneration]);
   // Latest responder state per agent — feeds the participants rail status
   // column (honest, derived from the same responder_status the strip shows).
   const statusByAgent = useMemo(() => latestResponderStatusByAgent(messages), [messages]);
@@ -1496,7 +1516,7 @@ function DetailColumn({
               nowMs={nowMs}
               replyDelivery={replyDelivery}
               guests={guests}
-              onOpenAttachment={setViewerAttachment}
+              onOpenAttachment={openViewer}
             />
           </div>
           {/* THR-376 .composer: border-top wrapper, padding 12/28/16 (14px sides
@@ -1735,7 +1755,7 @@ function DetailColumn({
                       <button
                         type="button"
                         aria-haspopup="dialog"
-                        onClick={() => setViewerAttachment(a)}
+                        onClick={() => openViewer(a)}
                         className="text-text-secondary text-body-sm hover:text-text-primary focus-visible:ring-ring block w-full cursor-pointer truncate rounded-sm py-0.5 text-left focus-visible:ring-2 focus-visible:outline-none"
                         title={a.display_name}
                       >
@@ -1788,14 +1808,13 @@ function DetailColumn({
           onClose={() => setGuestDialog(null)}
         />
       )}
-      {slug && threadId && (
-        <AttachmentViewer
-          attachment={viewerAttachment}
-          slug={slug}
-          threadId={threadId}
-          onClose={() => setViewerAttachment(null)}
-        />
-      )}
+      <AttachmentViewer
+        attachment={viewerCurrent && viewerSelection ? viewerSelection.attachment : null}
+        slug={viewerSelection?.slug ?? ''}
+        threadId={viewerSelection?.threadId ?? ''}
+        sourceKey={viewerSelection ? `${viewerSelection.slug}/${viewerSelection.threadId}/${viewerSelection.generation ?? ''}` : ''}
+        onClose={() => setViewerSelection(null)}
+      />
     </section>
   );
 }

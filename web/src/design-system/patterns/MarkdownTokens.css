@@ -34,3 +34,4 @@
 .gl-prose-document p { margin: 0.75em 0; }
 .gl-prose .gl-prose-external-icon { display: inline-block; width: 0.8em; height: 0.8em; margin-left: 0.2em; vertical-align: -0.05em; }
 .gl-prose .gl-prose-inert-link { color: var(--color-text-secondary); }
+.gl-prose-document table:focus-visible, .gl-prose-document pre:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }

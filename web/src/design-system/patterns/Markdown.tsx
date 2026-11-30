@@ -3,12 +3,12 @@
  *
  * See spec §4.2 for the full pipeline rationale.
  */
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Options as MarkdownOptions } from 'react-markdown';
 import { scanMentions } from '@/lib/threadMentions';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 import rehypeHighlight from 'rehype-highlight';
-import { Suspense, lazy, createContext, useContext, type ComponentProps } from 'react';
+import { Suspense, lazy, createContext, useContext, useEffect, useMemo, type ComponentProps } from 'react';
 import { ExternalLink, ImageOff } from 'lucide-react';
 
 const Mermaid = lazy(() => import('./Mermaid'));
@@ -220,6 +220,91 @@ function DocumentCode(props: ComponentProps<'code'> & { node?: unknown }): JSX.E
   return <code className={className} {...rest}>{children}</code>;
 }
 
+// Wide tables and code blocks scroll horizontally inside their own focusable
+// region, so keyboard readers can reach and scroll them (spec D8 / § Reading).
+function DocumentTable(props: ComponentProps<'table'> & { node?: unknown }): JSX.Element {
+  const { node: _node, ...rest } = props;
+  return <table tabIndex={0} {...rest} />;
+}
+
+function DocumentPre(props: ComponentProps<'pre'> & { node?: unknown }): JSX.Element {
+  const { node: _node, ...rest } = props;
+  return <pre tabIndex={0} {...rest} />;
+}
+
+/**
+ * Work budget for an attachment document: the parsed tree (mdast) and the
+ * generated tree (hast) may each hold at most `max` nodes. Over budget, the
+ * tree is replaced by an empty root (never a half-parsed formatted view) and
+ * `exceeded` is set so the caller can fall back to bounded plain text.
+ */
+interface NodeBudget {
+  max: number;
+  exceeded: boolean;
+  /** The document this verdict belongs to. */
+  source?: string;
+}
+
+function overNodeBudget(tree: unknown, max: number): boolean {
+  const stack: unknown[] = [tree];
+  let count = 0;
+  while (stack.length > 0) {
+    const node = stack.pop() as { children?: unknown[] };
+    count += 1;
+    if (count > max) return true;
+    if (Array.isArray(node.children)) for (const child of node.children) stack.push(child);
+  }
+  return false;
+}
+
+function nodeBudgetPlugin(budget: NodeBudget) {
+  return (tree: unknown) => {
+    if (budget.exceeded || overNodeBudget(tree, budget.max)) {
+      budget.exceeded = true;
+      return { type: 'root', children: [] };
+    }
+    return undefined;
+  };
+}
+
+function AttachmentDocument({
+  body,
+  remoteImageLabel,
+  externalLinkLabel,
+  maxNodes,
+  highlight,
+  onBudgetExceeded,
+}: {
+  body: string;
+  remoteImageLabel: string;
+  externalLinkLabel: string;
+  maxNodes: number;
+  highlight: boolean;
+  onBudgetExceeded?: () => void;
+}): JSX.Element {
+  // One budget per document; a redraw (e.g. locale change) keeps its verdict.
+  const budget = useMemo<NodeBudget>(() => ({ max: maxNodes, exceeded: false, source: body }), [body, maxNodes]);
+  useEffect(() => {
+    if (budget.exceeded) onBudgetExceeded?.();
+  });
+  const rehypePlugins: MarkdownOptions['rehypePlugins'] = [[nodeBudgetPlugin, budget]];
+  // Highlighting is skipped past the line guard: escaped plain code instead.
+  if (highlight) rehypePlugins.push([rehypeHighlight, { ignoreMissing: true, detect: false }]);
+  return (
+    <div className="gl-prose gl-prose-document">
+      <DocumentLabelsContext.Provider value={{ remoteImage: remoteImageLabel, externalLink: externalLinkLabel }}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, [nodeBudgetPlugin, budget]]}
+          rehypePlugins={rehypePlugins}
+          components={{ code: DocumentCode, a: DocumentLink, img: DocumentImage, table: DocumentTable, pre: DocumentPre }}
+        >
+          {body}
+        </ReactMarkdown>
+      </DocumentLabelsContext.Provider>
+    </div>
+  );
+}
+
 export function Markdown({
   body,
   threadMentions = false,
@@ -227,6 +312,9 @@ export function Markdown({
   remoteImageLabel = 'Remote image not loaded',
   attachmentDocument = false,
   externalLinkLabel = 'External link — opens outside HappyRanch',
+  maxNodes = 10_000,
+  highlight = true,
+  onBudgetExceeded,
 }: {
   body: string;
   threadMentions?: boolean;
@@ -241,20 +329,23 @@ export function Markdown({
   attachmentDocument?: boolean;
   /** App-owned accessible suffix for an external link in attachment-document mode. */
   externalLinkLabel?: string;
+  /** Attachment-document mode: parsed/generated node cap (default 10,000). */
+  maxNodes?: number;
+  /** Attachment-document mode: run syntax highlighting (callers pass false past 2,000 lines). */
+  highlight?: boolean;
+  /** Attachment-document mode: the node cap was reached; nothing was rendered. */
+  onBudgetExceeded?: () => void;
 }): JSX.Element {
   if (attachmentDocument) {
     return (
-      <div className="gl-prose gl-prose-document">
-        <DocumentLabelsContext.Provider value={{ remoteImage: remoteImageLabel, externalLink: externalLinkLabel }}>
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            rehypePlugins={[[rehypeHighlight, { ignoreMissing: true, detect: false }]]}
-            components={{ code: DocumentCode, a: DocumentLink, img: DocumentImage }}
-          >
-            {body}
-          </ReactMarkdown>
-        </DocumentLabelsContext.Provider>
-      </div>
+      <AttachmentDocument
+        body={body}
+        remoteImageLabel={remoteImageLabel}
+        externalLinkLabel={externalLinkLabel}
+        maxNodes={maxNodes}
+        highlight={highlight}
+        onBudgetExceeded={onBudgetExceeded}
+      />
     );
   }
   return (

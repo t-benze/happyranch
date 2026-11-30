@@ -191,7 +191,7 @@ struct AppSchemeStreamDiagnostic {
 /// stop removes ownership before cancelling upstream, so late bytes are ignored.
 @MainActor
 final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithReply {
-    static let csp = "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    static let csp = "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     private(set) var generation = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     private(set) var remote: Bool
     struct Target {

@@ -3390,28 +3390,53 @@ downloads. Download is an explicit button in the viewer header. Contract:
   route or public URL. Reads are bounded by the family budget
   (`web/src/lib/attachmentPreview.ts`; the reader is cancelled past it); object
   URLs are revoked on change and close.
-- Families: formatted Markdown (≤ 262,144 bytes; larger is shown as text with
-  the partial notice), escaped text/code/JSON/CSV/YAML/log/diff and HTML
+- Families: formatted Markdown (≤ 262,144 bytes, ≤ 200,000 code points /
+  10,000 lines, ≤ 10,000 parsed and ≤ 10,000 generated nodes; syntax
+  highlighting only up to 2,000 lines; past any bound it is shown as bounded
+  escaped text with the partial notice naming the reached bound, never a
+  half-formatted view), escaped text/code/JSON/CSV/YAML/log/diff and HTML
   source (≤ 1 MiB fetched, ≤ 200,000 code points / 10,000 lines shown), raster
-  images (≤ 20 MiB, ≤ 40 MP), static SVG only as `<img>` from a blob URL
-  (≤ 1 MiB), PDF (≤ 50 MiB; pdfjs-dist, lazy chunk, bundled same-origin worker,
-  current page only, ≤ 16 MP per page), native `<audio>`/`<video>` without
-  autoplay. Everything else is download-only.
+  images (≤ 20 MiB, ≤ 40 MP, ≤ 1,000 frames and ≤ 400 M frame-pixels, all read
+  from the PNG/JPEG/GIF/WebP header before any byte reaches the decoder;
+  over → "too complex", unreadable header → decode failure), static SVG only as
+  `<img>` from a blob URL (≤ 1 MiB; bounded inspection first: ≤ 10,000
+  elements, and script, event handlers, foreign content, animation,
+  DOCTYPE/entities or any non-fragment `href`/`url()`/`@import` → "This SVG
+  cannot be safely previewed", never silently stripped), PDF (≤ 50 MiB;
+  pdfjs-dist, lazy chunk, bundled same-origin worker, current page only,
+  ≤ 16 MP per page), native `<audio>`/`<video>` without autoplay (a policy or
+  network load failure is the retryable preview failure; only a real
+  unsupported type/encoding is "can't play this encoding"). Everything else is
+  download-only.
 - A source-access result (401 sign-in, 403 denied, 404 missing, 410
   expired/deleted) wins over every renderer fallback; unsupported and
   over-budget files are probed with a zero-byte read first. Sign-in/denied hide
   the filename and metadata and disable Download with an adjacent reason.
+  Each open/Retry is one access generation: a refusal returned by any request
+  (preview or Download) ends it, aborts the in-flight preview read and drops
+  every older preview/renderer completion, so a late body never restores the
+  filename, content or Download; only Retry or reopening starts a fresh
+  attempt. Download stays disabled while access is being checked (until the
+  preview response grants access or settles).
+- The viewer selection is bound to the org, thread and native target
+  generation it was opened under; a route, thread or target change closes it,
+  and the old selection is never fetched against the new source.
 - Markdown runs in `Markdown`'s `attachmentDocument` mode: raw HTML is never
   rendered, no image loads (alt text + "Remote image not loaded"), no Mermaid,
   and only absolute http(s) links are links (visibly external,
   `target="_blank" rel="noopener noreferrer"`); every other target is inert text.
 - Radix dialog with `aria-modal`, focus trap and inert background; initial focus
-  on the title; Esc/Close return focus to the opener without moving the
-  transcript scroll or the reply draft; backdrop clicks do nothing. Narrow
-  screens (< 640px) use a full-viewport layout with 44px targets.
-- Native shells: their CSP (`img-src 'self' data: blob:`, no `media-src`)
-  allows blob images but not blob audio/video, so media there falls back to the
-  "can't play" state with Download. Browser mode has no CSP.
+  on the title, and Shift+Tab from the title wraps to the last dialog control;
+  Esc/Close return focus to the opener without moving the transcript scroll or
+  the reply draft; backdrop clicks do nothing. For Markdown and text, the
+  reading scroller itself is a focusable named region (Tab reaches it,
+  PageDown/arrows scroll it); wide Markdown tables/code blocks and wide source
+  lines scroll inside their own focusable region. Narrow screens (< 640px) use
+  a full-viewport layout with 44px targets.
+- Native shells: both main-app CSPs (macOS `AppScheme.csp`, Linux
+  `app_scheme.CSP`) include `media-src 'self' blob:` so blob audio/video plays
+  there (`img-src 'self' data: blob:` covers images and SVG). Browser mode has
+  no CSP.
 
 The web thread composer (`web/src/design-system/patterns/Composer.tsx`), the thread detail page
 (`web/src/features/threads/ThreadsPage.tsx`) and the new-thread dialog

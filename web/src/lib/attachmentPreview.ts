@@ -1,7 +1,10 @@
 /**
- * Thread attachment viewer (THR-413 Phase 1) — pure classification, budgets
- * and text bounding. No DOM, network or React: the viewer component owns
- * fetching and rendering; this module only decides *how* a file may be shown.
+ * Thread attachment viewer (THR-413 Phase 1) — pure classification, budgets,
+ * text bounding and pre-decode admission (image headers, static-SVG
+ * inspection). No network or React: the viewer component owns fetching and
+ * rendering; this module only decides *how* a file may be shown. The only DOM
+ * use is an inert `DOMParser` document for SVG inspection (never attached,
+ * never rendered, scripts never run).
  *
  * Spec: attachments design v1.2 `spec.html` (D3 families, D4 states, preview
  * budgets). Every bound here is the exact proposed number from that spec.
@@ -29,11 +32,22 @@ export const PREVIEW_BUDGETS = {
   textLines: 10_000,
   /** Formatted Markdown; larger files are shown as text with the partial notice. */
   markdownBytes: 262_144,
-  /** Raster images: encoded bytes and decoded pixels. */
+  /** Formatted Markdown: parsed/generated node cap (never a half-parsed view). */
+  markdownNodes: 10_000,
+  /** Syntax highlighting only for documents up to this many lines. */
+  highlightLines: 2_000,
+  /** Raster images: encoded bytes and decoded pixels (checked from the header, before decode). */
   imageBytes: 20_971_520,
   imagePixels: 40_000_000,
-  /** Static SVG (rendered only as <img> from a blob URL). */
+  /**
+   * Animated raster bounds (frames, and frames × pixels). The spec names
+   * "decoded/animated bounds" without numbers; these are this build's values.
+   */
+  imageFrames: 1_000,
+  imageAnimatedPixels: 400_000_000,
+  /** Static SVG (rendered only as <img> from a blob URL) and its element cap. */
   svgBytes: 1_048_576,
+  svgElements: 10_000,
   /** PDF file size and rendered pixels per page. */
   pdfBytes: 52_428_800,
   pdfPagePixels: 16_000_000,
@@ -144,14 +158,14 @@ export function fetchBudget(family: PreviewFamily): number | null {
 }
 
 /** Which reached bound a partial-text notice names. */
-export type PartialLimit = 'textBytes' | 'textCodePoints' | 'textLines' | 'markdownBytes';
+export type PartialLimit = 'textBytes' | 'textCodePoints' | 'textLines' | 'markdownBytes' | 'markdownNodes';
 
 export interface BoundedText {
   text: string;
   /** Number of lines shown. */
   lineCount: number;
   /** The first bound reached, or null when the whole text is shown. */
-  limit: Exclude<PartialLimit, 'markdownBytes' | 'textBytes'> | null;
+  limit: Exclude<PartialLimit, 'markdownBytes' | 'markdownNodes' | 'textBytes'> | null;
 }
 
 /**
@@ -194,6 +208,195 @@ export function decodeText(bytes: Uint8Array, truncated: boolean): string | null
   } catch {
     return null;
   }
+}
+
+/** Number of lines in a text (a trailing newline does not start a new line). */
+export function countLines(text: string): number {
+  let lines = 1;
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) lines += 1;
+  return text.endsWith('\n') ? lines - 1 : lines;
+}
+
+/** Raster header facts read before any byte reaches the image decoder. */
+export interface ImageHeader {
+  format: 'png' | 'jpeg' | 'gif' | 'webp';
+  width: number;
+  height: number;
+  /** Frame count (1 for still images). */
+  frames: number;
+  /** Largest single frame in pixels when a frame can exceed the canvas (GIF). */
+  maxFramePixels?: number;
+}
+
+const u16be = (b: Uint8Array, o: number) => (b[o] << 8) | b[o + 1];
+const u16le = (b: Uint8Array, o: number) => b[o] | (b[o + 1] << 8);
+const u24le = (b: Uint8Array, o: number) => b[o] | (b[o + 1] << 8) | (b[o + 2] << 16);
+const u32be = (b: Uint8Array, o: number) => ((b[o] << 24) >>> 0) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3];
+const u32le = (b: Uint8Array, o: number) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + ((b[o + 3] << 24) >>> 0);
+const ascii = (b: Uint8Array, o: number, n: number) => String.fromCharCode(...b.subarray(o, o + n));
+
+function pngHeader(b: Uint8Array): ImageHeader | null {
+  if (b.length < 33 || ascii(b, 12, 4) !== 'IHDR') return null;
+  let frames = 1;
+  // Walk chunks up to the first IDAT for an APNG acTL (num_frames).
+  for (let o = 8; o + 12 <= b.length;) {
+    const length = u32be(b, o);
+    const type = ascii(b, o + 4, 4);
+    if (type === 'IDAT' || type === 'IEND') break;
+    if (type === 'acTL' && o + 12 <= b.length) frames = Math.max(1, u32be(b, o + 8));
+    o += 12 + length;
+  }
+  return { format: 'png', width: u32be(b, 16), height: u32be(b, 20), frames };
+}
+
+function jpegHeader(b: Uint8Array): ImageHeader | null {
+  let o = 2;
+  while (o + 4 <= b.length) {
+    if (b[o] !== 0xff) return null;
+    const marker = b[o + 1];
+    if (marker === 0xff) { o += 1; continue; }
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { o += 2; continue; }
+    if (marker === 0xd9 || marker === 0xda) return null; // EOI / scan data before any frame header
+    const length = u16be(b, o + 2);
+    const sof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (sof) {
+      if (o + 9 > b.length) return null;
+      return { format: 'jpeg', height: u16be(b, o + 5), width: u16be(b, o + 7), frames: 1 };
+    }
+    o += 2 + length;
+  }
+  return null;
+}
+
+function gifHeader(b: Uint8Array): ImageHeader | null {
+  if (b.length < 13) return null;
+  const width = u16le(b, 6);
+  const height = u16le(b, 8);
+  let o = 13;
+  if (b[10] & 0x80) o += 3 * (1 << ((b[10] & 7) + 1));
+  let frames = 0;
+  let maxFramePixels = 0;
+  const skipSubBlocks = () => {
+    while (o < b.length && b[o] !== 0) o += b[o] + 1;
+    o += 1;
+  };
+  // Linear, bounded walk of the block structure (the fetch is already capped).
+  while (o < b.length) {
+    const block = b[o];
+    if (block === 0x3b) break; // trailer
+    if (block === 0x21) { o += 2; skipSubBlocks(); continue; }
+    if (block !== 0x2c || o + 10 > b.length) break;
+    frames += 1;
+    maxFramePixels = Math.max(maxFramePixels, u16le(b, o + 5) * u16le(b, o + 7));
+    const packed = b[o + 9];
+    o += 10;
+    if (packed & 0x80) o += 3 * (1 << ((packed & 7) + 1));
+    o += 1; // LZW minimum code size
+    skipSubBlocks();
+  }
+  if (frames === 0) return null;
+  // A frame larger than the logical screen still costs its own pixels.
+  return { format: 'gif', width, height, frames, maxFramePixels };
+}
+
+function webpHeader(b: Uint8Array): ImageHeader | null {
+  if (b.length < 30) return null;
+  const chunk = ascii(b, 12, 4);
+  if (chunk === 'VP8 ') {
+    if (b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) return null;
+    return { format: 'webp', width: u16le(b, 26) & 0x3fff, height: u16le(b, 28) & 0x3fff, frames: 1 };
+  }
+  if (chunk === 'VP8L') {
+    if (b[20] !== 0x2f) return null;
+    const bits = u32le(b, 21);
+    return { format: 'webp', width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1, frames: 1 };
+  }
+  if (chunk === 'VP8X') {
+    const width = u24le(b, 24) + 1;
+    const height = u24le(b, 27) + 1;
+    let frames = 0;
+    if (b[20] & 0x02) {
+      for (let o = 12; o + 8 <= b.length;) {
+        const size = u32le(b, o + 4);
+        if (ascii(b, o, 4) === 'ANMF') frames += 1;
+        o += 8 + size + (size & 1);
+      }
+    }
+    return { format: 'webp', width, height, frames: Math.max(1, frames) };
+  }
+  return null;
+}
+
+/**
+ * Read width/height/frame count from PNG, JPEG, GIF or WebP header bytes,
+ * without decoding. `null` = not one of those formats or a malformed header.
+ */
+export function readImageHeader(bytes: Uint8Array): ImageHeader | null {
+  const b = bytes;
+  if (b.length >= 8 && b[0] === 0x89 && ascii(b, 1, 3) === 'PNG') return pngHeader(b);
+  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) return jpegHeader(b);
+  if (b.length >= 6 && (ascii(b, 0, 6) === 'GIF87a' || ascii(b, 0, 6) === 'GIF89a')) return gifHeader(b);
+  if (b.length >= 12 && ascii(b, 0, 4) === 'RIFF' && ascii(b, 8, 4) === 'WEBP') return webpHeader(b);
+  return null;
+}
+
+/** Pre-decode raster admission: 'ok', 'tooComplex' (V07) or 'malformed' (V10). */
+export function admitImage(header: ImageHeader | null): 'ok' | 'tooComplex' | 'malformed' {
+  if (!header || header.width <= 0 || header.height <= 0) return 'malformed';
+  const pixels = Math.max(header.width * header.height, header.maxFramePixels ?? 0);
+  if (pixels > PREVIEW_BUDGETS.imagePixels) return 'tooComplex';
+  if (header.frames > PREVIEW_BUDGETS.imageFrames) return 'tooComplex';
+  if (header.frames * pixels > PREVIEW_BUDGETS.imageAnimatedPixels) return 'tooComplex';
+  return 'ok';
+}
+
+const SVG_UNSAFE_ELEMENTS = new Set([
+  'script', 'foreignobject', 'iframe', 'embed', 'object', 'audio', 'video', 'canvas', 'handler', 'listener',
+  'animate', 'animatemotion', 'animatetransform', 'animatecolor', 'set', 'discard',
+]);
+
+/** A url(...) or @import inside CSS that points anywhere but a same-document fragment. */
+function cssHasExternalRef(css: string): boolean {
+  if (/@import/i.test(css)) return true;
+  for (const match of css.matchAll(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi)) {
+    if (!match[2].trim().startsWith('#')) return true;
+  }
+  return false;
+}
+
+/**
+ * Bounded static-SVG inspection before the bytes reach <img>: 'ok',
+ * 'unsafe' (V08: script, event handlers, foreign content, animation, entity
+ * declarations, or any non-fragment reference), 'tooComplex' (V07: element
+ * cap) or 'malformed' (V10: not well-formed SVG). Unsafe constructs are
+ * reported, never silently stripped.
+ */
+export function inspectSvg(text: string): 'ok' | 'unsafe' | 'tooComplex' | 'malformed' {
+  if (/<!DOCTYPE|<!ENTITY/i.test(text)) return 'unsafe';
+  let doc: Document;
+  try {
+    doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+  } catch {
+    return 'malformed';
+  }
+  const root = doc.documentElement;
+  if (!root || root.localName !== 'svg' || doc.getElementsByTagName('parsererror').length > 0) return 'malformed';
+  const elements = doc.getElementsByTagName('*');
+  if (elements.length > PREVIEW_BUDGETS.svgElements) return 'tooComplex';
+  for (let i = 0; i < elements.length; i += 1) {
+    const element = elements[i];
+    const name = element.localName.toLowerCase();
+    if (SVG_UNSAFE_ELEMENTS.has(name)) return 'unsafe';
+    if (name === 'style' && cssHasExternalRef(element.textContent ?? '')) return 'unsafe';
+    for (const attribute of Array.from(element.attributes)) {
+      const attr = attribute.localName.toLowerCase();
+      const value = attribute.value.trim();
+      if (attr.startsWith('on')) return 'unsafe';
+      if ((attr === 'href' || attr === 'src') && !value.startsWith('#')) return 'unsafe';
+      if (cssHasExternalRef(value)) return 'unsafe';
+    }
+  }
+  return 'ok';
 }
 
 /** Source-access outcomes, which take precedence over any renderer fallback. */
