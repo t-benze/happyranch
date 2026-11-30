@@ -71,6 +71,9 @@ Retired release/template/settings publication grammar and old saved mapping
 models are removed. Shared strict JSON, typed byte/hash comparison and work
 accounting helpers remain for current readers and native census.
 
+Old Coding start/role/saved-source models are removed after their last semantic
+callers. The current generic Start and callback models remain independently owned.
+
 ## R2 B2+B3 Start@2
 
 THR-336 msg472 current precedence for Coding v3: each launch must supply all four
