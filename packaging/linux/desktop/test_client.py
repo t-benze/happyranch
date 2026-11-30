@@ -92,7 +92,14 @@ def serve(conn):
             conn.recv(1)
             return
         if path == "/events":
-            send(conn, b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/event-stream\r\nSet-Cookie: one=1\r\nSet-Cookie: two=2\r\n\r\n9\r\ndata: x\n\n\r\n0\r\n\r\n")
+            send(conn, b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/event-stream\r\nSet-Cookie: one=1\r\nSet-Cookie: two=2\r\n\r\n9\r\ndata:")
+            # Hold the suffix until the test has consumed the prefix. This
+            # forces separate reads without depending on scheduler timing.
+            deadline = time.monotonic() + 3
+            while not (root / "sse-prefix-read").exists():
+                if time.monotonic() >= deadline: return
+                time.sleep(0.001)
+            send(conn, b" x\n\n\r\n0\r\n\r\n")
             return
         if (root / "reply").exists():
             send(conn, (root / "reply").read_bytes())
@@ -231,10 +238,11 @@ class ClientTests(unittest.TestCase):
     def requests(self) -> list[dict]:
         return [json.loads(line) for line in (self.prefix / "requests").read_text().splitlines()]
 
-    def call(self, method: str, path: str, headers: dict | None = None, body: bytes = b"") -> object:
+    def call(self, method: str, path: str, headers: dict | None = None, body: bytes = b"",
+             *, deadline: float | None = None) -> object:
         call = client._runtime.RemoteCall(self.session.dial, self.session.release, self.session._credential)
         self.addCleanup(call.close)
-        return call.send(method,path,headers or {},body)
+        return call.send(method,path,headers or {},body,deadline=deadline)
 
     def test_launch_environment_ownership_and_reap(self) -> None:
         self.joined()
@@ -517,8 +525,15 @@ class ClientTests(unittest.TestCase):
 
     def test_sse_upgrade_refusal_and_stream_stop(self) -> None:
         self.paired()
-        response = self.call("GET","/events")
-        self.assertEqual(response.read1(),b"data: x\n\n")
+        response = self.call("GET","/events",deadline=time.monotonic() + 3)
+        frame = b""
+        while not frame.endswith(b"\n\n"):
+            self.assertLess(len(frame),len(b"data: x\n\n"))
+            part = response.read1(len(b"data: x\n\n") - len(frame))
+            self.assertTrue(part,"SSE ended before the frame delimiter")
+            frame += part
+            (self.prefix / "sse-prefix-read").touch()
+        self.assertEqual(frame,b"data: x\n\n")
         self.assertEqual(response.read1(),b"")
         response.close()
         with self.assertRaisesRegex(client.ClientError,"^protocol$"):
