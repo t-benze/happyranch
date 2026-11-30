@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import sqlite3
 import sys
 import threading
 import time
@@ -170,6 +171,177 @@ def test_retry_ordinal_preserves_sink_and_mints_new_attempt(db):
     assert outcome.terminal_reason is TerminalReason.SUCCESS
 
 
+@pytest.mark.parametrize('kind', ['task', 'thread', 'dream', 'wake', 'schedule'])
+def test_restored_retry_ordinal_matches_outcome_attempt(db, kind):
+    from runtime.orchestrator.producer_move import ProducerPreparation
+    from runtime.orchestrator.task_pause import TaskInvocation
+    from runtime.orchestrator.thread_move import ThreadPreparation
+
+    spec = LaunchSpec(argv=('synthetic',))
+    owner = SimpleNamespace()
+    if kind == 'task':
+        # Real supervisor task restoration and journal-entry selection; native
+        # commitment/storage ownership are synthetic in this boundary fixture.
+        entry = dict(id='synthetic-owner', retry=dict(boundary='host', ordinal=1,
+            budget=1, schedule=[0.0], enqueued_at='2026-01-01T00:00:00+00:00'))
+        journal = dict(journal=dict(entries=[entry]))
+        owner.identity = entry['id']
+        owner.task = SimpleNamespace(id='TASK-SYNTHETIC')
+        owner.store = SimpleNamespace(db=db, root_uncommitted=lambda _: dict(id='TASK-SYNTHETIC'),
+                                     row_uncommitted=lambda _: journal)
+        owner._entry = TaskInvocation._entry.__get__(owner)
+        owner._task_pause_commit = lambda ctx: spec if ctx.commit_launch() else None
+    else:
+        # Use the actual initialized retry_schedule branch that restored
+        # Thread/ProducerPreparation owners use, not request.retry_attempt.
+        owner.state = SimpleNamespace(retry_initialized=True, boundary='host', ordinal=1, schedule=(0.0,))
+        owner.admission = SimpleNamespace(db=db, move=SimpleNamespace(gate=threading.RLock()),
+                                         revalidate_uncommitted=lambda _: None)
+        preparation = ThreadPreparation if kind == 'thread' else ProducerPreparation
+        owner.retry_schedule = preparation.retry_schedule.__get__(owner)
+        marker = '_thread_move_commit' if kind == 'thread' else '_producer_move_commit'
+        setattr(owner, marker, lambda ctx: spec if ctx.commit_launch() else None)
+        owner.terminal = lambda _: None
+
+    req = request(db, kind)
+    assert req.retry_attempt == 0
+    backend = Backend()
+    supervisor = build_default_host_supervisor(backend=backend)
+    outcome = supervisor.run(req, launch_spec=spec, final_prelaunch_validator=owner,
+                            launch_body=lambda _: LaunchResult(success=True, duration_seconds=0))
+    eventually(lambda: len(rows(db)) == 2)
+    assert outcome.terminal_reason is TerminalReason.SUCCESS
+    assert outcome.attempt == 1
+    assert [r['payload']['retry_ordinal'] for r in rows(db)] == [1, 1]
+    assert [r['action'] for r in rows(db)] == [audit.PREFIX + 'eligible', audit.PREFIX + 'started']
+    assert len({r['payload']['attempt_id'] for r in rows(db)}) == 1
+
+
+@pytest.mark.parametrize('fault', ['normal', 'raises', 'commit_raises', 'stalls'])
+@pytest.mark.parametrize('case', ['started', 'spawn_failure'])
+def test_actual_shared_sink_never_waits_on_launch_thread(db, monkeypatch, fault, case):
+    writer = audit.BoundedAuditWriter()
+    monkeypatch.setattr(audit, 'WRITER', writer)
+    connection = db._conn
+    entered, release = threading.Event(), threading.Event()
+    trace = []
+    launch_thread = threading.get_ident()
+
+    class ConnectionFault:
+        def __getattr__(self, name):
+            return getattr(connection, name)
+
+        def execute(self, sql, parameters=()):
+            if sql.startswith('INSERT INTO audit_log') and str(parameters[2]).startswith(audit.PREFIX):
+                trace.append(('insert', threading.get_ident(), db._lock._is_owned(), connection.in_transaction))
+                if fault == 'raises':
+                    entered.set()
+                    raise sqlite3.OperationalError('synthetic audit INSERT failure')
+            return connection.execute(sql, parameters)
+
+        def commit(self):
+            trace.append(('commit', threading.get_ident(), db._lock._is_owned(), connection.in_transaction))
+            entered.set()
+            if fault == 'commit_raises':
+                raise sqlite3.OperationalError('synthetic audit COMMIT failure')
+            if fault == 'stalls' and not release.wait(2):
+                raise RuntimeError('synthetic commit release deadline exceeded')
+            return connection.commit()
+
+    monkeypatch.setattr(db, '_conn', ConnectionFault())
+    backend = Backend(case)
+    supervisor = build_default_host_supervisor(backend=backend, publisher=lambda _: backend.calls.append('publish'))
+    original_release = supervisor._admission._release
+    def release_lease(lease):
+        backend.calls.append('release')
+        original_release(lease)
+    monkeypatch.setattr(supervisor._admission, '_release', release_lease)
+    def terminal(_):
+        assert supervisor.active_count() == 1
+        backend.calls.append('terminal')
+    try:
+        start = time.monotonic()
+        outcome = supervisor.run(request(db), launch_spec=LaunchSpec(argv=('synthetic',)),
+            launch_body=lambda _: LaunchResult(success=True, duration_seconds=0), on_terminal=terminal)
+        assert time.monotonic() - start < .3, 'launch waited for actual audit write'
+        assert entered.wait(.5), 'native audit bypassed the shared single-row writer'
+        assert outcome.terminal_reason is (TerminalReason.SUCCESS if case == 'started' else TerminalReason.SPAWN_FAILURE)
+        assert backend.calls == (['prepare', 'launch', 'finish', 'publish', 'terminal', 'release']
+            if case == 'started' else ['prepare', 'launch', 'abandon', 'terminal', 'release'])
+        assert supervisor.active_count() == 0
+        assert supervisor._admission.released_total() == 1
+        if fault != 'normal':
+            eventually(lambda: writer.not_measured == 2)
+        if fault == 'stalls':
+            # Accepted single-row shared-DB contention: a stalled actual commit
+            # owns the shared lock/transaction, while launch has already returned.
+            assert connection.in_transaction
+            available = db._lock.acquire(blocking=False)
+            if available:
+                db._lock.release()
+            assert not available
+        release.set()
+        eventually(lambda: not writer._pending)
+        assert all(tid != launch_thread and locked for _, tid, locked, _ in trace)
+        assert all(in_transaction == (step == 'commit') for step, _, _, in_transaction in trace)
+        steps = [step for step, *_ in trace]
+        assert steps == (['insert', 'insert'] if fault == 'raises' else
+                         ['insert', 'commit'] if fault == 'stalls' else ['insert', 'commit', 'insert', 'commit'])
+        assert len(rows(db)) == (0 if fault in ('raises', 'commit_raises') else 1 if fault == 'stalls' else 2)
+        assert not connection.in_transaction
+    finally:
+        release.set()
+        eventually(lambda: not writer._pending)
+
+
+def test_shared_sink_does_not_enter_native_boundary_transaction(db, monkeypatch):
+    writer = audit.BoundedAuditWriter()
+    monkeypatch.setattr(audit, 'WRITER', writer)
+    backend = Backend()
+    supervisor = build_default_host_supervisor(backend=backend, publisher=lambda _: backend.calls.append('publish'))
+    def persist(stage):
+        db.insert_audit_log_uncommitted('TASK-SYNTHETIC', 'worker', 'synthetic_native_' + stage, {})
+        backend.calls.append(stage)
+    req = replace(request(db), on_started=lambda _: persist('start'))
+    # Simulate native transaction ownership with the same shared RLock/SQLite
+    # connection. The off-launch worker must wait outside this transaction.
+    with db._lock:
+        db._conn.execute('BEGIN IMMEDIATE')
+        outcome = supervisor.run(req, launch_spec=LaunchSpec(argv=('synthetic',)),
+            launch_body=lambda _: LaunchResult(success=True, duration_seconds=0),
+            final_prelaunch_validator=lambda: persist('admission'), on_terminal=lambda _: persist('terminal'))
+        assert outcome.terminal_reason is TerminalReason.SUCCESS
+        assert rows(db) == []
+        assert db._conn.in_transaction
+        assert supervisor._admission.released_total() == 1
+        assert backend.calls == ['prepare', 'admission', 'launch', 'start', 'finish', 'publish', 'terminal']
+        db._conn.commit()
+    eventually(lambda: not writer._pending)
+    actions = [r['action'] for r in db.get_audit_logs('TASK-SYNTHETIC')]
+    assert actions[:3] == ['synthetic_native_admission', 'synthetic_native_start', 'synthetic_native_terminal']
+    assert actions[3:] == [audit.PREFIX + 'eligible', audit.PREFIX + 'started']
+
+
+def test_shared_sink_refuses_borrowed_native_transaction(db, monkeypatch):
+    writer = audit.BoundedAuditWriter()
+    monkeypatch.setattr(audit, 'WRITER', writer)
+    with db._lock:
+        db._conn.execute('BEGIN IMMEDIATE')
+        db.insert_audit_log_uncommitted('TASK-SYNTHETIC', 'worker', 'synthetic_native_pending', {})
+    try:
+        # Even an existing transaction whose owner released the shared lock
+        # cannot be committed or rolled back by this observational writer.
+        assert run(request(db), Backend()).terminal_reason is TerminalReason.SUCCESS
+        eventually(lambda: not writer._pending)
+        with db._lock:
+            assert db._conn.in_transaction, 'audit committed a borrowed native transaction'
+            assert rows(db) == []
+        assert writer.not_measured == 2
+    finally:
+        with db._lock:
+            db._conn.rollback()
+
+
 @pytest.mark.parametrize('case', ['raises', 'blocks', 'db_locked', 'thread_start'])
 def test_sink_failure_never_changes_launch_or_cleanup(db, monkeypatch, case):
     entered, release = threading.Event(), threading.Event()
@@ -190,8 +362,10 @@ def test_sink_failure_never_changes_launch_or_cleanup(db, monkeypatch, case):
         if case == 'blocks':
             release.wait(2)
         sink(action, payload)
+    locker = None
     if case == 'db_locked':
-        db._conn.execute('BEGIN IMMEDIATE')
+        locker = sqlite3.connect(db.db_path, timeout=0)
+        locker.execute('BEGIN IMMEDIATE')
     try:
         start = time.monotonic()
         backend = Backend()
@@ -205,8 +379,9 @@ def test_sink_failure_never_changes_launch_or_cleanup(db, monkeypatch, case):
         assert read_launch_attempts(db.db_path, 'synthetic')['not_measured'] == writer.not_measured
     finally:
         release.set()
-        if case == 'db_locked':
-            db._conn.rollback()
+        if locker is not None:
+            locker.rollback()
+            locker.close()
         eventually(lambda: not writer._pending)
 
 
@@ -265,6 +440,24 @@ def test_reader_does_not_join_other_session_and_reports_unavailable(db):
     result = read_launch_attempts(db.db_path.parent / 'missing.db', 'synthetic')
     assert result['source_available'] is False
     assert result['unresolved']['more_results_available'] is None
+
+
+def test_reader_preserves_occurrence_time_after_delayed_shared_write(db):
+    payload = dict(attempt_id='e' * 32, invocation_kind='task', logical_id='TASK-SYNTHETIC',
+                   agent='worker', session_id='sess-synthetic', retry_ordinal=1,
+                   observed_at='2026-01-01T00:00:00+00:00')
+    for phase in ('eligible', 'started'):
+        db.insert_audit_log('TASK-SYNTHETIC', 'worker', audit.PREFIX + phase, payload)
+    db._conn.execute("INSERT INTO task_results(task_id,agent,session_id,status,created_at) VALUES(?,?,?,?,?)",
+                     ('TASK-SYNTHETIC', 'worker', 'sess-synthetic', 'failed', '2026-01-02T00:00:00+00:00'))
+    db._conn.commit()
+    result = read_launch_attempts(db.db_path, 'synthetic', since='2025-12-31T00:00:00+00:00')
+    item = result['post_start_failure_evidence']['items']
+    assert len(item) == 1, 'late audit insertion hid already-persisted session failure'
+    assert item[0]['first_observed_at'] == item[0]['started_at'] == payload['observed_at']
+    assert item[0]['evidence']['correlation'] == 'session'
+    result = read_launch_attempts(db.db_path, 'synthetic', since='2026-01-03T00:00:00+00:00')
+    assert result['recent_attempts']['items'] == []
 
 
 def test_producer_audit_scope_bindings_and_existing_links():

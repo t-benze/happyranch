@@ -1864,6 +1864,9 @@ session identity: task, thread, dream, wake and schedule. A legacy producer with
 no session identity records NULL honestly. Repository preparation and jobs are
 excluded, including their native/helper launches. Queue and validation refusals
 before this seam are not eligible attempts.
+The audit retry ordinal comes from the supervisor's actual outcome attempt,
+including initialized retained task/thread/producer retry state, rather than
+the non-task producer request's default ordinal. Retry budgets are unchanged.
 
 After eligible, an authentic frozen terminal reason without an observed positive
 PID submits `native_launch_attempt_failed_before_start`: prepare/spawn failure,
@@ -1886,9 +1889,28 @@ is no flush/join in launch, terminal or shutdown paths. Process loss can lose
 pending writes and resets the process-lifetime counter, so it is not a durable
 coverage total or proof that all first writes were recorded.
 
-The audit sink opens a separate existing-file SQLite connection with busy timeout
-zero and never acquires the shared `Database._lock`. DB lock contention drops
-measurement immediately. Payloads contain only bounded attempt/kind/logical id,
+The audit sink delegates through `AuditLogger` to the existing synchronized
+`Database.insert_audit_log`, on the single off-launch worker. There is no second
+SQLite writer connection. Each call holds `Database._lock` for exactly one
+row's INSERT+commit; no batching or waits between rows occur under that lock.
+The shared lock keeps the audit write outside native lifecycle/boundary
+transactions. The launch/supervisor thread only submits observations; no sink
+write is inserted between its call-ordered freeze/abandon/cleanup/publication/lease
+steps. The sink refuses
+an already-open transaction without changing its owner's work, and rolls back
+its own failed audit SQL while still holding the same lock. Queue admission
+never waits for capacity or sink completion; a full queue drops and counts.
+
+Accepted residual: shared-DB single-row contention, including a storage-stalled
+INSERT+commit, can delay native admission/start/terminal persistence and keep a
+launch/lease pending while those paths need the same DB. This is the same
+coupling as any existing concurrent audit row. The 100ms measurement deadline
+does not cancel an active write or end its lock custody. Raises, timeouts and
+drops increment `not_measured` and never replace the native outcome or its
+original ordering. `observed_at` retains occurrence time while the shared audit
+timestamp records insertion time; the separate reader uses occurrence time.
+
+Payloads contain only bounded attempt/kind/logical id,
 agent/session, retry ordinal, occurrence timestamp and (for pre-start failure)
 the frozen terminal reason enum. They contain no briefs, argv, environment,
 process output or exception text. See the [audit evidence contract](observability.md#native-launch-attempt-evidence)

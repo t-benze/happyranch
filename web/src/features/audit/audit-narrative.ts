@@ -14,7 +14,7 @@
  *
  * The per-action mapping mirrors runtime/infrastructure/audit_logger.py —
  * the audit facade — so payload keys here match what is stored. Native
- * launch observations use its independent bounded DB sink.
+ * launch observations use its bounded worker and shared single-row DB writer.
  * (The GH-688 Phase 1 ``thread_reply_wake_*`` actions are emitted directly by
  * the runtime/infrastructure/database.py reply-delivery store transitions
  * with the same payload shapes; see the Slice C comment there.)

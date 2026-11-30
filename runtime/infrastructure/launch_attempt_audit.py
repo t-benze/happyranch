@@ -1,12 +1,10 @@
-"""Forward-only native launch observations, isolated from launch/DB ownership.
+"""Forward-only native launch observations, written off the launch thread.
 
 One bounded queue, one sink worker and one expiry observer per process. A hung
-sink consumes that worker, never a launch thread or the shared Database lock.
+sink consumes that worker. Shared-DB single-row contention remains possible.
 """
 from __future__ import annotations
 
-import json
-import sqlite3
 import threading
 import time
 import uuid
@@ -15,8 +13,10 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from runtime.infrastructure.audit_logger import AuditLogger
 
 KINDS = frozenset({'task', 'thread', 'dream', 'wake', 'schedule'})
 PREFIX = 'native_launch_attempt_'
@@ -27,23 +27,14 @@ WRITE_BUDGET_SECONDS = 0.1
 
 @dataclass(frozen=True)
 class AuditSink:
-    """An independent, no-wait connection; never acquire Database._lock."""
+    """Delegate one row to the daemon's existing synchronized audit writer."""
 
-    path: Path
+    logger: AuditLogger
     scope_id: str
     session_id: str | None
 
     def __call__(self, action: str, payload: dict[str, Any]) -> None:
-        connection = sqlite3.connect(self.path.resolve().as_uri() + '?mode=rw', uri=True, timeout=0)
-        try:
-            connection.execute(
-                'INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES(?,?,?,?,?)',
-                (self.scope_id, payload['agent'] or 'system', action, json.dumps(payload),
-                 payload['observed_at']),
-            )
-            connection.commit()
-        finally:
-            connection.close()
+        self.logger.log_native_launch_attempt(self.scope_id, action, payload)
 
 
 @dataclass(eq=False)
@@ -73,6 +64,8 @@ class BoundedAuditWriter:
             pass
 
     def submit(self, sink: Callable[[str, dict[str, Any]], None], action: str, payload: dict[str, Any]) -> None:
+        # Bounded in-memory bookkeeping only; the sink/DB lock is never held
+        # under this condition and queue capacity never causes a wait.
         with self._condition:
             if not self._available or len(self._pending) >= MAX_PENDING:
                 self._not_measured += 1
@@ -129,7 +122,7 @@ _CURRENT: ContextVar[LaunchAttempt | None] = ContextVar('native_launch_attempt',
 class LaunchAttempt:
     """Supervisor-owned identity for one granted attempt, including retries."""
 
-    def __init__(self, request: Any) -> None:
+    def __init__(self, request: Any, *, retry_ordinal: int) -> None:
         self.sink = request.launch_audit_sink
         self.payload = {
             'attempt_id': uuid.uuid4().hex,
@@ -137,7 +130,7 @@ class LaunchAttempt:
             'logical_id': request.logical_id,
             'agent': request.agent_id,
             'session_id': getattr(self.sink, 'session_id', None),
-            'retry_ordinal': request.retry_attempt,
+            'retry_ordinal': retry_ordinal,
         }
         self.eligible = False
         self.started = False

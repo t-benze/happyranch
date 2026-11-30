@@ -20,11 +20,13 @@ VIEWS = ('recent_attempts', 'unresolved', 'failed_before_start', 'post_start_fai
 
 _CTE = '''
 WITH events AS (
- SELECT id, task_id, agent, action, payload, timestamp,
+ SELECT id, task_id, agent, action, payload,
+        json_extract(payload,'$.observed_at') AS timestamp,
         json_extract(payload,'$.attempt_id') AS attempt_id
  FROM audit_log
  WHERE action IN (?,?,?) AND id<=? AND json_valid(payload)
-       AND length(payload)<=8192 AND (? IS NULL OR timestamp>=?)
+       AND length(payload)<=8192
+       AND (? IS NULL OR json_extract(payload,'$.observed_at')>=?)
 ), groups AS (
  SELECT attempt_id, task_id, agent, MAX(id) AS id,
         MAX(CASE WHEN action='native_launch_attempt_started' THEN timestamp END) AS started_at,

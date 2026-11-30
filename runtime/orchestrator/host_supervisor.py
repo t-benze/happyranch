@@ -1764,7 +1764,7 @@ class HostSessionSupervisor:
         ctx._org_launch_started = False
         ctx._org_abandoned = False
         from runtime.infrastructure.launch_attempt_audit import LaunchAttempt, _CURRENT
-        observation = LaunchAttempt(request)
+        observation = LaunchAttempt(request, retry_ordinal=attempt)
         observation_token = _CURRENT.set(observation)
         try:
             return self._execute_guarded_attempt(
