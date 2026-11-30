@@ -19,18 +19,7 @@ from datetime import datetime
 
 from runtime.workflows._read_exhaustion import check as _budget_check
 
-from runtime.workflows.coding_authority_history import SetupIssuanceHistory, _Budget, _SetupHistoryReader, _canonical, _capture_admission, _digest, _integer, _bounded_rows, _decoded, _token
-from runtime.workflows.coding_saved_records import read_saved_mapping_record
-
-_RELEASE = 'release/happyranch/coding'
-_ROW_LIMIT = 1024
-_REFUSAL = 'coding_mapping_history_invalid'
-_TYPES = ('text', 'text', 'text', 'integer', 'text', 'text', 'text',
-          'blob', 'text', 'text')
-
-
-class CodingMappingHistoryError(ValueError):
-    """Category-only refusal without private record/SQL diagnostics."""
+from runtime.workflows.coding_authority_history import SetupIssuanceHistory
 
 
 @dataclass(frozen=True)
@@ -67,8 +56,3 @@ class CodingMappingHistory:
     @property
     def selected(self) -> HistoricalCodingMapping:
         return self.mappings[-1]
-
-
-def _check(condition: bool) -> None:
-    if not condition:
-        raise CodingMappingHistoryError(_REFUSAL)

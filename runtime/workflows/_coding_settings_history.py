@@ -8,13 +8,9 @@ from dataclasses import dataclass
 
 from runtime.workflows._read_exhaustion import check as _budget_check
 
-from runtime.workflows._coding_settings_records import (
-    HUMAN_RECORD, SettingsSnapshot, account, captured_configuration, parse_command,
-)
+from runtime.workflows._coding_settings_records import HUMAN_RECORD, SettingsSnapshot, account, captured_configuration
 from runtime.workflows.coding_authority_history import _bounded_rows
-from runtime.workflows.coding_saved_records import (
-    VALUE_LIMIT, _canonical, _check, _closed, _hash, _json, _model,
-)
+from runtime.workflows.coding_saved_records import VALUE_LIMIT, _canonical, _check, _hash, _json, _model
 
 AUDIT_COLUMNS = ('id', 'task_id', 'agent', 'action', 'payload', 'timestamp')
 AUDIT_TYPES = ('integer', 'text', 'text', 'text', 'text', 'text')
@@ -84,76 +80,6 @@ def _audit_rows(conn, budget, *, where, args=(), configs=False):
             values = budget.row(row, AUDIT_TYPES, counted=True, charged=True)
             _check(type(values[0]) is int and values[0] > 0)
             yield dict(zip(AUDIT_COLUMNS, values, strict=True))
-
-
-def publications(conn, org, budget) -> dict[str, HumanPublication]:
-    """Scan both audit families independently, including orphans and bad owners."""
-    configs = {}
-    for row in _audit_rows(conn, budget, where="action='org_config_write'", configs=True):
-        budget.step()
-        from runtime.workflows.coding_saved_records import _pairs, _constant
-        value = account(json.loads(row['payload'], object_pairs_hook=_pairs,
-                                  parse_constant=_constant), budget)
-        if row['task_id'] != 'config:coding' and not (
-                type(value) is dict and value.get('section') == 'coding'):
-            continue
-        # Existing generic config audit uses ordinary JSON; preserve exact
-        # native bytes and reject duplicate members without requiring canonical
-        # spacing for the envelope owned by that existing family.
-        _closed(value, 'section tiers before after')
-        _check(row['task_id'] == 'config:coding' and row['agent'] == 'founder'
-               and value['section'] == 'coding' and type(value['after']) is dict)
-        after = _model(SettingsSnapshot, value['after']).model_dump()
-        _check(after['org_slug'] == org and after['operation_key'] not in configs)
-        configs[after['operation_key']] = (row, value)
-    result = {}
-    keys, admissions = set(), set()
-    for row in _audit_rows(conn, budget, where="action='coding_settings_publication'"):
-        value = account(_json(row['payload'].encode('utf8'), VALUE_LIMIT), budget)
-        _closed(value, 'format org_slug principal operation_key request_digest command_bytes_base64 '
-                       'mapping_id mapping_generation mapping_digest admission_id before after')
-        _check(value['format'] == 'workflow-coding-settings-publication@1'
-               and value['org_slug'] == org and value['principal'] == 'human:founder'
-               and row['task_id'] == 'config:coding' and row['agent'] == 'founder')
-        _check(type(value['command_bytes_base64']) is str
-               and len(value['command_bytes_base64']) <= 4 * ((65536 + 2) // 3))
-        raw = base64.b64decode(value['command_bytes_base64'], validate=True)
-        _budget_check(len(raw) <= budget.remaining_bytes, _check, budget, 'bytes', len(raw), budget.remaining_bytes)
-        budget.consumed += len(raw)
-        _check(base64.b64encode(raw).decode('ascii') == value['command_bytes_base64'])
-        command = account(parse_command(raw, org), budget)
-        key = command['operation_key']
-        _check(key == value['operation_key'] and value['request_digest'] == _hash(raw)
-               and key not in keys and value['mapping_id'] not in result
-               and value['admission_id'] not in admissions)
-        after = _model(SettingsSnapshot, value['after']).model_dump()
-        if value['before'] is not None:
-            _model(SettingsSnapshot, value['before'])
-        config = configs.pop(key, None)
-        _check(config is not None)
-        config_row, config_value = config
-        before = value['before']
-        tiers = sorted(k for k in after if before is None or before[k] != after[k])
-        _check(_canonical(config_value) == _canonical(dict(section='coding', tiers=tiers, before=before, after=after))
-               and row['timestamp'] == config_row['timestamp'] == after['published_at']
-               and config_row['id'] == row['id'] + 1)
-        keys.add(key)
-        admissions.add(value['admission_id'])
-        result[value['mapping_id']] = HumanPublication(value, raw, (row, config_row))
-    _check(not configs)
-    # New owner uses a dedicated ID prefix. It never borrows a native admission;
-    # independently scanning finds admission rows left without a publication.
-    actual = set()
-    for row in _bounded_rows(conn, 'workflow_admission_records',
-            ('id', 'namespace', 'generation', 'request_digest', 'admitted_by'),
-            (('text',), ('text',), ('integer',), ('text',), ('text',)), budget,
-            where="substr(id,1,26)='coding-settings-admission:'", maximum=1024):
-        values = budget.row(row, ('text', 'text', 'integer', 'text', 'text'), counted=True, charged=True)
-        _check(values[0] not in actual and values[1] == 'org/' + org
-               and values[2] > 0 and values[4] == 'human:founder')
-        actual.add(values[0])
-    _check(actual == admissions)
-    return result
 
 
 def snapshot_for(values: tuple, record: dict, command: dict, previous: dict | None) -> dict:

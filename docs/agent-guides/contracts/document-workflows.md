@@ -24,6 +24,11 @@ hook restoration remain unchanged; uncertain or positive references never become
 an EMPTY certificate or receive fresh credit. This source change grants no live
 migration, settings, admission or execution authority.
 
+The old Coding source capture, settings publication/view and mapping-admission
+library definitions retire after their final old callers. Current native
+completion, typed storage and retained-absence helpers remain in their existing
+providers with unchanged validation and allowance.
+
 ## Retired document transports — THR-336 cleanup B
 
 The legacy template publication, activation, selected review request, author
