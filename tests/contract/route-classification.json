@@ -224,6 +224,8 @@
     "GET /api/v1/metrics/receipts"
   ],
   "excluded": {
+    "POST /api/v1/secrets/get": "cli-only audited live-agent secret read (THR-400 seq65)",
+    "POST /api/v1/secrets/list": "cli-only live-agent names projection (THR-400 seq65)",
     "POST /api/v1/orgs/{slug}/guests/mcp": "loopback external-app MCP only; never browser-consumed or remotely allowed",
     "POST /api/v1/orgs/{slug}/guests/setup/{app_id}": "founder loopback CLI setup only; web displays config text and never calls setup",
     "POST /api/v1/runtime/custom-cli/connect": "registration-token-only direct custom-CLI ingress; secret token route, never browser-consumed",

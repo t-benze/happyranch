@@ -37,14 +37,24 @@ def store_for(org_root: Path) -> OrgSecrets:
 
 
 class OrgSecrets:
-    def __init__(self, org_root: Path) -> None:
+    def __init__(self, org_root: Path, *, probe: bool = True) -> None:
         self.root = org_root.resolve()
         self.directory = self.root / 'secrets'
         self.keyring = OSKeyring(self.root)
         self._key: bytes | None = None
         self._keyring_available = False
         self._mutex = threading.RLock()
-        self.probe()  # startup read only; never allocates a key or store
+        if probe:
+            self.probe()  # startup read only; never allocates a key or store
+
+    def names(self) -> list[str]:
+        """Validated current names without keyring access or decryption.
+
+        Agent discovery constructs a noncached, unprobed reader so a cold
+        daemon does not open the keyring merely to project public metadata.
+        """
+        with self._locked() as directory:
+            return sorted(self._read(directory)['records'])
 
     def _publish_output(self, doc: dict | None = None, *, availability: str = 'available') -> Snapshot:
         from runtime.org_secrets.output import publish_snapshot

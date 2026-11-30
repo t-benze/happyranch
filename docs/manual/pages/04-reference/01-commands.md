@@ -15,6 +15,14 @@ happyranch orgs unload <slug>                                # detach an org (do
 
 Slug resolution for per-org commands: explicit `--org <slug>` flag > `HAPPYRANCH_ORG_SLUG` env > auto-infer (only if exactly one org exists in the container) > error.
 
+Exception: `happyranch secrets get NAME` and `happyranch secrets list` resolve
+the org from a verified live task/thread runtime session. Optional `--org` only
+asserts that org; `--session-id` overrides the ambient runtime SID without
+fallback. List prints names only. Consume get inside the command needing the
+value, never standalone into tool output; get adds no LF. Jobs cannot fetch.
+For a missing name ask the founder to add it in Settings → Secrets, never to
+send its value. See the [org secrets guide](../../../agent-guides/org-secrets.md).
+
 ### Runtime layout
 
 ```

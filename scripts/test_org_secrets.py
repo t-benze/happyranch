@@ -9,11 +9,12 @@ from __future__ import annotations
 import asyncio
 import ast
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 import hashlib
 import json
 import os
 import shlex
+import sqlite3
 from pathlib import Path
 import stat
 import subprocess
@@ -67,24 +68,535 @@ class SecretsCases(unittest.IsolatedAsyncioTestCase):
         self.stack.enter_context(patch.object(OSKeyring, 'read', lambda b: self.backend.read(b)))
         self.stack.enter_context(patch.object(OSKeyring, 'create', lambda b: self.backend.create(b)))
         self.sentinels = [uuid.uuid4().hex + '\n' + uuid.uuid4().hex]
+        self.captures: list[bytes] = []
 
-    def tearDown(self) -> None:
-        # Whole scratch oracle includes all org SQLite, workspace and temp files.
+    def scan_plaintext(self) -> dict[str, int]:
+        # Reuse the whole-scratch oracle before fixture close (including live
+        # SQLite sidecars) and again at teardown. Never print a matching byte.
         needles = []
         for value in self.sentinels:
             needles.extend((value.encode(), json.dumps(value)[1:-1].encode()))
         matches = 0
+        files, sidecars = 0, 0
+        matches += sum(int(any(n in raw for n in needles)) for raw in self.captures)
         for path in self.root.rglob('*'):
             if path.is_file() and not path.is_symlink():
+                files += 1
+                sidecars += int(path.name.endswith(('-wal', '-shm', '-journal')))
                 matches += int(any(n in path.read_bytes() for n in needles))
-        self.stack.close()
-        self.tmp.cleanup()
         self.assertEqual(matches, 0, 'whole-scratch plaintext oracle failed')
+        return dict(files=files, sidecars=sidecars, captures=len(self.captures))
+
+    def tearDown(self) -> None:
+        try:
+            self.scan_plaintext()
+        finally:
+            self.stack.close()
+            self.tmp.cleanup()
 
     def store(self, name: str = 'alpha') -> OrgSecrets:
         root = self.root / name
         root.mkdir(exist_ok=True)
         return store_for(root)
+
+    @asynccontextmanager
+    async def fetch_fixture(self, path: Path, **kwargs):
+        from scripts.test_agent_retirement import fixture
+        async with fixture(path, **kwargs) as binding:
+            try:
+                yield binding
+            finally:
+                try:
+                    self.assertGreater(self.scan_plaintext()['files'], 0)
+                finally:
+                    store = store_for(binding[0].root)
+                    for name in store.names():
+                        store.mutate('delete', name, None, operation())
+
+    def fetch_session(self, org):
+        from runtime.models import TaskRecord, TaskStatus
+        sid = 'sess-' + uuid.uuid4().hex
+        org.db.insert_task(TaskRecord(id='TASK-fetch', assigned_agent='worker', team='retiring',
+            brief='Synthetic fetch', status=TaskStatus.IN_PROGRESS, current_session_id=sid))
+        org.sessions.set_active('TASK-fetch', 'worker', sid, org_slug=org.slug)
+        return dict(session_id=sid, org=None, invocation_token=None, name='TEST_API_KEY')
+
+    async def test_fetch_binding_freshness_audit_and_privacy(self) -> None:
+        import sqlite3
+        from scripts.test_agent_retirement import fixture
+        from runtime.models import TaskStatus
+        async with self.fetch_fixture(self.root / 'fetch') as (org, client):
+            body = self.fetch_session(org)
+            store = store_for(org.root)
+            first, second = self.sentinels[0], uuid.uuid4().hex
+            self.sentinels.append(second)
+            store.mutate('create', body['name'], first, operation())
+            route = '/api/v1/secrets/get'
+            response = await client.post(route, json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.content == first.encode(), 'exact fetched bytes')
+            self.assertEqual(response.headers['cache-control'], 'no-store')
+            with sqlite3.connect(org.db.db_path) as observer:
+                row = observer.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='org_secret_fetch'").fetchone()
+            self.assertEqual(row[:2], ('TASK-fetch', 'worker'))
+            self.assertEqual(json.loads(row[2]), dict(name=body['name'], outcome='read_authorized',
+                org_slug='alpha', agent_id='worker', session_id=body['session_id'], task_id='TASK-fetch',
+                thread_id=None, invocation_id=None, binding_reason=None))
+            before_auth = len(org.db.get_audit_logs_by_action('org_secret_fetch'))
+            response = await client.post(route, json=body, headers={'Authorization': 'Bearer synthetic-wrong'})
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(len(org.db.get_audit_logs_by_action('org_secret_fetch')), before_auth)
+            with patch('runtime.daemon.secret_reads.Database', side_effect=OSError('synthetic audit failure')):
+                response = await client.post(route, json={**body, 'session_id': None})
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()['detail']['code'], 'audit_unavailable')
+            for case, update, status, code in (
+                ('org-assertion', {'org': 'beta'}, 403, 'org_mismatch'),
+                ('no-proof-job', {'session_id': None, 'org': 'alpha'}, 409, 'binding_refused'),
+                ('stale-proof', {'session_id': 'sess-' + uuid.uuid4().hex}, 409, 'binding_refused'),
+                ('missing-name', {'name': 'ABSENT'}, 404, 'unknown_name'),
+                ('reserved', {'name': 'PATH'}, 422, 'reserved_name'),
+                ('invalid-name', {'name': 'bad/name'}, 422, 'invalid_name'),
+            ):
+                with self.subTest(case=case):
+                    response = await client.post(route, json={**body, **update})
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(response.json()['detail']['code'], code)
+                    self.assertFalse(first.encode() in response.content, 'failure disclosure')
+            store.mutate('replace', body['name'], second, operation())
+            response = await client.post(route, json=body)
+            self.assertTrue(response.content == second.encode(), 'fresh replacement')
+            response = await client.post('/api/v1/orgs/alpha/tasks/TASK-fetch/completion', json=dict(
+                agent='worker', session_id=body['session_id'], status='completed', confidence=80, output_summary=second))
+            self.assertEqual(response.status_code, 409, 'fetch bypassed content refusal')
+            from runtime.org_secrets.diagnostics import SessionEnvironment, activate_environment, session_diagnostics, session_masker
+            @session_diagnostics(new_session=True)
+            def launch_custody():
+                activate_environment(SessionEnvironment({}, (first,), org_root=org.root))
+                return session_masker()
+            @session_diagnostics(new_session=True)
+            def fetch_only_custody():
+                activate_environment(SessionEnvironment({}, (), org_root=org.root))
+                return session_masker()
+            launched, fetched_only = launch_custody(), fetch_only_custody()
+            self.assertFalse(second in fetched_only(second), 'current fetched value not masked')
+            store.mutate('delete', body['name'], None, operation())
+            self.assertFalse(first in launched(first), 'retained launch custody lost')
+            self.assertTrue(second in fetched_only(second), 'removed-fetch-only limitation changed')
+            response = await client.post(route, json=body)
+            self.assertEqual(response.json()['detail']['code'], 'unknown_name')
+            store.mutate('create', body['name'], second, operation())
+            store._key = None
+            self.backend.locked = True
+            response = await client.post(route, json=body)
+            self.assertEqual(response.status_code, 423)
+            self.assertEqual(response.json()['detail']['code'], 'key_locked')
+            self.backend.locked = False
+            store.probe()
+            for status in (TaskStatus.COMPLETED, TaskStatus.CANCELLED):
+                org.db.update_task('TASK-fetch', status=status)
+                response = await client.post(route, json=body)
+                self.assertEqual(response.status_code, 409)
+            org.sessions.clear('TASK-fetch', 'worker')
+            store.mutate('delete', body['name'], None, operation())
+            self.assertGreater(self.scan_plaintext()['files'], 0)
+
+    async def test_fetch_cli_bytes_exits_emulated_dsh_and_logs(self) -> None:
+        import logging
+        import socket
+        import uvicorn
+        from scripts.test_agent_retirement import fixture
+        async with self.fetch_fixture(self.root / 'fetch-cli') as (org, client):
+            body = self.fetch_session(org)
+            store = store_for(org.root)
+            expected = {}
+            for name in ('TEST_API_KEY', 'TEST_TOKEN', 'TEST_SECRET', 'TEST_PASSWORD', 'TEST_PLAIN'):
+                value = uuid.uuid4().hex + '\né\n'
+                self.sentinels.append(value)
+                expected[name] = value
+                store.mutate('create', name, value, operation())
+            logs = []
+            class Capture(logging.Handler):
+                def emit(self, record):
+                    logs.append(record.getMessage())
+            handler = Capture()
+            loggers = [logging.getLogger(n) for n in ('uvicorn', 'uvicorn.error', 'uvicorn.access', 'httpx')]
+            levels = [logger.level for logger in loggers]
+            for logger in loggers:
+                logger.addHandler(handler)
+                logger.setLevel(logging.INFO)
+            listener = socket.socket()
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+            from runtime.runtime import daemon_home
+            (daemon_home() / 'daemon.port').write_text(str(port))
+            env = {**os.environ, 'HAPPYRANCH_RUNTIME_SESSION_ID': body['session_id'],
+                'HAPPYRANCH_ORG_SLUG': 'beta', **expected}
+            env = {k: v for k, v in env.items() if not __import__('re').search('KEY|PASSWORD|SECRET|TOKEN', k, __import__('re').I)}
+            self.assertTrue(all(k in env for k in ('HAPPYRANCH_RUNTIME_SESSION_ID', 'HAPPYRANCH_DAEMON_HOME', 'HAPPYRANCH_ORG_SLUG')))
+            self.assertTrue(all(k not in env for k in expected if k != 'TEST_PLAIN'))
+            env.pop('TEST_PLAIN')
+            server = uvicorn.Server(uvicorn.Config(client._transport.app, log_config=None, access_log=True, lifespan='off'))
+            serving = asyncio.create_task(server.serve(sockets=[listener]))
+            async def child(args, *, stdin=None, environment=None):
+                process = await asyncio.create_subprocess_exec(sys.executable, *args, cwd=Path(__file__).resolve().parents[1],
+                    env=env if environment is None else environment, stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                try:
+                    out, err = await asyncio.wait_for(process.communicate(stdin), 15)
+                except BaseException:
+                    process.kill()
+                    await process.wait()
+                    raise
+                self.captures.append(err)
+                return process.returncode, out, err
+            try:
+                async def ready():
+                    while not server.started:
+                        if serving.done():
+                            await serving
+                            raise AssertionError('private server did not start')
+                        await asyncio.sleep(.01)
+                await asyncio.wait_for(ready(), 5)
+                consumer = '''import json,subprocess,sys
+expected=json.load(sys.stdin)
+ok=all(subprocess.check_output([sys.executable,'-m','cli.main','secrets','get',name])==value.encode() for name,value in expected.items())
+print('equal' if ok else 'different')
+raise SystemExit(0 if ok else 1)
+'''
+                rc, out, err = await child(['-c', consumer], stdin=json.dumps(expected).encode())
+                self.captures.append(out)
+                self.assertEqual(rc, 0)
+                self.assertEqual(out, b'equal\n')
+                self.assertEqual(err, b'')
+                for args, code, diagnostic in (
+                    (['get', 'TEST_API_KEY', '--org', 'beta'], 2, b'Secret request refused: TEST_API_KEY\n'),
+                    (['get', 'TEST_API_KEY', '--session-id', 'sess-' + uuid.uuid4().hex], 2, b'Secret request refused: TEST_API_KEY\n'),
+                    (['get', 'ABSENT'], 3, b'Secret unavailable: ABSENT\n'),
+                    (['get', 'bad/name'], 2, b'Secret request refused\n'),
+                    (['get', 'TEST_API_KEY', '--hostile', uuid.uuid4().hex], 2, b'Secret request refused\n'),
+                ):
+                    with self.subTest(cli=args[:2]):
+                        rc, out, err = await child(['-m', 'cli.main', 'secrets', *args])
+                        self.captures.append(out)
+                        self.assertEqual(rc, code)
+                        self.assertEqual(out, b'')
+                        self.assertEqual(err, diagnostic)
+                rc, out, err = await child(['-m', 'cli.main', 'secrets', 'list'])
+                self.captures.append(out)
+                self.assertEqual(rc, 0)
+                self.assertEqual(out, ''.join(n + '\n' for n in sorted(expected)).encode())
+                self.assertEqual(err, b'')
+                job_env = {k: v for k, v in env.items() if k != 'HAPPYRANCH_RUNTIME_SESSION_ID'}
+                rc, out, err = await child(['-m', 'cli.main', 'secrets', 'get', 'TEST_API_KEY'], environment=job_env)
+                self.captures.append(out)
+                self.assertEqual(rc, 2)
+                self.assertEqual(out, b'')
+                for name in expected:
+                    store.mutate('delete', name, None, operation())
+                self.assertEqual(store.names(), [])
+                rc, out, err = await child(['-m', 'cli.main', 'secrets', 'get', 'TEST_API_KEY'])
+                self.captures.append(out)
+                self.assertEqual(rc, 3)
+                self.assertEqual(out, b'')
+            finally:
+                server.should_exit = True
+                await asyncio.wait_for(serving, 5)
+                listener.close()
+                self.captures.append('\n'.join(logs).encode())
+                for logger, level in zip(loggers, levels):
+                    logger.removeHandler(handler)
+                    logger.setLevel(level)
+                org.sessions.clear('TASK-fetch', 'worker')
+            self.assertTrue(any('POST /api/v1/secrets/get' in line for line in logs), 'access-log positive control')
+            self.assertTrue(any('Started server process' in line for line in logs), 'daemon-log positive control')
+            self.assertEqual(store.names(), [])
+            # Inspect actual persisted records, not only the HTTP response.
+            rows = [dict(r) for r in org.db._conn.execute('SELECT * FROM audit_log')]
+            self.assertGreater(len(rows), 5)
+            encoded = json.dumps(rows)
+            self.assertFalse(any(value in encoded or json.dumps(value)[1:-1] in encoded for value in self.sentinels),
+                             'audit plaintext')
+            from runtime.runtime import daemon_home
+            with sqlite3.connect(daemon_home() / 'runtime-audit.db') as observer:
+                rows = observer.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='org_secret_fetch'").fetchall()
+            self.assertGreater(len(rows), 1)
+            for row in rows:
+                self.assertEqual(row[:2], ('', 'unknown'))
+                payload = json.loads(row[2])
+                self.assertTrue(all(payload[k] is None for k in ('org_slug', 'agent_id', 'session_id',
+                    'task_id', 'thread_id', 'invocation_id')), 'unverified identity promoted')
+            inventory = self.scan_plaintext()
+            self.assertGreater(inventory['files'], 0)
+            self.assertGreater(inventory['captures'], 0)
+
+    async def test_fetch_list_without_keyring_or_decryption(self) -> None:
+        from scripts.test_agent_retirement import fixture
+        async with self.fetch_fixture(self.root / 'fetch-list') as (org, client):
+            body = self.fetch_session(org)
+            del body['name']
+            store = store_for(org.root)
+            for name in ('ZZ_PLAIN', 'TEST_API_KEY'):
+                store.mutate('create', name, self.sentinels[0], operation())
+            before = org.db.get_audit_logs_by_action('org_secret_fetch')
+            with patch.object(OSKeyring, 'read', side_effect=AssertionError('keyring called')), \
+                    patch.object(OrgSecrets, '_values', side_effect=AssertionError('decryption called')):
+                response = await client.post('/api/v1/secrets/list', json=body)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {'names': ['TEST_API_KEY', 'ZZ_PLAIN']})
+            self.assertEqual(org.db.get_audit_logs_by_action('org_secret_fetch'), before)
+            original = (store.directory / 'store.json').read_bytes()
+            try:
+                (store.directory / 'store.json').write_bytes(b'{')
+                response = await client.post('/api/v1/secrets/list', json=body)
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json()['detail']['code'], 'store_unavailable')
+            finally:
+                (store.directory / 'store.json').write_bytes(original)
+            for name in ('ZZ_PLAIN', 'TEST_API_KEY'):
+                store.mutate('delete', name, None, operation())
+            response = await client.post('/api/v1/secrets/list', json=body)
+            self.assertEqual(response.json(), {'names': []})
+            self.assertGreater(self.scan_plaintext()['files'], 0)
+
+    async def test_fetch_cross_org_generation_and_attachment_refusals(self) -> None:
+        from scripts.test_agent_retirement import fixture
+        async with self.fetch_fixture(self.root / 'fetch-alpha') as (alpha, client):
+            async with self.fetch_fixture(self.root / 'fetch-beta', slug='beta') as (beta, beta_client):
+                state = client._transport.app.state.daemon
+                state.orgs['beta'] = beta
+                a, b = self.fetch_session(alpha), self.fetch_session(beta)
+                value = uuid.uuid4().hex
+                self.sentinels.append(value)
+                stores = [store_for(org.root) for org in (alpha, beta)]
+                stores[0].mutate('create', 'TEST_API_KEY', self.sentinels[0], operation())
+                stores[1].mutate('create', 'TEST_API_KEY', value, operation())
+                try:
+                    for body, expected in ((a, self.sentinels[0]), (b, value)):
+                        response = await client.post('/api/v1/secrets/get', json=body)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertTrue(response.content == expected.encode(), 'server org binding')
+                    response = await client.post('/api/v1/secrets/get', json={**a, 'org': 'beta'})
+                    self.assertEqual(response.status_code, 403)
+                    self.assertEqual(len(beta.db.get_audit_logs_by_action('org_secret_fetch')), 1)
+                    stores[0].mutate('delete', 'TEST_API_KEY', None, operation())
+                    response = await client.post('/api/v1/secrets/get', json=a)
+                    self.assertEqual(response.status_code, 404, 'no other-org fallback')
+                    stores[0].mutate('create', 'TEST_API_KEY', self.sentinels[0], operation())
+                    old = a['session_id']
+                    new = 'sess-' + uuid.uuid4().hex
+                    alpha.sessions.set_active('TASK-fetch', 'worker', new, org_slug=alpha.slug)
+                    alpha.db.update_task('TASK-fetch', current_session_id=new)
+                    response = await client.post('/api/v1/secrets/get', json=a)
+                    self.assertEqual(response.status_code, 409)
+                    a['session_id'] = new
+                    response = await client.post('/api/v1/secrets/get', json=a)
+                    self.assertEqual(response.status_code, 200)
+                    # Two independently valid loaded candidates must not choose first.
+                    beta.sessions.set_active('TASK-fetch', 'worker', new, org_slug=beta.slug)
+                    beta.db.update_task('TASK-fetch', current_session_id=new)
+                    response = await client.post('/api/v1/secrets/get', json=a)
+                    self.assertEqual(response.status_code, 409)
+                    beta.sessions.clear('TASK-fetch', 'worker')
+                    captured = state._capture_attachments
+                    def changed():
+                        result = captured()
+                        state.orgs = dict(state.orgs)
+                        return result
+                    with patch.object(state, '_capture_attachments', changed):
+                        response = await client.post('/api/v1/secrets/get', json=a)
+                    self.assertEqual(response.status_code, 409)
+                    original_paths = alpha.orchestrator._paths
+                    from runtime.orchestrator._paths import OrgPaths
+                    alpha.orchestrator._paths = OrgPaths(root=beta.root)
+                    try:
+                        response = await client.post('/api/v1/secrets/get', json=a)
+                        self.assertEqual(response.status_code, 409)
+                    finally:
+                        alpha.orchestrator._paths = original_paths
+                    response = await client.post('/api/v1/secrets/get', json=a)
+                    self.assertEqual(response.status_code, 200)
+                finally:
+                    state.orgs.pop('beta')
+                    for org, store in zip((alpha, beta), stores):
+                        org.sessions.clear('TASK-fetch', 'worker')
+                        store.mutate('delete', 'TEST_API_KEY', None, operation())
+                    self.assertGreater(self.scan_plaintext()['files'], 0)
+
+    async def test_fetch_cli_protocol_failures_have_closed_output(self) -> None:
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import BytesIO, StringIO, TextIOWrapper
+        import httpx
+        from cli.commands import secrets as commands
+        from argparse import Namespace
+        args = Namespace(secret_command='get', name='TEST_API_KEY', session_id='', org=None, invocation_token=None)
+        cases = [(status, code, expected) for status, code, expected in (
+            (422, 'invalid_request', 2), (422, 'invalid_name', 2), (422, 'reserved_name', 2),
+            (409, 'binding_refused', 2), (404, 'unknown_name', 3), (423, 'key_locked', 4),
+            (503, 'store_unavailable', 4), (503, 'audit_unavailable', 4), (500, 'other', 5))]
+        responses = [(httpx.Response(s, json={'detail': {'code': c}}), e) for s, c, e in cases]
+        responses += [(httpx.Response(s, content=uuid.uuid4().hex), 2) for s in (401, 403)]
+        responses += [(httpx.Response(200, content=data, headers=headers), 5) for data, headers in (
+            (b'bad', {'Content-Type': 'application/octet-stream'}),
+            (b'bad', {'Cache-Control': 'no-store', 'Content-Type': 'text/plain'}),
+            (b'\xff', {'Cache-Control': 'no-store', 'Content-Type': 'application/octet-stream'}),
+            (b'x' * 65537, {'Cache-Control': 'no-store', 'Content-Type': 'application/octet-stream'}))]
+        for response, expected in responses:
+            with self.subTest(status=response.status_code, expected=expected):
+                out, err = BytesIO(), StringIO()
+                writer = TextIOWrapper(out)
+                fake = SimpleNamespace(post=lambda *a, **kw: response, _client=SimpleNamespace(close=lambda: None))
+                with patch.object(commands.OpcClient, 'from_env', return_value=fake), \
+                        redirect_stdout(writer), redirect_stderr(err), self.assertRaises(SystemExit) as exit:
+                    commands.cmd_secrets(args)
+                self.assertEqual(exit.exception.code, expected)
+                writer.flush()
+                self.assertEqual(out.getvalue(), b'')
+                self.assertTrue(err.getvalue().endswith(': TEST_API_KEY\n'))
+                self.captures.append(err.getvalue().encode())
+        with patch.object(commands.OpcClient, 'from_env', side_effect=OSError(uuid.uuid4().hex)):
+            err = StringIO()
+            with redirect_stderr(err), self.assertRaises(SystemExit) as exit:
+                commands.cmd_secrets(args)
+            self.assertEqual(exit.exception.code, 5)
+            self.assertEqual(err.getvalue(), 'Daemon unavailable: TEST_API_KEY\n')
+
+    async def test_fetch_binding_lease_orders_revocation(self) -> None:
+        import threading
+        from scripts.test_agent_retirement import fixture
+        from runtime.daemon.secret_reads import read_secret
+        from runtime.org_secrets.session import session_values
+        async with self.fetch_fixture(self.root / 'fetch-lease') as (org, client):
+            body = self.fetch_session(org)
+            state = client._transport.app.state.daemon
+            store = store_for(org.root)
+            store.mutate('create', body['name'], self.sentinels[0], operation())
+            # The shipping Pause leaf can hold the registry through COMMIT.
+            # A read must refuse within its own budget, not hang behind it.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with org.sessions._lock:
+                    blocked = pool.submit(read_secret, state, body)
+                    with self.assertRaises(SecretError) as refused:
+                        try:
+                            blocked.result(timeout=3)
+                        except TimeoutError:
+                            self.fail('secret read exceeded refusal budget')
+                self.assertEqual(refused.exception.code, 'binding_refused')
+            entered, release, revoke_attempt = threading.Event(), threading.Event(), threading.Event()
+            def held(*args, **kwargs):
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError('bounded barrier expired')
+                return session_values(*args, **kwargs)
+            lease = org.sessions.binding_lease('TASK-fetch', 'worker')
+            class ObservedLease:
+                def __enter__(self):
+                    revoke_attempt.set()
+                    if not lease.acquire(timeout=5):
+                        raise AssertionError('revocation barrier expired')
+                def __exit__(self, *args):
+                    lease.release()
+            with ThreadPoolExecutor(max_workers=2) as pool, \
+                    patch('runtime.daemon.secret_reads.session_values', held):
+                fetching = pool.submit(read_secret, state, body)
+                self.assertTrue(entered.wait(5), 'fetch acquired binding')
+                try:
+                    self.assertTrue(lease.locked(), 'session revocation lease absent during fresh read')
+                    with patch.object(org.sessions, '_get_binding_lease', return_value=ObservedLease()):
+                        revoking = pool.submit(org.sessions.clear, 'TASK-fetch', 'worker')
+                        self.assertTrue(revoke_attempt.wait(5), 'revocation attempted same binding')
+                        self.assertFalse(revoking.done(), 'revocation crossed protected read interval')
+                        release.set()
+                        self.assertTrue(fetching.result(timeout=5) == self.sentinels[0].encode(), 'winning fetch equality')
+                        revoking.result(timeout=5)
+                finally:
+                    release.set()
+            response = await client.post('/api/v1/secrets/get', json=body)
+            self.assertEqual(response.status_code, 409, 'completed revocation refuses old proof')
+            store.mutate('delete', body['name'], None, operation())
+            self.assertGreater(self.scan_plaintext()['files'], 0)
+
+    async def test_fetch_thread_live_owner_and_ended_refusal(self) -> None:
+        from scripts.test_agent_retirement import fixture
+        from runtime.models import ThreadRecord, ThreadMessageKind
+        async with self.fetch_fixture(self.root / 'fetch-thread') as (org, client):
+            db, store = org.db, store_for(org.root)
+            store.mutate('create', 'TEST_API_KEY', self.sentinels[0], operation())
+            db.insert_thread(ThreadRecord(id='THR-fetch', subject='Synthetic'))
+            db.add_thread_participant('THR-fetch', 'worker', added_by='founder')
+            db.record_conversational_arrival(thread_id='THR-fetch', speaker='founder',
+                kind=ThreadMessageKind.MESSAGE, body_markdown='Synthetic', recipients=['worker'])
+            token = db.get_reply_delivery_state('THR-fetch', 'worker').queued_invocation_token
+            admission = db._team_move_coordinator.threads
+            owner = admission.reserve(token)
+            owner.claim = db.peek_conversational_reply(token)
+            owner.retry_schedule('provider', ())
+            self.assertTrue(owner.commit())  # Shipping claim publishes the runtime SID.
+            body = dict(session_id=owner.session_id, invocation_token=token, org=None, name='TEST_API_KEY')
+            response = await client.post('/api/v1/secrets/get', json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.content == self.sentinels[0].encode(), 'thread value equality')
+            row = db.get_audit_logs_by_action('org_secret_fetch')[-1]
+            self.assertEqual(row['task_id'], 'THR-fetch')
+            self.assertEqual(row['payload']['invocation_id'], owner.inv.id)
+            owner.defer_selflaunch()  # This private case never calls Popen.
+            owner.terminal(None)
+            owner.finish(deferred=False, failed=False)
+            self.assertNotIn(owner.inv.id, admission.live)
+            response = await client.post('/api/v1/secrets/get', json=body)
+            self.assertEqual(response.status_code, 409)
+            store.mutate('delete', 'TEST_API_KEY', None, operation())
+            self.assertGreater(self.scan_plaintext()['files'], 0)
+
+    async def test_fetch_audit_failure_no_release_and_commit_order(self) -> None:
+        import sqlite3
+        from scripts.test_agent_retirement import fixture
+        async with self.fetch_fixture(self.root / 'fetch-audit') as (org, client):
+            body = self.fetch_session(org)
+            store = store_for(org.root)
+            store.mutate('create', body['name'], self.sentinels[0], operation())
+            original = org.db._conn
+            class BrokenWriter:
+                def __init__(self, mode):
+                    self.mode = mode
+                def __getattr__(self, key):
+                    return getattr(original, key)
+                def execute(self, sql, *args):
+                    if self.mode == 'insert' and sql.startswith('INSERT INTO audit_log'):
+                        raise OSError('synthetic failure')
+                    return original.execute(sql, *args)
+                def commit(self):
+                    if self.mode == 'commit-then-error':
+                        original.commit()
+                    raise OSError('synthetic failure')
+            for mode in ('insert', 'commit-before-effect', 'commit-then-error'):
+                with self.subTest(mode=mode), patch.object(org.db, '_conn', BrokenWriter(mode)):
+                    response = await client.post('/api/v1/secrets/get', json=body)
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.json()['detail']['code'], 'audit_unavailable')
+                    self.assertFalse(self.sentinels[0].encode() in response.content)
+                self.assertFalse(original.in_transaction, 'latent audit transaction')
+            with sqlite3.connect(org.db.db_path) as observer:
+                self.assertEqual(observer.execute("SELECT COUNT(*) FROM audit_log WHERE action='org_secret_fetch'").fetchone()[0], 1)
+            # Observe the independent committed row BEFORE ASGI emits value bytes.
+            app = client._transport.app
+            counts = []
+            async def observed(scope, receive, send):
+                async def checked(message):
+                    if message['type'] == 'http.response.body' and self.sentinels[0].encode() in message.get('body', b''):
+                        with sqlite3.connect(org.db.db_path) as observer:
+                            counts.append(observer.execute("SELECT COUNT(*) FROM audit_log WHERE action='org_secret_fetch'").fetchone()[0])
+                    await send(message)
+                await app(scope, receive, checked)
+            import httpx
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=observed), base_url='http://synthetic.test',
+                                         headers=client.headers) as observer_client:
+                response = await observer_client.post('/api/v1/secrets/get', json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(counts, [2])
+            org.sessions.clear('TASK-fetch', 'worker')
+            store.mutate('delete', body['name'], None, operation())
+            self.assertGreater(self.scan_plaintext()['files'], 0)
 
     async def test_saved_job_stream_before_disk_head_and_events(self) -> None:
         from runtime.daemon.jobs_runner import _pump_stream
