@@ -1,9 +1,13 @@
 /**
  * HealthPage — Runtime Health cockpit (THR-061 Slice 10 / #302).
  *
- * Renders the daemon-global operational metrics from the two EXISTING routes:
- *   - GET /api/v1/metrics          (live snapshot + pull-gauges)
- *   - GET /api/v1/metrics/history  (persisted rows, newest-first)
+ * Renders the daemon-global operational metrics from two routes:
+ *   - GET /api/v1/metrics          (live snapshot + pull-gauges, 15s)
+ *   - GET /api/v1/metrics/history  (bounded bucketed history, 60s)
+ *
+ * THR-408 W1 hierarchy: context band → warnings → investigation (first in
+ * reading order) beside work now → supporting diagnostics → interim trends.
+ * No launch-failure rate or percentage widget exists (Founder design5).
  *
  * Honesty fence: every value below is a field the routes actually return
  * (see runtime/daemon/routes/metrics.py + metrics_store.py). No invented
@@ -13,12 +17,15 @@
  */
 import { useMemo, useState, useCallback } from 'react';
 import {
+  CURRENT_REFRESH_MS,
   useMetrics,
   useMetricsHistory,
+  useNow,
+  type BucketedMetricsHistory,
+  type HistoryWindow,
   type MetricsSnapshot,
   type LoopStats,
   type HttpRouteStats,
-  type ParsedHistoryRow,
 } from '@/hooks/metrics';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { StatusBadge } from '@/design-system/patterns/StatusBadge';
@@ -28,12 +35,13 @@ import { SegmentedControl } from '@/design-system/primitives/SegmentedControl';
 import { formatCount } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useTranslation } from '@/hooks/i18n';
-import './health.css';
+import { useOrgSlugOptional } from '@/lib/orgSlug';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
 import { formatDateShapeFor } from '@/lib/i18n/format';
+import { ContextBand, HealthWarnings, InvestigationPanel, WorkNowPanel, type LiveClock } from './HealthPanels';
 
-/** Mirrors `useMetrics()` refetchInterval (15_000 ms) in src/hooks/metrics.ts. */
-const METRICS_POLL_SECONDS = 15;
+/** Mirrors `useMetrics()` refetchInterval in src/hooks/metrics.ts. */
+const METRICS_POLL_SECONDS = CURRENT_REFRESH_MS / 1000;
 
 function CleanupNotice({ host, unavailable }: { host: MetricsSnapshot['host_sessions']; unavailable: boolean }): JSX.Element | null {
   const { t, locale } = useTranslation();
@@ -69,10 +77,10 @@ type Translate = (key: MessageKey, params?: MessageParams) => string;
 /* ------------------------------------------------------------------ */
 
 const WINDOWS = [
-  { label: 'health.window.1h', ms: 60 * 60 * 1000 },
-  { label: 'health.window.24h', ms: 24 * 60 * 60 * 1000 },
-  { label: 'health.window.7d', ms: 7 * 24 * 60 * 60 * 1000 },
-] as const satisfies readonly { label: MessageKey; ms: number }[];
+  { label: 'health.window.1h', token: '1h' },
+  { label: 'health.window.24h', token: '24h' },
+  { label: 'health.window.7d', token: '7d' },
+] as const satisfies readonly { label: MessageKey; token: HistoryWindow }[];
 
 const STORAGE_KEY = 'hr-health-window';
 
@@ -169,104 +177,6 @@ export function fmtRelTime(iso: string, t: Translate, now: number = Date.now()):
 const AGGREGATE_KEY = '__all__';
 
 /* ------------------------------------------------------------------ */
-/*  Summary stat cards — live pull-gauges + uptime                     */
-/* ------------------------------------------------------------------ */
-
-interface StatDef {
-  key: string;
-  label: MessageKey;
-  value: (s: MetricsSnapshot, t: Translate) => string;
-  hint?: MessageKey;
-}
-
-const STATS: StatDef[] = [
-  {
-    key: 'uptime',
-    label: 'health.metric.uptime',
-    value: (s, t) => fmtUptime(s.uptime_seconds, t),
-    hint: 'health.metric.uptimeHint',
-  },
-  {
-    key: 'tasks',
-    label: 'health.metric.tasks',
-    value: (s) => s.tasks.pending_and_in_flight === null ? '—' : fmtInt(s.tasks.pending_and_in_flight),
-    hint: 'health.metric.tasksHint',
-  },
-  {
-    key: 'jobs',
-    label: 'health.metric.jobs',
-    value: (s) => s.jobs_in_flight === null ? '—' : fmtInt(s.jobs_in_flight),
-    hint: 'health.metric.jobsHint',
-  },
-  {
-    key: 'sessions',
-    label: 'health.metric.sessions',
-    value: (s) => s.executor_sessions_active === null ? '—' : fmtInt(s.executor_sessions_active),
-    hint: 'health.metric.sessionsHint',
-  },
-  {
-    key: 'queue',
-    label: 'health.metric.queue',
-    value: (s) => s.run_step_queue_depth === null ? '—' : fmtInt(s.run_step_queue_depth),
-    hint: 'health.metric.queueHint',
-  },
-];
-
-function StatCard({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-}): JSX.Element {
-  return (
-    <div className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4">
-      {/* THR-376 r2 H2: 11.5px sentence-case label; 27px Newsreader value
-          (.health-stat-value in health.css — no 27px type token exists). */}
-      <p className="text-text-secondary text-task-meta font-medium">{label}</p>
-      <p className="health-stat-value font-display text-text-primary mt-2 font-medium tabular-nums">{value}</p>
-      {hint && <p className="text-text-muted text-2xs mt-1">{hint}</p>}
-    </div>
-  );
-}
-
-function SummaryCards({
-  snapshot,
-  loading,
-}: {
-  snapshot: MetricsSnapshot | undefined;
-  loading: boolean;
-}): JSX.Element {
-  const { t } = useTranslation();
-  return (
-    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-      {STATS.map((stat) =>
-        loading || !snapshot ? (
-          <div
-            key={stat.key}
-            className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4"
-          >
-            <div className="animate-pulse space-y-2">
-              <div className="bg-surface-raised h-3 w-20 rounded-sm" />
-              <div className="bg-surface-raised h-12 w-16 rounded-sm" />
-            </div>
-          </div>
-        ) : (
-          <StatCard
-            key={stat.key}
-            label={t(stat.label)}
-            value={stat.value(snapshot, t)}
-            hint={stat.hint ? t(stat.hint) : undefined}
-          />
-        ),
-      )}
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
 /*  Loops table                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -303,7 +213,7 @@ function LoopsCard({
       ) : rows.length === 0 ? (
         <p className="text-text-muted text-sm">{t('health.loops.empty')}</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" role="region" aria-label={t('health.loops.scroll')} tabIndex={0}>
           <table className="w-full text-left font-mono text-xs">
             <thead>
               {/* THR-376 r2 H3: 10px uppercase head band on surface-2 (sunken). */}
@@ -387,7 +297,7 @@ function HttpCard({
       ) : rows.length === 0 ? (
         <p className="text-text-muted text-sm">{t('health.http.empty')}</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto" role="region" aria-label={t('health.http.scroll')} tabIndex={0}>
           <table className="w-full text-left font-mono text-xs">
             <thead>
               {/* THR-376 r2 H3: 10px uppercase head band on surface-2 (sunken). */}
@@ -447,71 +357,31 @@ function HttpCard({
 }
 
 /* ------------------------------------------------------------------ */
-/*  History charts — Sparkline trends over persisted snapshots         */
+/*  History trends — interim index-only Sparklines over bucket peaks    */
+/*  (the time-axis trends chart is W2; the HTTP p95 history chart was   */
+/*  removed by Founder THR-408 design7).                                */
 /* ------------------------------------------------------------------ */
 
 interface TrendDef {
   key: string;
   label: MessageKey;
-  pick: (s: MetricsSnapshot) => number | null;
-  fmt: (v: number, t: Translate, locale: Locale) => string;
-  /** Optional exact value for the title attribute (THR-376 r2 H3: p95 keeps exact ms). */
-  exactTitle?: (v: number, t: Translate, locale: Locale) => string | undefined;
+  /** Fixed named series in bucketed /metrics/history. */
+  series: string;
   variant: 'default' | 'green' | 'yellow' | 'red';
 }
 
 const TRENDS: TrendDef[] = [
-  {
-    key: 'queue',
-    label: 'health.metric.queue',
-    pick: (s) => s.run_step_queue_depth,
-    fmt: (v) => fmtInt(v),
-    variant: 'default',
-  },
-  {
-    key: 'sessions',
-    label: 'health.metric.sessions',
-    pick: (s) => s.executor_sessions_active,
-    fmt: (v) => fmtInt(v),
-    variant: 'green',
-  },
-  {
-    key: 'tasks',
-    label: 'health.metric.tasks',
-    pick: (s) => s.tasks?.pending_and_in_flight ?? null,
-    fmt: (v) => fmtInt(v),
-    variant: 'default',
-  },
-  {
-    key: 'jobs',
-    label: 'health.metric.jobs',
-    pick: (s) => s.jobs_in_flight,
-    fmt: (v) => fmtInt(v),
-    variant: 'yellow',
-  },
-  {
-    key: 'p95',
-    label: 'health.metric.p95',
-    pick: (s) => s.http?.[AGGREGATE_KEY]?.p95 ?? null,
-    fmt: (v, t, locale) => fmtMs(v, t, locale),
-    exactTitle: (v, t, locale) => fmtExactMs(v, t, locale),
-    variant: 'default',
-  },
+  { key: 'queue', label: 'health.metric.queue', series: 'run_step_queue', variant: 'default' },
+  { key: 'sessions', label: 'health.metric.sessions', series: 'executor_sessions', variant: 'green' },
+  { key: 'tasks', label: 'health.metric.tasks', series: 'tasks', variant: 'default' },
+  { key: 'jobs', label: 'health.metric.jobs', series: 'jobs', variant: 'yellow' },
 ];
 
-/** Extract the chronological (oldest→newest) numeric series for a trend from
- *  parsed history rows. Rows the server couldn't parse, or snapshots missing
- *  the field, are skipped — never zero-filled into a fake data point. */
-function trendSeries(rowsNewestFirst: ParsedHistoryRow[], pick: TrendDef['pick']): number[] {
-  const chronological = [...rowsNewestFirst].reverse();
-  const out: number[] = [];
-  for (const row of chronological) {
-    if (!row.snapshot) continue;
-    const v = pick(row.snapshot);
-    if (v == null || Number.isNaN(v)) continue;
-    out.push(v);
-  }
-  return out;
+/** Chronological bucket maxima. A null bucket (no samples) is a gap/unknown
+ *  and is skipped — never zero-filled into a fake data point. */
+function trendSeries(history: BucketedMetricsHistory | undefined, name: string): number[] {
+  const max = history?.series[name]?.max ?? [];
+  return max.filter((v): v is number => v != null && !Number.isNaN(v));
 }
 
 function TrendCard({
@@ -521,25 +391,19 @@ function TrendCard({
   def: TrendDef;
   series: number[];
 }): JSX.Element {
-  const { t, locale } = useTranslation();
+  const { t } = useTranslation();
   const current = series.length > 0 ? series[series.length - 1]! : null;
   const peak = series.length > 0 ? Math.max(...series) : null;
   return (
     <div className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4">
       <div className="flex items-baseline justify-between gap-2">
         <p className="text-text-secondary text-task-meta font-medium">{t(def.label)}</p>
-        <p
-          className="text-text-muted text-2xs tabular-nums"
-          title={peak != null ? def.exactTitle?.(peak, t, locale) : undefined}
-        >
-          {peak != null ? t('health.trends.peak', { value: def.fmt(peak, t, locale) }) : ''}
+        <p className="text-text-muted text-2xs tabular-nums">
+          {peak != null ? t('health.trends.peak', { value: fmtInt(peak) }) : ''}
         </p>
       </div>
-      <p
-        className="font-display text-h3 text-text-primary mt-2 font-medium tabular-nums"
-        title={current != null ? def.exactTitle?.(current, t, locale) : undefined}
-      >
-        {current != null ? def.fmt(current, t, locale) : '—'}
+      <p className="font-display text-h3 text-text-primary mt-2 font-medium tabular-nums">
+        {current != null ? fmtInt(current) : '—'}
       </p>
       <div className="mt-3">
         {series.length >= 2 ? (
@@ -553,12 +417,12 @@ function TrendCard({
 }
 
 function HistorySection({
-  rows,
+  history,
   loading,
   error,
   windowLabel,
 }: {
-  rows: ParsedHistoryRow[] | undefined;
+  history: BucketedMetricsHistory | undefined;
   loading: boolean;
   error: boolean;
   windowLabel: string;
@@ -566,39 +430,40 @@ function HistorySection({
   const { t } = useTranslation();
   const seriesByKey = useMemo(() => {
     const map: Record<string, number[]> = {};
-    for (const def of TRENDS) map[def.key] = trendSeries(rows ?? [], def.pick);
+    for (const def of TRENDS) map[def.key] = trendSeries(history, def.series);
     return map;
-  }, [rows]);
+  }, [history]);
 
-  const sampleCount = rows?.length ?? 0;
+  const sampleCount = history?.coverage.samples ?? 0;
 
   return (
     <section>
-      <div className="mb-3 flex items-center justify-between gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-text-secondary text-body-sm font-semibold">
           {t('health.trends.title', { window: windowLabel })}
         </h2>
-        {!loading && !error && (
+        {history && !error && (
           <span className="text-text-muted text-2xs tabular-nums">
             {t('health.trends.snapshots', { count: sampleCount })}
           </span>
         )}
       </div>
-      {error ? (
+      {history && sampleCount > 0 && <p className="text-text-muted text-caption mb-3">{t('health.trends.caption')}</p>}
+      {error && !history ? (
         <div className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-8">
           <p className="text-feedback-danger text-sm">{t('health.trends.error')}</p>
         </div>
-      ) : loading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {[1, 2, 3].map((i) => (
+      ) : loading || !history ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-busy="true">
+          {[1, 2, 3, 4].map((i) => (
             <div
               key={i}
               className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4"
             >
               <div className="animate-pulse space-y-3">
-                <div className="bg-surface-raised h-3 w-24 rounded-sm" />
-                <div className="bg-surface-raised h-12 w-16 rounded-sm" />
-                <div className="bg-surface-raised h-10 w-full rounded-sm" />
+                <div className="bg-surface-sunken h-3 w-24 rounded-sm" />
+                <div className="bg-surface-sunken h-12 w-16 rounded-sm" />
+                <div className="bg-surface-sunken h-10 w-full rounded-sm" />
               </div>
             </div>
           ))}
@@ -608,7 +473,7 @@ function HistorySection({
           <p className="text-text-muted text-sm">{t('health.trends.empty')}</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {TRENDS.map((def) => (
             <TrendCard key={def.key} def={def} series={seriesByKey[def.key] ?? []} />
           ))}
@@ -646,12 +511,13 @@ function WindowToggle({
 
 export function HealthPage(): JSX.Element {
   const { t } = useTranslation();
+  const org = useOrgSlugOptional();
   const [winIdx, setWinIdx] = useState<number>(loadWindowIdx);
   const win = WINDOWS[winIdx]!;
-  const since = useMemo(() => new Date(Date.now() - win.ms).toISOString(), [win.ms]);
 
   const liveQ = useMetrics();
-  const historyQ = useMetricsHistory({ since });
+  const historyQ = useMetricsHistory(win.token);
+  const now = useNow();
 
   const onChangeWindow = useCallback((i: number) => {
     setWinIdx(i);
@@ -659,51 +525,63 @@ export function HealthPage(): JSX.Element {
   }, []);
 
   const snapshot = liveQ.data;
+  const loading = liveQ.isLoading;
+  const clock: LiveClock = { asOf: snapshot?.as_of, receivedAt: liveQ.dataUpdatedAt, now };
+  const windowLabel = t(win.label);
 
   return (
     <div className="bg-surface-canvas h-full overflow-y-auto">
       {/* THR-376 r2 A2: AppBar page-status chip. Shown only while the live
-          snapshot is loaded and not failing; the interval is useMetrics()'s
-          existing refetchInterval (15_000 ms, src/hooks/metrics.ts). */}
+          snapshot is loaded and not failing. It describes browser polling
+          only; source evidence freshness lives in the context band. */}
       {snapshot && !liveQ.isError && (
         <TopbarStatus>
           <StatusBadge tone="positive" dot label={t('health.topbar.live', { seconds: METRICS_POLL_SECONDS })} />
         </TopbarStatus>
       )}
       {/* a-health hl-wrap: 1120 centered cap (THR-099 Slice 7). */}
-      <div className="max-w-content-wide mx-auto p-8">
-        <header className="mb-8">
-          <PageTitle
-            title={t('health.title')}
-            lede={t('health.meta')}
-            actions={<WindowToggle winIdx={winIdx} onChange={onChangeWindow} />}
-          />
+      <div className="max-w-content-wide mx-auto min-w-0 p-4 sm:p-8">
+        <header className="mb-6">
+          <PageTitle title={t('health.title')} lede={t('health.meta')} />
         </header>
 
         {liveQ.isError && (
-          <div className="border-feedback-danger/30 bg-feedback-danger/5 mb-8 rounded-lg border p-4">
+          <div className="border-feedback-danger/30 bg-feedback-danger/5 mb-6 rounded-lg border p-4">
             <p className="text-feedback-danger text-sm">{t('health.liveError')}</p>
           </div>
         )}
 
-        {/* Summary cards */}
+        {/* 1. Context, then partial/unknown/stale warnings before content. */}
+        <ContextBand
+          live={liveQ}
+          history={historyQ}
+          windowLabel={windowLabel}
+          clock={clock}
+          uptime={snapshot ? fmtUptime(snapshot.uptime_seconds, t) : null}
+          windowControl={<WindowToggle winIdx={winIdx} onChange={onChangeWindow} />}
+        />
+        <HealthWarnings live={liveQ} history={historyQ} clock={clock} />
         <CleanupNotice host={snapshot?.host_sessions} unavailable={liveQ.isError} />
-        <div className="mb-8">
-          <SummaryCards snapshot={snapshot} loading={liveQ.isLoading} />
-        </div>
 
-        {/* Loop + HTTP tables */}
+        {/* 2. Investigation first in reading order; 3. work now beside it at
+            desktop, one column on phone (Founder THR-408 design8). */}
         <div className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <LoopsCard loops={snapshot?.loops} loading={liveQ.isLoading} />
-          <HttpCard http={snapshot?.http} loading={liveQ.isLoading} />
+          <InvestigationPanel snapshot={snapshot} loading={loading} clock={clock} org={org} />
+          <WorkNowPanel snapshot={snapshot} loading={loading} clock={clock} />
         </div>
 
-        {/* History trends */}
+        {/* Supporting diagnostics (unchanged tables; redesign is W3). */}
+        <h2 className="text-text-secondary text-body-sm mb-3 font-semibold">{t('health.diagnostics.title')}</h2>
+        <div className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <LoopsCard loops={snapshot?.loops} loading={loading} />
+          <HttpCard http={snapshot?.http} loading={loading} />
+        </div>
+
         <HistorySection
-          rows={historyQ.data}
+          history={historyQ.data}
           loading={historyQ.isLoading}
           error={historyQ.isError}
-          windowLabel={t(win.label)}
+          windowLabel={windowLabel}
         />
       </div>
     </div>

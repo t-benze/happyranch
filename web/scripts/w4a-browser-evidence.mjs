@@ -403,8 +403,14 @@ const API_ROUTES = {
   [`/api/v1/orgs/${ORG}/dashboard/summary`]: { org_age_days: 12 },
   // W4a-1 health
   '/api/v1/metrics': HEALTH_SNAPSHOT,
+  // THR-408 W1: the page reads bounded bucketed history (three samples).
   '/api/v1/metrics/history': {
-    snapshots: [1, 2, 3].map((id) => ({ id, captured_at: iso(id * 60e3), snapshot_json: JSON.stringify({ ...HEALTH_SNAPSHOT, run_step_queue_depth: id }) })),
+    mode: 'bucketed', definition_version: 1, since: iso(24 * 3600e3), until: iso(0), interval: '[since,until)', bucket_seconds: 60,
+    buckets: [3, 2, 1].map((n) => ({ since: iso(n * 60e3), until: iso((n - 1) * 60e3), samples: 1, expected_slots: 1, observed_slots: 1, invalid_samples: 0, gap: false, restart: null })),
+    series: { run_step_queue: { max: [1, 2, 3], mean: [1, 2, 3], samples: [1, 1, 1] } },
+    coverage: { status: 'observed', legacy_rows_pending: 0, converted_this_request: 0, samples: 3, invalid_samples: 0, earliest_observed_at: iso(180e3), latest_observed_at: iso(60e3),
+      expected_slots: 1440, observed_slots: 3, missing_slots: 1437, widest_missing_slots: 1437, cadence_seconds: 60, basis: 'utc_minute_slots', gaps_may_include_unconverted_legacy: false },
+    limitations: [],
   },
   // W4a-1 dreams
   [`/api/v1/orgs/${ORG}/dreams`]: { dreams: DREAMS },
@@ -744,9 +750,10 @@ const VIEW_ROUTES = [
     id: 'health', route: 'health', path: `/orgs/${ORG}/health`,
     ready: () => `${bodyHas('work_hours_scheduler_loop')} && ${bodyHas('GET /api/v1/orgs/{slug}/tasks')}`,
     keys: [
-      'health.title', 'health.meta', 'health.metric.uptime', 'health.metric.uptimeHint', 'health.metric.queue',
+      'health.title', 'health.meta', 'health.metric.uptime', 'health.metric.queue',
       'health.loops.title', 'health.loops.column.lastDuration', 'health.http.title', 'health.http.allRoutes',
-      'health.metric.p95', ['health.trends.title', { window: '@health.window.24h' }], ['health.trends.snapshots', { count: 3 }],
+      'health.context.scope', 'health.inv.title', 'health.work.title',
+      ['health.trends.title', { window: '@health.window.24h' }], ['health.trends.snapshots', { count: 3 }],
       ['health.uptime.hours', { hours: 3, minutes: 14 }], ['health.loops.interval', { value: 60 }],
     ],
     verbatim: ['work_hours_scheduler_loop', 'GET /api/v1/orgs/{slug}/tasks'],
