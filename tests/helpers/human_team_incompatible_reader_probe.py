@@ -146,14 +146,18 @@ def main() -> int:
         if args.positive_graph:
             # Positive graph proof is a SEPARATE action after readback-equal
             # capture. The negative never enters this setup or any writer.
-            # Use the selected source's existing explicit org-only F->E script
-            # on this disposable fixture; no installer/private schema seam.
+            # Current source gets final storage from the real fresh creator
+            # before first attachment. Only the separately pinned historical
+            # F reader still uses its own historical migration command.
+            from runtime.infrastructure.workflow_schema import validate_workflow_schema
+            layout = validate_workflow_schema(db._conn, expected_org_slug=args.org)
             db.close()
-            migrated = subprocess.run([sys.executable, str(source / "scripts/migrate_workflow_draft_schema.py"),
-                "--runtime-root", str(root.parent.parent), "--org", args.org],
-                cwd=source, capture_output=True, text=True, timeout=30)
-            if migrated.returncode != 0:
-                raise AssertionError(("positive fixture layout unavailable", migrated.stdout, migrated.stderr))
+            if layout == 'F':
+                migrated = subprocess.run([sys.executable, str(source / "scripts/migrate_workflow_draft_schema.py"),
+                    "--runtime-root", str(root.parent.parent), "--org", args.org],
+                    cwd=source, capture_output=True, text=True, timeout=30)
+                if migrated.returncode != 0:
+                    raise AssertionError(("positive historical fixture layout unavailable", migrated.stdout, migrated.stderr))
             db = Database(root / "happyranch.db")
             orch = Orchestrator(db, settings, paths, args.org, teams)
             org = OrgState(slug=args.org, root=root, db=db, teams=teams, settings=settings, orchestrator=orch)

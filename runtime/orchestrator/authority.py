@@ -2032,7 +2032,7 @@ def _build_release_schema_digest(layout: str, history: str, naming_version: int,
                     # This complete historical seed retains sequence metadata.
                     # The strict fresh-J guard stays with genuine fresh creation;
                     # build only this disposable historical target from complete I.
-                    # Real migrate_coding_schema would recurse through references.
+                    # Independent references must not call workflow migration writers.
                     from runtime.infrastructure.workflow_coding_schema import CANONICAL_WORKFLOW_CODING_DDL
                     from runtime.infrastructure.workflow_schema import validate_workflow_schema
                     initialize_complete_org_schema(fresh, expected_org_slug="release-reference", layout="I", owner_indexed=False)

@@ -697,7 +697,8 @@ PARTIAL_ROSTERS = [(head, codex, roster, empty)
 
 
 def _attach_process(root: Path, slug: str = 'test', *, save: bool = False,
-                    reader_source: Path | None = None, reader_sha: str | None = None) -> subprocess.CompletedProcess[str]:
+                    reader_source: Path | None = None, reader_sha: str | None = None,
+                    fresh_workflow: bool = False) -> subprocess.CompletedProcess[str]:
     """Actual cold OrgState attachment in a fresh candidate interpreter."""
     from tests.helpers.integration_stub_guard.guard import manifest
     binding = manifest()
@@ -713,6 +714,10 @@ sys.path.insert(0,sys.argv[1])
 from runtime.config import Settings
 from runtime.daemon.org_state import OrgState
 assert Path(sys.modules['runtime'].__file__).resolve().parent == Path(sys.argv[1])/'runtime'
+if sys.argv[5]=='fresh-workflow':
+    from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+    db=initialize_fresh_org_database(Path(sys.argv[2])/'happyranch.db',expected_org_slug=sys.argv[3])
+    db.close()
 org=OrgState.load(slug=sys.argv[3],root=Path(sys.argv[2]),settings=Settings(project_root=Path(sys.argv[1])))
 try:
     if sys.argv[4]=='save': org.teams.save()
@@ -722,7 +727,7 @@ finally:
     org.close()
 '''
     return subprocess.run([sys.executable, '-I', '-c', script, str(source), str(root), slug,
-                           'save' if save else 'read'],
+                           'save' if save else 'read', 'fresh-workflow' if fresh_workflow else 'existing'],
                           capture_output=True, text=True, timeout=30)
 
 
@@ -1790,7 +1795,8 @@ def test_c5_schema_history_publication_and_portability(runtime: Path, tmp_path: 
     # No daemon owns this fixture. Each actual attachment process exits/closes
     # before independent source/row readback and before the next process.
     attached = _attach_process(runtime, reader_source=reader_source if old_control else None,
-                               reader_sha=reader_sha if old_control else None)
+                               reader_sha=reader_sha if old_control else None,
+                               fresh_workflow=reader_kind == 'current')
     assert attached.returncode == 0, attached.stderr
     authority = runtime / 'org/.workflow-authority.json'
     raw = authority.read_bytes()

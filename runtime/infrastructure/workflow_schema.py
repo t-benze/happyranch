@@ -1106,11 +1106,9 @@ def _install_foundation(conn: sqlite3.Connection, *, expected_org_slug: str | No
 
 
 def draft_migration_guidance(*, org_slug: str, runtime_root: str = '<absolute-root>') -> str:
-    """Concrete operator remedy; never an authorization to execute it."""
-    import shlex
-    root = runtime_root if runtime_root == '<absolute-root>' else shlex.quote(runtime_root)
-    return (f'python scripts/migrate_workflow_draft_schema.py --runtime-root {root} '
-            f'--org {shlex.quote(org_slug)}; retain a compatible reader for every E database')
+    """Retained cutover readiness remedy; no upgrade command remains."""
+    return (f'Stop: org {org_slug} at {runtime_root} requires a compatible document reader; '
+            'workflow migration commands are retired; startup/reopen/enable never upgrades.')
 
 
 def _records(conn: sqlite3.Connection, sql: str, args: tuple = ()) -> list[dict]:
@@ -1425,30 +1423,6 @@ def _read_workflow_schema(conn: sqlite3.Connection, *, expected_org_slug: str | 
                            budget=budget, legacy=retained)
 
 
-def migrate_draft_schema(conn: sqlite3.Connection, *, expected_org_slug: str) -> Literal['migrated', 'ready']:
-    """Explicit operator/fresh-owner primitive; never opens or commits a DB."""
-    if not conn.in_transaction or conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
-        raise ValueError('workflow_draft_migration_requires_writer_and_foreign_keys')
-    layout = validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-    owner_indexed = bool(_owner_indexes_present(conn))
-    from runtime.identities.schema import validate_names
-    validate_names(conn, org_slug=expected_org_slug)
-    _validate_release_database(conn, layout, expected_org_slug=expected_org_slug)
-    if layout in ('E', 'G', 'H', 'I', 'J'):
-        return 'ready'
-    _execute_ddl(conn, CANONICAL_WORKFLOW_DRAFT_DDL)
-    conn.execute('INSERT INTO workflow_draft_adapter_versions VALUES (1)')
-    from runtime.infrastructure.workflow_coding_schema import has_coding_schema_objects
-    if owner_indexed:
-        _install_owner_indexes(conn, 'E', coding_extension=has_coding_schema_objects(conn),
-                               existing=_owner_indexes_present(conn))
-    from runtime.infrastructure.workflow_task_ownership import refresh_binding_view
-    refresh_binding_view(conn, 'E', coding_extension=has_coding_schema_objects(conn))
-    validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-    _validate_release_database(conn, 'E', expected_org_slug=expected_org_slug)
-    return 'migrated'
-
-
 def initialize_complete_org_schema(database: Database, *, expected_org_slug: str,
                                    layout: Literal["G", "H", "I", "J"] = "G",
                                    owner_indexed: bool = True) -> None:
@@ -1580,15 +1554,6 @@ def initialize_fresh_org_database(path: Path, *, expected_org_slug: str) -> Data
         except BaseException as cleanup:
             primary.add_note('fresh database close failed: ' + type(cleanup).__name__)
         raise
-
-
-def submission_migration_guidance(*, org_slug: str, runtime_root: str = '<absolute-root>') -> str:
-    """Existing reader guidance; this grants no permission for live migration."""
-    import shlex
-    root = runtime_root if runtime_root == '<absolute-root>' else shlex.quote(runtime_root)
-    return (f'python scripts/migrate_workflow_submission_schema.py --runtime-root {root} '
-            f'--org {shlex.quote(org_slug)}; stop the daemon and reconcile source owners first; '
-            'every G database requires a compatible reader')
 
 
 def _event_revision(conn: sqlite3.Connection, event: dict) -> int:
@@ -1749,10 +1714,8 @@ def _validate_submission_data(conn: sqlite3.Connection, *, expected_org_slug: st
 
 
 def author_handoff_migration_guidance() -> str:
-    return ('Stop the org daemon; with a separately approved compatible H reader run '
-            'scripts/migrate_workflow_author_handoff_schema.py --org-root <absolute-org-root> '
-            '--org-slug <org-slug> --check, then the same command without --check. '
-            'F/E must use the existing approved migration to G first. Startup/reopen/enable never upgrades.')
+    return ('Stop and retain a compatible H reader. The handoff migration command is retired; '
+            'startup/reopen/enable never upgrades existing storage.')
 
 
 def require_author_handoff_schema(conn: sqlite3.Connection, *, expected_org_slug: str) -> None:
@@ -2094,48 +2057,6 @@ def _validate_author_handoff_data(conn: sqlite3.Connection, *, expected_org_slug
         validate_handoff_graph(conn, row, proof)
 
 
-def migrate_author_handoff_schema(conn: sqlite3.Connection, *, expected_org_slug: str) -> Literal['migrated', 'ready']:
-    """Explicit offline G-to-H only; preserve all retained relations atomically."""
-    if conn.in_transaction or conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
-        raise ValueError('workflow_author_handoff_migration_requires_idle_foreign_keys')
-    layout = validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-    owner_indexed = bool(_owner_indexes_present(conn))
-    _validate_release_database(conn, layout, expected_org_slug=expected_org_slug)
-    if layout in ('H', 'I', 'J'):
-        return 'ready'
-    if layout != 'G':
-        raise ValueError('workflow_author_handoff_requires_g: ' + submission_migration_guidance(org_slug=expected_org_slug))
-    _validate_coding_source_idle(conn, expected_org_slug=expected_org_slug, layout=layout)
-    try:
-        conn.execute('BEGIN IMMEDIATE')
-        layout = validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-        _validate_release_database(conn, layout, expected_org_slug=expected_org_slug)
-        if layout in ('H', 'I', 'J'):
-            conn.rollback()
-            return 'ready'
-        if layout != 'G':
-            raise ValueError('workflow_author_handoff_requires_g')
-        _validate_coding_source_idle(conn, expected_org_slug=expected_org_slug, layout=layout)
-        retained = _retained_rows(conn)
-        _execute_ddl(conn, CANONICAL_WORKFLOW_AUTHOR_HANDOFF_DDL)
-        from runtime.infrastructure.workflow_coding_schema import has_coding_schema_objects
-        if owner_indexed:
-            _install_owner_indexes(conn, 'H', coding_extension=has_coding_schema_objects(conn),
-                                   existing=_owner_indexes_present(conn))
-        from runtime.infrastructure.workflow_task_ownership import refresh_binding_view
-        refresh_binding_view(conn, 'H', coding_extension=has_coding_schema_objects(conn))
-        validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-        _validate_release_database(conn, 'H', expected_org_slug=expected_org_slug)
-        after = _retained_rows(conn)
-        if any(after[table] != rows for table, rows in retained.items()):
-            raise ValueError('workflow_author_handoff_retained_relation_mismatch')
-        conn.commit()
-        return 'migrated'
-    except BaseException:
-        conn.rollback()
-        raise
-
-
 def _validate_release_database(conn: sqlite3.Connection, layout: str, *, expected_org_slug: str) -> None:
     """Bind naming ownership and compare whole SQL to an independent release DB."""
     from runtime.orchestrator.authority import _workflow_release_schema_digest, _WORKFLOW_RELEASE_REFERENCE_HISTORIES
@@ -2187,89 +2108,9 @@ def _retained_rows(conn: sqlite3.Connection) -> dict[str, tuple]:
     return result
 
 
-def migrate_submission_schema(conn: sqlite3.Connection, *, expected_org_slug: str) -> Literal['migrated', 'ready']:
-    """Own one raw, idle, FK-enabled connection transaction; never a daemon DB.
-
-    Offline daemon observation belongs to the operator script. This primitive
-    independently fences persisted owners and rechecks after writer acquisition.
-    """
-    if conn.in_transaction or conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
-        raise ValueError('workflow_submission_migration_requires_idle_foreign_keys')
-    layout = validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-    owner_indexed = bool(_owner_indexes_present(conn))
-    from runtime.identities.schema import validate_names
-    validate_names(conn, org_slug=expected_org_slug)
-    _validate_release_database(conn, layout, expected_org_slug=expected_org_slug)
-    if layout in ('G', 'H', 'I', 'J'):
-        return 'ready'
-    _validate_coding_source_idle(conn, expected_org_slug=expected_org_slug, layout=layout)
-    for event in _records(conn, 'SELECT * FROM workflow_events'):
-        _event_revision(conn, event)
-    conn.execute('PRAGMA foreign_keys=OFF')
-    try:
-        if conn.execute('PRAGMA foreign_keys').fetchone()[0] != 0:
-            raise ValueError('workflow_submission_fk_policy_unavailable')
-        conn.execute('BEGIN IMMEDIATE')
-        layout = validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-        _validate_release_database(conn, layout, expected_org_slug=expected_org_slug)
-        if layout in ('G', 'H', 'I', 'J'):
-            conn.rollback()
-            return 'ready'
-        _validate_coding_source_idle(conn, expected_org_slug=expected_org_slug, layout=layout)
-        revisions = {e['id']: _event_revision(conn, e) for e in _records(conn, 'SELECT * FROM workflow_events')}
-        retained = _retained_rows(conn)
-        conn.execute('CREATE TEMP TABLE submission_stage AS SELECT rowid AS original_rowid,* FROM workflow_submissions')
-        conn.execute('CREATE TEMP TABLE event_stage AS SELECT rowid AS original_rowid,* FROM workflow_events')
-        conn.execute('DROP TABLE workflow_events')
-        conn.execute('DROP TABLE workflow_submissions')
-        submissions, events, additions = _g_definitions()
-        _execute_ddl(conn, submissions)
-        _execute_ddl(conn, events)
-        conn.execute('INSERT INTO workflow_submissions(rowid,id,instance_id,revision,submission_bytes,submission_digest,'
-                     'storage_ref,source_task_id,source_session_id,source_result_id,author_principal) SELECT * FROM submission_stage')
-        for row in conn.execute('SELECT * FROM event_stage ORDER BY original_rowid').fetchall():
-            values = tuple(row)
-            conn.execute('INSERT INTO workflow_events(rowid,id,instance_id,revision,event_kind,event_bytes,event_digest,created_at) '
-                         'VALUES (?,?,?,?,?,?,?,?)', values[:3] + (revisions[values[1]],) + values[3:])
-        conn.execute('CREATE INDEX workflow_events_instance_idx ON workflow_events(instance_id)')
-        if layout == 'F':
-            _execute_ddl(conn, CANONICAL_WORKFLOW_DRAFT_DDL)
-            conn.execute('INSERT INTO workflow_draft_adapter_versions VALUES (1)')
-        _execute_ddl(conn, additions)
-        conn.execute('INSERT INTO workflow_submission_schema_versions VALUES (1)')
-        from runtime.infrastructure.workflow_coding_schema import has_coding_schema_objects
-        if owner_indexed:
-            _install_owner_indexes(conn, 'G', coding_extension=has_coding_schema_objects(conn),
-                                   existing=_owner_indexes_present(conn))
-        from runtime.infrastructure.workflow_task_ownership import refresh_binding_view
-        refresh_binding_view(conn, 'G', coding_extension=has_coding_schema_objects(conn))
-        validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-        _validate_release_database(conn, 'G', expected_org_slug=expected_org_slug)
-        after = _retained_rows(conn)
-        for table, rows in retained.items():
-            observed = after[table]
-            if table == 'workflow_events':
-                observed = tuple(row[:3] + row[4:] for row in observed)
-            if observed != rows:
-                raise ValueError(f'workflow_submission_retained_relation_mismatch: {table}')
-        conn.execute('DROP TABLE temp.submission_stage')
-        conn.execute('DROP TABLE temp.event_stage')
-        conn.commit()
-        return 'migrated'
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.execute('PRAGMA foreign_keys=ON')
-        if conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
-            raise ValueError('workflow_submission_fk_policy_restore_failed')
-
-
 def revision_migration_guidance() -> str:
-    return ('Stop the org daemon and all owned hosts; use a compatible I reader and '
-            'scripts/migrate_workflow_document_revision_schema.py --org-root <absolute-org-root> '
-            '--org-slug <org-slug> --check, then explicitly without --check. '
-            'H source required; startup/reopen/enable never upgrades; even empty I requires compatible code.')
+    return ('Stop and retain a compatible I reader. The revision migration command is retired; '
+            'startup/reopen/enable never upgrades existing storage.')
 
 
 def require_document_revision_schema(conn: sqlite3.Connection, *, expected_org_slug: str) -> None:
@@ -2277,76 +2118,6 @@ def require_document_revision_schema(conn: sqlite3.Connection, *, expected_org_s
         from runtime.workflows.activation import WorkflowActivationError
         raise WorkflowActivationError('workflow_document_revision_schema_required', owner='operator',
                                       required_action=revision_migration_guidance())
-
-
-def migrate_document_revision_schema(conn: sqlite3.Connection, *, expected_org_slug: str) -> Literal['migrated', 'ready']:
-    """Explicit idle H-to-I, preserving every retained row and old H definition."""
-    if conn.in_transaction or conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
-        raise ValueError('workflow_document_revision_requires_idle_foreign_keys')
-    layout = validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-    owner_indexed = bool(_owner_indexes_present(conn))
-    _validate_release_database(conn, layout, expected_org_slug=expected_org_slug)
-    if layout in ('I', 'J'):
-        return 'ready'
-    if layout != 'H':
-        raise ValueError('workflow_document_revision_requires_h: ' + revision_migration_guidance())
-    _validate_coding_source_idle(conn, expected_org_slug=expected_org_slug, layout=layout)
-    conn.execute('PRAGMA foreign_keys=OFF')
-    try:
-        if conn.execute('PRAGMA foreign_keys').fetchone()[0] != 0:
-            raise ValueError('workflow_document_revision_fk_policy_unavailable')
-        conn.execute('BEGIN IMMEDIATE')
-        if validate_workflow_schema(conn, expected_org_slug=expected_org_slug) != 'H':
-            raise ValueError('workflow_document_revision_source_changed')
-        _validate_release_database(conn, 'H', expected_org_slug=expected_org_slug)
-        _validate_coding_source_idle(conn, expected_org_slug=expected_org_slug, layout='H')
-        retained = _retained_rows(conn)
-        conn.execute('CREATE TEMP TABLE revision_intents AS SELECT rowid AS original_rowid,* FROM workflow_draft_dispatch_intents')
-        conn.execute('DROP TABLE workflow_draft_dispatch_intents')
-        ddl = _revision_draft_ddl()
-        start = ddl.index('CREATE TABLE workflow_draft_dispatch_intents')
-        end = ddl.index('CREATE TABLE workflow_draft_dispatch_events')
-        _execute_ddl(conn, ddl[start:end])
-        conn.execute('CREATE INDEX workflow_draft_activation_idx '
-                     'ON workflow_draft_dispatch_intents(activation_id,attempt_sequence)')
-        columns = ','.join(r[1] for r in conn.execute('PRAGMA table_info(workflow_draft_dispatch_intents)'))
-        conn.execute(f'INSERT INTO workflow_draft_dispatch_intents(rowid,{columns}) SELECT * FROM revision_intents')
-        _execute_ddl(conn, CANONICAL_WORKFLOW_DOCUMENT_REVISION_DDL)
-        from runtime.infrastructure.workflow_coding_schema import has_coding_schema_objects
-        if owner_indexed:
-            _install_owner_indexes(conn, 'I', coding_extension=has_coding_schema_objects(conn),
-                                   existing=_owner_indexes_present(conn))
-        from runtime.infrastructure.workflow_task_ownership import refresh_binding_view
-        refresh_binding_view(conn, 'I', coding_extension=has_coding_schema_objects(conn))
-        validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-        _validate_release_database(conn, 'I', expected_org_slug=expected_org_slug)
-        after = _retained_rows(conn)
-        if any(after[table] != rows for table, rows in retained.items()):
-            raise ValueError('workflow_document_revision_retained_relation_mismatch')
-        conn.execute('DROP TABLE temp.revision_intents')
-        conn.commit()
-        return 'migrated'
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.execute('PRAGMA foreign_keys=ON')
-        if conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
-            raise ValueError('workflow_document_revision_fk_restore_failed')
-
-
-def coding_migration_guidance() -> str:
-    return ('Use a compatible reader. Run scripts/migrate_workflow_coding_schema.py --runtime-root '
-            '<absolute-runtime-root> --org <org-slug> --check read-only (exit 3 if migration needed, '
-            'exit 0 if compatible empty J). Writes require --confirm-cooperative-offline, exact I, '
-            'positive current stopped state and complete writer/preparation/process exclusion across all '
-            'affected runtimes, shared-daemon stores and cooperative hosts through return, including '
-            'publication/profile/source/Pause/team-move/restart activity. Historical uncertainty alone '
-            'requires no closure certification; preserve original records and reserved storage. '
-            'Observed path/file/lifecycle drift or unavailable observations refuse; direct same-user '
-            'file/DB swapping is outside this cooperative guarantee. Migration behavior is unexecuted. '
-            'Normal org startup adds inert coding beside its document foundation; enable does not upgrade documents. Even empty coding blocks old-reader downgrade; '
-            'populated coding requires K2a2.')
 
 
 def _validate_coding_source_idle(conn: sqlite3.Connection, *, expected_org_slug: str,
@@ -2489,12 +2260,6 @@ def _validate_coding_source_idle(conn: sqlite3.Connection, *, expected_org_slug:
             refuse('workflow_recovery_claims:' + recovery['record_id'])
 
 
-def _coding_retained_rows(conn: sqlite3.Connection) -> dict[str, tuple]:
-    """Preserve whole native/document rows, rowids and exact SQL storage types."""
-    return {table: tuple(tuple((type(value).__name__, value) for value in row) for row in rows)
-            for table, rows in _retained_rows(conn).items()}
-
-
 def _coding_org_identity(conn: sqlite3.Connection, *, expected_org_slug: str,
                          expected_path: str) -> tuple:
     """Cooperative G-pattern pathname/file observation, not native FD proof.
@@ -2527,77 +2292,6 @@ def _coding_org_identity(conn: sqlite3.Connection, *, expected_org_slug: str,
             or (str(path), after.st_dev, after.st_ino, after.st_mode) != identity):
         raise ValueError('workflow_coding_migration_org_identity_changed')
     return identity
-
-
-def migrate_coding_schema(conn: sqlite3.Connection, *, expected_org_slug: str,
-                          expected_path: str, source_identity: tuple,
-                          offline_check: Callable[[], None]) -> Literal['migrated', 'ready']:
-    """Explicit org-owned I-to-J only; FK ON throughout, no live Database owner.
-
-    The script's ORIGINAL pre-open/RO baseline remains authoritative across RW
-    reopen, exclusive acquisition and commit; never adopt the writer as a new
-    baseline. Offline observations augment explicit operator no-restart control.
-    No runtime calls this primitive; same-user direct mutation is not excluded.
-    """
-    if conn.in_transaction or conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
-        raise ValueError('workflow_coding_migration_requires_idle_foreign_keys')
-    identity = _coding_org_identity(conn, expected_org_slug=expected_org_slug, expected_path=expected_path)
-    if identity != source_identity:
-        raise ValueError('workflow_coding_migration_org_identity_changed')
-    try:
-        conn.execute('BEGIN')
-        layout = validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
-        owner_indexed = bool(_owner_indexes_present(conn))
-        _validate_release_database(conn, layout, expected_org_slug=expected_org_slug)
-        if layout == 'J':
-            offline_check()
-            if _coding_org_identity(conn, expected_org_slug=expected_org_slug, expected_path=expected_path) != source_identity:
-                raise ValueError('workflow_coding_migration_org_identity_changed')
-            conn.rollback()
-            return 'ready'
-        if layout != 'I':
-            raise ValueError('workflow_coding_migration_requires_i: ' + coding_migration_guidance())
-        offline_check()
-        _validate_coding_source_idle(conn, expected_org_slug=expected_org_slug)
-        retained = _coding_retained_rows(conn)
-        conn.rollback()
-        conn.execute('BEGIN EXCLUSIVE')
-        offline_check()
-        if _coding_org_identity(conn, expected_org_slug=expected_org_slug, expected_path=expected_path) != source_identity:
-            raise ValueError('workflow_coding_migration_org_identity_changed')
-        if validate_workflow_schema(conn, expected_org_slug=expected_org_slug) != 'I':
-            raise ValueError('workflow_coding_migration_source_changed')
-        _validate_release_database(conn, 'I', expected_org_slug=expected_org_slug)
-        _validate_coding_source_idle(conn, expected_org_slug=expected_org_slug)
-        if _coding_retained_rows(conn) != retained:
-            raise ValueError('workflow_coding_migration_source_changed')
-        from runtime.infrastructure.workflow_coding_schema import CANONICAL_WORKFLOW_CODING_DDL, CODING_TABLES
-        _execute_ddl(conn, CANONICAL_WORKFLOW_CODING_DDL)
-        from runtime.infrastructure.workflow_coding_schema import has_coding_schema_objects
-        if owner_indexed:
-            _install_owner_indexes(conn, 'J', coding_extension=has_coding_schema_objects(conn),
-                                   existing=_owner_indexes_present(conn))
-        from runtime.infrastructure.workflow_task_ownership import refresh_binding_view
-        refresh_binding_view(conn, 'J', coding_extension=True)
-        if validate_workflow_schema(conn, expected_org_slug=expected_org_slug) != 'J':
-            raise ValueError('workflow_coding_migration_target_mismatch')
-        _validate_release_database(conn, 'J', expected_org_slug=expected_org_slug)
-        after = _coding_retained_rows(conn)
-        if (set(after) != set(retained) | set(CODING_TABLES)
-                or any(after[table] != rows for table, rows in retained.items())
-                or any(after[table] for table in CODING_TABLES)):
-            raise ValueError('workflow_coding_migration_retained_relation_mismatch')
-        _validate_coding_source_idle(conn, expected_org_slug=expected_org_slug)
-        if conn.execute('PRAGMA foreign_keys').fetchone()[0] != 1 or conn.execute('PRAGMA foreign_key_check').fetchone():
-            raise ValueError('workflow_coding_migration_foreign_key_mismatch')
-        offline_check()
-        if _coding_org_identity(conn, expected_org_slug=expected_org_slug, expected_path=expected_path) != source_identity:
-            raise ValueError('workflow_coding_migration_org_identity_changed')
-        conn.commit()
-        return 'migrated'
-    except BaseException:
-        conn.rollback()
-        raise
 
 
 def inspect_sequential_install(conn: sqlite3.Connection, *, expected_org_slug: str) -> SequentialLayout:

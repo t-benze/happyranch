@@ -88,9 +88,8 @@ workflow_document_revision_operations table. F/E/G/H independent readers remain;
 H literal r1/unique intent and every old schema/data byte are preserved. A2 fresh
 POST `/orgs` creates J + Coding + sequential storage + ownership-2; startup
 with an absent DB stays historical. Existing startup/reopen/enable only validates.
-Explicit owned idle H→I operator source is
-`scripts/migrate_workflow_document_revision_schema.py --org-root ABSOLUTE_ORG_ROOT
---org-slug ORG [--check]`. No live migration was executed. Even empty I needs a
+The explicit H→I workflow migration command is retired under THR-336 cleanup B.
+Existing storage is never upgraded on startup/reopen/enable. Even empty I needs a
 compatible reader; no old-reader downgrade claim. Native denies the exact new
 author POST using independent raw/normalized one-pass candidates before credentials;
 shared normalizer/transport/auth/host permissions remain unchanged.
@@ -241,22 +240,11 @@ two-template public smoke465 and later owner/revision/recovery/UI acceptance rem
 dependencies. Retain OPEN/DRAFT/unaccepted/unmerged. Exact grammar:
 [Features And Invariants](../../agent-guides/features-and-invariants.md).
 
-**G submission-schema migration (THR139 seq395; retained F/E→G path).**
-The earlier fresh initializer selected G; U3a(a) now selects H under the H contract.
-Existing F/E startup,
-reopen and enable retain their installed layout; S2 remains available on E.
-The explicit org-only operator command is
-`python scripts/migrate_workflow_submission_schema.py --runtime-root <absolute-root> --org <slug> [--check]`.
-Check returns migration-needed (3) for valid F/E, ready (0) for complete G,
-refused (1) for invalid source/ownership, and parser errors return 2. Actual
-migration atomically replaces only submissions/events and adds the approved
-three tables/two explicit indexes. Event revisions come from an unambiguous
-retained submission/round/event/replay closure; ambiguity refuses without
-rewriting history. Every G database, including an empty one, needs a compatible
-reader. The original F/E definitions and pristine-F downgrade contract remain.
-The older draft script still upgrades F to E and reports a validated G as a
-no-write G replay. Legacy authority comparison uses independent complete
-F/E/G whole-database references; authority-v2 remains observed-only.
+**G submission storage (historical THR139 seq395).**
+The F/E→G workflow migration command and primitive are retired under THR-336
+cleanup B. Existing storage keeps its installed layout and requires a compatible
+reader. Fresh creation uses the current final schema; it never upgrades a retained
+file. Independent complete references and generic byte/hash/FK integrity remain.
 
 Compatible cold reopen preserves the complete durable schema, every table's
 data and row identities, and the file set, modes and non-database bytes.
@@ -265,13 +253,8 @@ SQLite physical pages; closed owners leave no lease or database sidecar residue.
 Validator-only and unsupported-reader refusal checks separately retain exact
 entire file-byte and mode preservation on a closed database.
 
-An authorized upgrade requires the daemon to be stopped with its configured
-home/registration observable and source owners/hosts reconciled. The command
-reads bounded existing PID/port/registry evidence and reserves one SQLite
-writer; it stops no process and provides no exclusion against an arbitrary
-concurrent daemon start. Operator cooperation is a precondition. Active-origin
-submissions retain NULL legacy result identity; separate authenticated operation
-and INTEGER ordinary-result links preserve the actual result evidence.
+No existing-org workflow upgrade command remains in this release. Retained
+submission/result identity and independent compatible-reader checks remain.
 U3a(b) internal submission/review/link producers are staged in the stacked draft.
 Internal genuine receipts/collection/service joins are the dependency-incomplete
 U3b checkpoint above. Public parity, later U3-U6 controls and independent operator
@@ -286,10 +269,8 @@ enablement, deployment or a Phase1-completion claim.
   creation proves a fresh skeleton, then initializes complete H (F plus the
   reviewed E/G definitions/additions and exact THR139seq445 handoff table) in one
   transaction before attachment; subsequent normal load adds coding.
-  Existing startup/reopen/enable never installs E: use `python scripts/migrate_workflow_draft_schema.py --runtime-root <absolute-root> --org <slug> [--check]`
-  only with operator authorization. Check exits0 ready, 3 migration-needed,
-  1 refusal (parser2); bounded contention/invalid targets refuse without partial
-  installation. Generic
+  Existing startup/reopen/enable never installs E. The draft migration command
+  is retired; retain a compatible reader for existing storage. Generic
   `Database(...)` construction never installs it: machine-global
   `runtime-audit.db` and every adapter/executor audit caller remain untouched.
   One Database-owned synchronized `BEGIN IMMEDIATE` installs all workflow
@@ -583,30 +564,19 @@ pointer; full DATA/PIN validation checks all drafts and versions. A pre-generic
 reader refuses an org with any @2 data. Such an org needs a compatible reader;
 there is no old-reader downgrade promise or automatic history conversion.
 
-F/E DDL, full layout/reference validation and explicit-only existing-org migration
-remain unchanged; generic Database/runtime-audit remain workflow-free. Existing
+F/E DDL and full layout/reference validation remain; existing-org workflow
+migration writers are retired; generic Database/runtime-audit remain workflow-free. Existing
 queue, host, callback and recovery owners still produce truthful initial drafts.
 Completion is draft-only: submission, review requests/receipts/joins, revision and
 mounted UI remain later units. Source implementation is not review/QA/CI acceptance,
 operator observation, deployment or Phase1 completion.
 
-**H handoff storage — U3a(a), THR139 seq445/465.** Proven-fresh org creation
-initializes H (complete G plus the exact `workflow_author_handoffs` table: 17
-columns, six automatic constraint indexes, no marker or explicit index).
-Existing F/E/G startup, reopen and enable validate their installed layout and
-never add H. F/E must use the separately approved G migration first. The
-explicit offline org-only command is
-`python scripts/migrate_workflow_author_handoff_schema.py --org-root <absolute-org-root> --org-slug <slug> [--check]`.
-For this H command, `--check` returns 1 for valid G requiring migration, 0 for
-validated H; ordinary migration/repeat returns 0, refusal 1, parser error 2.
-One short writer rechecks source ownership and complete independent references,
-adds only the approved table, validates the target and retained rows, then
-commits; failures roll back. Operator stop/ownership cooperation is required;
-the script stops no process and cannot exclude an arbitrary concurrent start.
-Even empty H requires an H-compatible reader. F/E/G SQL, IDs, history, permanent
-NULL active legacy result and genuine INTEGER result links retain their meaning.
-Whole-database F/E/G/H references preserve the independent Pause/Resume dimension;
-generic Database/runtime-audit remain workflow-free and authority-v2 observed-only.
+**H handoff storage — historical U3a(a), THR139 seq445/465.**
+The G→H workflow migration command and primitive are retired under THR-336
+cleanup B. Existing F/E/G/H storage is never upgraded on startup/reopen/enable.
+Fresh creation uses the current final schema. Compatible H readers, independent
+references, retained IDs/history, NULL legacy result identity and genuine INTEGER
+result links keep their meaning; generic Database/runtime-audit remain workflow-free.
 
 Complete H validation authenticates historical profile readiness from the saved
 full dependency/store/registry mirror. Every closed variant preserves raw

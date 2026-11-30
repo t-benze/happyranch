@@ -317,8 +317,7 @@ source/UI/loaded-object and original operation/receipt custody. Its normal run
 no longer invokes F/E→G→H→I→J migrations. The original supported deployment/start
 owns inert coding initialization; post-start revalidation requires complete
 coding storage on each normally admitted selected-runtime org, with document
-identity unchanged except I+coding=J. Existing explicit document migration tools
-remain separate. No old-folder or historical uncertainty settlement is a new
+identity unchanged except I+coding=J. The explicit document migration commands are retired. No old-folder or historical uncertainty settlement is a new
 initialization prerequisite. Missing settings projects Disabled; installation
 writes no settings, import, roles, grants or run and preserves Explicit settings.
 The twelve selected loaded-object producer/consumer bindings remain matched;
@@ -1515,23 +1514,12 @@ broad/protected proof UNEXECUTED/FOUNDER-WAIVED139429/430. Required automated
 CI/hooks remain Source Boundary Lint + Web Lint(Node24), static only.
 
 
-**H handoff storage — U3a(a), THR139 seq445/465.** Proven-fresh org creation
-initializes H (complete G plus the exact `workflow_author_handoffs` table: 17
-columns, six automatic constraint indexes, no marker or explicit index).
-Existing F/E/G startup, reopen and enable validate their installed layout and
-never add H. F/E must use the separately approved G migration first. The
-explicit offline org-only command is
-`python scripts/migrate_workflow_author_handoff_schema.py --org-root <absolute-org-root> --org-slug <slug> [--check]`.
-For this H command, `--check` returns 1 for valid G requiring migration, 0 for
-validated H; ordinary migration/repeat returns 0, refusal 1, parser error 2.
-One short writer rechecks source ownership and complete independent references,
-adds only the approved table, validates the target and retained rows, then
-commits; failures roll back. Operator stop/ownership cooperation is required;
-the script stops no process and cannot exclude an arbitrary concurrent start.
-Even empty H requires an H-compatible reader. F/E/G SQL, IDs, history, permanent
-NULL active legacy result and genuine INTEGER result links retain their meaning.
-Whole-database F/E/G/H references preserve the independent Pause/Resume dimension;
-generic Database/runtime-audit remain workflow-free and authority-v2 observed-only.
+**H handoff storage — historical U3a(a), THR139 seq445/465.**
+The G→H workflow migration command and primitive are retired under THR-336
+cleanup B. Existing F/E/G/H storage is never upgraded on startup/reopen/enable.
+Fresh creation uses the current final schema. Compatible H readers, independent
+references, retained IDs/history, NULL legacy result identity and genuine INTEGER
+result links keep their meaning; generic Database/runtime-audit remain workflow-free.
 
 Complete H validation authenticates historical profile readiness from the saved
 full dependency/store/registry mirror. Every closed variant preserves raw
@@ -1596,30 +1584,14 @@ sources and isolation fences remain retained; execution is not a merge check.
 Manager-owned bounded two-template public smoke must precede Founder invitation.
 No live migration/enable/assignment/deploy/restart follows.
 
-**G submission-schema migration (THR139 seq395; retained F/E→G path).**
-The earlier fresh initializer selected G; U3a(a) now selects H under the H contract.
-Existing F/E startup,
-reopen and enable retain their installed layout; S2 remains available on E.
-The explicit org-only operator command is
-`python scripts/migrate_workflow_submission_schema.py --runtime-root <absolute-root> --org <slug> [--check]`.
-Check returns migration-needed (3) for valid F/E, ready (0) for complete G,
-refused (1) for invalid source/ownership, and parser errors return 2. Actual
-migration atomically replaces only submissions/events and adds the approved
-three tables/two explicit indexes. Event revisions come from an unambiguous
-retained submission/round/event/replay closure; ambiguity refuses without
-rewriting history. Every G database, including an empty one, needs a compatible
-reader. The original F/E definitions and pristine-F downgrade contract remain.
-The older draft script still upgrades F to E and reports a validated G as a
-no-write G replay. Legacy authority comparison uses independent complete
-F/E/G whole-database references; authority-v2 remains observed-only.
+**G submission storage (historical THR139 seq395).**
+The F/E→G workflow migration command and primitive are retired under THR-336
+cleanup B. Existing storage keeps its installed layout and requires a compatible
+reader. Fresh creation uses the current final schema; it never upgrades a retained
+file. Independent complete references and generic byte/hash/FK integrity remain.
 
-An authorized upgrade requires the daemon to be stopped with its configured
-home/registration observable and source owners/hosts reconciled. The command
-reads bounded existing PID/port/registry evidence and reserves one SQLite
-writer; it stops no process and provides no exclusion against an arbitrary
-concurrent daemon start. Operator cooperation is a precondition. Active-origin
-submissions retain NULL legacy result identity; separate authenticated operation
-and INTEGER ordinary-result links preserve the actual result evidence.
+No existing-org workflow upgrade command remains in this release. Retained
+submission/result identity and independent compatible-reader checks remain.
 U3a(b) internal submission/review/link producers are staged in the stacked draft.
 Genuine receipts/joins/finalization, later U3-U6 units and
 independent operator acceptance, including real Founder UI actions, remain pending. This implementation work does not authorize live migration,
@@ -2024,7 +1996,7 @@ it creates no new author activation or host execution.
 THR139 S1 separates existing and new databases. Existing `OrgState.load` retains
 foundation installation where required, validates full F/E/G/H before workflow
 recovery, and never adds the draft or handoff extension. F remains usable for legacy work;
-its cutover projection/log names the operator migration and recovery waits for validated E/G/H.
+its cutover projection directs the operator to a compatible reader and recovery waits for validated E/G/H.
 POST /orgs creates a fresh skeleton, initializes complete H before attachment,
 and retains its existing cleanup/error ownership. Empty files/missing tables or
 startup discovery are not proof of new creation. Generic Database/runtime-audit
@@ -2037,24 +2009,10 @@ SQLite physical pages; closed owners leave no lease or database sidecar residue.
 Validator-only and unsupported-reader refusal checks separately retain exact
 entire file-byte and mode preservation on a closed database.
 
-Explicit existing-org migration (operator authorization required):
-
-```bash
-python scripts/migrate_workflow_draft_schema.py --runtime-root <absolute-root> --org <slug> --check
-python scripts/migrate_workflow_draft_schema.py --runtime-root <absolute-root> --org <slug>
-```
-
-The script validates the schema-v2 runtime and actual org path, full F/E SQL,
-markers/history/full FKs and stored source/draft closure without running generic
-migrations. One bounded SQLite writer transaction installs only the exact three
-draft tables/six indexes and version1 marker, validates E, then commits. Partial,
-unknown/corrupt layouts and nonorg/missing/symlink targets refuse; complete E/G
-replay preserves existing data and labels its actual layout. `--check` performs no migration, exits0 for ready
-E/G or3 for migration-needed F; refusal1, parser2. Pristine F retains preceding-reader
-compatibility until migration. **Every E/G/H requires a compatible reader**, including
-new empty orgs; no downgrade stripping or live migration is implied by shipping
-this script. Read-only WAL inspection can use SQLite sidecars; crash rollback may
-leave a non-hot journal, while original data/schema/files remain intact.
+The explicit F→E workflow migration command is retired under THR-336 cleanup B.
+Existing storage retains its layout and needs a compatible reader. Current
+org-path and lifecycle observations remain helper-only utilities for their
+surviving settlement/setup consumers; they expose no migration entry point.
 
 
 Adapter approval propagates the profile target selected before lease
@@ -3477,8 +3435,8 @@ Exceptions/unexpected layout remain unavailable. Other fifth-history layouts
 retain their F/E/G/H/I paths; old families keep their construction and digests.
 The strict fresh-J initializer still requires empty native operational storage
 and valid remote markers; it correctly refuses this retained sequence row.
-Neither that guard nor any real migration changes; calling the real coding
-migration here would recurse through reference validation. A2's distinct
+That fresh-creation guard remains unchanged; independent references do not
+invoke retired workflow migration primitives. A2's distinct
 positively fresh create-org owner now initializes combined J/sequential/ownership-2;
 the historical complete initializer keeps its G default. Historical OrgState.load adds coding
 beside the actual document foundation; I plus coding is J. Enable performs no
@@ -3487,62 +3445,20 @@ revision and document drain readers. Any J, even empty, blocks pre-J downgrade;
 retain compatible J code or a separately approved verified pre-J backup. No
 stripping, automatic migration or old-reader downgrade claim follows.
 
-Historical offline document/coding transitions remain separately owned,
-with target inspection; normal coding setup no longer requires that chain; submission/coding check3 differ from
-exact handoff/revision migration-required1, and refused1 stops. The first three
-writers remove only --check; coding requires --confirm-cooperative-offline.
+The former document/coding offline migration chain is retired. Current
+sequential setup retains its own path, lifecycle and original-owner checks.
 Exact import absence is HTTP404 coding_release_import_not_found/CLI1, never
 empty success or clearance of uncertain original file/key/body/effects/new-key
 retry. Founder save remains Admission Disabled; operational acceptance stays
 NOT RUN/open. See the ordered-coding-workflow spec's historical compatibility
 operator guidance for the host/offline/backup/owner prerequisites.
 
-The operator source `scripts/migrate_workflow_coding_schema.py --runtime-root
-/absolute/runtime --org ORG [--check] [--confirm-cooperative-offline]` implements
-the approved cooperative offline I→J path. All invocations open read-only first:
-valid I --check returns3 (migration needed), compatible empty J replay returns0,
-and invalid or unavailable observations return1. Only exact I with explicit
-cooperative offline confirmation can reopen mode=rw. The independently resolved
-owned org path and pre-open device/inode/mode observation bind the RO PRAGMA
-main path; ORIGINAL identity survives RO close/RW reopen, is compared before
-and after writer open, after BEGIN EXCLUSIVE and before commit. Main/path and
-attachment checks, regular/single-link/current uid, org root/slug/marker and
-symlink constraints retain the shipped G pattern. Missing observations or known
-path/file/lifecycle drift refuse with original-owner remediation; the writer's
-replacement file never becomes a new source baseline.
-
-This is cooperative pathname/file observation, not independent native descriptor
-proof or hostile/direct same-user swap protection. Founder270 approving265/269
-and Founder562 preserve that limit. Step43 withdraws step41/42's excess native
-opened-file bridge requirement; their categorical binding_unavailable refusal,
-FAILED11447 and adverse11446/11448 receipts remain historical. No native bridge,
-extension/dependency/VFS/raw-pointer/ctypes change is supplied or needed under
-this model. Direct same-user file/DB swapping between observations remains a
-disclosed cooperative limit; source-only delivery cannot certify its behavior.
-
-Writes require positive current stopped state and complete current writer,
-preparation and process exclusion throughout the affected registered-runtime,
-normal-org/shared-daemon/store/source/environment and cooperative-other-host
-window, including publications, profiles, moves, recovery and competing restarts.
-Establish human control before constructor effects or a preceding source update;
-repeat supported scope/process/lifecycle/identity observations before and after
-effects and keep the original SQLite reservations. One census, PID absence or a
-human yes alone is insufficient; unavailable present exclusion still refuses.
-Historical pending jobs on ended owners, nonquiescent receipts, failed old
-preparations/started audits and retained relocation storage alone require no
-closure certification. Preserve their labels/ownership/keys/bytes; never settle,
-relabel, clear or replay them. Current tasks, automatically consumable pending
-work, source-result processing and current publication/profile/Pause/move/recovery
-owners still hold. Complete data/history validation remains separate. This is
-cooperative exclusion, not a cross-host lock, hostile same-user or hard real-time
-guarantee. The original supported stop must succeed if attempted; independently
-selected already-stopped entry skips stop without reconstructing old shutdown.
-Exact I/source SQL types/rowids/bytes/FKs, unchanged retained equality, four empty
-additions, complete independent J validation, FK ON and rollback remain required.
-The primitive receives the script's original source identity and independently
-compares it, never derives a replacement baseline. Runnable source is supplied;
-valid check/replay/migration/rollback and drift refusal remain UNEXECUTED, with
-no migration-safety or OS isolation claim. Earlier scripts keep original targets.
+The cooperative offline I→J workflow migration command and primitive are retired
+under THR-336 cleanup B. No existing-org document/coding upgrade path remains.
+Fresh org creation uses final schema2 directly. Current path/identity observations,
+complete readers, generic byte/hash/FK checks, dormant builtin seed bytes and
+original-owner uncertainty remain unchanged. Retiring source grants no live
+operation, owner clearance, data rewrite, downgrade or schema DROP.
 
 The finite shared discriminator inventory covers typed scalar fields and
 structured metadata using the same rules. Malformed lexical member scanning

@@ -150,9 +150,8 @@ with an absent DB stays historical. Existing startup/reopen/enable only validate
 The A4 existing-org upgrade provider and evidence publisher are retired through
 P09; current readiness stays in `runtime/daemon/workflow_setup_status.py`, while
 ordinary startup custody, A1 fences and direct-v2 creation retain their owners.
-Explicit owned idle H→I operator source is
-`scripts/migrate_workflow_document_revision_schema.py --org-root ABSOLUTE_ORG_ROOT
---org-slug ORG [--check]`. No live migration was executed. Even empty I needs a
+The explicit H→I workflow migration command is retired under THR-336 cleanup B.
+Existing storage is never upgraded on startup/reopen/enable. Even empty I needs a
 compatible reader; no old-reader downgrade claim. Native denies the exact new
 author POST using independent raw/normalized one-pass candidates before credentials;
 shared normalizer/transport/auth/host permissions remain unchanged.
@@ -251,7 +250,8 @@ Tracked source is split by product surface:
 |-- labs/tenant_isolation/       # isolated tenant-isolation research harness
 |-- packaging/                   # daemon packaging/build entrypoints
 |-- scripts/                     # daemon/web helpers, local CI, and migrations
-|   |-- migrate_workflow_author_handoff_schema.py # explicit offline org-only G→H; no startup upgrade
+|   |-- migrate_workflow_draft_schema.py # retained org-path helper; no migration command
+|   |-- migrate_workflow_submission_schema.py # retained org-path/lifecycle helpers; no migration command
 |   `-- migrations/              # forward-only DB/filesystem migration scripts
 |-- skills/happyranch/           # founder-facing CLI skill and shell helper
 |-- docs/

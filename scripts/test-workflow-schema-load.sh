@@ -32,7 +32,7 @@ _schema_sqlite_temp.mkdir(mode=0o700)
 os.environ['SQLITE_TMPDIR'] = str(_schema_sqlite_temp)
 
 from runtime.infrastructure.database import Database
-from runtime.infrastructure.workflow_schema import install_or_recover, validate_workflow_schema, migrate_draft_schema
+from runtime.infrastructure.workflow_schema import install_or_recover, validate_workflow_schema, initialize_complete_org_schema
 from runtime.infrastructure.workflow_schema_load import org_load_validation, read_workflow_schema_for_org_load
 from runtime.infrastructure.team_move_store import install_team_move_schema, TeamMoveStore
 from runtime.infrastructure.task_pause_controls import install_pause_schema, TaskPauseStore
@@ -12883,14 +12883,6 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
                     ('sequential-coding', lambda: setup_attempt(importlib.import_module('scripts.setup_sequential_coding'), 'operation', SimpleNamespace(runtime_root=runtime.root, org='scratch', confirm_cooperative_offline=True, action='register', operation_key=None))),
                     ('sequential-venue', lambda: setup_attempt(importlib.import_module('scripts.setup_sequential_venue'), '_publish', SimpleNamespace(runtime_root=runtime.root, org='scratch', confirm_disposable_venue=True))),
                 ]
-                for name in ('draft', 'submission', 'coding'):
-                    module = importlib.import_module('scripts.migrate_workflow_' + name + '_schema')
-                    for check in (True, False):
-                        cases.append(('offline-' + name + ('-check' if check else '-write'), lambda module=module, check=check: module.main(['--runtime-root', str(runtime.root), '--org', 'scratch'] + (['--check'] if check else []))))
-                for name in ('author_handoff', 'document_revision'):
-                    module = importlib.import_module('scripts.migrate_workflow_' + name + '_schema')
-                    for check in (True, False):
-                        cases.append(('offline-' + name + ('-check' if check else '-write'), lambda module=module, check=check: module.main(['--org-root', str(root), '--org-slug', 'scratch'] + (['--check'] if check else []))))
                 module_settle = importlib.import_module('scripts.settle_native_writer')
                 for apply in (False, True):
                     cases.append(('offline-settle' + ('-write' if apply else '-check'), lambda apply=apply: module_settle.main(['--runtime-root', str(runtime.root), '--org', 'scratch', '--writer-id', 'a' * 32, '--justification', 'Synthetic original owner custody observation'] + (['--apply'] if apply else []))))
@@ -13933,9 +13925,7 @@ if sys.argv[1:] in ([], ['--i2-cutover']):
             path = Path(scratch) / 'org.db'
             db = Database(path)
             try:
-                install_or_recover(db, expected_org_slug='scratch')
-                with db.workflow_schema_transaction() as conn:
-                    migrate_draft_schema(conn, expected_org_slug='scratch')
+                initialize_complete_org_schema(db, expected_org_slug='scratch')
                 store = WorkflowCutoverStore(db, org_slug='scratch')
                 initial = store.get()
                 assert initial['state'] == 'installed_legacy_only' and initial['generation'] == 1
@@ -19827,9 +19817,7 @@ for site in ('cutover', 'ownership', 'naming'):
             db = Database(paths.db_path)
             trace_observers = ExitStack()
             try:
-                install_or_recover(db, expected_org_slug='scratch')
-                with db.workflow_schema_transaction() as conn:
-                    migrate_draft_schema(conn, expected_org_slug='scratch')
+                initialize_complete_org_schema(db, expected_org_slug='scratch')
                 install_team_move_schema(db, org_slug='scratch')
                 install_pause_schema(db, org_slug='scratch')
                 if site != 'ownership' or scenario != 'owner-write':
