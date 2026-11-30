@@ -5,8 +5,9 @@
  *   - GET /api/v1/metrics          (live snapshot + pull-gauges, 15s)
  *   - GET /api/v1/metrics/history  (bounded bucketed history, 60s)
  *
- * THR-408 W1 hierarchy: context band → warnings → investigation (first in
- * reading order) beside work now → supporting diagnostics → interim trends.
+ * THR-408 hierarchy: context band → warnings → investigation (first in
+ * reading order) beside work now (W1) → time-axis trends with inspector →
+ * supporting diagnostics (W2: HealthTrends.tsx, HealthDiagnostics.tsx).
  * No launch-failure rate or percentage widget exists (Founder design5).
  *
  * Honesty fence: every value below is a field the routes actually return
@@ -21,16 +22,13 @@ import {
   useMetrics,
   useMetricsHistory,
   useNow,
-  type BucketedMetricsHistory,
   type HistoryWindow,
   type MetricsSnapshot,
-  type LoopStats,
   type HttpRouteStats,
 } from '@/hooks/metrics';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { StatusBadge } from '@/design-system/patterns/StatusBadge';
 import { TopbarStatus } from '@/design-system/layouts/AppShell/TopbarSlots';
-import { Sparkline } from '@/design-system/patterns/Sparkline';
 import { SegmentedControl } from '@/design-system/primitives/SegmentedControl';
 import { formatCount } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -39,6 +37,8 @@ import { useOrgSlugOptional } from '@/lib/orgSlug';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
 import { formatDateShapeFor } from '@/lib/i18n/format';
 import { ContextBand, HealthWarnings, InvestigationPanel, WorkNowPanel, type LiveClock } from './HealthPanels';
+import { TrendsSection } from './HealthTrends';
+import { HTTP_RING_SIZE, LateLoopsCard, ReceiptsCard, RunStepBackendCard } from './HealthDiagnostics';
 
 /** Mirrors `useMetrics()` refetchInterval in src/hooks/metrics.ts. */
 const METRICS_POLL_SECONDS = CURRENT_REFRESH_MS / 1000;
@@ -161,94 +161,7 @@ function splitRoute(label: string): { method: string | null; path: string } {
 // and grouped (never compacted).
 const fmtInt = formatCount;
 
-/** Compact relative time from an ISO string, e.g. "12s ago", "3m ago". */
-export function fmtRelTime(iso: string, t: Translate, now: number = Date.now()): string {
-  const at = Date.parse(iso);
-  if (Number.isNaN(at)) return iso;
-  const deltaS = Math.max(0, Math.round((now - at) / 1000));
-  if (deltaS < 60) return t('health.ago.seconds', { count: deltaS });
-  const m = Math.floor(deltaS / 60);
-  if (m < 60) return t('health.ago.minutes', { count: m });
-  const h = Math.floor(m / 60);
-  if (h < 24) return t('health.ago.hours', { count: h });
-  return t('health.ago.days', { count: Math.floor(h / 24) });
-}
-
 const AGGREGATE_KEY = '__all__';
-
-/* ------------------------------------------------------------------ */
-/*  Loops table                                                        */
-/* ------------------------------------------------------------------ */
-
-interface LoopRow extends LoopStats {
-  name: string;
-}
-
-function LoopsCard({
-  loops,
-  loading,
-}: {
-  loops: Record<string, LoopStats> | undefined;
-  loading: boolean;
-}): JSX.Element {
-  const { t, locale } = useTranslation();
-  const rows: LoopRow[] = useMemo(() => {
-    if (!loops) return [];
-    return Object.entries(loops)
-      .map(([name, l]) => ({ name, ...l }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [loops]);
-
-  return (
-    <section className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4">
-      <h2 className="text-text-secondary text-body-sm mb-3 font-semibold">
-        {t('health.loops.title')}
-      </h2>
-      {loading ? (
-        <div className="animate-pulse space-y-2">
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="bg-surface-raised h-8 rounded-sm" />
-          ))}
-        </div>
-      ) : rows.length === 0 ? (
-        <p className="text-text-muted text-sm">{t('health.loops.empty')}</p>
-      ) : (
-        <div className="overflow-x-auto" role="region" aria-label={t('health.loops.scroll')} tabIndex={0}>
-          <table className="w-full text-left font-mono text-xs">
-            <thead>
-              {/* THR-376 r2 H3: 10px uppercase head band on surface-2 (sunken). */}
-              <tr className="bg-surface-sunken text-text-muted border-border-default text-2xs border-b font-sans tracking-wider uppercase">
-                <th className="px-3 py-2 font-semibold">{t('health.loops.column.loop')}</th>
-                <th className="py-2 pr-3 text-right font-semibold">{t('health.loops.column.interval')}</th>
-                <th className="py-2 pr-3 text-right font-semibold">{t('health.loops.column.lastDuration')}</th>
-                <th className="py-2 pr-3 text-right font-semibold">{t('health.loops.column.lastTick')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.name} className="border-border-default border-b last:border-0">
-                  <td className="text-text-primary px-3 py-2">{r.name}</td>
-                  <td className="text-text-muted py-2 pr-3 text-right tabular-nums">
-                    {t('health.loops.interval', { value: r.interval_seconds })}
-                  </td>
-                  <td
-                    className="text-text-primary py-2 pr-3 text-right whitespace-nowrap tabular-nums"
-                    title={fmtExactMs(r.last_duration_seconds, t, locale)}
-                  >
-                    {fmtMs(r.last_duration_seconds, t, locale)}
-                  </td>
-                  <td className="text-text-muted py-2 pr-3 text-right tabular-nums">
-                    {fmtRelTime(r.last_tick_iso, t)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  );
-}
 
 /* ------------------------------------------------------------------ */
 /*  HTTP latency table                                                 */
@@ -285,9 +198,10 @@ function HttpCard({
 
   return (
     <section className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4">
-      <h2 className="text-text-secondary text-body-sm mb-3 font-semibold">
+      <h3 className="text-text-primary text-body-sm font-semibold">
         {t('health.http.title')}
-      </h2>
+      </h3>
+      <p className="text-text-secondary text-caption mt-1 mb-3">{t('health.diag.http.window', { count: formatCount(HTTP_RING_SIZE) })}</p>
       {loading ? (
         <div className="animate-pulse space-y-2">
           {[1, 2, 3, 4].map((i) => (
@@ -357,133 +271,6 @@ function HttpCard({
 }
 
 /* ------------------------------------------------------------------ */
-/*  History trends — interim index-only Sparklines over bucket peaks    */
-/*  (the time-axis trends chart is W2; the HTTP p95 history chart was   */
-/*  removed by Founder THR-408 design7).                                */
-/* ------------------------------------------------------------------ */
-
-interface TrendDef {
-  key: string;
-  label: MessageKey;
-  /** Fixed named series in bucketed /metrics/history. */
-  series: string;
-  variant: 'default' | 'green' | 'yellow' | 'red';
-}
-
-const TRENDS: TrendDef[] = [
-  { key: 'queue', label: 'health.metric.queue', series: 'run_step_queue', variant: 'default' },
-  { key: 'sessions', label: 'health.metric.sessions', series: 'executor_sessions', variant: 'green' },
-  { key: 'tasks', label: 'health.metric.tasks', series: 'tasks', variant: 'default' },
-  { key: 'jobs', label: 'health.metric.jobs', series: 'jobs', variant: 'yellow' },
-];
-
-/** Chronological bucket maxima. A null bucket (no samples) is a gap/unknown
- *  and is skipped — never zero-filled into a fake data point. */
-function trendSeries(history: BucketedMetricsHistory | undefined, name: string): number[] {
-  const max = history?.series[name]?.max ?? [];
-  return max.filter((v): v is number => v != null && !Number.isNaN(v));
-}
-
-function TrendCard({
-  def,
-  series,
-}: {
-  def: TrendDef;
-  series: number[];
-}): JSX.Element {
-  const { t } = useTranslation();
-  const current = series.length > 0 ? series[series.length - 1]! : null;
-  const peak = series.length > 0 ? Math.max(...series) : null;
-  return (
-    <div className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4">
-      <div className="flex items-baseline justify-between gap-2">
-        <p className="text-text-secondary text-task-meta font-medium">{t(def.label)}</p>
-        <p className="text-text-muted text-2xs tabular-nums">
-          {peak != null ? t('health.trends.peak', { value: fmtInt(peak) }) : ''}
-        </p>
-      </div>
-      <p className="font-display text-h3 text-text-primary mt-2 font-medium tabular-nums">
-        {current != null ? fmtInt(current) : '—'}
-      </p>
-      <div className="mt-3">
-        {series.length >= 2 ? (
-          <Sparkline data={series} width={220} height={40} variant={def.variant} />
-        ) : (
-          <p className="text-text-muted text-2xs">{t('health.trends.notEnough')}</p>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function HistorySection({
-  history,
-  loading,
-  error,
-  windowLabel,
-}: {
-  history: BucketedMetricsHistory | undefined;
-  loading: boolean;
-  error: boolean;
-  windowLabel: string;
-}): JSX.Element {
-  const { t } = useTranslation();
-  const seriesByKey = useMemo(() => {
-    const map: Record<string, number[]> = {};
-    for (const def of TRENDS) map[def.key] = trendSeries(history, def.series);
-    return map;
-  }, [history]);
-
-  const sampleCount = history?.coverage.samples ?? 0;
-
-  return (
-    <section>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-text-secondary text-body-sm font-semibold">
-          {t('health.trends.title', { window: windowLabel })}
-        </h2>
-        {history && !error && (
-          <span className="text-text-muted text-2xs tabular-nums">
-            {t('health.trends.snapshots', { count: sampleCount })}
-          </span>
-        )}
-      </div>
-      {history && sampleCount > 0 && <p className="text-text-muted text-caption mb-3">{t('health.trends.caption')}</p>}
-      {error && !history ? (
-        <div className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-8">
-          <p className="text-feedback-danger text-sm">{t('health.trends.error')}</p>
-        </div>
-      ) : loading || !history ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-busy="true">
-          {[1, 2, 3, 4].map((i) => (
-            <div
-              key={i}
-              className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4"
-            >
-              <div className="animate-pulse space-y-3">
-                <div className="bg-surface-sunken h-3 w-24 rounded-sm" />
-                <div className="bg-surface-sunken h-12 w-16 rounded-sm" />
-                <div className="bg-surface-sunken h-10 w-full rounded-sm" />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : sampleCount === 0 ? (
-        <div className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-8">
-          <p className="text-text-muted text-sm">{t('health.trends.empty')}</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {TRENDS.map((def) => (
-            <TrendCard key={def.key} def={def} series={seriesByKey[def.key] ?? []} />
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/* ------------------------------------------------------------------ */
 /*  Window toggle (SegmentedControl, THR-376 PR8)                      */
 /* ------------------------------------------------------------------ */
 
@@ -510,7 +297,7 @@ function WindowToggle({
 /* ------------------------------------------------------------------ */
 
 export function HealthPage(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const org = useOrgSlugOptional();
   const [winIdx, setWinIdx] = useState<number>(loadWindowIdx);
   const win = WINDOWS[winIdx]!;
@@ -528,6 +315,7 @@ export function HealthPage(): JSX.Element {
   const loading = liveQ.isLoading;
   const clock: LiveClock = { asOf: snapshot?.as_of, receivedAt: liveQ.dataUpdatedAt, now };
   const windowLabel = t(win.label);
+  const duration = (seconds: number | null | undefined): string => fmtMs(seconds, t, locale);
 
   return (
     <div className="bg-surface-canvas h-full overflow-y-auto">
@@ -570,19 +358,23 @@ export function HealthPage(): JSX.Element {
           <WorkNowPanel snapshot={snapshot} loading={loading} clock={clock} />
         </div>
 
-        {/* Supporting diagnostics (unchanged tables; redesign is W3). */}
-        <h2 className="text-text-secondary text-body-sm mb-3 font-semibold">{t('health.diagnostics.title')}</h2>
-        <div className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <LoopsCard loops={snapshot?.loops} loading={loading} />
-          <HttpCard http={snapshot?.http} loading={loading} />
-        </div>
-
-        <HistorySection
+        {/* 4. Trends on a real time axis, then 5. supporting diagnostics. */}
+        <TrendsSection
           history={historyQ.data}
           loading={historyQ.isLoading}
           error={historyQ.isError}
+          range={win.token}
           windowLabel={windowLabel}
         />
+
+        <h2 className="text-text-secondary text-body-sm mb-1 font-semibold">{t('health.diagnostics.title')}</h2>
+        <p className="text-text-muted text-caption mb-3">{t('health.diag.meta')}</p>
+        <div className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <LateLoopsCard snapshot={snapshot} loading={loading} clock={clock} duration={duration} />
+          <RunStepBackendCard snapshot={snapshot} loading={loading} clock={clock} duration={duration} />
+          <ReceiptsCard snapshot={snapshot} loading={loading} clock={clock} duration={duration} />
+          <HttpCard http={snapshot?.http} loading={loading} />
+        </div>
       </div>
     </div>
   );

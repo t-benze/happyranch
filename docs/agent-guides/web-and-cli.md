@@ -6542,6 +6542,62 @@ and cleanup obstruction show Unknown unless `sources.host_admission` /
 `sources.host_residue` report a successful read (`fresh`/`stale`): a wired
 supervisor's failed read returns zero/false placeholders, never shown as
 measurements or “Not blocking”. No rate, percentage or HTTP p95 history chart
-exists; loop and HTTP tables are unchanged apart from labelled focusable
-scroll regions. Interim Sparklines read bucket maxima until the W2 time-axis
-chart. Evidence fixture: `web/scripts/w4a-browser-evidence.mjs` health row.
+exists. W2 (below) replaced the interim Sparklines and the raw loop table.
+Evidence fixture: `web/scripts/w4a-browser-evidence.mjs` health row.
+
+## Health reliability W2 (THR-408)
+
+Handoff v1.1 items 4–5 (S05/S06/S10/S13/S14). `features/health/HealthTrends.tsx`
+draws six bucketed series (tasks, active sessions, admission queue, run-step
+queue, jobs recorded running, recorded failed-before-start total) on a real
+time axis over the response's `[since, until)`. Ticks are local wall-clock
+times (10 min / 3 h / local midnight) built with local `Date` arithmetic, so a
+DST change shows as uneven tick spacing plus a “clock change” note; the axis
+never stretches. y is the bucket's sampled maximum; the API has no in-bucket
+peak instant, so a peak's time is its bucket interval. Hatched = no samples
+(gap, unknown not zero). Two sampled buckets are joined only when their
+minute-slot counts prove the collection gap between them is under 180s: the
+API exposes no in-bucket sample times, so with O of E slots observed the last
+sample is no earlier than slot O−1's start and the first is before the end of
+slot E−O; the bound is that tail + any empty run + that head. Adjacent full
+buckets (and one empty 60s bucket in the 1h view) stay joined; two adjacent
+buckets each missing a slot, or any longer empty run, break. A line also never
+joins across a restart, a bucket missing ≥2 minute slots or a bucket where the
+source value is missing from some samples (hollow, unconnected points).
+Restarts: explicit ▼ when the boot ID changed inside a bucket or between
+adjacent sampled buckets; inferred ▽ when it changed across a gap (moment
+unknown) or only `daemon_started_at` changed. The inspector reads a boundary
+restart as the previous bucket's last boot → this bucket's last boot and an
+in-bucket restart as first → last; when the earlier boot is unknown it says so
+instead of showing a pair. Invalid samples ✕. Markers are capped at 200 per kind with a
+“more markers” note, never an exact total; counts are slots/samples, never
+percentages. Each chart is a focusable `role="slider"` (←/→, Home/End,
+Page Up/Down for the previous/next gap or restart) and accepts tap/click; one
+shared inspector shows the interval, samples, observed/expected minute slots,
+invalid samples, restart evidence (boot IDs, latest start, unknown-epoch
+samples), every series' peak/mean/source-sample count and the series
+definitions. Selection is stored as a time, so 60s refreshes and window
+changes re-resolve it without moving focus; only user moves are announced.
+
+`HealthDiagnostics.tsx` (supporting diagnostics, AC-H10): late scheduler loops
+are their own block from `loop_health`, re-deriving late/on-time from the
+source tick age against the duration-aware threshold. Late, no tick since
+start, no threshold yet, clock schedule (`interval_seconds` null) and on-demand
+(interval 0, no alarm) are distinct. The daemon reports no disabled state, so a
+loop with no tick is never labelled disabled. An older daemon without
+`loop_health` lists raw `loops` ticks with “lateness unknown”. Also: last
+completed run-step duration, backend probe name/version/health/capabilities
+with its own source age, the process-local receipt breakdown labelled with its
+own window (last N of ≤64, cleared on restart, not a launch record), and the
+HTTP retained-sample table labelled as ≤1,024 in-memory requests per route.
+
+W4a harness: `crossTabSwitch` finishes the storage-event switch and its
+quiescence before re-focusing the page and returns `localeEnd`, splitting the
+ledger into locale-caused traffic (must be empty) and tab-return traffic.
+`--slice host-cleanup` compares the latter with a no-locale tab-return control,
+so Health's approved D3 refetch on tab return is accounted separately and the
+locale check is not weakened.
+`--slice health-trends` (`health-trends-browser-cases.mjs`) renders the real
+Health route with synthetic bucketed history and checks the line joins above
+(4/5 + 4/5 split, one vs two empty minutes) and the restart inspector wording,
+in en/zh-CN, light/dark, 1440x900 and 390x844.

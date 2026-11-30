@@ -36,6 +36,8 @@
  *   node scripts/w4a-browser-evidence.mjs --slice task-attr-list --dist <tmp>/dist-local --out <dir> --head <sha> [--tal-case F05,EXP,...]
  * THR-402 Create agent (one entry point) vs. first-roster auto-selection (ordinary dist):
  *   node scripts/w4a-browser-evidence.mjs --slice agents-create --dist <dist> --out <dir> --head <sha> [--ac-case AC-W,AC-T,AC-AUTO,AC-CLOSE,AC-MGR,AC-TEAMS,AC-LOC]
+ * THR-408 W2 Health trends line joins + restart evidence (ordinary dist):
+ *   node scripts/w4a-browser-evidence.mjs --slice health-trends --dist <dist> --out <dir> --head <sha> [--ht-case HT-SPLIT,HT-MINUTE,HT-RESTART]
  * Coding setup cases reuse this runner with --slice workflow-setup
  * --workflow-fixture <schema-load first_save export> [--workflow-case W01,...].
  */
@@ -47,6 +49,7 @@ import { createWorkflowSetupFixture, runWorkflowSetupCases } from './workflow-se
 import { createTaskAttrListFixture, runTaskAttrListCases } from './task-attr-list-browser-cases.mjs';
 import { createTaskAttributeDefinitionFixture, runTaskAttributeDefinitionCases } from './task-attribute-definition-browser-cases.mjs';
 import { createAgentsCreateFixture, runAgentsCreateCases } from './agents-create-autoselect-browser-cases.mjs';
+import { createHealthTrendsFixture, runHealthTrendsCases } from './health-trends-browser-cases.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -561,6 +564,7 @@ function startServer(root) {
           if (selectedSlice === 'task-attr-definitions' && tadFixture.handle(request, response, p, url, row)) return;
           if (selectedSlice === 'task-attr-list' && talFixture.handle(request, response, p, url, row)) return;
           if (selectedSlice === 'agents-create' && acFixture.handle(request, response, p, url, row)) return;
+          if (selectedSlice === 'health-trends' && htFixture.handle(request, response, p, ref)) return;
           if (selectedSlice === 'workflow-setup') {
             const handled = wfFixture.handle(request, response, p, row);
             if (handled === 'hang') { HUNG.push(response); return; }
@@ -748,15 +752,20 @@ const VIEW_ROUTES = [
 
   {
     id: 'health', route: 'health', path: `/orgs/${ORG}/health`,
-    ready: () => `${bodyHas('work_hours_scheduler_loop')} && ${bodyHas('GET /api/v1/orgs/{slug}/tasks')}`,
+    // THR-376 r2 H1 renders the HTTP method as a badge beside the verbatim route template.
+    ready: () => `${bodyHas('work_hours_scheduler_loop')} && ${bodyHas('/api/v1/orgs/{slug}/tasks')}`,
     keys: [
       'health.title', 'health.meta', 'health.metric.uptime', 'health.metric.queue',
-      'health.loops.title', 'health.loops.column.lastDuration', 'health.http.title', 'health.http.allRoutes',
+      // THR-408 W2: this legacy fixture has raw `loops` but no `loop_health`,
+      // so the late-loop block says lateness is unknown and lists the raw tick.
+      'health.diagnostics.title', 'health.diag.loops.title', 'health.diag.loops.unknown', 'health.loops.column.lastDuration',
+      'health.http.title', 'health.http.allRoutes', ['health.diag.http.window', { count: '1,024' }],
       'health.context.scope', 'health.inv.title', 'health.work.title',
       ['health.trends.title', { window: '@health.window.24h' }], ['health.trends.snapshots', { count: 3 }],
+      'health.trends.inspect.titleNone', 'health.trends.def.title',
       ['health.uptime.hours', { hours: 3, minutes: 14 }], ['health.loops.interval', { value: 60 }],
     ],
-    verbatim: ['work_hours_scheduler_loop', 'GET /api/v1/orgs/{slug}/tasks'],
+    verbatim: ['work_hours_scheduler_loop', '/api/v1/orgs/{slug}/tasks'],
   },
   {
     id: 'dreams', route: 'dreams', path: `/orgs/${ORG}/dreams`,
@@ -1115,7 +1124,7 @@ const SWITCH_ROUTES = [
 ];
 
 const selectedSlice = arg('slice', 'all');
-if (!['all', 'skill-references', 'kb', 'usage', 'usage-fallback', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice)) throw new Error('unknown --slice');
+if (!['all', 'skill-references', 'kb', 'usage', 'usage-fallback', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice)) throw new Error('unknown --slice');
 const expectProfile = arg('expect-profile');
 const buildLog = arg('build-log') && resolve(arg('build-log'));
 if (selectedSlice === 'feature-flags' && (!['production', 'local', 'local-wh-off'].includes(expectProfile) || !buildLog || !existsSync(buildLog))) {
@@ -1126,6 +1135,7 @@ const ffFixture = createFeatureFlagsFixture(WH_SETTINGS, ORG);
 const talFixture = createTaskAttrListFixture(ORG);
 const tadFixture = createTaskAttributeDefinitionFixture(ORG);
 const acFixture = createAgentsCreateFixture(ORG);
+const htFixture = createHealthTrendsFixture();
 const wfFixture = selectedSlice === 'workflow-setup'
   ? createWorkflowSetupFixture(JSON.parse(readFileSync(arg('workflow-fixture'), 'utf8')), W4C_LEAD, ORG) : null;
 // F1 repair: reuse the real populated and switch cases with only malformed
@@ -1144,8 +1154,8 @@ const EMPTY_ZONE_SWITCH = {
   checks: locale => [...switchUsage.checks(locale), ...emptyZoneChecks()],
   shot: 'zh-usage-empty-zone-switch-1440',
 };
-const ACTIVE_VIEWS = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-'));
-const ACTIVE_SWITCHES = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
+const ACTIVE_VIEWS = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-'));
+const ACTIVE_SWITCHES = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
 
 /** Resolve a VIEW_ROUTES key spec; a param value '@key' is itself translated. */
 function expected(locale, spec) {
@@ -1257,14 +1267,35 @@ async function main() {
       writeFileSync(join(outDir, `${name}.png`), buffer);
       screenshots.push({ name, file: `${name}.png`, sha256: sha256(buffer), bytes: buffer.length, ...meta });
     }
-    /** Second same-origin tab writes the preference -> `storage` event in `page`. */
+    /**
+     * Second same-origin tab writes the preference -> `storage` event in `page`.
+     * The switch and its quiescence complete BEFORE `page` is brought back to
+     * the front, so `localeEnd` (ledger length at that moment) splits the
+     * ledger: [start, localeEnd) holds everything the locale switch caused;
+     * [localeEnd, …) holds the tab-return traffic, which a page may legitimately
+     * issue on its own (e.g. Health's approved THR-408 D3 refetch on return).
+     */
     async function crossTabSwitch(page, locale, { background = false } = {}) {
       const other = await openPage(`${base}/__w4a_blank`, { background });
       await evaluate(other, `(() => { localStorage.setItem(${JSON.stringify(LOCALE_KEY)}, ${JSON.stringify(locale)}); return true; })()`);
+      await waitTrue(page, langIs(locale), `storage-event switch to ${locale}`, 5000);
+      await sleep(600); // quiescence: any switch-caused request lands in the ledger
+      const localeEnd = LEDGER.length;
       await closePage(other);
       await cdp.send('Page.bringToFront', {}, page.sessionId);
       await waitTrue(page, langIs(locale), `storage-event switch to ${locale}`, 5000);
-      await sleep(600); // quiescence: any switch-caused request lands in the ledger
+      await sleep(600); // quiescence: any tab-return request lands in the ledger
+      return { localeEnd };
+    }
+    /** The same tab round trip WITHOUT a preference write: the page's own tab-return traffic. */
+    async function tabReturnControl(page) {
+      const other = await openPage(`${base}/__w4a_blank`);
+      await sleep(600);
+      const start = LEDGER.length;
+      await closePage(other);
+      await cdp.send('Page.bringToFront', {}, page.sessionId);
+      await sleep(600);
+      return LEDGER.slice(start);
     }
     const h = { clickSrc, waitTrue, evaluate };
 
@@ -1617,10 +1648,18 @@ async function main() {
         await clickSrc(page, `document.querySelectorAll('[role="radio"]')[0]`);
         await sleep(700);
         await evaluate(page, `window.cleanupControl=document.querySelector('[role="radio"][aria-checked="true"]'); window.cleanupControl.focus(); window.cleanupNotice=${notice}; true`);
+        // Control: Health's approved tab-return reads (THR-408 D3) without any
+        // locale change. The locale assertion below still requires ZERO requests
+        // caused by the switch; the return traffic is accounted separately and
+        // must be exactly the control's GET reads, nothing else.
+        const control = await tabReturnControl(page);
+        const readSet = rows => [...new Set(rows.map(r => `${r.method} ${r.path}`))].sort();
+        check('control: tab return issues the approved Health reads', readSet(control), ['GET /api/v1/metrics', 'GET /api/v1/metrics/history']);
         for (const locale of ['zh-CN', 'en']) {
           const start = LEDGER.length;
-          await crossTabSwitch(page, locale);
-          check(`${locale}: zero locale-caused HTTP between polls`, LEDGER.slice(start), []);
+          const { localeEnd } = await crossTabSwitch(page, locale);
+          check(`${locale}: zero locale-caused HTTP between polls`, LEDGER.slice(start, localeEnd), []);
+          check(`${locale}: tab return traffic equals the no-locale control`, readSet(LEDGER.slice(localeEnd)), readSet(control));
           check(`${locale}: same selected control, focus and notice`, await evaluate(page, `document.activeElement===window.cleanupControl && window.cleanupControl.getAttribute('aria-checked')==='true' && ${notice}===window.cleanupNotice && localStorage.getItem('hr-health-window')==='0'`), true);
           check(`${locale}: localized original action`, await evaluate(page, `window.cleanupControl.textContent.trim()`), tr(locale, 'health.window.1h'));
           check(`${locale}: localized notice`, await evaluate(page, `${notice}.textContent.includes(${JSON.stringify(tr(locale, 'health.cleanup.checking'))})`), true);
@@ -1650,6 +1689,8 @@ async function main() {
       await runTaskAttributeDefinitionCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, fixture: tadFixture }, { org: ORG, only: arg('tad-case', ''), context: arg('tad-context', ''), outcome: arg('tad-outcome', '') });
     } else if (selectedSlice === 'agents-create') {
       await runAgentsCreateCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, fixture: acFixture }, { org: ORG, only: arg('ac-case', '') });
+    } else if (selectedSlice === 'health-trends') {
+      await runHealthTrendsCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, cdp, base, tr }, { org: ORG, only: arg('ht-case', '') });
     } else if (selectedSlice === 'feature-flags') {
       await runFeatureFlagsCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR, fixture: ffFixture, currentCase: () => current }, { org: ORG, expectProfile, buildLog, distIndexSha256: fingerprint.indexHtmlSha256 });
     } else if (selectedSlice === 'work-hours-reachability') {

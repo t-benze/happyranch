@@ -28,6 +28,7 @@ export type {
   PersistenceStatus,
   LaunchAttemptCounts,
   HostSessionBlock,
+  LoopHealthEntry,
 } from '@/lib/api/metrics';
 
 export const CURRENT_REFRESH_MS = 15_000;
