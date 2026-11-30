@@ -74,9 +74,10 @@ These checks cover host arming/binding/pending-write windows. The companion
 selection also covers org transaction windows and remembered survivors after
 reconstruction.
 
-`HostCleanupRecovery.publish_evidence(record, observation)` is installed with
-strict original-return/preparation closure and exact-final-lifecycle-row companion
-commit/readback. Its absence keeps uncertain launched records pending.
+For thread owners, `HostCleanupRecovery.publish_evidence(record, observation)`
+requires strict original-return/preparation closure and exact-final-lifecycle-row
+companion commit/readback. Task owners use the exact launch-boundary closure below.
+An absent publisher keeps uncertain launched records pending.
 The cleanup reader validates the entire thread lifecycle family in bounded
 pages, retaining only a cursor and the selected owner's last validated state.
 Incomplete pages cannot bind a final row; later turns continue the append-only
@@ -96,6 +97,61 @@ Start@2 B2+B3 uses genuine atomic first/later completion admission, original sou
 settlement, initiator-owned hold recovery and source-never-auto-completes semantics;
 [the current contract](reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
 Discovery/composition remain read-only; no UI or thread/wake/dream authority is added.
+
+### Prior-boot task host-cleanup closure (#1993)
+
+Initial orgs retain genuine `LockProof.proven is True` custody and freeze one
+`audit_log` high-water ID before current-boot admission. A dedicated daemon-wide
+capture cause stays closed until every initial org has that boundary. An
+unavailable scalar read keeps its publisher installed and retries at most one
+pending org per turn, still before admission; dynamic attachments gain no custody.
+Legacy v1 cleanup owners lack a task ID: only the exact agent/session/preparation/
+attempt tuple in a strict `task_native_launch_boundary` started row supplies the
+task audit scope. Unit names and `native_launch_attempt_started` telemetry (which
+has a separate UUID) supply none.
+
+For each outstanding task owner, lookup scans the indexed launch stream only to
+that frozen ID, retaining one in-progress cursor and at most 64 completed owner
+results. Each call consumes at most 1024 rows/2 MiB and yields between rows after
+100 ms. There is no lifetime-history ceiling: later turns resume at the last
+validated row, and no match grants authority until the entire frozen history has
+excluded duplicate exact owners. A failed page retains its cursor and the global
+block for retry. Missing/ambiguous/corrupt history and unproven boots gain no
+closure authority. The completed cache may evict results, but never the active
+cursor; rotating more than 64 records cannot restart an unfinished scan.
+
+`task_original_producer_closed` is a strict, duplicate-key rejecting fact, bounded
+to the actual 16-KiB ASCII-escaped audit bytes. It binds org/database/runtime,
+task/agent/session/preparation/attempt, original launch audit ID/digest, current
+task fingerprint and spent step count, exact record/descriptor, remembered
+identities and fresh typed native observations, and prior-daemon exclusion.
+Complete discovery and fresh complete checks for every outstanding same-session
+target precede publication. Native absence alone cannot close a later live attempt.
+The exact current SID and latest launch boundary must still match; conflicting
+live controls, held/workflow/v2/recovery ownership and unsupported states refuse.
+Every remembered identity must have an identity-safe terminal/absent check;
+missing coverage remains UNKNOWN. Fact history is capped at 128 rows/2 MiB.
+
+The cleanup path also accepts the normal host-initialized first-launch retry
+metadata on exactly one matching ordinary unknown journal preparation: host
+boundary, ordinal 0, and enqueue/not-before times no later than the exact launch
+audit. Its configured schedule and budget remain unchanged. Consumed ordinal >0,
+provider retries, scheduled future retries, different preparations and ambiguous
+journals retain the block. A read-only projection checks every existing ordinary
+identity, fingerprint, purpose and authority exclusion; ordinary Pause-unknown
+recovery itself still rejects nonempty retry metadata. The cleanup writer
+revalidates the original journal snapshot under root/DB ownership, and only adds
+the existing execution-unknown/producer-settled flags after terminal commit.
+
+The publisher reuses startup's existing dead-session FAILED/audit/parent-wake
+path, with the closure as exact native death proof and an owner recheck at the
+writer. It preserves history and spent budgets and never revives a task. Running
+jobs are neither signalled nor settled by this path; their independent contract
+remains controlling. Existing terminal exact owners can retire, while current
+results retain their existing consumption path. Same-key retries after uncertain
+COMMIT or failed unlink reuse the original fact and require fresh observations,
+current-row revalidation and terminal handoff before exact unlink. Original
+thread closure/companion behavior and the daemon-wide admission block are unchanged.
 
 ### P01 current readiness and fresh storage
 

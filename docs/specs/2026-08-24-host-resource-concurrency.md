@@ -462,9 +462,10 @@ refuses new scans until one completes. Completed-cursor eviction restarts
 validation. Each fact
 contains the full target, typed fresh native observations and separate original
 producer proof. Same-key retries reuse the committed fact even after uncertain
-COMMIT. Prior-daemon recovery additionally needs a genuinely proven lifetime
+COMMIT. Prior-daemon thread recovery additionally needs a genuinely proven lifetime
 lock and the closure population captured before current-boot admission; missing
-legacy closure evidence stays blocked.
+legacy thread closure evidence stays blocked. Task owners use the exact launch
+boundary and task closure described in the #1993 subsection below.
 
 Every uncertain settled attempt needs its own companion. Before publishing the
 first new companion, the writer requires coverage of every such attempt by
@@ -487,6 +488,58 @@ successor; no manual step or restart is needed. The bounded
 append-only history, cause generations, discovery, FIFO and indefinite retry,
 with intended negative configurations. It is not Python/systemd proof. Health
 projects the live recovery owner as described below; queued-drain closure follows.
+
+### Prior-boot task host-cleanup closure (#1993)
+
+Normal host retry initialization (host boundary, ordinal 0, enqueue/not-before
+at or before the exact launch audit) does not mean a retry was consumed. The
+cleanup-only journal reader accepts that single exact ordinary preparation
+under all existing identity/fingerprint/session-purpose/authority guards.
+Consumed ordinal >0, provider or scheduled future retry metadata remains blocked.
+Retry bytes, budgets and history are preserved; only the existing post-FAILED
+producer settlement flags change. Ordinary Pause-unknown recovery is unchanged.
+
+Initial orgs retain genuine `LockProof.proven is True` custody and freeze one
+`audit_log` high-water ID before current-boot admission. A dedicated daemon-wide
+capture cause stays closed until every initial org has that boundary. An
+unavailable scalar read keeps its publisher installed and retries at most one
+pending org per turn, still before admission; dynamic attachments gain no custody.
+Legacy v1 cleanup owners lack a task ID: only the exact agent/session/preparation/
+attempt tuple in a strict `task_native_launch_boundary` started row supplies the
+task audit scope. Unit names and `native_launch_attempt_started` telemetry (which
+has a separate UUID) supply none.
+
+For each outstanding task owner, lookup scans the indexed launch stream only to
+that frozen ID, retaining one in-progress cursor and at most 64 completed owner
+results. Each call consumes at most 1024 rows/2 MiB and yields between rows after
+100 ms. There is no lifetime-history ceiling: later turns resume at the last
+validated row, and no match grants authority until the entire frozen history has
+excluded duplicate exact owners. A failed page retains its cursor and the global
+block for retry. Missing/ambiguous/corrupt history and unproven boots gain no
+closure authority. The completed cache may evict results, but never the active
+cursor; rotating more than 64 records cannot restart an unfinished scan.
+
+`task_original_producer_closed` is a strict, duplicate-key rejecting fact, bounded
+to the actual 16-KiB ASCII-escaped audit bytes. It binds org/database/runtime,
+task/agent/session/preparation/attempt, original launch audit ID/digest, current
+task fingerprint and spent step count, exact record/descriptor, remembered
+identities and fresh typed native observations, and prior-daemon exclusion.
+Complete discovery and fresh complete checks for every outstanding same-session
+target precede publication. Native absence alone cannot close a later live attempt.
+The exact current SID and latest launch boundary must still match; conflicting
+live controls, held/workflow/v2/recovery ownership and unsupported states refuse.
+Every remembered identity must have an identity-safe terminal/absent check;
+missing coverage remains UNKNOWN. Fact history is capped at 128 rows/2 MiB.
+
+The publisher reuses startup's existing dead-session FAILED/audit/parent-wake
+path, with the closure as exact native death proof and an owner recheck at the
+writer. It preserves history and spent budgets and never revives a task. Running
+jobs are neither signalled nor settled by this path; their independent contract
+remains controlling. Existing terminal exact owners can retire, while current
+results retain their existing consumption path. Same-key retries after uncertain
+COMMIT or failed unlink reuse the original fact and require fresh observations,
+current-row revalidation and terminal handoff before exact unlink. Original
+thread closure/companion behavior and the daemon-wide admission block are unchanged.
 
 An absent aggregate slice is materialized before arming, including on a fresh
 host. Start/query/path/identity readback failure refuses launch with a fixed WHY

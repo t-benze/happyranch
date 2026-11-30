@@ -3221,5 +3221,527 @@ finally:
                 self.assertEqual(snapshot(org.db, inv.thread_id), before)
 
 
+
+
+class TaskCleanupRecoveryTests(unittest.TestCase):
+    """#1993: real spool, DB failure recovery and daemon-wide admission boundary."""
+
+    @asynccontextmanager
+    async def scenario(self, root: Path, *, proof: Any = LockProof(True,False,"earlier_lock_holders_gone",None), boundary: bool = True,
+                       changed_session: bool = False, complete: bool = True, journal: bool = False) -> Any:
+        from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+        from runtime.infrastructure.host_cleanup_store import CleanupOwner, HostCleanupRecord
+        from runtime.models import BlockKind, JobRecord, JobStatus, TaskRecord, TaskStatus
+        from runtime.org_secrets.keyring import OSKeyring
+        observations = HostCleanupObservationTests()
+        with observations.native() as native, patch(
+            "runtime.platform.backend_factory.select_session_backend", return_value=native.backend
+        ), patch.object(OSKeyring, "read", return_value=b"x"*32):
+            async with fixture(root/"org") as (org, client):
+                state = client._transport.app.state.daemon
+                db, supervisor = org.db, state.host_supervisor
+                db.insert_task(TaskRecord(id="TASK-parent", assigned_agent="manager", team="retiring",
+                    brief="Synthetic parked parent", status=TaskStatus.IN_PROGRESS, block_kind=BlockKind.DELEGATED))
+                db.insert_task(TaskRecord(id="TASK-stranded", assigned_agent="worker", team="retiring",
+                    task_type="subtask", parent_task_id="TASK-parent", brief="Synthetic stranded child",
+                    status=TaskStatus.IN_PROGRESS, current_session_id="synthetic-session",
+                    orchestration_step_count=3, revision_count=1))
+                db.insert_job(JobRecord(id="JOB-retained", task_id="TASK-stranded", agent_name="worker",
+                    title="Synthetic retained job", rationale="Independent jobs custody", script_text="true",
+                    interpreter="bash", status=JobStatus.RUNNING, created_at="2026-01-01T00:00:00Z"))
+                if journal:
+                    from runtime.infrastructure.audit_logger import AuditLogger
+                    from runtime.orchestrator.task_pause import TaskInvocation, release_live, restore_pause_preparations
+                    db.update_task("TASK-stranded",status=TaskStatus.PENDING,current_session_id=None,
+                        orchestration_step_count=2)
+                    invocation = TaskInvocation(org.orchestrator,db.get_task("TASK-stranded"),"worker",
+                        "synthetic-session",identity="c"*32,refusal_attempt_id="d"*32)
+                    invocation.prepare()
+                    self.assertTrue(invocation.commit())
+                    AuditLogger(db).log_session_start("TASK-stranded","worker",str(org.root/"workspaces/worker"),
+                        session_id="synthetic-session",invocation_purpose="worker_execution")
+                    invocation.started(123)
+                    release_live(invocation)
+                    restore_pause_preparations(org.orchestrator)
+                if boundary and not journal:
+                    db.insert_audit_log("TASK-stranded", "worker", "task_native_launch_boundary",
+                        {"kind":"started", "logical_owner":"e"*64, "attempt_id":"d"*32,
+                         "invocation_id":"c"*32, "session_id":"synthetic-session", "count":0})
+                if changed_session:
+                    db.update_task("TASK-stranded", current_session_id="different-live-session")
+                target = observations.target(native).model_copy(update={"prelaunch_absent":True})
+                native.error = "absent"
+                # Positive absence of the exact synthetic path, with genuine
+                # production backend observation; only native I/O is injected.
+                for child in native.cg.iterdir():
+                    child.unlink()
+                native.cg.rmdir()
+                template = HostCleanupRecord.parse((Path(__file__).parent/"fixtures/task-host-cleanup.json").read_bytes())
+                record = template.model_copy(update={"owner":CleanupOwner(runtime=state.host_cleanup_recovery.store.runtime,
+                    org=org.slug, database=str(Path(db.db_path).resolve()), agent_id="worker",
+                    session_id="synthetic-session", preparation_id="c"*32, attempt_id="d"*32),
+                    "target":target, "reserved_unit":target.unit, "latest_observation":None,
+                    "remembered_processes":target.original_processes, "remembered_complete":complete})
+                store = state.host_cleanup_recovery.store
+                store.home.chmod(0o700)
+                directory = store.home/"host-cleanup"
+                directory.mkdir(exist_ok=True, mode=0o700)
+                path = directory/(record.record_id+".json")
+                path.write_bytes(record.to_bytes())
+                path.chmod(0o600)
+                self.assertEqual(store.read(record.record_id),record)
+                recovery = HostCleanupRecovery(store, supervisor, monotonic=lambda:native.clock[0])
+                state.host_cleanup_recovery = recovery
+                recovery.bind_orgs(state, proof)
+                yield SimpleNamespace(org=org, db=db, state=state, native=native,
+                    supervisor=supervisor, recovery=recovery, record=record, path=path)
+
+    def drive(self, c: Any) -> None:
+        for _ in range(8):
+            c.native.clock[0] += 61
+            c.recovery.turn()
+
+    def facts(self, c: Any) -> list[Any]:
+        return c.db.execute("SELECT payload FROM audit_log WHERE action='task_original_producer_closed'").fetchall()
+
+    @asynccontextmanager
+    async def host_scenario(self, root: Path, *, consumed_retry: bool = False) -> Any:
+        """Shipping host initialization/commit/arm/bind; only native I/O is fake."""
+        from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+        from runtime.infrastructure.audit_logger import AuditLogger
+        from runtime.models import TaskStatus
+        from runtime.orchestrator.host_supervisor import AdmissionRequest
+        from runtime.orchestrator.task_pause import TaskInvocation, release_live, restore_pause_preparations
+        from runtime.platform.enforcement_policy import enforcement_policy_for
+        from runtime.platform.process_census import ProcessObservation
+        from runtime.platform.session_backend import LaunchSpec, PendingHandle
+
+        class HardStop(BaseException):
+            pass
+
+        async with self.scenario(root) as c:
+            # Discard only this fixture's placeholder before the actual launch.
+            c.path.unlink()
+            c.recovery.turn()
+            self.assertTrue(c.supervisor._residue.evaluate().admit)
+            c.db.update_task("TASK-stranded", status=TaskStatus.PENDING,
+                current_session_id=None, orchestration_step_count=2)
+            c.db.execute("DELETE FROM audit_log WHERE action='task_native_launch_boundary'")
+            c.db._conn.commit()
+            spec = LaunchSpec(("synthetic-provider",))
+            invocation = TaskInvocation(c.org.orchestrator, c.db.get_task("TASK-stranded"), "worker",
+                "synthetic-session", metadata={"trigger":"job_terminal", "triggering_job_id":"JOB-retained"},
+                final_prompt=lambda: spec)
+            invocation.prepare()
+            AuditLogger(c.db).log_session_start("TASK-stranded", "worker", str(c.org.root/"workspaces/worker"),
+                session_id=invocation.session_id, invocation_purpose="worker_execution")
+            pending = PendingHandle(c.native.backend.name, c.native.running.token, "synthetic", invocation_kind="task")
+            request = AdmissionRequest(org=c.org.slug, agent_id="worker", invocation_kind="task",
+                logical_id="TASK-stranded", executor_profile="synthetic", on_started=invocation.started)
+            command = subprocess.run
+            bodies = []
+
+            def native_command(argv: list[str], **kwargs: Any) -> Any:
+                if argv[-1] != c.native.backend._slice_name:
+                    return command(argv, **kwargs)
+                return SimpleNamespace(returncode=0, stdout="LoadState=loaded\nActiveState=active\n"
+                    "SubState=active\nInvocationID="+"b"*32+"\nControlGroup=/slice\n", stderr="")
+
+            def launch(*args: Any, **kwargs: Any) -> Any:
+                c.native.cg.mkdir(exist_ok=True)
+                (c.native.cg/"cgroup.procs").write_text("123\n")
+                (c.native.cg/"cgroup.events").write_text("populated 1\n")
+                policy = enforcement_policy_for("task")
+                for name, value in (("memory.high",policy.memory_high_bytes),
+                        ("memory.max",policy.memory_max_bytes),("pids.max",policy.tasks_max)):
+                    (c.native.cg/name).write_text(str(value))
+                c.native.error, c.native.terminal_at = "", 10000.0
+                c.native.processes[123] = ProcessObservation(123,1,123,"1",state="S")
+                return SimpleNamespace(pid=123, poll=lambda: None, kill=lambda: None)
+
+            def body(running: Any) -> Any:
+                bodies.append(running)
+                raise HardStop()
+
+            c.supervisor._max_retry_attempts, c.supervisor._backoff_seconds = 3, (5,15,45)
+            if consumed_retry:
+                # Initialize through the real host, interrupt native preparation,
+                # then spend a retry through its production journal writer.
+                # The next run must inherit this budget, never initialize it anew.
+                with patch.object(c.native.backend,"prepare",side_effect=HardStop):
+                    with self.assertRaises(HardStop):
+                        c.supervisor.run(request,launch_spec=spec,launch_body=body,final_prelaunch_validator=invocation)
+                invocation.retry_attempt(boundary="host",ordinal=1,budget=3,schedule=(5,15,45))
+
+            with patch.object(c.native.backend,"prepare",return_value=pending), patch(
+                "runtime.platform.linux_systemd.subprocess.run",side_effect=native_command
+            ), patch.object(c.native.backend,"_systemd_run_scope",side_effect=launch), patch.object(
+                c.native.backend,"_proc_cgroup",return_value=c.native.group
+            ), patch.object(c.native.backend._census,"start_identity",return_value="1"), patch.object(
+                c.native.backend,"_start_exit_capture"
+            ):
+                with self.assertRaises(HardStop):
+                    c.supervisor.run(request,launch_spec=spec,launch_body=body,final_prelaunch_validator=invocation)
+            self.assertEqual(len(bodies),1)
+            release_live(invocation)
+            restore_pause_preparations(c.org.orchestrator)
+            await c.recovery.close()
+            records = [r for page in c.recovery.store.discover() for r in page.records]
+            # Select the exact current attempt after reconstruction, never a
+            # task ID inferred from the native unit's spelling.
+            record = next(r for r in records if r.owner.attempt_id == invocation.refusal_attempt_id)
+            c.record, c.path = record, c.recovery.store.home/"host-cleanup"/(record.record_id+".json")
+            c.recovery = HostCleanupRecovery(c.recovery.store,c.supervisor,monotonic=lambda:c.native.clock[0])
+            c.state.host_cleanup_recovery = c.recovery
+            c.recovery.bind_orgs(c.state,LockProof(True,False,"earlier_lock_holders_gone",None))
+            yield c
+
+    def test_host_first_launch_crash_retires_with_preserved_retry_and_parent_wake(self) -> None:
+        import asyncio
+        from copy import deepcopy
+        from runtime.orchestrator.task_pause import ordinary_unknown_owner
+
+        async def run(root: Path) -> None:
+            async with self.host_scenario(root) as c:
+                pause = c.db._task_pause_store
+                before = deepcopy(pause.row_uncommitted("TASK-parent")["journal"]["entries"])
+                entry_before = before[0]
+                self.assertEqual(entry_before["retry"]["ordinal"],0)
+                self.assertEqual(entry_before["retry"]["schedule"],[5,15,45])
+                self.assertIsNone(ordinary_unknown_owner(c.db,c.db.get_task("TASK-stranded")),
+                    "ordinary Pause recovery must continue rejecting initialized retry metadata")
+                history = [tuple(r) for r in c.db.execute("SELECT * FROM audit_log")]
+                jobs = [tuple(r) for r in c.db.execute("SELECT * FROM jobs")]
+                self.drive(c)
+                self.assertTrue(c.path.exists(),"live native owner must retain its obligation")
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),0)
+                c.native.processes.clear()
+                c.native.error = "absent"
+                c.native.terminal_at = 0.0
+                shutil.rmtree(c.native.cg)
+                self.drive(c)
+                self.assertFalse(c.path.exists(),"normal host ordinal-0 initialization must not strand recovery")
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),1)
+                task = c.db.get_task("TASK-stranded")
+                self.assertEqual((task.status.value,task.current_session_id,task.orchestration_step_count,task.revision_count),
+                    ("failed","synthetic-session",3,1))
+                self.assertEqual(c.db.execute("SELECT count(*) FROM audit_log WHERE action='daemon_restart_failure'").fetchone()[0],1)
+                self.assertGreater(c.state.queue._pending_counts[(c.org.slug,"TASK-parent")],0)
+                self.assertEqual([tuple(r) for r in c.db.execute("SELECT * FROM audit_log WHERE id<=?",(history[-1][0],))],history)
+                self.assertEqual([tuple(r) for r in c.db.execute("SELECT * FROM jobs")],jobs)
+                after = deepcopy(pause.row_uncommitted("TASK-parent")["journal"]["entries"])
+                self.assertTrue(after[0]["context"].pop("producer_settled"))
+                after[0]["context"].pop("execution_unknown",None)
+                expected = deepcopy(before)
+                expected[0]["context"].pop("execution_unknown",None)
+                self.assertEqual(after,expected,"only producer settlement flags may change")
+                self.drive(c)
+                self.assertEqual(len(self.facts(c)),1)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_host_consumed_retry_crash_keeps_global_block_and_budget(self) -> None:
+        import asyncio
+        from copy import deepcopy
+
+        async def run(root: Path) -> None:
+            async with self.host_scenario(root,consumed_retry=True) as c:
+                pause = c.db._task_pause_store
+                before = deepcopy(pause.row_uncommitted("TASK-parent")["journal"])
+                self.assertEqual(before["entries"][0]["retry"]["ordinal"],1)
+                self.assertEqual(before["entries"][0]["retry"]["budget"],3)
+                c.native.processes.clear()
+                c.native.error = "absent"
+                c.native.terminal_at = 0.0
+                shutil.rmtree(c.native.cg)
+                self.drive(c)
+                self.assertTrue(c.path.exists(),"a genuine consumed retry must fail closed")
+                retained = c.recovery.store.read(c.record.record_id)
+                self.assertEqual(retained.phase,"publish_pending")
+                self.assertTrue(retained.remembered_complete)
+                self.assertTrue(retained.latest_observation.quiescent,
+                    "native proof must be complete so the retry guard owns this refusal")
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),0)
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value,"in_progress")
+                self.assertEqual(pause.row_uncommitted("TASK-parent")["journal"],before)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_host_initialized_retry_preserves_exact_journal_guards(self) -> None:
+        import asyncio
+        from copy import deepcopy
+        from datetime import datetime, timedelta
+
+        async def run(root: Path, changed: str) -> None:
+            async with self.host_scenario(root) as c:
+                pause = c.db._task_pause_store
+                with pause.writer("TASK-stranded") as (_, row):
+                    entry = row["journal"]["entries"][0]
+                    if changed == "preparation":
+                        entry["id"] = "f"*32
+                    elif changed == "scheduled":
+                        entry["retry"]["not_before"] = (datetime.now().astimezone()+timedelta(days=1)).isoformat()
+                    elif changed == "provider":
+                        entry["retry"]["boundary"] = "provider"
+                    elif changed == "fingerprint":
+                        entry["fingerprint"]["count"] -= 1
+                    elif changed == "provenance":
+                        entry["owner_identity"]["triggering_job_id"] = None
+                    elif changed == "phase":
+                        entry["phase"] = "retry_deferred"
+                    pause.save_journal_uncommitted(row)
+                before = deepcopy(pause.row_uncommitted("TASK-parent")["journal"])
+                c.native.processes.clear()
+                c.native.error, c.native.terminal_at = "absent", 0.0
+                shutil.rmtree(c.native.cg)
+                self.drive(c)
+                self.assertTrue(c.path.exists(),"changed journal owner must retain its exact obligation")
+                retained = c.recovery.store.read(c.record.record_id)
+                self.assertEqual(retained.phase,"publish_pending")
+                self.assertTrue(retained.latest_observation.quiescent)
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),0)
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value,"in_progress")
+                self.assertEqual(pause.row_uncommitted("TASK-parent")["journal"],before)
+        for changed in ("preparation","scheduled","provider","fingerprint","provenance","phase"):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch),changed))
+
+    def test_task_record_retires_and_hands_failure_to_parent_without_settling_jobs(self) -> None:
+        import asyncio
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                before_job = [tuple(r) for r in c.db.execute("SELECT * FROM jobs")]
+                original_boundary = [tuple(r) for r in c.db.execute("SELECT * FROM audit_log WHERE action='task_native_launch_boundary'")]
+                self.drive(c)
+                self.assertFalse(c.path.exists(), "full prior-boot/task/native proof must retire the stranded record")
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                task = c.db.get_task("TASK-stranded")
+                self.assertEqual(task.status.value,"failed")
+                self.assertEqual((task.current_session_id,task.orchestration_step_count,task.revision_count),
+                    ("synthetic-session",3,1))
+                self.assertEqual([tuple(r) for r in c.db.execute("SELECT * FROM jobs")],before_job)
+                self.assertEqual([tuple(r) for r in c.db.execute("SELECT * FROM audit_log WHERE action='task_native_launch_boundary'")],original_boundary)
+                self.assertEqual(len(self.facts(c)),1)
+                self.assertEqual(len(c.db.execute("SELECT id FROM audit_log WHERE action='daemon_restart_failure'").fetchall()),1)
+                self.assertTrue(c.state.queue._pending_counts[(c.org.slug,"TASK-parent")] > 0)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_ordinary_unknown_journal_handoff_preserves_uncertainty(self) -> None:
+        import asyncio
+        from copy import deepcopy
+        from runtime.orchestrator.task_pause import ordinary_unknown_owner
+        async def run(root: Path) -> None:
+            async with self.scenario(root,journal=True) as c:
+                task = c.db.get_task("TASK-stranded")
+                self.assertIsNone(task.executor_pid,"the native proof must handle missing PID")
+                self.assertIsNotNone(ordinary_unknown_owner(c.db,task))
+                pause = c.db._task_pause_store
+                before = deepcopy(pause.row_uncommitted("TASK-parent")["journal"]["entries"])
+                self.drive(c)
+                self.assertFalse(c.path.exists())
+                self.assertEqual(c.db.get_task(task.id).status.value,"failed")
+                after = pause.row_uncommitted("TASK-parent")["journal"]["entries"]
+                self.assertEqual(len(after),len(before))
+                self.assertTrue(after[0]["context"]["producer_settled"])
+                self.assertTrue(after[0]["context"]["execution_unknown"])
+                self.assertEqual(after[0]["phase"],"unknown")
+                self.assertEqual(after[0]["fingerprint"],before[0]["fingerprint"])
+                self.assertEqual(after[0]["retry"],before[0]["retry"])
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_large_launch_history_retires_exact_owner_after_bounded_turns(self) -> None:
+        import asyncio
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                for ordinal in range(16384):
+                    c.db.insert_audit_log_uncommitted(task_id="TASK-historical", agent="worker",
+                        action="task_native_launch_boundary", payload={"kind":"started",
+                            "logical_owner":"e"*64, "attempt_id":f"{ordinal:032x}",
+                            "invocation_id":f"{ordinal:032x}", "session_id":f"historical-session-{ordinal}",
+                            "count":0})
+                c.db._conn.commit()
+                self.assertGreater(c.db.execute("SELECT SUM(length(payload)) FROM audit_log "
+                    "WHERE action='task_native_launch_boundary'").fetchone()[0], 4 * 1024 * 1024)
+                c.recovery.bind_orgs(c.state, LockProof(True,False,"earlier_lock_holders_gone",None))
+                # Finding a match in the first page is insufficient: complete
+                # frozen history must rule out duplicate exact owners as well.
+                self.drive(c)
+                self.assertTrue(c.path.exists())
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),0)
+                for _ in range(64):
+                    if not c.path.exists():
+                        break
+                    c.native.clock[0] += 61
+                    c.recovery.turn()
+                self.assertFalse(c.path.exists(),"ordinary historical starts must not prevent exact task recovery")
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),1)
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value,"failed")
+                self.assertEqual(c.db.execute("SELECT COUNT(*) FROM audit_log "
+                    "WHERE action='task_native_launch_boundary'").fetchone()[0],16385)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_launch_lookup_failure_retries_without_rebinding_orgs(self) -> None:
+        import asyncio
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                connection, failed = c.db._conn, []
+                class UnavailableOnce:
+                    def __getattr__(self, name: str) -> Any:
+                        return getattr(connection,name)
+                    def execute(self, sql: str, parameters: Any = ()) -> Any:
+                        if "AND id>" in sql and parameters and parameters[0] == "task_native_launch_boundary" and not failed:
+                            failed.append(True)
+                            raise OSError("synthetic launch lookup unavailable")
+                        return connection.execute(sql,parameters)
+                with patch.object(c.db,"_conn",UnavailableOnce()):
+                    c.recovery.bind_orgs(c.state,LockProof(True,False,"earlier_lock_holders_gone",None))
+                    c.native.clock[0] += 61
+                    c.recovery.turn()
+                    self.assertTrue(c.path.exists())
+                    self.assertFalse(c.supervisor._residue.evaluate().admit)
+                    self.assertEqual(len(self.facts(c)),0)
+                    self.drive(c)
+                self.assertTrue(failed,"the production launch-history query must encounter the failure")
+                self.assertFalse(c.path.exists(),"a later turn must retry the unavailable lookup")
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),1)
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value,"failed")
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_unavailable_launch_watermark_keeps_global_fence_until_retry(self) -> None:
+        import asyncio
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                connection, failures = c.db._conn, []
+                class UnavailableWatermark:
+                    def __getattr__(self, name: str) -> Any:
+                        return getattr(connection,name)
+                    def execute(self, sql: str, parameters: Any = ()) -> Any:
+                        if sql == "SELECT MAX(id) FROM audit_log" and len(failures) < 3:
+                            failures.append(True)
+                            raise OSError("synthetic watermark unavailable")
+                        return connection.execute(sql,parameters)
+                # No spool cause can hide a lost pre-admission capture fence.
+                c.path.unlink()
+                with patch.object(c.db,"_conn",UnavailableWatermark()):
+                    c.recovery.bind_orgs(c.state,LockProof(True,False,"earlier_lock_holders_gone",None))
+                    for _ in range(2):
+                        c.native.clock[0] += 61
+                        c.recovery.turn()
+                        self.assertFalse(c.supervisor._residue.evaluate().admit,
+                            "watermark retry must retain the daemon-wide block even with an empty spool")
+                    self.drive(c)
+                self.assertEqual(len(failures),3)
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(self.facts(c)),0)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_frozen_history_rejects_late_start_and_duplicate_exact_owner(self) -> None:
+        import asyncio
+        async def run(root: Path, case: str) -> None:
+            async with self.scenario(root,boundary=case != "current_boot") as c:
+                for ordinal in range(1024):
+                    c.db.insert_audit_log_uncommitted(task_id="TASK-historical",agent="worker",
+                        action="task_native_launch_boundary",payload={"kind":"started","logical_owner":"e"*64,
+                            "attempt_id":f"{ordinal:032x}","invocation_id":f"{ordinal:032x}",
+                            "session_id":f"historical-session-{ordinal}","count":0})
+                c.db.insert_audit_log("TASK-stranded","worker","task_native_launch_boundary",
+                    {"kind":"started","logical_owner":"e"*64,"attempt_id":"d"*32,
+                     "invocation_id":"c"*32,"session_id":"synthetic-session","count":0})
+                if case == "duplicate":
+                    # A second exact owner beyond the first scan page must
+                    # refuse, even though it is the task's latest boundary.
+                    c.recovery.bind_orgs(c.state,LockProof(True,False,"earlier_lock_holders_gone",None))
+                self.drive(c)
+                self.assertTrue(c.path.exists(),case)
+                self.assertFalse(c.supervisor._residue.evaluate().admit,case)
+                self.assertEqual(len(self.facts(c)),0,case)
+                self.assertEqual(c.db.get_task("TASK-stranded").status.value,"in_progress",case)
+        for case in ("current_boot","duplicate"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch),case))
+
+    def test_missing_proofs_and_later_live_attempt_keep_global_admission_blocked(self) -> None:
+        import asyncio
+        async def run(root: Path, case: str) -> None:
+            options = {"proof":LockProof(False,False,"unproven",None)} if case == "lock" else (
+                {"boundary":False} if case == "boundary" else {"changed_session":True} if case == "later_session"
+                else {"complete":False} if case == "remembered" else {})
+            async with self.scenario(root, **options) as c:
+                if case == "active":
+                    c.native.error=""
+                    c.native.terminal_at=float("inf")
+                if case == "process_checks":
+                    inspect_cleanup = c.native.backend.inspect_cleanup
+                    def incomplete(*args: Any, **kwargs: Any) -> Any:
+                        return inspect_cleanup(*args,**kwargs).model_copy(update={"process_checks_complete":False})
+                    context = patch.object(c.native.backend,"inspect_cleanup",side_effect=incomplete)
+                else:
+                    context = nullcontext()
+                if case == "later_attempt":
+                    c.db.insert_audit_log("TASK-stranded","worker","task_native_launch_boundary",
+                        {"kind":"started","logical_owner":"e"*64,"attempt_id":"f"*32,
+                         "invocation_id":"c"*32,"session_id":"synthetic-session","count":0})
+                if case == "dynamic_attachment":
+                    original = c.org
+                    c.state.orgs[original.slug] = SimpleNamespace(slug=original.slug,db=original.db,
+                        orchestrator=original.orchestrator)
+                try:
+                    with context:
+                        self.drive(c)
+                    self.assertTrue(c.path.exists(),case)
+                    self.assertFalse(c.supervisor._residue.evaluate().admit,case)
+                    self.assertEqual(len(self.facts(c)),0,case)
+                    self.assertEqual(c.db.get_task("TASK-stranded").status.value,"in_progress",case)
+                finally:
+                    if case == "dynamic_attachment":
+                        c.state.orgs[c.org.slug] = c.org
+        for case in ("lock","boundary","later_session","later_attempt","remembered","active","process_checks","dynamic_attachment"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as scratch:
+                asyncio.run(run(Path(scratch),case))
+
+    def test_uncertain_commit_and_unlink_reuse_same_key_after_reconstruction(self) -> None:
+        import asyncio
+        from runtime.daemon.host_cleanup_recovery import HostCleanupRecovery
+        async def run(root: Path) -> None:
+            async with self.scenario(root) as c:
+                original = c.db.insert_audit_log_uncommitted
+                once = [False]
+                def uncertain(*args: Any, **kwargs: Any) -> Any:
+                    result = original(*args,**kwargs)
+                    if kwargs.get("action") == "task_original_producer_closed" and not once[0]:
+                        once[0]=True
+                        c.db._conn.commit()
+                        raise OSError("synthetic lost COMMIT acknowledgement")
+                    return result
+                with patch.object(c.db,"insert_audit_log_uncommitted",side_effect=uncertain), patch.object(
+                        c.recovery.store,"retire",side_effect=OSError("synthetic unlink failure")):
+                    self.drive(c)
+                self.assertEqual(len(self.facts(c)),1)
+                first = self.facts(c)[0][0]
+                self.assertTrue(c.path.exists())
+                self.assertFalse(c.supervisor._residue.evaluate().admit)
+                c.recovery = HostCleanupRecovery(c.recovery.store,c.supervisor,monotonic=lambda:c.native.clock[0])
+                c.state.host_cleanup_recovery=c.recovery
+                c.recovery.bind_orgs(c.state,LockProof(True,False,"earlier_lock_holders_gone",None))
+                self.drive(c)
+                self.assertFalse(c.path.exists(),"reconstruction must reuse the committed closure")
+                self.assertEqual([r[0] for r in self.facts(c)],[first])
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+
 if __name__ == "__main__":
     unittest.main()

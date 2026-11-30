@@ -1,0 +1,410 @@
+"""Prior-boot task closure, bounded evidence and existing failure handoff.
+
+Legacy v1 spool owners have no task ID. Only a captured exact launch boundary
+can supply that ID; unit names, native telemetry and absent PIDs cannot.
+"""
+from __future__ import annotations
+
+from collections import OrderedDict
+from contextlib import contextmanager, nullcontext
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime
+import hashlib
+import json
+from pathlib import Path
+import time
+from typing import Annotated, Any, Callable, Iterator, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from runtime.infrastructure.host_cleanup_store import CleanupOwner, HostCleanupRecord
+from runtime.infrastructure.thread_admission import PreviousDaemonProof, cleanup_target_digest
+from runtime.models import TaskStatus
+from runtime.platform.session_backend import CleanupIdentity, CleanupObservation, CleanupTarget
+
+ACTION = "task_original_producer_closed"
+BOUNDARY = "task_native_launch_boundary"
+ID = Annotated[str, Field(min_length=1, max_length=128)]
+DIGEST = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+TERMINAL = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.SUPERSEDED}
+
+
+class StartedBoundary(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    kind: Literal["started"]
+    logical_owner: DIGEST
+    attempt_id: ID
+    invocation_id: ID
+    session_id: ID
+    count: Annotated[int, Field(ge=0, le=0)]
+
+
+class TaskProducerClosure(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    version: Annotated[int, Field(ge=1, le=1)] = 1
+    task_id: ID
+    owner: CleanupOwner
+    launch_audit_id: Annotated[int, Field(gt=0)]
+    launch_digest: DIGEST
+    task_digest: DIGEST
+    step_count: Annotated[int, Field(ge=0)]
+    cleanup_record_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    target: CleanupTarget
+    descriptor_digest: DIGEST
+    remembered_processes: Annotated[tuple[CleanupIdentity, ...], Field(max_length=1024)]
+    remembered_complete: Literal[True]
+    observation: CleanupObservation
+    daemon_exclusion: PreviousDaemonProof
+    handoff: Literal["existing_dead_session_recovery"] = "existing_dead_session_recovery"
+
+    @model_validator(mode="after")
+    def proof(self) -> TaskProducerClosure:
+        t, o = self.target, self.observation
+        survivors = tuple(p for p in self.remembered_processes if p not in t.original_processes)
+        if (self.owner.thread_id is not None or self.owner.invocation_id is not None
+                or self.descriptor_digest != cleanup_target_digest(t)
+                or o.unit != t.unit or not o.quiescent or not o.boot_id
+                or len(set(self.remembered_processes)) != len(self.remembered_processes)
+                or not set(t.original_processes) <= set(self.remembered_processes)
+                or tuple(p.original for p in o.original_checks) != t.original_processes
+                or tuple(p.original for p in o.survivor_checks) != survivors):
+            raise ValueError("incomplete task native proof")
+        absent = o.unit_result == "not_found" and o.cgroup_result == "absent"
+        if t.invocation_id is None and not absent:
+            raise ValueError("unbound task target is not absent")
+        if not absent and (o.boot_id != t.boot_id or o.invocation_id != t.invocation_id
+                or o.control_group != t.expected_cgroup or o.cgroup_result == "present"
+                and (o.cgroup_device, o.cgroup_inode) != (t.cgroup_device, t.cgroup_inode)):
+            raise ValueError("changed task target")
+        return self
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return self.task_id, self.owner.attempt_id, self.cleanup_record_id
+
+
+def _decode(raw: Any, model: type[BaseModel]) -> Any:
+    if type(raw) is not str or len(raw.encode()) > 16384:
+        raise ValueError("task cleanup fact bytes")
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict:
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate task cleanup key")
+            result[key] = value
+        return result
+
+    json.loads(raw, object_pairs_hook=unique)
+    return model.model_validate_json(raw, strict=True)
+
+
+def _digest(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+@dataclass
+class _CleanupUnknownOwner:
+    """Exact journal custody for this cleanup path, never Pause recovery authority."""
+    store: Any
+    task: Any
+    owner: CleanupOwner
+    boundary_id: int
+    entries: list[dict]
+
+    def current_entries(self, task: Any, row: dict | None) -> list[dict]:
+        from runtime.orchestrator.task_pause import _ordinary_unknown_entries
+        if row is None:
+            return []
+        entries = [e for e in row["journal"]["entries"]
+            if e["task_id"] == task.id and not e["context"].get("producer_settled")]
+        if len(entries) != 1 or entries[0]["id"] != self.owner.preparation_id:
+            return []
+        retry = entries[0]["retry"]
+        if retry:
+            # The host initializes this BEFORE its first launch. Ordinal >0,
+            # provider retry and a scheduled future retry remain ineligible.
+            if retry["boundary"] != "host" or retry["ordinal"] != 0:
+                return []
+            launch = self.store.db._conn.execute("SELECT timestamp FROM audit_log WHERE id=?",
+                (self.boundary_id,)).fetchone()
+            try:
+                if launch is None or not (datetime.fromisoformat(retry["enqueued_at"])
+                        <= datetime.fromisoformat(retry["not_before"])
+                        <= datetime.fromisoformat(launch["timestamp"])):
+                    return []
+            except (TypeError, ValueError, OverflowError):
+                return []
+        # Validate every existing ordinary-owner guard using a read-only copy.
+        # Only the already-qualified first-launch retry is projected out; the
+        # persisted row and the snapshot used by writer/settle retain all bytes.
+        projected = deepcopy(row)
+        for entry in projected["journal"]["entries"]:
+            if entry["id"] == self.owner.preparation_id:
+                entry["retry"] = {}
+        return deepcopy(entries) if _ordinary_unknown_entries(self.store, task, projected) else []
+
+    @contextmanager
+    def writer(self, *, require_dead: bool = True) -> Iterator[bool]:
+        with self.store.writer(self.task.id) as (_, row):
+            current = self.store.db.get_task(self.task.id)
+            # Only fail_dead_session's supplied exact native proof may replace
+            # the ordinary PID probe. This owner grants no standalone death proof.
+            yield (not require_dead and current == self.task
+                and self.current_entries(current, row) == self.entries
+                and self.store.db.get_latest_task_result(current.id,
+                    current.assigned_agent, current.current_session_id) is None)
+
+    def settle(self) -> None:
+        with self.store.writer(self.task.id) as (_, row):
+            current = self.store.db.get_task(self.task.id)
+            if (current is None or current.status not in TERMINAL
+                    or current.assigned_agent != self.task.assigned_agent
+                    or current.current_session_id != self.task.current_session_id
+                    or self.current_entries(current, row) != self.entries):
+                return
+            for entry in row["journal"]["entries"]:
+                if entry in self.entries:
+                    entry["context"].update(execution_unknown=True, producer_settled=True)
+            self.store.save_journal_uncommitted(row)
+
+
+def _cleanup_unknown_owner(db: Any, task: Any, owner: CleanupOwner, boundary_id: int) -> Any:
+    store = getattr(db, "_task_pause_store", None)
+    if (store is None or task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
+            or task.cancelled_at is not None):
+        return None
+    with db._lock:
+        root = store.root_uncommitted(task.id)
+        result = _CleanupUnknownOwner(store, task, owner, boundary_id, [])
+        result.entries = result.current_entries(task, store.row_uncommitted(root["id"]))
+        return result if result.entries else None
+
+
+def fail_dead_session(db: Any, orchestrator: Any, task: Any, reason: str,
+                      unknown_owner: Any, transitions: Any, *, proof: Callable[[], bool] | None = None) -> bool:
+    """The existing startup FAILED/audit/parent tail, with an exact owner fence.
+
+    A supplied proof replaces only the old PID probe, never lifecycle admission.
+    No job is signalled or settled here; its existing independent contract owns it.
+    """
+    from runtime.infrastructure.audit_logger import AuditLogger
+    from runtime.orchestrator.run_step import (
+        _capture_root_worktree_transition, _enqueue_parent_if_waiting, _reclaim_terminal_task_worktree,
+    )
+    writer = (unknown_owner.writer(require_dead=proof is None) if unknown_owner is not None
+              else nullcontext(True))
+    with writer as current_owner, db._lock:
+        current = db.get_task(task.id)
+        if (not current_owner or current != task or proof is not None and not proof()
+                or current.status != TaskStatus.IN_PROGRESS or current.block_kind is not None):
+            return False
+        with _capture_root_worktree_transition(orchestrator, task.id, '_sweep_on_startup.failure', transitions):
+            db.update_task(task.id, status=TaskStatus.FAILED, note=reason)
+        AuditLogger(db).log_daemon_restart_failure(task.id, task.assigned_agent or "daemon")
+    if unknown_owner is not None:
+        unknown_owner.settle()
+    if orchestrator is not None:
+        _enqueue_parent_if_waiting(orchestrator, task.id, root_auto_revisit_spawned=False)
+        _reclaim_terminal_task_worktree(orchestrator, task.id, original_task=task)
+    return True
+
+
+class TaskCleanupPublisher:
+    def __init__(self, org: Any, runtime: str, exclusion: PreviousDaemonProof | None) -> None:
+        self.org, self.db, self.runtime, self.exclusion = org, org.db, runtime, exclusion
+        self.database = str(Path(org.db.db_path).resolve(strict=True))
+        self.previous: OrderedDict[tuple[str, str, str, str], tuple[int, str, StartedBoundary, str] | None] = OrderedDict()
+        self._scanning: tuple[str, str, str, str] | None = None
+        self._after = 0
+        self._match: tuple[int, str, StartedBoundary, str] | None = None
+        self._ambiguous = False
+        self._cutoff: int | None = 0 if exclusion is None else None
+
+    def capture_boundary(self) -> None:
+        # The coordinator keeps a continuous daemon-wide admission cause until
+        # every initial org has captured this scalar. Failed captures can retry
+        # on later turns without admitting a current-boot launch in between.
+        if self._cutoff is None:
+            with self.db._lock:
+                self._cutoff = self.db._conn.execute("SELECT MAX(id) FROM audit_log").fetchone()[0] or 0
+
+    def _previous(self, owner: CleanupOwner) -> tuple[int, str, StartedBoundary, str] | None:
+        if self._cutoff is None:
+            return None
+        key = (owner.agent_id, owner.session_id, owner.preparation_id, owner.attempt_id)
+        if key in self.previous:
+            self.previous.move_to_end(key)
+            return self.previous[key]
+        # Keep one in-progress owner even with >64 outstanding records. Evicting
+        # its cursor on rotation would restart large scans forever.
+        if self._scanning is None:
+            self._scanning, self._after, self._match, self._ambiguous = key, 0, None, False
+        if self._scanning != key:
+            return None
+        deadline, size, count = time.monotonic() + 0.1, 0, 0
+        with self.db._lock:
+            rows = self.db._conn.execute("SELECT id,agent,task_id,CASE WHEN typeof(payload)='text' "
+                "AND length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
+                "INDEXED BY idx_audit_log_action WHERE action=? AND id>? AND id<=? ORDER BY id LIMIT 1024",
+                (BOUNDARY, self._after, self._cutoff))
+            try:
+                for row in rows:
+                    if time.monotonic() >= deadline:
+                        return None
+                    raw = row["payload"]
+                    if type(raw) is not str:
+                        raise ValueError("task launch page bytes")
+                    size += len(raw.encode())
+                    if size > 2 * 1024 * 1024:
+                        return None
+                    if row["agent"] == owner.agent_id:
+                        value = json.loads(raw)
+                        if type(value) is not dict:
+                            raise ValueError("task launch page shape")
+                        if value.get("kind") == "started":
+                            boundary = _decode(raw, StartedBoundary)
+                            if (boundary.session_id, boundary.invocation_id, boundary.attempt_id) == key[1:]:
+                                if self._match is not None:
+                                    self._ambiguous = True
+                                self._match = (row["id"], row["task_id"], boundary, _digest(raw))
+                    self._after = row["id"]
+                    count += 1
+            finally:
+                rows.close()
+        if count == 1024 and self._after < self._cutoff:
+            return None
+        result = None if self._ambiguous else self._match
+        self.previous[key] = result
+        if len(self.previous) > 64:
+            self.previous.popitem(last=False)
+        self._scanning = None
+        return result
+
+    def _facts(self, task_id: str) -> list[TaskProducerClosure]:
+        result, size = [], 0
+        rows = self.db._conn.execute("SELECT agent,CASE WHEN typeof(payload)='text' AND "
+            "length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
+            "WHERE task_id=? AND action=? ORDER BY id LIMIT 129", (task_id, ACTION))
+        for row in rows:
+            fact = _decode(row["payload"], TaskProducerClosure)
+            size += len(row["payload"].encode())
+            if len(result) >= 128 or size > 2 * 1024 * 1024:
+                raise ValueError("task closure history bound")
+            if (fact.task_id != task_id or fact.owner.agent_id != row["agent"]
+                    or fact.owner.org != self.org.slug or fact.owner.runtime != self.runtime
+                    or fact.owner.database != self.database):
+                raise ValueError("task closure history owner")
+            if any(v.key == fact.key for v in result):
+                raise ValueError("duplicate task closure key")
+            result.append(fact)
+        return result
+
+    def _current(self, task_id: str, record: HostCleanupRecord, boundary_id: int, digest: str) -> Any:
+        o = record.owner
+        task = self.db.get_task(task_id)
+        if (task is None or task.assigned_agent != o.agent_id or task.current_session_id != o.session_id
+                or task.cancelled_at is not None and task.status not in TERMINAL):
+            return None
+        row = self.db._conn.execute("SELECT id,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=16384 "
+            "THEN payload END AS payload FROM audit_log WHERE task_id=? AND action=? "
+            "ORDER BY id DESC LIMIT 1", (task_id, BOUNDARY)).fetchone()
+        if row is None or type(row["payload"]) is not str or row["id"] != boundary_id or _digest(row["payload"]) != digest:
+            return None  # A later attempt, even within the same SID, cannot be presumed dead.
+        store = getattr(self.db, "_task_pause_store", None)
+        if store is not None and any(v.task.id == task_id for v in store._live.values()):
+            return None
+        from runtime.workflows.recovery import classify_task
+        from runtime.orchestrator.task_pause import pause_deferred_owner
+        if classify_task(self.db, task_id, org_slug=self.org.slug).kind != "legacy":
+            return None
+        if task.status not in TERMINAL:
+            if store is not None:
+                root = store.root_uncommitted(task_id)
+                control = store.row_uncommitted(root["id"])
+                if control is not None and control["held"]:
+                    return None
+            from runtime.orchestrator.active_authority_policy import load_session_policy_binding
+            binding = load_session_policy_binding(db=self.db, task_id=task_id,
+                session_id=o.session_id, agent_name=o.agent_id)
+            if binding is not None and binding.get("mode") == "v2":
+                return None
+            if self.db._conn.execute("SELECT 1 FROM task_completion_recoveries WHERE task_id=? "
+                    "AND (origin_session_id=? OR recovery_session_id=?) LIMIT 1",
+                    (task_id, o.session_id, o.session_id)).fetchone() is not None:
+                return None
+            if (task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
+                    or self.db.get_latest_task_result(task_id, o.agent_id, o.session_id) is not None
+                    or pause_deferred_owner(self.db, task_id)
+                    and _cleanup_unknown_owner(self.db, task, o, boundary_id) is None):
+                return None
+        return task
+
+    def publish(self, record: HostCleanupRecord, observation: CleanupObservation) -> bool:
+        o = record.owner
+        if self.exclusion is None or record.target is None:
+            return False
+        captured = self._previous(o)
+        if captured is None:
+            return False
+        boundary_id, task_id, _, boundary_digest = captured
+        with self.db._lock:
+            task = self._current(task_id, record, boundary_id, boundary_digest)
+            if task is None:
+                return False
+            fact = TaskProducerClosure(task_id=task_id, owner=o, launch_audit_id=boundary_id,
+                launch_digest=boundary_digest, task_digest=_digest(task.model_dump_json()),
+                step_count=task.orchestration_step_count, cleanup_record_id=record.record_id,
+                target=record.target, descriptor_digest=cleanup_target_digest(record.target),
+                remembered_processes=record.remembered_processes, remembered_complete=record.remembered_complete,
+                observation=observation, daemon_exclusion=self.exclusion)
+            facts = self._facts(task_id)
+            existing = [v for v in facts if v.key == fact.key]
+            if not existing and len(facts) >= 128:
+                return False
+            if existing:
+                # Fresh native proof is still mandatory. A committed fact keeps
+                # its original observation, exclusion and pre-failure row digest.
+                expected = existing[0].model_copy(update={"observation": observation,
+                    "daemon_exclusion": self.exclusion, "task_digest": fact.task_digest})
+                if expected != fact:
+                    return False
+                fact = existing[0]
+            else:
+                raw = json.dumps(json.loads(fact.model_dump_json()))
+                if _decode(raw, TaskProducerClosure) != fact:
+                    return False
+                self.db._conn.execute("BEGIN IMMEDIATE")
+                try:
+                    self.db.insert_audit_log_uncommitted(task_id=task_id, agent=o.agent_id,
+                        action=ACTION, payload=json.loads(raw))
+                    self.db._conn.commit()
+                except BaseException:
+                    self.db._conn.rollback()
+                    # Resolve an uncertain COMMIT using the SAME key below.
+            if [v for v in self._facts(task_id) if v.key == fact.key] != [fact]:
+                return False
+        if task.status not in TERMINAL:
+            from runtime.orchestrator.run_step import _RootWorktreeTransitions, _root_worktree_batch
+            transitions = _RootWorktreeTransitions()
+            failed = True
+            try:
+                if not fail_dead_session(self.db, self.org.orchestrator, task,
+                        "session died on daemon restart -- exact host cleanup proof",
+                        _cleanup_unknown_owner(self.db, task, o, boundary_id), transitions,
+                        proof=lambda: self._current(task_id, record, boundary_id, boundary_digest) == task):
+                    return False
+                failed = False
+            finally:
+                if transitions:
+                    _root_worktree_batch(self.org.orchestrator, transitions, teardown_incomplete=failed)
+        # Retiring/unlink retries must also revalidate the owner after handoff.
+        with self.db._lock:
+            current = self._current(task_id, record, boundary_id, boundary_digest)
+            if current is None or current.status not in TERMINAL:
+                return False
+        # A crash between FAILED and parent wake is reconciled on retry/startup.
+        from runtime.orchestrator.run_step import _enqueue_parent_if_waiting
+        _enqueue_parent_if_waiting(self.org.orchestrator, task_id, root_auto_revisit_spawned=False)
+        return True

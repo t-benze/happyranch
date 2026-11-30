@@ -5,22 +5,54 @@ protocol model, **not a proof of Python execution, SQLite/systemd behavior,
 native containment or deployment**. TLC is review evidence; no dependency,
 CI trigger, merge gate or live recovery operation is added. Slice 4 adds queued-drain/no-launch deferral and `drain-no-deferral.cfg`.
 
-Two outstanding records represent two uncertain attempts of one invocation and
-carry immutable owner/attempt/record/target identities. Shared invocation controls
-retire only after both current-row companions and both original closures exist.
-The selected lifecycle advances once from row 1 to row 2; both rows retain the
-same uncertain attempts and sticky failed-cleanup history. Observations and
-companions bind the exact selected row. A companion sequence is append-only and
-same-key publication is idempotent. A restart retains durable obligations,
-companions, lifecycle bytes and retry index, invalidates outstanding observations,
-reconstructs causes and requires complete discovery and prior-daemon exclusion.
-Exclusion alone never substitutes for original-return or native proof.
+Three outstanding records preserve the two uncertain attempts of one thread
+invocation and add one stranded task attempt. Thread controls still require both
+current-row companions and both original closures. Their immutable owners include
+org, task/thread, session, preparation,
+attempt, record and target. The thread's selected lifecycle row can advance once;
+the task's captured launch boundary stays fixed. A task starts either stranded on
+that exact boundary or with a different live later attempt. `TaskClose` requires
+prior-daemon exclusion plus fresh exact-target native proof and the matching task
+row; `TaskFail` hands that attempt to the existing failure path. Both durable
+closure and a terminal current task row precede task retirement. The later-live
+case never closes, even when the old native target is absent. `TaskLaterAttempt`
+also races a new live owner against observation, closure COMMIT and failure handoff;
+a committed closure for the old attempt cannot fail or retire that new owner.
+
+Companion history is append-only and same-key publication is idempotent. Restart
+retains durable obligations, task closure, history and retry index, invalidates
+observations, reconstructs causes and requires complete discovery and prior-daemon
+exclusion. Exclusion alone never substitutes for native proof. This finite model
+abstracts bounded identity coverage into `readable`; escaped-identity coverage,
+byte limits, uncertain SQLite COMMIT and job-row preservation remain executable
+contracts, not claims made by TLC.
+
+The #1993 round-3 first-launch fix does not change model assumptions or
+transitions. The eligible matching task owner already abstracted by `TaskClose`
+includes host-initialized ordinal-0 metadata, which spends no retry. Consumed,
+provider, future-scheduled and foreign journal states remain outside readiness;
+no retry budget or scheduling transition is added. Exact journal writer checks
+and preservation are executable host-regression contracts. Model/config bytes
+and their retained TLC evidence remain unchanged; TLC was not rerun for this fix.
+
+The #1993 round-2 history fix does not change model assumptions or transitions.
+Production freezes one pre-admission audit high-water ID, then resolves only
+outstanding exact owners through resumable bounded pages with no lifetime-history
+ceiling. Initial watermark failures retain a separate global cause until capture
+succeeds, so delayed capture is still before current-boot admission. Incomplete
+or failed lookups stutter at the existing discovery/retry boundary; `TaskClose`
+still requires the same exact prior-boot owner, exclusion and fresh native proof.
+The existing eventual-storage-availability condition remains necessary for
+`Recovery`. History sizing, cursor progress and transient read recovery are
+executable regression evidence, outside this finite model. Model/config bytes
+and the retained TLC evidence below are unchanged; TLC was not rerun for this fix.
 
 | Model action/state | Production correspondence |
 | --- | --- |
 | Initial `due` obligations / `Owner` | `HostCleanupStore`, supervisor arm-before-launch and immutable Linux descriptor/binding; initial model boundary is already armed, unresolved and producer-settled lifecycle history |
 | `Observe` / native predicates | `LinuxSystemdBackend.inspect_cleanup`; exact identity, complete readable empty census and terminal/positive-absence unit; a foreign identity is rejected |
 | `OriginalReturn` | Original runner worker acknowledgements, joined stop dispatch and positively closed effect/preparation inventory; lifecycle settlement alone is insufficient |
+| `TaskClose` / `TaskFail` | `TaskCleanupPublisher`: pre-admission captured exact launch boundary, strict `task_original_producer_closed`, then shared startup dead-session FAILED/audit/parent-wake path; job settlement is excluded |
 | `Publish` / `history` | `ThreadMoveAdmission.publish_cleanup_evidence`: move gate → DB lock, exact-final-row recheck, append/COMMIT/readback and `(final row, attempt, record)` dedupe |
 | `AdvanceFinalRow` | New selected lifecycle row racing observation, companion publication or retirement; older evidence remains historical and loses clearance authority |
 | `RetireControl` | `ThreadMoveAdmission` retires exact live/control generation only after all uncertain attempts have companions |
@@ -39,18 +71,18 @@ transition relation for prefix preservation of both audit and lifecycle
 sequences; it does not merely compare their final lengths.
 
 `Recovery` is conditional on eventually stable terminal-empty/readable native
-state, returned original workers and dispatch/effects, successful durable writes,
+state, returned thread workers and dispatch/effects, proven exclusion and a matching task row, successful durable writes,
 and absence of a new independent cause. The model deliberately does **not**
 force the environment, owners or storage to become ready. Weak fairness covers
 discovery, exclusion, publication, retry, control retirement, file retirement,
 unlink, admission and release.
 Strong fairness for each correct exact-target observation rules out endlessly
 choosing only foreign/mismatching observations while the target remains eligible.
-Under these assumptions both obligations retire and both FIFO waiters admit.
+Under these assumptions all three obligations retire and both FIFO waiters admit.
 A populated survivor, permanently unreadable census, unreturned producer, failed
 writes or newer independent cause may keep admission closed forever.
 
-Bounds and omissions: two records, two selected rows, first/capped retry indices
+Bounds and omissions: three records, two selected thread rows and one fixed task launch boundary, first/capped retry indices
 (the four intermediate time-only delays are collapsed), one optional restart, one
 cause-generation race and two waiters. Native convergence is monotonic through
 active-empty / populated / unreadable states to clean; stuttering represents
@@ -78,13 +110,17 @@ covered by `test_prelaunch_parent_failure_retries_after_original_no_launch_retur
 fresh parent/unit/path proof cannot replace that original closure. These are
 executable contracts, not additional claims from the existing TLC results.
 
+The recorded run tables below are historical pre-#1993 evidence. New results
+for the three-record extension must be recorded separately with their actual
+commands, counts and exits.
+
 Run from this directory using the pinned [task-lifecycle TLC recipe](../task-lifecycle/README.md#run-tlc).
 Keep the jar and every distinct state directory in absolute task scratch:
 
 ```sh
 curl -fL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$TASK_TMP/tla2tools.jar"
 printf '%s  %s\n' 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 "$TASK_TMP/tla2tools.jar" | sha256sum -c -
-/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-current" -config current.cfg HostCleanup
+/usr/bin/java -XX:+UseParallelGC -Xmx16g -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-current" -config current.cfg HostCleanup
 ```
 
 Repeat the final command with each config and a fresh `-metadir`. Use persistent
@@ -95,6 +131,7 @@ nor a passing model.
 
 | Config | Required outcome |
 | --- | --- |
+| `task-without-closure.cfg` | Removing the task closure/state precondition violates `NoConcurrentLiveTask` (exit 12); old-target native absence alone permits admission over a later live task |
 | `current.cfg` | All safety properties, `AppendOnly` and conditional `Recovery` pass (exit 0) |
 | `global-clear.cfg` | Clearing one record globally violates `RequiredCauses` (exit 12) |
 | `empty-active.cfg` | Accepting an empty active unit violates `NativeProofSound` (exit 12) |
@@ -143,7 +180,7 @@ durable arming, resume full-family lifecycle validation beyond 1024 rows (includ
 foreign-tail and changed-final refusal), and reconcile the authentic interrupted
 initial link/unlink pair while rejecting foreign aliases and missing producer
 closure. Those executable checks own the concrete mechanisms abstracted by this
-model; the model's state bounds and executed TLC claims are unchanged.
+model. All historical TLC receipts in this README predate the task extension and do not verify it.
 
 ## Slice 4 drain extension
 
@@ -170,3 +207,42 @@ The negative trace closes the original producer, passes certificate/deferral
 publication, then reserves while `drainDeferred=FALSE`. Its invariant violation is
 intentional. Exact commands, stream sizes/hashes and authenticated receipt are in
 `output/TASK-19976/tlc-results.json` and `tlc-job-receipt.json` (task recall).
+
+For #1993, `NoConcurrentLiveTask` asserts that any admission has a durable task closure and a terminal exact task row. The negative override removes the task producer precondition from publication, retirement and unlink; the invariant itself remains unchanged. Task budgets, parent/founder routing and running jobs are intentionally outside this finite protocol model and require the focused executable checks.
+
+## Task extension verification (#1993)
+
+TASK-20293 / JOB-10586, 2026-11-30: the pinned jar digest was verified;
+TLC 2.19, OpenJDK 21.0.13.1, one worker, fp 0, seed 1 and separate scratch
+metadirs. The initial extension run used `-Xmx512m`.
+
+| Config | Exit | Generated | Distinct | Seconds | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `task-without-closure.cfg` | 12 | 150775258 | 15909977 | 504.118 | Intended `NoConcurrentLiveTask` violation |
+| `empty-active.cfg` | 12 | 23491 | 5752 | 0.818 | Intended `NativeProofSound` violation |
+| `global-clear.cfg` | 12 | 703559 | 118235 | 3.452 | Intended `RequiredCauses` violation |
+| `stale-row.cfg` | 12 | 1790723 | 272346 | 7.481 | Intended `ExactFinalRowRetirement` violation |
+| `drain-no-deferral.cfg` | 12 | 299394 | 55789 | 1.935 | Intended `DrainDeferral` violation |
+| `finite-retry.cfg` | 1 | — | — | 385.597 | Heap exhausted during liveness checking; incomplete |
+| `current.cfg` | 1 | — | — | 288.944 | Heap exhausted during liveness checking; incomplete |
+
+The two heap failures prove neither safety nor liveness. Their last progress
+reports were 1,566,678 and 1,498,757 distinct states respectively, with queued
+states remaining. The unchanged model/configs were retried with `-Xmx16g` using
+the recipe above; all invariants, fairness and properties remained enabled.
+
+| Config / job | Exit | Generated | Distinct | Seconds | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `finite-retry.cfg` / JOB-10588 | 13 | 26138560 | 2851612 | 652.698 | Intended `Recovery` temporal violation |
+| `current.cfg` / JOB-10588 | — | — | — | 3000.757 | Deadline reached; incomplete |
+| `current.cfg` / JOB-10590 | 0 | 170947606 | 17061792 | 5353.234 | All safety, `AppendOnly` and conditional `Recovery`; no errors |
+
+The positive retry changed only its deadline from 3000 to 14400 seconds and
+used a fresh state directory. It completed on 2026-11-30 UTC; its terminal
+receipt was authenticated on 2026-12-01 Asia/Shanghai. The model/config bytes
+remain identical after the sibling #1992 rebase. Neither earlier heap failure
+nor timeout is counted as a passing check. Exact argv, stream bytes/SHA-256,
+durations and transcripts are retained under `output/TASK-20293/` in
+`verification-results.json`, `verification-retry-results.json`,
+`verification-current-long-result.json`, `job-10590-receipt.json` and
+`tlc-*.log` (retrieve via task recall).
