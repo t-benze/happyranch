@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Explicit org-only G migration; authorized cooperative offline operation only."""
+"""Shared org-path and stopped-lifecycle observations; migration is retired."""
 from __future__ import annotations
 
-import argparse
 import os
 import re
-import sqlite3
 import stat
 import sys
 from pathlib import Path
@@ -14,13 +12,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from runtime.infrastructure.org_access_fence import OrgAccessFence  # noqa: E402
-
 from scripts.migrate_workflow_draft_schema import resolve_org_database as _resolve_draft_database  # noqa: E402
-from runtime.infrastructure.workflow_schema import (  # noqa: E402
-    _event_revision, _records, _validate_release_database,
-    migrate_submission_schema, submission_migration_guidance, validate_workflow_schema,
-)
 from runtime.runtime import daemon_home  # noqa: E402
 
 
@@ -84,91 +76,3 @@ def _lifecycle_snapshot(runtime_root: Path) -> tuple:
                     or str(runtime_root.resolve()) not in registry['registered']):
                 raise ValueError('daemon_offline_runtime_registration_invalid')
     return tuple(values)
-
-
-def _identity(path: Path, conn: sqlite3.Connection) -> tuple[int, int, int]:
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise ValueError('org_database_identity_invalid')
-    actual = conn.execute('PRAGMA database_list').fetchall()
-    main = [row for row in actual if row[1] == 'main']
-    if (len(main) != 1 or Path(main[0][2]) != path
-            or any(row[1] not in ('main', 'temp') or (row[1] == 'temp' and row[2]) for row in actual)):
-        raise ValueError('org_database_connection_identity_invalid')
-    return info.st_dev, info.st_ino, info.st_mode
-
-
-class _MigrationConnection(sqlite3.Connection):
-    """Script-owned identity/offline reread after the actual SQLite reservation."""
-    path: Path
-    runtime_root: Path
-    source_identity: tuple[int, int, int]
-    offline: tuple
-
-    def execute(self, sql: str, parameters: tuple = (), /) -> sqlite3.Cursor:
-        result = super().execute(sql, parameters)
-        if sql == 'BEGIN IMMEDIATE':
-            if (_identity(self.path, self) != self.source_identity
-                    or _lifecycle_snapshot(self.runtime_root) != self.offline):
-                raise ValueError('offline_source_identity_changed_after_writer_acquisition')
-        return result
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--runtime-root', type=Path, required=True)
-    parser.add_argument('--org', required=True)
-    parser.add_argument('--check', action='store_true', help='read-only; exit 3 when migration is needed')
-    args = parser.parse_args(argv)
-    conn = None
-    fence = None
-    try:
-        path = resolve_org_database(args.runtime_root, args.org)
-        fence = OrgAccessFence.acquire(path.parent, exclusive=not args.check)
-        before = path.stat()
-        conn = sqlite3.connect(path.as_uri() + ('?mode=ro' if args.check else '?mode=rw'), uri=True, timeout=1.0,
-                               factory=_MigrationConnection)
-        conn.row_factory = sqlite3.Row
-        conn.execute('PRAGMA foreign_keys=ON')
-        identity = _identity(path, conn)
-        if identity[:2] != (before.st_dev, before.st_ino):
-            raise ValueError('org_database_identity_changed')
-        conn.execute('BEGIN')
-        layout = validate_workflow_schema(conn, expected_org_slug=args.org)
-        _validate_release_database(conn, layout, expected_org_slug=args.org)
-        if layout in ('F', 'E'):
-            for event in _records(conn, 'SELECT * FROM workflow_events'):
-                _event_revision(conn, event)
-        conn.rollback()
-        if args.check:
-            if layout in ('F', 'E'):
-                print('migration-needed: ' + submission_migration_guidance(org_slug=args.org, runtime_root=str(args.runtime_root)))
-                return 3
-            outcome = 'ready'
-        elif layout in ('G', 'H', 'I', 'J'):
-            outcome = migrate_submission_schema(conn, expected_org_slug=args.org)
-        else:
-            offline = _lifecycle_snapshot(args.runtime_root)
-            if _identity(path, conn) != identity or _lifecycle_snapshot(args.runtime_root) != offline:
-                raise ValueError('offline_source_identity_changed')
-            conn.path = path
-            conn.runtime_root = args.runtime_root
-            conn.source_identity = identity
-            conn.offline = offline
-            outcome = migrate_submission_schema(conn, expected_org_slug=args.org)
-        print(f'{outcome}: org {args.org}; layout {layout if outcome == "ready" else "G"}; compatible reader required')
-        return 0
-    except (OSError, ValueError, yaml.YAMLError, sqlite3.DatabaseError) as exc:
-        if conn is not None:
-            conn.rollback()
-        print(f'refused: {exc}; reconcile named org/source owner before retry', file=sys.stderr)
-        return 1
-    finally:
-        if conn is not None:
-            conn.close()
-        if fence is not None:
-            fence.close()
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())

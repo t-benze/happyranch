@@ -131,8 +131,9 @@ whole ordinary startup interval; there is no upgrade-time subtraction or
 `workflow_upgrade` partition. The ordinary <=10s load/listener target and bounded
 32M SQL, separate A/B/C and five-second complete readers remain unchanged.
 `bash scripts/test-daemon-startup-timing.sh --no-upgrade` drives the actual build
-on private bare, legacy, schema1 and current orgs, observing unchanged workflow schema/rows
-and no upgrade artifacts without starting listeners, workers or providers.
+on private bare, legacy and current orgs, observing unchanged workflow schema/rows
+and no upgrade artifacts without starting listeners, workers or providers. P11
+retires the schema1 scenario with its creation/reference support.
 
 `DaemonState.from_runtime` contains each org's construction and post-load binding
 before adding it to the runnable map. Expected SQLite/filesystem/data refusals
@@ -1601,12 +1602,11 @@ control authority changes with this resource-accounting correction.
 
 The complete same-snapshot reader recognizes the entire closed sequential
 callback in `task_results.decision_json`. In `workflow_coding_schema.py`,
-`_validate_coding_data` passes its already validated sequential inventory and
+`_read_retained_coding` passes its already validated sequential inventory and
 original retained budget into `_refuse_coding_metadata`; its specialized type
-masks follow canonical column names in the selected projection. In
-`coding_start_history.py`, `read_queued` excludes recognized sequential sources
-from Coding callbacks/runs/owners and retains only a separate local proof inventory.
-Its existing native completion-audit acquisition additionally recognizes a strict,
+masks follow canonical column names in the selected projection. The same generic reader excludes recognized sequential sources
+from old Coding callbacks/runs/owners and retains a separate local proof inventory.
+Its native completion-audit acquisition recognizes a strict,
 duplicate-free full report matching exactly one such original result and its
 actual task/agent, including any existing INTEGER-result/SID attribution. Native
 self-evaluation and every non-decision member retain their residual marker checks.

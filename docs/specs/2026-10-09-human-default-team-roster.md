@@ -272,28 +272,17 @@ for exact selection/tool/provenance and retention contracts. Baseline/failure is
 a real observation; it does not satisfy missing causal controls, repetitions,
 bilingual screenshot review, M capability or independent review/QA gates.
 
-Current C3/C5 fixture ownership is integration-only
-`tests/helpers/human_team_history_fixture.py`: preserved feature-authored schema1
-literal DATA/seed behavior, an independent valid product definition for the real
-worker denial, and inert explicit-profile setup through existing stores/registry.
-History DATA is separate from actual admission, graph, callback and reader proof.
-TASK10553 removes the two M-only retired setup dependencies using independent
-literal legacy roster data/current integration rendering and explicit current
-remote runner/workspace columns. Their actual held M execution, containment and
-positive proof remain absent; no portability-policy or maintenance grant follows.
-
-
-### TASK10394 current-graph assertion erratum and W10 venue repair
-
-The two released same-root C5 graphs require the exact eight generated workspace
-CLAUDE symlink `reject/nonregular` classifications, top-level eligibility false,
-and quiescent nested liveness with empty blockers/no zombies. Their independent
-link/target checks and unchanged declared file metadata/non-database content and
-logical-row readbacks precede actual closed same-root reopen and every preserved
-history/graph/profile/replay assertion. This replaces the erroneous empty-rejection
-premise; old failures remain authentic. Classifier/materializer policy is unchanged.
-Cross-root restore/M retains its own HELD positive prerequisite; no export,
-restore, migration or physical transient no-write readiness follows.
+Current C3/C5 fixture ownership is integration-only. THR-336 cleanup B removes
+only the current old-document publication/activation/dispatch/replay portions
+and their seeder. Historical literal schema1 data stays fixed. C3 keeps ordinary
+management and manager-policy denials. C5 keeps current human/agent roster and
+authority publication, unknown-version refusal, inert explicit profiles, exact
+eight symlink rejection classifications, no-write readbacks and closed same-root
+reopen as `current-authority-reopen`. Cross-root restore/M keeps its HELD positive
+prerequisite. These cases grant no portability or physical no-write qualification.
+The current capture probe creates no graph. Only exact independently selected
+b3179b123fddbb0f0f604ed9e0d148f1b23455f3 owns the historical positive graph control;
+its schema2-refusal control remains unchanged. General integration is SKIPPED.
 
 W10 owns only selected hash-bound Noto CJK data/copyright and private fontconfig
 mapping, preferring installed runner assets or authenticated Ubuntu APT data

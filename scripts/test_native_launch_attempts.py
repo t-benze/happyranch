@@ -114,7 +114,7 @@ def test_human_failed_recovery_history_accepts_native_observations(tmp_path, mon
     db = initialize_fresh_org_database(tmp_path / 'happyranch.db', expected_org_slug='synthetic')
     org = SimpleNamespace(root=tmp_path, slug='synthetic', teams=teams)
     org.orchestrator = SimpleNamespace(_db=db, teams=teams)
-    org.orchestrator._workflow_drafts = db._workflow_drafts = SimpleNamespace(org=org)
+    org.orchestrator._workflow_sequential_dispatch = db._workflow_sequential_dispatch = SimpleNamespace(org=org)
     try:
         db.insert_task(TaskRecord(id='TASK-parent', assigned_agent='parent', team='human_team', brief='Synthetic parent'))
         db.insert_task(TaskRecord(id='TASK-child', assigned_agent='worker', team='human_team',

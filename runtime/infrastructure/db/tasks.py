@@ -2111,25 +2111,13 @@ class TasksMixin:
         ]
 
     def _guard_coding_task_mutation_uncommitted(self, task_id: str) -> None:
-        owner = getattr(self, '_workflow_coding_start', None)
-        if owner is not None:
-            owner.guard_native_mutation(task_id)
-            # Keep the historical Coding guard and its call order unchanged.
-            # Its sole native caller fences the newly exposed sequential kinds.
-            from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
-            if classify_task(self, task_id, org_slug=owner.org.slug).kind in SEQUENTIAL_HELD_KINDS:
-                from runtime.workflows.coding_start import CodingStartError
-                raise CodingStartError('coding_queued_mutation_unavailable')
-        else:
-            from runtime.infrastructure.workflow_task_ownership import ownership_storage_present
-            org = getattr(self, '_task_ownership_org', None)
-            if org is None and not ownership_storage_present(self._conn):
-                return  # Unattached generic Database has no workflow routing.
-            from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
-            selected = classify_task(self, task_id, org_slug=org)
-            if (selected.kind in SEQUENTIAL_HELD_KINDS or selected.kind.startswith('coding_')
-                    or selected.kind == 'reconciliation_required'):
-                raise ValueError('workflow_task_ownership_mutation_refused')
+        from runtime.infrastructure.workflow_task_ownership import ownership_storage_present
+        org = getattr(self, '_task_ownership_org', None)
+        if org is None and not ownership_storage_present(self._conn):
+            return  # Unattached generic Database has no workflow routing.
+        from runtime.workflows.recovery import classify_task
+        if classify_task(self, task_id, org_slug=org).kind not in ('legacy', 'seq_source_wait_set'):
+            raise ValueError('workflow_task_ownership_mutation_refused')
 
     @contextmanager
     def _task_owner_mutation(self, task_id: str) -> Iterator[None]:
@@ -4018,11 +4006,6 @@ class TasksMixin:
         from runtime.workflows.recovery import classify_task
         org = getattr(self, '_task_ownership_org', None)
         owner = classify_task(self, task_id, org_slug=org)
-        if owner.kind == 'coding_attempt':
-            coding = getattr(self, '_workflow_coding_dispatch', None)
-            if coding is None or coding.org.slug != org:
-                return False
-            return coding.record_pid(task_id=task_id, agent=agent, session_id=session_id, pid=pid)
         if owner.kind == 'seq_visit':
             sequential = getattr(self, '_workflow_sequential_dispatch', None)
             if sequential is None or sequential.org.slug != org:
@@ -4110,7 +4093,7 @@ class TasksMixin:
         from runtime.orchestrator.org_validation import validate_team_membership
         from runtime.workflows.recovery import classify_task
 
-        org = getattr(getattr(self, "_workflow_drafts", None), "org", None)
+        org = getattr(getattr(self, "_workflow_sequential_dispatch", None), "org", None)
         task = self.get_task(task_id)
         if org is None or task is None:
             return "lost_owner", None
@@ -4826,7 +4809,7 @@ class TasksMixin:
         ).fetchone()
         if row is not None and terminal_status == TaskStatus.FAILED.value:
             task = self.get_task(task_id)
-            org = getattr(getattr(self, "_workflow_drafts", None), "org", None)
+            org = getattr(getattr(self, "_workflow_sequential_dispatch", None), "org", None)
             human = False
             if task is not None and org is not None:
                 try:

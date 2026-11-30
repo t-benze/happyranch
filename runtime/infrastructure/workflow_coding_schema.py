@@ -1,9 +1,8 @@
-"""Unchanged coding DDL beside supported document layouts and closed histories.
+"""Dormant Coding DDL, generic integrity and current metadata boundaries.
 
-Complete setup/import/mapping/settings/start/native/return/cancellation readers
-share their original allowance, including metadata paths. Structural recognition
-is separate from history reconstruction, with no recursive acceptance or live
-whole-org SQL equality. This module grants no repository or current authority.
+Old operational reconstruction has retired. Current sequential sources and
+native completion reports retain their existing recognition and original
+allowance. This module grants no repository or current authority.
 """
 from __future__ import annotations
 
@@ -15,10 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from runtime.workflows._coding_release_history import ReleaseImportHistory
-    from runtime.workflows._coding_registered_release import RegisteredCodingRelease
     from runtime.workflows.coding_authority_history import _Budget
-    from runtime.workflows.coding_mapping_history import CodingMappingHistory
     from runtime.workflows.coding_start_history import QueuedStorage
 
 # Accepted TASK10693 step34: 3987 UTF8 bytes, SHA256
@@ -87,11 +83,6 @@ CREATE TABLE workflow_coding_events (
   UNIQUE(org_slug,principal,operation_key)
 );
 """
-
-CODING_TABLES = (
-    'workflow_coding_mappings', 'workflow_coding_runs',
-    'workflow_coding_attempts', 'workflow_coding_events',
-)
 
 
 # One finite inventory drives scalar, decoded and incomplete-envelope checks.
@@ -372,36 +363,10 @@ class _CodingInventory:
     """
 
     budget: _Budget
-    release: RegisteredCodingRelease | None
-    imported: ReleaseImportHistory | None
-    mappings: CodingMappingHistory | None
+    release: None
+    imported: None
+    mappings: None
     queued: QueuedStorage
-
-
-def validate_coding_data(conn: sqlite3.Connection, *, layout: str,
-                         expected_org_slug: str | None = None) -> None:
-    _read_coding_data(conn, layout=layout, expected_org_slug=expected_org_slug)
-
-
-def _read_coding_data(conn: sqlite3.Connection, *, layout: str,
-                      expected_org_slug: str | None,
-                      budget: _Budget | None = None) -> _CodingInventory | None:
-    # Own a coherent snapshot only when the caller has none. Central callers
-    # have already recognized the complete schema; no recursive schema read.
-    if budget is not None:
-        from runtime.workflows.coding_authority_history import _Budget
-        if type(budget) is not _Budget:
-            raise ValueError('workflow_coding_data_invalid_budget')
-    owned = not conn.in_transaction
-    if owned:
-        conn.execute('BEGIN')
-    try:
-        inventory = _validate_coding_data(conn, layout=layout, expected_org_slug=expected_org_slug,
-                                          budget=budget)
-    finally:
-        if owned:
-            conn.rollback()
-    return inventory
 
 
 def _coding_metadata_candidate(raw: object, *, location: str) -> bool:
@@ -470,6 +435,141 @@ def _coding_candidate_rows(conn, table, columns, allowed, budget, *, scalar,
                 yield from ((row[0], False, *row[1:len(columns) + 1]) for row in candidates)
 
 
+def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | None,
+                          budget: _Budget | None = None) -> _CodingInventory | None:
+    """Generic dormant integrity and unsupported-data refusal, without old replay.
+
+    The enclosing reader owns the admitted layout and snapshot. Current native
+    source recognition uses the same authenticated sequential rows and retained
+    allowance; positive old operational facts never become an EMPTY result.
+    """
+    from runtime.infrastructure.workflow_schema import _sequential_validated_rows
+    from runtime.workflows.coding_authority_history import _Budget, _bounded_rows
+    from runtime.workflows.coding_source_history import _RESULT_COLUMNS, _RESULT_TYPES, _AUDIT_COLUMNS, _AUDIT_TYPES
+    from runtime.workflows.coding_start_history import QueuedStorage, _sequential_completion_audit
+
+    if not conn.in_transaction or (budget is not None and type(budget) is not _Budget):
+        raise ValueError('workflow_coding_data_invalid_budget')
+    coding = has_coding_schema_objects(conn)
+    if coding:
+        _validate_coding_dependencies(conn)
+    enclosing_budget = budget
+    budget = (_Budget() if budget is None else budget) if coding and expected_org_slug is not None else None
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if 'org_settings' in tables and conn.execute(
+            "SELECT 1 FROM org_settings WHERE section='coding' LIMIT 1").fetchone() is not None:
+        raise ValueError('workflow_coding_data_unsupported: org_settings.coding')
+    for table in ('workflow_coding_mappings', 'workflow_coding_runs',
+                  'workflow_coding_attempts', 'workflow_coding_events'):
+        if table in tables and conn.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone() is not None:
+            raise ValueError('workflow_coding_data_unsupported: ' + table)
+    sequential = _sequential_validated_rows(conn)
+    storage, sources = QueuedStorage(), {}
+    dormant = {'workflow_template_identities', 'workflow_template_drafts',
+               'workflow_template_versions', 'workflow_template_identity_versions'}
+    # Retired native Coding owners remain unsupported even without old replay.
+    for table in sorted(tables):
+        if not (table.startswith('workflow_') or table in ('tasks', 'task_results', 'task_pause_controls')):
+            continue
+        columns = [row[1] for row in conn.execute(f'PRAGMA table_xinfo("{table}")')]
+        scalar = [name for name in columns if name in CODING_PREFIXES
+                  or name in CODING_VALUES or name in CODING_NAMESPACE_COLUMNS]
+        structured = [name for name in columns
+                      if (name.endswith(('_bytes', '_json')) or name in ('payload', 'author_principal', 'published_by'))
+                      and name not in ('submission_bytes', 'candidate_bytes')]
+        # Preserve the original full-row enrollment and candidate projection.
+        # A workflow table can also contain ordinary, uncharged native history.
+        native_full = (table in sequential or table in dormant or table in (
+            'workflow_authorization_revisions', 'workflow_active_authorizations',
+            'workflow_template_publish_operations', 'workflow_admission_records',
+            'workflow_coding_mappings', 'workflow_coding_runs',
+            'workflow_coding_attempts', 'workflow_coding_events'))
+        selected = columns if native_full else list(dict.fromkeys((*scalar, *structured)))
+        if not selected:
+            continue
+        keys = tuple(row[1] for row in sorted(conn.execute(f'PRAGMA table_xinfo("{table}")'),
+                                             key=lambda row: row[5]) if row[5]) or ('rowid',)
+        expected_rows = {}
+        known = set()
+        for expected in sequential.get(table, ()):
+            if budget is not None:
+                budget.step()
+            expected_rows[tuple((type(expected[key]), expected[key]) for key in keys)] = expected
+        for identity in expected_rows:
+            if budget is not None:
+                budget.step()
+            known.add(identity)
+        with ExitStack() as scans:
+            if budget is not None:
+                rows = scans.enter_context(closing(_coding_candidate_rows(conn, table, selected,
+                    _coding_column_masks(table, tuple(selected)), budget,
+                    scalar=scalar, structured=structured, keys=keys, known=known)))
+            else:
+                scan = scans.enter_context(closing(_coding_scan_rows(
+                    conn, table, selected, where='', args=(), ordered=False)))
+                rows = ((row[0], False, *row[1:]) for row in scan)
+            for rowid, expected_candidate, *values in rows:
+                if budget is not None and values == [None]:
+                    continue  # Original ordinary discriminator, no Coding spend.
+                data = dict(zip(selected, values, strict=True))
+                if table in sequential:
+                    expected = expected_rows.get(tuple((type(data[key]), data[key]) for key in keys))
+                    if (expected is None or data.keys() != expected.keys()
+                            or any(type(data[key]) is not type(value) or data[key] != value
+                                   for key, value in expected.items())):
+                        raise ValueError('workflow_seq_legacy_row_mismatch')
+                    if budget is not None:
+                        for _ in data:
+                            budget.step()
+                    continue
+                # Dormant immutable capsules receive canonical byte/hash/link
+                # checks in _validate_source_data, never retired release grammar.
+                if table in dormant:
+                    continue
+                if expected_candidate:
+                    raise ValueError('workflow_coding_expected_row_mismatch')
+                for column, raw in data.items():
+                    if budget is not None:
+                        budget.step()
+                    if column in scalar:
+                        if _coding_scalar(column, raw):
+                            raise ValueError('workflow_coding_data_unsupported: ' + table + '.' + column)
+                    else:
+                        decision = table == 'task_results' and column == 'decision_json'
+                        candidate = decision and _coding_metadata_candidate(raw, location=table + '.' + column)
+                        _refuse_coding_metadata(raw, location=table + '.' + column, budget=budget,
+                            recognition_budget=enclosing_budget if decision else None,
+                            sequential=sequential if decision else None, result_id=rowid if decision else None)
+                        if decision and candidate and budget is not None:
+                            row, = _bounded_rows(conn, table, _RESULT_COLUMNS, _RESULT_TYPES, budget,
+                                where='id=?', args=(rowid,), maximum=1)
+                            from runtime.workflows.sequential_start_metadata import _reserve
+                            _reserve(budget, 512)
+                            sources[rowid] = dict(zip(_RESULT_COLUMNS, row[:len(_RESULT_COLUMNS)], strict=True))
+    if 'audit_log' in tables:
+        with closing(conn.execute("SELECT rowid,action,payload FROM audit_log WHERE action IN "
+                "(SELECT action FROM (SELECT DISTINCT action FROM audit_log) WHERE "
+                "substr(lower(action),1,7)='coding_' OR action IN ('completion_report','org_config_write'))")) as audits:
+            for row in audits:
+                rowid, action, raw = row
+                if action.lower().startswith('coding_'):
+                    raise ValueError('workflow_coding_data_unsupported: audit_log.action')
+                if not _coding_metadata_candidate(raw, location='audit_log.payload'):
+                    continue
+                if budget is not None:
+                    acquired, = _bounded_rows(conn, 'audit_log', _AUDIT_COLUMNS, _AUDIT_TYPES, budget,
+                        where='id=?', args=(rowid,), maximum=1)
+                    audit = dict(zip(_AUDIT_COLUMNS, acquired[:len(_AUDIT_COLUMNS)], strict=True))
+                    if action == 'completion_report' and _sequential_completion_audit(audit, sources, budget):
+                        from runtime.workflows.sequential_start_metadata import _reserve
+                        _reserve(budget, 40 * sum(len(v) for v in audit.values() if type(v) in (str, bytes)) + 8192)
+                        storage.add('audit_log', audit)
+                        continue
+                    raw = audit['payload']
+                _refuse_coding_metadata(raw, location='audit_log.payload', budget=budget)
+    return _CodingInventory(budget, None, None, None, storage) if budget is not None else None
+
+
 def _coding_column_masks(table: str, selected_columns: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
     # Bind the unchanged specialized storage classes to canonical names. The
     # discriminator and full native comparison can select different projections.
@@ -496,273 +596,3 @@ def _coding_column_masks(table: str, selected_columns: tuple[str, ...]) -> tuple
         return tuple(contracts[table][column] for column in selected_columns)
     except KeyError as exc:
         raise ValueError('workflow_coding_specialized_column_unknown') from exc
-
-
-def _validate_coding_data(conn: sqlite3.Connection, *, layout: str,
-                          expected_org_slug: str | None,
-                          budget: _Budget | None = None) -> _CodingInventory | None:
-    """Positive setup/import/mapping/queued closure; refuse unsupported coding families.
-
-    No ID skip-list or trusted flag: each supported native row is compared in
-    full, with native storage types, against the complete independently parsed
-    history/admission/journal/pointer closure. Other non-audit cells retain the shared
-    unknown/malformed/duplicate/incomplete discriminator. Recovery must match
-    the full schema first, before either legacy return. No task/schema effects.
-    """
-    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    storage = None
-    release = None
-    imported = None
-    mappings = None
-    mapping_rows = {}
-    queued = None
-    coding_present = has_coding_schema_objects(conn)
-    from runtime.infrastructure.workflow_schema import _sequential_validated_rows
-    sequential = _sequential_validated_rows(conn)
-    enclosing_budget = budget
-    if coding_present:
-        from runtime.infrastructure.workflow_schema import _read_structure
-        _read_structure(conn)
-        _validate_coding_dependencies(conn)
-    if coding_present and expected_org_slug is not None:
-        from runtime.workflows.coding_authority_history import (
-            _Budget, _SetupHistoryReader, _bounded_rows, _read_setup_storage,
-        )
-        if budget is not None and type(budget) is not _Budget:
-            raise ValueError('workflow_coding_data_invalid_budget')
-        budget = _Budget() if budget is None else budget
-        setups = _SetupHistoryReader(conn, expected_org_slug, budget)
-        storage = _read_setup_storage(conn, expected_org_slug=expected_org_slug, reader=setups)
-        from runtime.workflows._coding_registered_release import read_registered_release
-        release = read_registered_release(conn, expected_org_slug=expected_org_slug, budget=budget)
-        imported = None if release is None else release.human_import
-        from runtime.workflows.coding_mapping_history import _read_mapping_storage
-        from runtime.workflows._coding_mapping_admission import _MappingCaptures
-        from runtime.workflows._coding_source_admission import source_storage
-        captures = _MappingCaptures(conn, expected_org_slug, budget)
-        mappings, mapping_rows = _read_mapping_storage(conn, expected_org_slug=expected_org_slug,
-                                                       budget=budget, setups=setups, captures=captures)
-        _, source_rows = source_storage(conn, expected_org_slug, budget, setups, captures, mappings)
-        for table, entries in source_rows.items():
-            index = mapping_rows.setdefault(table, {})
-            for key, value in entries.items():
-                budget.step()
-                if key in index and index[key] != value:
-                    raise ValueError('workflow_coding_source_row_conflict')
-                index[key] = value
-        if mappings is not None and release is None:
-            raise ValueError('workflow_coding_mapping_release_missing')
-        from runtime.workflows.coding_start_history import read_queued
-        queued = read_queued(conn, expected_org_slug, budget, mappings, release, sequential=sequential)
-    else:
-        # A canonical settings pointer is a coding-family fact even without J
-        # mappings/audits. Earlier layouts cannot silently treat it as absent.
-        if 'org_settings' in tables and conn.execute(
-                "SELECT 1 FROM org_settings WHERE section='coding' LIMIT 1").fetchone() is not None:
-            raise ValueError('workflow_coding_settings_requires_complete_reader')
-        budget = None  # Preserve the preceding layouts' standalone discriminator.
-    if release is not None:
-        from runtime.workflows.coding_authority_history import _bounded_rows
-        for table in ('workflow_activations', 'workflow_binding_snapshots'):
-            columns = tuple(row[1] for row in conn.execute(f'PRAGMA table_xinfo("{table}")'))
-            where, args = 'template_version_id=?', (release.version_id,)
-            if table == 'workflow_activations':
-                where += ' OR template_identity_id=?'
-                args += (release.identity_id,)
-            for row in _bounded_rows(conn, table, columns,
-                    (('text', 'blob', 'integer', 'real', 'null'),) * len(columns), budget,
-                    where=where, args=args):
-                data = dict(zip(columns, row[:len(columns)], strict=True))
-                # Reserve encode_row/base64/canonical intermediates before
-                # comparing the complete downstream row with queued history.
-                from runtime.workflows._coding_release_history import _copies, _steps
-                _steps(budget, 4 * len(columns))
-                _copies(budget, 12 * sum(len(value) for value in data.values()
-                                        if type(value) in (str, bytes)))
-                if queued is None or not queued.matches(table, data):
-                    raise ValueError('workflow_coding_downstream_row_mismatch')
-    # Empty J is still a complete coding read: absence must not replenish or
-    # bypass the allowance for the subsequent native typed-row discrimination.
-    bounded_coding = budget is not None
-    from runtime.infrastructure.workflow_sequential_schema import SEQUENTIAL_V2_TABLES
-    for table in CODING_TABLES:
-        if table not in tables:
-            if coding_present:
-                raise ValueError(f'workflow_coding_data_unsupported: missing {table}')
-            continue
-        if queued is not None and table != 'workflow_coding_mappings':
-            continue  # All queued J rows reconstructed independently above.
-        if table == 'workflow_coding_mappings' and mappings is not None:
-            continue  # Every row is compared below against its complete closed prefix.
-        if conn.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone() is not None:
-            raise ValueError(f'workflow_coding_data_unsupported: {table}; complete family reader required')
-    for table in sorted(tables):
-        if not (table.startswith('workflow_') or table in ('tasks', 'task_results')):
-            continue
-        quoted = str(table).replace('"', '""')
-        columns = [row[1] for row in conn.execute(f'PRAGMA table_xinfo("{quoted}")')]
-        scalar = [column for column in columns if column in CODING_PREFIXES
-                  or column in CODING_VALUES or column in CODING_NAMESPACE_COLUMNS]
-        structured = [column for column in columns
-                      if (column.endswith(('_bytes', '_json')) or column in ('payload', 'author_principal', 'published_by'))
-                      and column not in ('submission_bytes', 'candidate_bytes')]
-        selected_columns = scalar + structured
-        native_setup = table in ('workflow_authorization_revisions', 'workflow_active_authorizations')
-        native_import = table in ('workflow_template_identities', 'workflow_template_drafts',
-            'workflow_template_versions', 'workflow_template_identity_versions',
-            'workflow_template_publish_operations', 'workflow_admission_records')
-        native_mapping = mappings is not None and table in (
-            'workflow_coding_mappings', 'workflow_admission_records', 'workflow_authorization_revisions')
-        native_queued = queued is not None and table in (
-            *queued.admitted.keys(), *CODING_TABLES)
-        native_sequential = table in SEQUENTIAL_V2_TABLES and table in sequential
-        sequential_rows = {}
-        if native_sequential:
-            # The complete sequential reader has authenticated these full rows
-            # before entering the retained readers in the same snapshot. Exact
-            # family names come from the DDL owner, never a namespace prefix.
-            sequential_keys = tuple(row[1] for row in sorted(conn.execute(f'PRAGMA table_xinfo("{quoted}")'),
-                key=lambda row: row[5]) if row[5])
-            for expected in sequential[table]:
-                if bounded_coding:
-                    budget.step()
-                sequential_rows[tuple((type(expected[key]), expected[key]) for key in sequential_keys)] = expected
-        # Enrollment chooses the full comparison projection, never a table-wide
-        # coding charge. Ordinary rows remain ordinary after mapping/start.
-        table_bounded = bounded_coding
-        if native_setup or native_import or native_mapping or native_queued or native_sequential:
-            selected_columns = columns
-        if not selected_columns:
-            continue
-        # Refusal tracebacks may outlive the connection; close every owned
-        # scan (including nested candidate acquisition) before leaving this read.
-        with ExitStack() as scans:
-            if table_bounded:
-                allowed = _coding_column_masks(table, selected_columns)
-                if table in CODING_TABLES:
-                    bounded = _bounded_rows(conn, table, tuple(selected_columns), allowed, budget, with_rowid=True,
-                                            value_limit=16777216 if table == 'workflow_coding_events' else 1048576)
-                    scans.enter_context(closing(bounded))
-                    rows = ((row[0], False, *row[1:len(selected_columns) + 1]) for row in bounded)
-                else:
-                    keys = tuple(row[1] for row in sorted(conn.execute(f'PRAGMA table_xinfo("{quoted}")'),
-                                                           key=lambda row: row[5]) if row[5]) or ('rowid',)
-                    def locator(expected):
-                        return tuple((type(expected[key]), expected[key]) for key in keys)
-                    known = set()
-                    for expected in sequential_rows.values():
-                        budget.step()
-                        known.add(locator(expected))
-                    for expected in mapping_rows.get(table, {}).values():
-                        budget.step()
-                        known.add(locator(expected))
-                    if release is not None:
-                        for name, expected in release.rows:
-                            budget.step()
-                            if name == table:
-                                known.add(locator(expected))
-                    if native_setup and storage is not None:
-                        entries = (storage.issuances if table == 'workflow_authorization_revisions' else storage.pointers)
-                        for entry in entries:
-                            budget.step()
-                            identity = entry.authorization_id if table == 'workflow_authorization_revisions' else entry[0]
-                            known.add(((str, identity),))
-                    if native_queued:
-                        from runtime.workflows.coding_authority_history import _decoded
-                        for raw in queued.admitted.get(table, ()):
-                            # The independently reconstructed encoding locates a key
-                            # only. Charge this copy/decode; full typed equality below
-                            # remains mandatory even if the key is unchanged.
-                            budget.consumed += len(raw)
-                            if budget.remaining_bytes < 0:
-                                from runtime.workflows._read_exhaustion import refuse
-                                refuse(ValueError('workflow_coding_candidate_copy_bound'), budget, 'bytes', len(raw), budget.remaining_bytes + len(raw))
-                            expected = _decoded(json.loads(raw), budget)
-                            known.add(locator(expected))
-                    rows = scans.enter_context(closing(_coding_candidate_rows(conn, table, selected_columns, allowed, budget,
-                        scalar=scalar, structured=structured, keys=keys, known=known)))
-            else:
-                scan = scans.enter_context(closing(_coding_scan_rows(
-                    conn, table, selected_columns, where='', args=(), ordered=False)))
-                rows = ((row[0], False, *row[1:]) for row in scan)
-            for rowid, expected_candidate, *row in rows:
-                if table_bounded and row == [None]:
-                    continue  # Already discriminated ordinary metadata, no coding spend.
-                data = dict(zip(selected_columns, row, strict=True))
-                if native_sequential:
-                    expected = sequential_rows.get(tuple((type(data.get(key)), data.get(key)) for key in sequential_keys))
-                    if (expected is None or data.keys() != expected.keys()
-                            or any(type(data[key]) is not type(value) or data[key] != value
-                                   for key, value in expected.items())):
-                        raise ValueError('workflow_seq_legacy_row_mismatch')
-                    if table_bounded:
-                        for _ in data:
-                            budget.step()
-                    continue  # Complete typed row comparison, not discriminator masking.
-                if native_queued and queued.matches(table, data):
-                    budget.step()
-                    continue  # Complete typed row equality after independent semantic closure.
-                if table in CODING_TABLES and table != 'workflow_coding_mappings':
-                    raise ValueError('workflow_coding_queued_row_mismatch')
-                if native_mapping:
-                    budget.step()
-                    expected = mapping_rows.get(table, {}).get((type(data.get('id')), data.get('id')))
-                    if expected is not None:
-                        budget.step()  # index lookup is never positive admission
-                        equal = data.keys() == expected.keys()
-                        for key, value in expected.items():
-                            budget.step()
-                            equal = equal and type(data.get(key)) is type(value) and data[key] == value
-                        if equal:
-                            continue  # Complete typed row equality, not an ID exemption.
-                    if table == 'workflow_coding_mappings':
-                        raise ValueError('workflow_coding_mapping_row_mismatch')
-                if release is not None and native_import:
-                    if table_bounded:
-                        # Complete four/six-row release comparison is also charged here.
-                        for _, expected in release.rows:
-                            for _ in expected:
-                                budget.step()
-                    if release.matches(table, data):
-                        continue  # Complete independently derived typed row, never an ID exemption.
-                if native_setup and storage is not None:
-                    # A supported family dispatch is an exact whole-row equality,
-                    # never an exemption based solely on namespace, ID or digest.
-                    if table == 'workflow_authorization_revisions':
-                        for entry in storage.issuances:
-                            if table_bounded:
-                                budget.step()
-                            expected = dict(id=entry.authorization_id, namespace=entry.namespace,
-                                revision=entry.revision, authority_bytes=entry.authority_bytes,
-                                authority_digest=entry.authority_digest,
-                                source_pin='coding-capability-issuer@1', created_at=entry.created_at)
-                            if (data.keys() == expected.keys() and all(type(data[key]) is type(value)
-                                    and data[key] == value for key, value in expected.items())):
-                                break
-                        else:
-                            entry = None
-                        if entry is not None:
-                            continue
-                    elif (type(data.get('namespace')) is str
-                            and type(data.get('authorization_revision_id')) is str
-                            and set(data) == {'namespace', 'authorization_revision_id'}
-                            and (data['namespace'], data['authorization_revision_id']) in storage.pointers):
-                        continue
-                if expected_candidate:
-                    raise ValueError('workflow_coding_expected_row_mismatch')
-                for column, raw in zip(selected_columns, row, strict=True):
-                    if table_bounded:
-                        budget.step()  # scalar classification or one metadata decode
-                    if column in scalar:
-                        if _coding_scalar(column, raw):
-                            raise ValueError(f'workflow_coding_data_unsupported: {table}.{column}; coding reader required')
-                    else:
-                        native_decision = table == 'task_results' and column == 'decision_json'
-                        _refuse_coding_metadata(raw, location=f'{table}.{column}',
-                            budget=budget if table_bounded else None,
-                            recognition_budget=enclosing_budget if native_decision else None,
-                            sequential=sequential if native_decision else None,
-                            result_id=rowid if native_decision else None)
-    if queued is not None:
-        return _CodingInventory(budget, release, imported, mappings, queued)
-    return None

@@ -1,5 +1,11 @@
 # Sequential Coding cutover and backout — operator draft
 
+THR-336 cleanup B removes the old Coding host coordinator, setup-preflight and
+v1 reader campaign. The current sequential offline helpers, original path and
+lifecycle checks, direct-v2 storage creator and bundled presets remain. This is
+source retirement only; no install, settings, run or live-data action is granted.
+Older setup/campaign instructions below are historical and unavailable.
+
 ## R2 unit (a) source delivery — founder operation remains separate
 
 Workflows → Setup reads Coding v3 and offers only Allow new runs / Disable new
@@ -92,7 +98,7 @@ Successful installed happyranch FIRST/NEXT/Pause/all-org-tail capacity acceptanc
 uses I2's fresh base/capture and current 10s all-org envelope. Installed
 danze/family/genuine fresh FIRST/NEXT
 returns on both runtimes and every other A0b-2 case remain required; see the
-[storage capacity contract](sequential-workflow-storage.md).
+[storage capacity contract](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
 
 **SOURCE ONLY: atomic public Coding cutover and old-fresh fence delivered.**
 TASK-15624's atomic fence remains; R1c now selects public bundled definitions
@@ -123,7 +129,7 @@ do no install/backup/setup-audit/registration writes. Schema1-only evidence and
 proven unchanged upgrade refusals report `installed_unverified` for schema2.
 Unknown original closure persists and serves `unknown` in version-2 holds even
 with an original registered schema1 journal; later startup refuses fallback.
-See the [storage runbook](sequential-workflow-storage.md#automatic-schema2-target-s2b).
+See the [storage runbook](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
 
 This storage change neither admits @2 nor changes saved Coding settings, roles
 or Allow. The separate fresh-org A2 initializer and offline default remain

@@ -1,4 +1,4 @@
-"""Inert built-in definition registration, owned by normal org recovery only."""
+"""Native census for current registration; old v1 registration is retired."""
 from __future__ import annotations
 
 import json
@@ -9,30 +9,12 @@ from collections.abc import Iterator
 from types import TracebackType
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
 
 from runtime.infrastructure.producer_admission import historical_disk_sweep
-from runtime.orchestrator.producer_move import native_writer, owner_for
-from runtime.workflows._coding_registered_release import (
-    RegisteredCodingRelease, read_registered_release, registration_rows,
-)
-from runtime.workflows.coding_authority_history import _Budget
-from runtime.workflows.release_templates import ReleaseTemplateError, read_coding_release
+from runtime.orchestrator.producer_move import owner_for
 
 logger = logging.getLogger(__name__)
 
-
-@dataclass(frozen=True)
-class _Resource:
-    definition: bytes | None
-    error: str | None
-
-    @classmethod
-    def capture(cls) -> _Resource:
-        try:
-            return cls(read_coding_release(), None)
-        except ReleaseTemplateError as exc:
-            return cls(None, exc.code)
 
 
 class _Deferred(ValueError):
@@ -154,13 +136,7 @@ class _RegistrationPhase:
 class CodingBuiltinStore:
     def __init__(self, org: Any) -> None:
         self.org, self.db = org, org.db
-        # Package I/O happens once, outside every writer/lock. Saved readers
-        # never consult this process-local capability observation.
-        self._resource = _Resource.capture()
 
-    def available(self, release: RegisteredCodingRelease | None) -> bool:
-        return (release is not None and self._resource.definition is not None
-                and self._resource.definition == release.template().definition_bytes)
 
     def _native_suffix(self, conn: sqlite3.Connection, budget: _NativeCensusBudget,
                        states: dict, after: int) -> int:
@@ -294,124 +270,3 @@ class CodingBuiltinStore:
         logger.warning('org %r: built-in coding registration deferred (%s); '
                        'restore the packaged resource or resolve the original native/recovery safety owner',
                        self.org.slug, str(error)[:128])
-
-    def _writer_owned(self, admission: Any, writer: Any, reservation: dict | None) -> bool:
-        with self.db._lock:
-            return (owner_for(self.db) is admission and reservation is not None
-                    and admission.move.store.org_slug == self.org.slug
-                    and admission.writers.get(writer.writer_id) is reservation
-                    and reservation == dict(owner_id=writer.writer_id,
-                        publisher='builtin_coding_registration', agents=(), teams=()))
-
-    def ensure_registered(self) -> None:
-        """One safe attempt; no retries, repair, authority recovery or takeover."""
-        from runtime.infrastructure.workflow_schema import _read_workflow_schema
-        from runtime.infrastructure.workflow_schema_load import read_org_layout
-        budget, census, states, after = _Budget(), _NativeCensusBudget(), {}, 0
-        authority = self.org.workflow_authority
-        phase = _RegistrationPhase(authority, self.db)
-        try:
-            with phase.publisher, phase.database:
-                phase.capture(self.db)
-                with phase.transaction as conn:
-                    if conn is not phase.conn:
-                        raise RuntimeError('coding_builtin_connection_changed')
-                    try:
-                        release = read_registered_release(conn, expected_org_slug=self.org.slug, budget=budget)
-                        if release is not None:
-                            return  # Existing winner: no native reservation or write.
-                        if self._resource.definition is None:
-                            raise _Deferred(self._resource.error or 'resource_unavailable')
-                        admission = owner_for(self.db)
-                        if admission is None:
-                            raise _Deferred('native_owner_unavailable')
-                        after = self._native_suffix(conn, census, states, after)
-                        self._safety(conn, admission, states, census)
-                    except _Deferred as exc:
-                        phase.refusal = exc
-                        raise
-                phase.committed = True
-        except _Deferred as exc:
-            if not phase.rolled_back(self.db, exc):
-                raise
-            self._warn_deferred(exc)
-            return
-
-        # Entry is outside preflight's safe interval: failure before yielding
-        # an actual durable writer is never proof that no reservation happened.
-        writer, reservation = None, None
-        native = _ExitProof(native_writer(self.db, publisher='builtin_coding_registration'))
-        try:
-            with native as writer:
-                if writer.writer_id is None:
-                    raise RuntimeError('coding_builtin_native_owner_unavailable')
-                with self.db._lock:
-                    reservation = admission.writers.get(writer.writer_id)
-                    if not self._writer_owned(admission, writer, reservation):
-                        raise RuntimeError('coding_builtin_native_owner_changed')
-                phase = _RegistrationPhase(authority, self.db)
-                try:
-                    with phase.publisher, phase.database:
-                        phase.capture(self.db)
-                        with phase.transaction as conn:
-                            if conn is not phase.conn:
-                                raise RuntimeError('coding_builtin_connection_changed')
-                            try:
-                                after = self._native_suffix(conn, census, states, after)
-                                self._safety(conn, admission, states, census, own=writer.writer_id)
-                                _, inventory = read_org_layout(conn, expected_org_slug=self.org.slug,
-                                    budget=budget,
-                                    legacy=lambda: _read_workflow_schema(conn, expected_org_slug=self.org.slug,
-                                                                         budget=budget))
-                                if inventory is None:
-                                    raise ValueError('coding_builtin_storage_required')
-                                if inventory.release is None:
-                                    now = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
-                                    from runtime.workflows._coding_release_history import _steps, _copies, _json_work
-                                    with _pure_validation('registration_expansion_visits'):
-                                        _steps(budget, 4 * 32)
-                                    with _pure_validation('registration_expansion_bytes'):
-                                        _copies(budget, 8192)
-                                    with _pure_validation('registration_expansion_json_work'):
-                                        _json_work(self._resource.definition, budget, copies=4, passes=2)
-                                    release = registration_rows(self.org.slug, self._resource.definition, now)
-                                    for table, row in release.rows:
-                                        conn.execute(f'INSERT INTO {table} ({",".join(row)}) '
-                                                     f'VALUES ({",".join("?" for _ in row)})', tuple(row.values()))
-                                    # Reconstruct complete target rows/FKs before this owner's COMMIT.
-                                    del inventory
-                                    _, target = read_org_layout(conn, expected_org_slug=self.org.slug,
-                                        budget=budget,
-                                        legacy=lambda: _read_workflow_schema(conn, expected_org_slug=self.org.slug,
-                                                                             budget=budget))
-                                    if target is None or target.release is None:
-                                        raise ValueError('coding_builtin_target_invalid')
-                                after = self._native_suffix(conn, census, states, after)
-                                self._safety(conn, admission, states, census, own=writer.writer_id)
-                            except _Deferred as exc:
-                                phase.refusal = exc
-                                raise
-                        phase.committed = True
-                except _Deferred as exc:
-                    if (not phase.rolled_back(self.db, exc)
-                            or not self._writer_owned(admission, writer, reservation)):
-                        raise
-                    # Actual cursor close, original rollback and BOTH outer
-                    # exits have returned. Mark only this exact body refusal,
-                    # while still inside the original native_writer interval.
-                    with writer.validation():
-                        raise
-        except _Deferred as exc:
-            if (not native.entered or not native.exited or native.suppressed
-                    or writer is None or writer.writer_id is None
-                    or writer.no_effect_error is not exc or writer.uncertain
-                    or not phase.rolled_back(self.db, exc)):
-                raise
-            with self.db._lock:
-                if (owner_for(self.db) is not admission
-                        or admission.move.store.org_slug != self.org.slug
-                        or writer.writer_id in admission.writers):
-                    raise
-            # The genuine native exit settled before removing its registry
-            # entry; a failed settlement adds notes or raises and cannot warn.
-            self._warn_deferred(exc)

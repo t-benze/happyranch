@@ -32,7 +32,7 @@ from runtime.workflows.sequential_venue import (  # noqa: E402
     remove_marker, write_marker,
 )
 
-# Exact setup_coding._MARKERS values; importing that host setup would couple owners.
+# Reject agent-session markers before disposable offline setup.
 _MARKERS = ('HAPPYRANCH_RUNTIME_SESSION_ID', 'HAPPYRANCH_ORG_SLUG',
             'HAPPYRANCH_TASK_TMP_ROOT', 'HAPPYRANCH_TASK_SCRATCH_MANIFEST')
 

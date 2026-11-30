@@ -72,9 +72,9 @@ The fence is read **fresh on every fresh start, outside any writer**. It is neve
 **Script preconditions (refuse with zero writes):**
 - the same checks 1–2 as the fence;
 - `--runtime-root` is listed in `<daemon_home>/runtimes.yaml` and is not a symlink (reuse `resolve_org_database`);
-- the daemon is stopped (reuse `scripts.migrate_workflow_submission_schema._lifecycle_snapshot`, as the installer does);
+- the daemon is stopped (reuse `scripts.migrate_workflow_submission_schema._lifecycle_snapshot`, as the retained setup tools do);
 - sequential storage is installed and compatible (`inspect_sequential_install`);
-- none of `HAPPYRANCH_RUNTIME_SESSION_ID`, `HAPPYRANCH_ORG_SLUG`, `HAPPYRANCH_TASK_TMP_ROOT` or `HAPPYRANCH_TASK_SCRATCH_MANIFEST` is present. These are the `setup_coding._MARKERS`; the V3 launcher strips them, so their presence means the script is being run from an agent shell, not inside the venue;
+- none of `HAPPYRANCH_RUNTIME_SESSION_ID`, `HAPPYRANCH_ORG_SLUG`, `HAPPYRANCH_TASK_TMP_ROOT` or `HAPPYRANCH_TASK_SCRATCH_MANIFEST` is present. These are the offline agent-session markers; the V3 launcher strips them, so their presence means the script is being run from an agent shell, not inside the venue;
 - the definition file's sha256 equals `--definition-sha256`;
 - the bindings file is closed JSON whose roles equal the definition's roles.
 
@@ -119,7 +119,7 @@ No new lint rule is added; S1–S4 are the static proof. THR-291: required check
 - `workflow_schema.py`, `workflow_sequential_schema.py`, `workflow_sequential_ownership.py`, `workflow_task_ownership.py`;
 - `authority.py`, every `coding_*.py`/`_coding_*.py`, `models.py`, `run_step.py`, `runtime/config.py`;
 - `runtime/daemon/**`, `runtime/orchestrator/**`, `runtime/infrastructure/database.py`, `db/**`;
-- `scripts/install_workflow_sequential_schema.py`, `scripts/setup_coding.py`, `scripts/migrate_workflow_submission_schema.py`;
+- the retired legacy Coding tool and the helper-only `scripts/migrate_workflow_submission_schema.py`;
 - `runtime/skills/bundled/**`, `cli/**`, `web/**`, task-orchestration.md, runtime-lifecycle.md.
 
 ## 4. Negative cases (expected outcome; the U3s structural observation covers rows 1–14; rows 15–19 are V3)

@@ -173,14 +173,9 @@ def _sweep_enqueue(
 
 
 async def discover_completed_workflow_handoffs(state: DaemonState) -> None:
-    """Completed source discovery on the existing lifespan loop before workers."""
+    """Current sequential settlement on the lifespan loop before workers."""
     import logging
     for org in state.orgs_snapshot().values():
-        try:
-            await org.workflow_submissions.discover_completed_handoffs(state.queue)
-        except Exception:
-            # A held source remains durable; it is never coerced or relaunched.
-            logging.getLogger(__name__).exception('completed workflow handoff remains pending for %s', org.slug)
         # Terminal visits are absent from the ordinary nonterminal-task sweep.
         # Run on the startup event loop before workers, without native recovery.
         from runtime.workflows.sequential_settlement import sweep_sequential

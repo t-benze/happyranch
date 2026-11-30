@@ -1594,9 +1594,9 @@ def loaded_identity(org: Any, *, budget: list[int] | None = None,
     for module_name, names in (
             ("runtime.infrastructure.workflow_schema", (
                 "validate_workflow_schema", "_read_workflow_schema", "_read_installed",
-                "_validate_source_data", "_validate_release_database")),
-            ("runtime.infrastructure.workflow_coding_schema", (
-                "validate_coding_data", "_read_coding_data", "_validate_coding_data"))):
+                "_validate_source_data")),
+            ("runtime.workflows.sequential_history", (
+                "read_sequential_history", "read_sequential_layout", "_read_layout"))):
         module = sys.modules.get(module_name)
         if (not isinstance(module, ModuleType) or module.__spec__ is None
                 or not isinstance(getattr(module.__spec__, "origin", None), str)):
@@ -1615,21 +1615,21 @@ def loaded_identity(org: Any, *, budget: list[int] | None = None,
             or vars(org_module).get("validate_workflow_schema") is not selected[0]):
         raise IdentityUnavailable("identity_workflow_validator_alias")
     selected_bindings.append((org_module, "validate_workflow_schema", selected[0]))
-    import_module = sys.modules.get("runtime.workflows.coding_release_import")
+    import_module = sys.modules.get("runtime.workflows.sequential_dispatch")
     if (not isinstance(import_module, ModuleType) or import_module.__spec__ is None
             or not isinstance(getattr(import_module.__spec__, "origin", None), str)):
         raise IdentityUnavailable("identity_workflow_module_unavailable")
-    store_class = vars(import_module).get("CodingReleaseImportStore")
-    store = getattr(org, "workflow_coding_release_import", None)
+    store_class = vars(import_module).get("SequentialDispatcher")
+    store = getattr(org, "workflow_sequential_dispatch", None)
     if (not isinstance(store_class, type) or store_class.__module__ != import_module.__name__
-            or store_class.__qualname__ != "CodingReleaseImportStore" or type(store) is not store_class
+            or store_class.__qualname__ != "SequentialDispatcher" or type(store) is not store_class
             or getattr(store, "org", None) is not org):
         raise IdentityUnavailable("identity_workflow_store_unavailable")
-    selected_bindings.append((import_module, "CodingReleaseImportStore", store_class))
-    for name in ("get", "import_release", "_current", "_receipt"):
+    selected_bindings.append((import_module, "SequentialDispatcher", store_class))
+    for name in ("_entry", "queue_admission_allowed", "callback_uncommitted", "outer_settled"):
         bound = getattr(store, name, None)
         function = vars(store_class).get(name)
-        qualname = "CodingReleaseImportStore." + name
+        qualname = "SequentialDispatcher." + name
         if (type(bound) is not MethodType or bound.__self__ is not store
                 or bound.__func__ is not function or type(function) is not FunctionType
                 or function.__module__ != import_module.__name__
@@ -1892,7 +1892,7 @@ def loaded_identity(org: Any, *, budget: list[int] | None = None,
     package_version = package_versions[0]
     root = org.root.resolve(strict=True)
     runtime_root = root.parent.parent if root.parent.name == "orgs" else root
-    if (getattr(org, "workflow_coding_release_import", None) is not store
+    if (getattr(org, "workflow_sequential_dispatch", None) is not store
             or getattr(store, "org", None) is not org
             or any(function.__code__ is not original for function, original in selected_codes)
             or any(vars(owner).get(name) is not original for owner, name, original in selected_bindings)
@@ -1902,7 +1902,7 @@ def loaded_identity(org: Any, *, budget: list[int] | None = None,
             or any(type(getattr(store, name, None)) is not MethodType
                    or getattr(store, name).__self__ is not store
                    or getattr(store, name).__func__ is not vars(store_class)[name]
-                   for name in ("get", "import_release", "_current", "_receipt"))):
+                   for name in ("_entry", "queue_admission_allowed", "callback_uncommitted", "outer_settled"))):
         raise IdentityUnavailable("identity_workflow_binding_moved")
     keys = [(row["module"], row["qualname"]) for row in code_rows]
     if len(keys) != len(set(keys)) or len(keys) > 256:

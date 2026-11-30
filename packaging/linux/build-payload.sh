@@ -260,7 +260,6 @@ assert sys.version_info[:3] == (3, 12, 10) and not getattr(sys, 'frozen', False)
 assert Path(runtime.__file__).is_relative_to(payload / 'python')
 for name in ('runtime/skills/bundled/start-task/SKILL.md',
              'runtime/remote_access/route_policy.json',
-             'runtime/workflows/builtin_templates/coding.v1.json',
              'runtime/workflows/builtin_templates/coding.v2.json'):
     assert (Path(runtime.__file__).parent.parent / name).is_file(), name
 info = dict(source_sha=sys.argv[2], arch=sys.argv[3], python=sys.version,

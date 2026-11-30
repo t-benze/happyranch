@@ -1,5 +1,27 @@
 # Local CI
 
+THR-336 cleanup B removes the legacy Coding setup/preflight and manual v1
+reader campaign. Current schema-load selections, source-boundary checks and
+standalone sequential helpers remain supported. The campaign's old manifest,
+embedded driver and instructions are retired; no current keeper test is removed
+with them. Full workflow schema matrices remain a separately authorized check.
+
+The focused `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --i2-cutover`
+selection retains C1–C5 real cutover transaction/replay/cold-reopen checks and C6:
+a retired operational document row refuses the complete and cutover readers,
+with its original durable row, cutover history and transaction ownership unchanged.
+It uses disposable SQLite storage and starts no daemon or provider.
+
+The complete retained reader also rejects a Pause admission journal with a
+retired Coding owner. Generic metadata discrimination and the original retained
+budget preserve that refusal without restoring old operational reconstruction;
+`--s7a=mixed_fallback` keeps the native-journal and unchanged-storage checks.
+
+Private dormant F+Coding fixtures use the retained canonical SQL primitives;
+the old fresh-install/reopen API is removed. Their SQL shape and stored workflow
+input bytes are unchanged. Fresh-org tests use the current creator, and reopened
+knowledge fixtures use the complete read-only validator.
+
 ## Focused OpenCode v2 transport
 
 ```bash
@@ -212,7 +234,7 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | C17–C19 | BLOCK/timeout holds, genuine initiator controls and final return, real Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
 | C20 | Actual two-entry resource/selection ledgers under unchanged caps and SQL/row/work/byte/deadline refusal, no DDL/version changes. Retain `--fresh-catalog=registration`, `--bootstrap-startup`, and `--start2=native_bounds` for startup/populated qualification. |
 | C21 | Valid Founder/template/authority/role activation reaches old-lane retirement409; removed human stage/sign routes and CLI verbs remain absent; retained history reads. Other old author/revision/claim guards remain source-unchanged; this focused row does not claim new live old-lane execution. |
-| C22 | Five fixed historical resource hashes. Raw base/head comparisons below are separate and mandatory; all does not invent a raw oracle. |
+| C22 | Five fixed supported bundle/example hashes (Coding v2/v3, Draft → Review v1 and both examples); old Coding v1 package ownership retires in P51. Raw base/head comparisons below are separate and mandatory; all does not invent a raw oracle. |
 | C23–C26 | Actual manager/worker and node briefs; two real identities' generations/CAS/global operation keys and admitted pins; unchanged Coding Setup list/export; exact documented Founder API sequence. |
 | C27 | Real TaskQueue → Dispatcher → run_step → SequentialDispatcher → _run_agent → node_instruction → launch COMMIT → subprocess boundary. Only the provider `_run_command` is stubbed; the real scratch preparation and launch COMMIT must succeed. Set absolute `WORKFLOW_QUEUED_DB` to export the actual refused DB on first invocation, then restore it into a fresh private runtime on a later invocation; no live DB is used. |
 | C28 | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
@@ -701,12 +723,14 @@ native containment. The reused fixture creates final-v2 storage with the real
 fresh-org initializer before attachment and checks the complete layout, foreign
 keys, marker and all three current registered definitions. The existing subtree
 table retains native status/audit outcomes for point/cascade cancellation. The
-categorical log table includes a real malformed definition: exact 409/body,
+categorical log table includes a real malformed definition on a seeded current
+sequential owner: exact sequential 409/body,
 unchanged DB/task, one warning with exception classes, no private value,
 `input_value`, traceback or stack. Partial/foreign/altered storage and bad-marker
-cases retain structural/reader refusal and changed-target rollback before route
-refusal. These cases replace their A4-fixture counterparts without deleting
-assertions. The shell's current SQL-exhaustion, cancellation-close, launch-refusal,
+cases retain complete-reader refusal and sequential route refusal with the
+entire database unchanged and no parent wake. The old Coding writer sub-assertion
+and Coding guard log parameter retire with their removed services; current
+discovery/mixed/selected/ancestor privacy cases remain. The shell's current SQL-exhaustion, cancellation-close, launch-refusal,
 U1/U2 settlement, recovery-lineage, scoped-task history, control-conflict and
 initiator-join cases remain in place. This standalone script venue stays outside retired Python
 units and adds no required CI check or E2E trigger. General integration remains
@@ -1152,6 +1176,9 @@ main/TEMP DDL, configuration changes, public/policy/execution/lifetime exclusion
 observer failure, deadline/BaseException cleanup and replaced-file refusal.
 Assertions compare real native whole-FK statements, original counters and
 public-reader refusal categories. No success-stub validator or fabricated epoch.
+The initial native-limit cases reopen the private fresh-v2 database before
+lowering limits, so setup's cached statements cannot affect SQL preparation.
+Exact refusal comparisons, zero hits, no certificate and snapshot cleanup remain required.
 These focused cases do not replace the entire v3 corruption/fault matrix or
 current-data writable sizing. Run full schema-load3.12/3.14 plus local_ci all as
 an exact-clean-head durable job; required hosted checks remain lint/static only.
@@ -1159,8 +1186,9 @@ an exact-clean-head durable job; required hosted checks remain lint/static only.
 I2 extends the same keeper: `--sequential-load` observes native SQL from before
 Database construction through real recovery, projection, profile reconciliation
 and all currently eligible selectors, including auxiliary/reference connections.
-Each complete candidate executes one whole FK check and one native queued-result
-and metadata-result scan. The separate `workflow_task_results` metadata scan is
+Each complete candidate executes one whole FK check and one native
+metadata-result scan. The retired Coding queued-result scan is removed with
+its operational reader. The separate `workflow_task_results` metadata scan is
 also observed by its exact table and connection. `--sequential-freshness` selects
 the retained freshness, cumulative-counter, refusal and transaction-custody table
 plus these load cases, without the separate fault/corruption matrices.
@@ -1233,100 +1261,24 @@ domain move or native settlement is claimed. The full venue,
 uncommitted cases preserve the caller transaction and require a fresh complete
 read after rollback.
 
-`--document-coding-corruption` selects nonempty retained document template
-draft/version, authority/binding/context, activation/pointer, historical
-submission/round and exact built-in Coding registration corruption cases.
-The same table includes a retained draft intent with admitted, cancellation-requested
-and prelaunch-cancelled events. Request/scope/authority/principal/effect/host-key
-corruption, final-projection mismatch, event digest/gap and native task cancellation
-mismatch must reach the exact draft-history refusal in all four phases. The
-stored prelaunch history contains no host/session/result or native-settlement claim.
-Two retained document revisions also exercise their joined-event/round/replay
-closures: the first uses the historical opaque preimage with exactly three
-approved receipts, and the second uses a canonical explicit subject with two
-receipts. Both must remain readable together without selecting the newest
-round for an older event. Fifteen corruption rows cover each revision's stored
-digest/round/event revision, the prior event preimage, missing or mismatched
-replay, incomplete receipts, request scope/generation/status and receipt
-proof/scope/generation/outcome. All four phases require the original exact
-semantic refusal and no stale certificate. The original first-submission digest
-case corrupts bytes against the stored digest so the new receipt FK does not
-mask its semantic boundary; the first-round case uses an unused wrong revision
-so the new unique revision does not stop fixture preparation.
-Inert template publication and canonical registration rows prepare private
-storage; historical activation/submission rows do not invoke retired services
-or confer admission. All four first/local/external/uncommitted phases compare
-the complete reader's exact semantic refusal and preserve transaction ownership.
-`--coding-authority-corruption` selects the same table's retained human-import
-and setup issue/withdraw closures. Fourteen import rows cover original command,
-publisher and capture, draft/definition/pins/identity/link, replay request/result,
-native admission issuer/generation and publication state/fence. Fifteen setup
-rows cover both original issue and subsequent withdrawal pins/timestamps/revisions,
-missing issue, stale/missing latest pointer, both admissions/generations and
-publication state/fence. A withdrawn pointer must still validate the complete
-historical issue prefix. Every row runs first/local/external/uncommitted and
-compares the exact public complete-reader refusal, including its causal chain;
-rollback must restore the valid history and require a fresh complete check.
-Fixtures use fixed synthetic archival snapshots and native rows, without current
-setup, role/Allow, repository access, task/run or native-settlement claims.
-Full, `--sequential-reuse`, `--sequential-corruption` and
-`--document-coding-corruption` include these 116 phases.
-`--document-native-corruption` selects 27 additional rows from the same table.
-The private fixture retains a G submission operation and INTEGER native
-result link, plus the complete admitted/claimed/launch-reserved/running/
-callback-recorded/completed draft event chain. Operation ownership, request,
-provenance, timestamp and legacy-source mixing; result-link identity/bytes/digest;
-native result principal/session/status; task principal/status; intent result,
-session, host, claim and cancellation; and callback session/result/digest/
-disposition must refuse through their original submission or draft-history
-boundary. The terminal witness and accepted-result mutations recompute the
-event digest after corruption so they exercise semantic closure. All 108 phases compare
-the exact complete-reader refusal, preserve caller transactions and require
-a fresh complete read after rollback. Full, `--sequential-reuse`,
-`--sequential-corruption` and `--document-coding-corruption` include these cases.
-These are synthetic archival rows; no callback, host or settlement producer is
-invoked. They do not cover the separate H author-handoff/revision/review graph.
-`--author-handoff-corruption` selects 74 rows from that same keeper: 39
-staged H admission/candidate/request, source-generation/event, exact saved pins
-and captured authority/profile-mirror cases, plus 35 completed H graph cases.
-The completed fixture retains its original G operation/INTEGER result link,
-round/request/contributors, reviewer dispatch/stage/callback/effect history,
-native result, receipt/evidence/assignment and joined collection/replay closure.
-It has one agent reviewer; the staged fixture has no G operation or round.
-Collection and terminal-event mutations rehash their payloads (and collection
-replay) so the assertions reach semantic closure. All 296 first/local/external/
-uncommitted phases require the exact public complete-reader refusal and causal
-chain, no stale hit/certificate, preserved caller transactions and a fresh read
-after rollback. Full, reuse, sequential-corruption and document-coding selections
-include these rows. Compiled templates and native rows are synthetic archival
-inputs only: no retired admission, dispatcher, callback, host or settlement
-producer runs. These 74 rows retain the original document/agent family.
-`--document-revision-corruption` selects 259 additional rows in the same keeper:
-42 staged artifact H@2 rows, 35 completed artifact agent-graph rows, 21 human
-receipt rows for each document/artifact family, and 37 return-to-author
-admission rows for each family; each family also has ten staged revision2 rows,
-15 completed agent-review revision2 rows and eight human-review revision2 rows.
-Artifact inputs retain the @4 compiled contract,
-grant, binding, context and null repository relationship. Human receipts retain
-the separate Founder bearer actor, command, findings, captured authority and
-signature proof, with no reviewer task, callback or agent evidence bridge.
-The revision fixture retains the closed changes-requested predecessor, original
-receipt/findings, retired original author, second queued author intent, revision
-context and operation with predecessor, feedback, scope and authority pins.
-Mutations rehash structured payloads to reach semantic closure. The original
-complete reader supplies the exact error/cause; earlier FK, draft and archival
-event-mapping refusals keep their own categories. All 1036 first/local/external/
-uncommitted phases use the same no-stale-certificate, transaction and rollback
-assertions. Full, reuse, sequential-corruption and document-coding selections
-include them. Staged revision2 retains its running original author and exact
-G operation/provenance without a result link or review round. Completed revision2
-retains the second author callback/terminal/result link, both authors' contribution
-history, @3 request/receipt and collection/replay; agent and human variants keep
-their separate native evidence. The original current-assignment row is replaced
-only when the second agent receipt becomes current, while old receipts and
-events survive. Coding applicability is recorded in the map below.
-No retired admission, return, human-signature, host or settlement
-producer is invoked by these synthetic archival fixtures.
+`--dormant-source-corruption` selects nine retained immutable source cases
+(document and dormant Coding seed) in all four original phases. The fixture
+contains no old operational graph or registration writer. Complete and load
+readers must agree on canonical bytes/digests, storage classes, draft/version
+pins and equality, identity/version links and current pointers. The generic
+refusal category is `workflow_source_data_corrupt`; no old release grammar is
+replayed. Transaction custody, certificate invalidation and fresh validation
+after rollback keep their original assertions.
+
+Old document graph and Coding setup/import/mapping/source/start reconstruction
+matrices and their private fixtures retire with the detached P20/P21 readers.
+Only those retired operational protocols lose their tests. Current schema,
+metadata, source/index/FK/native/physical, budget and non-workflow cases stay.
+I2-C6 keeps the public complete/cutover refusal on positive retired operational
+data and unchanged durable bytes/history. Current selected/complete readers,
+Start recognition, completion-audit comparison, mixed cancellation and original
+A/C/retained ledgers remain independently covered by their existing groups.
+
 `--sequential-uncommitted` selects the preceding sequential definition/settings/
 pin/native/mark/output/schema/index/FK rows inside explicit caller transactions,
 including restored triggers and rollback followed by a fresh complete read.
@@ -1341,13 +1293,7 @@ custody. This records I2's loss of load-time physical-only defect detection.
 Uncommitted rollback restores the index/table relationship and requires a fresh
 complete check. Full, `--sequential-reuse` and `--sequential-corruption` include
 these cases. No live database, raw page write or production hook is involved.
-`--coding-history-corruption` selects the same keeper's 226 distinct Coding
-mapping/settings/custody/nonallocating-source rows. Each has a passing nonempty
-complete-reader baseline and the original four phase assertions. The native
-release_identity CHECK is suspended only during the one synthetic mutation and
-restored to its exact prior value in finally; the pinned first refusal remains
-coding_mapping_history_invalid. No corrupt row is silently omitted.
-For A0b-2's capacity disposition, see the [storage contract](sequential-workflow-storage.md):
+For A0b-2's capacity disposition, see the [storage contract](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b):
 installed happyranch's default FIRST/attempted NEXT is recorded as expected
 refusal with zero changes/certificate/observer leaks and an original-base
 comparison; its successful capacity gate moves to I2. All caps/checks remain.
@@ -1382,7 +1328,7 @@ The PR records attributable RED, byte-exact production restoration and GREEN.
 `full_consumer_scan` is a source audit of current/versioned history consumers,
 not behavioral proof. S9 explicitly defers naming extraction because its full
 generic consumer migration exceeds the closed set. No extraction identity test
-or new verifier/venue is introduced; `scripts/verify_coding_readers.py` keeps its
+or new verifier/venue is introduced; the retired v1 campaign formerly kept its
 original bounded legacy-read responsibility unchanged. Full Python3.12/3.14
 schema verification belongs to the manager at the final reviewed head. Local
 Source Boundary Lint and Node24 Web static equivalents remain required; no
@@ -1424,10 +1370,10 @@ uncommitted rollback.
 | 7: lost observer/classification/callback; sticky failure; cancellation/BaseException; primary and cleanup custody | Trace custody composition, independent exit order, equal callbacks, sticky ValueError/TraceAbort, failed cleanup preserving primary; `sequential observer failure: installation/delivery/classification/lost native slot`; `sequential BaseException: owned snapshot cleanup failure preserves primary and disables reuse`. `trace custody: CancelledError preserves primary, clears owner and restores outer observer` raises the actual asyncio cancellation class after a certified read; no production session or OS signal is launched. |
 | 7: original deadline at acquisition/integrity/release and borrowed intervals | `sequential whole deadline: first/primed source/changed target` x entry/integrity/release; `sequential deadline: hit acquisition expiry preserves original deadline and cleanup`; `sequential borrowed deadline: source/target`, with exact causal allowance/deadline attribution. |
 | 8: sequential definitions/settings/pins/marks/native references/output/schema/index/FK | `corruptions` table, all four phases, including integer-FK and mark/native/reference corruption; `physical missing index entry`/`physical surplus index entry` restore exact schema before the explicit I1 full checker refuses; logical readers retain the expected result under I2. |
-| 8: retained Pause/move/name and document/Coding import/setup | `retained_corruptions`, `document_coding_corruptions`, `coding_import_corruptions`, `coding_setup_corruptions`; paired whole native/public outcomes, all four phases. |
-| 8: G native attempt/callback/result; H staged/completed graphs and artifact/human variants; I predecessor/feedback/return/staged/completed revision2 | `document_native_corruptions` (27 rows/108 phases); `author_handoff_corruptions` and `author_graph_corruptions`; `family_corruptions` names each H artifact/human and I agent/human/document/artifact variant. The PR lists every row and its keeper. Code-change H is NOT APPLICABLE: no positive complete-reader owner, workflow_schema.py:1838-1863 requires document and null repository closure (step12/13). |
+| 8: retained Pause/move/name, dormant source and Coding import/setup | `retained_corruptions`, `dormant_source_corruptions`, `coding_import_corruptions`, `coding_setup_corruptions`; paired whole native/public outcomes, all four phases. |
+| 8: retired document dispatch/submission/handoff/review/revision grammar | Removed with the P20 semantic validators. I2-C6 preserves public refusal and exact durable-row/cutover-history equality for unsupported positive operational data. Generic source/schema/index/FK/native and physical integrity cases remain. |
 | 8: Coding mapping/settings; nonallocating source operation/capability/native ancestry/results | `coding_history_checks` names each predicate and original file:line; 106 role/settings plus 120 custody/source rows. The source fixture has a completed native source, nonempty ancestry and later result, original setup/custody mapping, root capability and refinement, original capture and ordered operations, with zero Coding runs. The complete baseline passes before mutation. |
-| 8: Coding start/native attempt/event/return/cancellation queued-family predicates | NOT APPLICABLE where every positive complete baseline enrolls old queued-family tasks. coding_source_history.py:35-51 and coding_start_history.py:40-49/300-302 reconstruct 27 columns; :473-515 (task enrollment at :512-515) unconditionally enrolls the replayed task rows, including terminal states. workflow_coding_schema.py:603-630/690/701-703/750-751 compares all 30 actual columns. Fresh old starts are retired at sequential_release.py:77. Step20's original conflict records and the nonqueued cancelled-graph attempt show `read_queued` returning the cancelled graph before the same exact full-row refusal. Nonallocating source rows above remain applicable. Native journal Coding owners require that graph at coding_native_history.py:889-917; ordinary retained cancellations require nonempty run anchors at _coding_cancellation_history.py:251-259. No standalone positive bypass exists. |
+| 8: Coding start/native attempt/event/return/cancellation queued-family predicates | NOT APPLICABLE where every positive complete baseline enrolls old queued-family tasks. coding_source_history.py:35-51 and coding_start_history.py:40-49/300-302 reconstruct 27 columns; :473-515 (task enrollment at :512-515) unconditionally enrolls the replayed task rows, including terminal states. workflow_coding_schema.py:603-630/690/701-703/750-751 compares all 30 actual columns. Fresh old starts are retired at sequential_release.py:77. Step20's original conflict records and the nonqueued cancelled-graph attempt show the former queued reader (retired by THR-336 cleanup B) returning the cancelled graph before the same exact full-row refusal. Nonallocating source rows above remain applicable. Native journal Coding owners require that graph at coding_native_history.py:889-917; ordinary retained cancellations require nonempty run anchors at _coding_cancellation_history.py:251-259. No standalone positive bypass exists. |
 | 8: allocating C0/C1 and downstream P capability variants without a queued run | NOT APPLICABLE to the nonallocating complete source family: _coding_source_admission.py:73-75 explicitly requires source level and NULL issuer.result_id. Queued allocating/history predicates remain under the preceding step20 disposition. Direct-reader-only validity cannot replace a passing complete baseline. |
 | 8: SQL/deadline/row/byte/traversal exhaustion at original caps | `sequential SQL exhaustion: A/B/C/L first/changed source/changed target` uses real VM work inside original 2M/32M meters; cumulative consumed/accepted_rows/traversed cases and the deadline cases above preserve exact original categories, counters and caller ownership. |
 | 9: all native classes; nullable NULL; booleans/integer limits; finite/nonfinite REAL; UTF8/NUL/suffix | `gate_cases`: native-classes-NUL-multibyte, nullable-NULL/nullable-text, empty-text/empty-blob, SQL-TRUE-integer/SQL-FALSE-integer, minimum-integer-cell/maximum-integer-cell, real-is-integer/integer-is-real, nonfinite-real, invalid-UTF8 and NUL-suffix-byte-limit. Successful rows assert exact native Python types as well as values. JSON bool rejection additionally has the named Coding settings generation cases. |
@@ -1493,7 +1439,7 @@ fixture, so it proves neither serving time nor production-size savings.
 It starts no daemon/worker and adds no CI selection, trigger or dependency;
 retired Python units, general integration and Product E2E are not executed.
 
-After P10, S2a schema2 observes real final storage on private databases. Its
+After P11, S2a schema2 observes real final storage on private databases. Its
 schema2 constraint fixture uses the production fresh-org initializer directly:
 
 ```bash
@@ -1501,12 +1447,15 @@ WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --schema2=
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --schema2=all
 ```
 
-Named selectors: `two_runs_one_result`, `schema1_preserved`, `one_outstanding`.
+Named selectors: `two_runs_one_result`, `engine1_in_schema2`, `one_outstanding`.
 `two_runs_one_result` checks two runs sharing one source task/result, scoped
 operation uniqueness, wait-set ownership, indexed inbox lookup, receipt uniqueness
-and immutable histories. `schema1_preserved` checks ordinary settlement without
-writes on absent/schema1 storage, and engine@1 epoch/content-return semantics plus
-complete/selected readers inside schema2. `one_outstanding` checks selected-visit
+and immutable histories. `engine1_in_schema2` retains engine@1 epoch/content-return
+semantics and complete/selected readers inside schema2. Schema1/upgrade and the
+installer precommit cases are retired with their owners; generic physical
+integrity cases remain under `--install-integrity`. The shared sequential fixture
+uses the real fresh initializer; snapshot consumers retain exact SQL and typed
+row/rowid comparisons. `one_outstanding` checks selected-visit
 uniqueness, the active-pointer FK, counters that cannot reset and immutable
 assignments. The constraint cases also check FKs and refusal to interpret @2
 reference rows as @1 history.
@@ -2666,37 +2615,22 @@ before the original unforced click. Diagnostic JSON, CLI output and screenshots
 survive failure. Locator/component correction awaits that actual admitted
 observation; no hidden-role, force-click or synthetic submission fallback exists.
 
-The retained integration-only `tests/helpers/human_team_history_fixture.py`
-owns feature-authored C5 schema1 history DATA and unchanged seeding. Historical
-IDs, bytes and digests are fixed independently of current writers; they are not
-new callback or migration receipts. C3 uses its independently literal valid
-product-design definition and still requires the actual worker request to return
-403 `manager_required`. C5's explicit-profile case registers an owned inert
-executable through the existing adapter/profile stores and registry validation,
-records bytes/hash/mode and cleanup, and binds the profile through the real API.
-No retired unit module is imported or read by any released L/W selection.
-Two deleted fixture dependencies remain solely in HELD M paths: authority
-`_seed_org` and remote-runner row helpers. They must be resolved before any M
-release; this entry provides no M source-completeness or maintenance proof.
+The integration-only `tests/helpers/human_team_history_fixture.py` retains
+feature-authored schema1 literal DATA and inert explicit-profile setup. Cleanup
+B removes its current old-document graph seeder and C3's template-publish denial
+with the removed compiler/route. Ordinary worker management/policy denials remain.
+The current C5 cases retain real human/default/legacy-agent roster publication,
+unknown-version authority refusal, profile registration, exact eight workspace
+link classifications, unchanged row/file readbacks and closed same-runtime
+reopen. Their result is `current-authority-reopen`; they create no workflow graph.
+Compatible cross-root restore retains its separate HELD positive prerequisite.
+Current-source capture probes do not request old graph admission. Only the
+independently selected exact b317 schema1 positive control runs its historical
+migration/activation path, after the unchanged measured capture. The b317 schema2
+negative remains read-only and refuses. Candidate source is never used to fill
+missing historical runtime services. General integration remains SKIPPED; these
+source changes supply no execution, maintenance or portability qualification.
 
-C5 positive graph admission binds the actual existing fixture runtime
-container to its selected-source API state. Capture and unchanged-domain/file
-readbacks precede that separate graph setup; negative authority admission never
-enters it. TASK10394 corrects the two same-root current-graph preflight assertions:
-the exact eight generated `workspaces/<agent>/CLAUDE.md -> AGENTS.md` links are
-independently checked and must classify as `reject/nonregular`, with top-level
-`eligible=false`, quiescent nested liveness, exact empty blockers and no zombies
-or additional rejection. File/link metadata and non-database contents plus
-logical database rows must remain unchanged across each read-only request;
-SQLite physical pages/sidecars and transient writes are not proved by readback.
-Every existing history/graph/profile/replay assertion still executes after
-closing all owners, including each test-owned read-only SQLite connection,
-and reopening the same registered runtime. Connection transaction contexts
-alone do not close their handles; the unchanged no-WAL assertion precedes
-reopen. This is
-`current-graph-reopen`, never export/restore/migration eligibility or readiness.
-The HELD cross-root `restore=True` branch retains its own positive prerequisite.
-Old empty-rejections assertion failures remain failures at their actual heads.
 
 The selected mode retains passing and failing temporary scenario evidence
 before parent teardown, including real screenshots, C5/C7/refusal receipts,
@@ -3693,13 +3627,7 @@ ROOT TASK-12299 steps12/13/17 allocate F5-R1c/F8-R1c SYNTHETIC reader mechanics,
 separately from the four-module adapter lane above. The maintained parent is:
 
 ```bash
-python -I -S scripts/verify_coding_readers.py \
-  --source-root /absolute/registered/clean/task-worktree \
-  --expected-head FULL_40_HEX_COMMIT \
-  --case-set release-accounting \
-  --history-manifest /absolute/owned/history.json \
-  --environment-manifest /absolute/owned/frozen-environment.json \
-  --output-dir /absolute/owned/task-scratch/new-run
+# Legacy Coding reader campaign removed (THR-336 cleanup B).
 ```
 
 **Acceptance is incomplete until actual complete observations and proof exist.**
@@ -3738,7 +3666,7 @@ reader observations). Step26 / TASK12457 adds the pristine complete-J constructo
 sibling, for66 assigned reader observations plus the unchanged14 safeguards. Full populated
 release/old-document/native fixtures inspect original identity/version/command,
 six typed rows, absent mapping prefix and complete queued outcomes; separate public
-`validate_workflow_schema`/`_validate_installed(data=False)`/`validate_coding_data`
+`validate_workflow_schema` and the former standalone Coding validation entries (retired by THR-336 cleanup B)
 returns remain J/J/None. Source-aware external profiling and SQL observe one
 complete acquisition and shared actual allowance identity, including supplied
 prior consumption and empty-J native typed/JSON discrimination. Wrong allowance
@@ -3772,7 +3700,9 @@ a reduced schema, module mocks or a different isolation mechanism. Source must
 be a registered non-primary worktree at the supplied clean actual commit;
 proof variants likewise require their own real clean local commits. The explicit
 inventory names the existing conservative212-module closure, package ancestors,
-two literal dynamic import targets and fixed `coding.v1.json` resource. Hashes
+two literal dynamic import targets at that historical checkpoint. Cleanup B
+removes the old Coding v1 resource with its operational readers; the historical
+verifier inventory is not current import or package qualification. Hashes
 are derived from actual committed source before/after each invocation, allowing
 an allocated proof commit without replacing its expected head or byte fence.
 Unknown static/dynamic imports, resource access, escaped paths or drift refuse.

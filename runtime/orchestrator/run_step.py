@@ -2026,7 +2026,7 @@ def _drive_human_failed_recovery(orch: "Orchestrator", operation: _HumanFailedRe
     """One synchronous gate attempt on the writer loop, or before serving."""
     if operation.completion.done():
         return
-    org = getattr(getattr(orch, "_workflow_drafts", None), "org", None)
+    org = getattr(getattr(orch, "_workflow_sequential_dispatch", None), "org", None)
     queue = getattr(orch, "_queue", None)
     supervisor = getattr(orch, "_host_supervisor", None)
     if (org is None or (queue is not None and getattr(queue, "_stopping", False))
@@ -2133,7 +2133,7 @@ def _retry_human_failed_recovery(orch: "Orchestrator", operation: _HumanFailedRe
         loop = asyncio.get_running_loop()
     except RuntimeError:
         # Genuine pre-serving startup only; no inherited live controls.
-        org = getattr(getattr(orch, "_workflow_drafts", None), "org", None)
+        org = getattr(getattr(orch, "_workflow_sequential_dispatch", None), "org", None)
         if getattr(orch, "_main_loop", None) is not None or org is None or org.workflow_authority._async_writer_lock.locked():
             operation.finish("recovery_required")
         return
@@ -2894,15 +2894,6 @@ def _consume_completion_report(
             except SequentialRefusal as exc:
                 logger.warning("sequential start held for %s: %s", task_id, exc.code)
             return
-        from runtime.workflows.coding_start import CodingStartError
-        coding = getattr(orch, "_workflow_coding_start", None)
-        if coding is None:
-            logger.warning("coding start unavailable for %s", task_id)
-            return
-        try:
-            coding.consume(RetryClaim.from_task(task, result_row_id=resolved_row_id), decision, report)
-        except CodingStartError as exc:
-            logger.warning("coding start held for %s: %s", task_id, exc.code)
         return
     outcome = _v2_decision_dispatch_gate(orch, task_id, report, resolved_row_id, agent)
     if outcome.kind == _V2_DECISION_DISPATCH_SKIP:
@@ -5097,7 +5088,7 @@ def _kill_jobs_for_terminating_task(
     async def _kill_and_backstop() -> None:
         if human_recovery_operation is not None:
             operation = human_recovery_operation
-            org = getattr(getattr(orch, "_workflow_drafts", None), "org", None)
+            org = getattr(getattr(orch, "_workflow_sequential_dispatch", None), "org", None)
             queue = getattr(orch, "_queue", None)
             supervisor = getattr(orch, "_host_supervisor", None)
             if (org is None or (queue is not None and getattr(queue, "_stopping", False))
@@ -5217,7 +5208,7 @@ def _delegated_reviewer(orch: "Orchestrator", task) -> str:
         from runtime.orchestrator import prompt_loader
         from runtime.orchestrator._paths import OrgPaths
         owner = None if parent is None else parent.assigned_agent
-        org = getattr(getattr(orch, "_workflow_drafts", None), "org", None)
+        org = getattr(getattr(orch, "_workflow_sequential_dispatch", None), "org", None)
         if (org is None or not owner or parent.team != task.team or parent.id == task.id
                 or parent.parent_task_id == task.id or parent.task_type not in ("task", "subtask")):
             return "unknown_manager"
@@ -5860,15 +5851,7 @@ def _enqueue_parent_if_waiting(
         if not returned_source(orch._db, orch._slug, ownership.intent_id, task_id):
             return
     elif ownership.kind != 'legacy':
-        if ownership.kind != 'coding_source_waiting':
-            return
-        # The original source may notify its ordinary caller only after the
-        # independent complete reader admits the committed structural return.
-        from runtime.workflows.coding_start import queued_storage
-        with orch._db._lock:
-            entry = queued_storage(orch._db._conn, orch._slug).runs[ownership.intent_id]
-            if not entry['native'].get('returned') or entry['source']['task_id'] != task_id:
-                return
+        return
     parent_kind = classify_task(orch._db, task.parent_task_id, org_slug=getattr(orch, "_slug", None)).kind
     if parent_kind not in ('legacy', 'seq_source_wait_set'):
         return

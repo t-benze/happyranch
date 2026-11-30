@@ -10,11 +10,13 @@
 > Original CAS/pins, native reservation/safety, authority, locks and budgets stay.
 > [Current reader contract](2026-11-09-sequential-history-reader-d2.md#settings-builtin-registration-and-fresh-creation--thr-404-group-6).
 
-> S2a versioning (THR-336 / TASK-17139): this spec's schema1 history is retained.
-> The separately selected schema2 reference, verified-backup empty-only upgrade,
-> visible nonempty refusal and inert membership/inbox/control records are defined
-> in the [current storage contract](../agent-guides/contracts/reusable-workflows.md#s2a-schema2-reference-inert).
-> A2/A4 keep selecting schema1 until S2b; no live install or @2 admission follows.
+> P11 supersession (THR-336 cleanup B): schema1 creation/reference, the S2b
+> installer and the empty-history upgrade are retired. Only final schema2 is
+> selected; residual schema1 storage refuses, never becoming absent/installable.
+> Engine@1 history within schema2 and original ownership/history semantics stay
+> unchanged. P01 fresh creation remains; existing-org startup never upgrades.
+> Earlier schema1/installer descriptions below are historical attribution.
+> See the [current storage contract](../agent-guides/contracts/reusable-workflows.md#s2a-schema2-reference-inert).
 
 
 > Supersession — 2026-11-16, I2 / Founder THR-336 msg194: full SQLite physical checks are removed from every load/revalidation, cutover recovery/projection/request/replay/get/downgrade and native constructor helper. Full foreign keys and parts 2–7, all budgets/deadlines and callers remain. Explicit install-time full checks and the daily advisory monitor remain separate. See [current policy](2026-11-14-automatic-workflow-setup.md#i2-load-and-revalidation-policy).
@@ -25,7 +27,7 @@ msg95 continues it. This unit delivers only the explicit operator script,
 workflow compatibility-owner installer and maintained contract/runbook parity.
 
 Current contract: [reusable workflows](../agent-guides/contracts/reusable-workflows.md#u2b-explicit-installercheck-source).
-Operator prerequisites and limits: [storage runbook](../operations/sequential-workflow-storage.md).
+Operator prerequisites and limits: [storage runbook](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
 The original sequential/ownership DDL literals and complete readers remain owners;
 U2a history is preserved in 2026-11-08-sequential-storage-u2a.md.
 
@@ -47,7 +49,7 @@ legacy expression after ending only the selector's own snapshot. The SAME full
 read returns its genuine retained tuple with original caller budget, delta
 accounting, absolute deadline and provisional advances. No shared-reader/global
 recognition, reference/DDL/cap change, cached target or escaped authenticated
-context is added. OrgState ordering, install_or_recover, rollback/close ownership,
+context is added. OrgState ordering, current fresh creation, rollback/close ownership,
 and native builtin-registration safety remain unchanged.
 
 Real-installer J document-workload and J Coding-schema-only layouts are the

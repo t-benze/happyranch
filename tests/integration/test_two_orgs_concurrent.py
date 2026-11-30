@@ -1171,58 +1171,21 @@ def test_startup_isolation_admission(startup_case: _StartupCase, boundary: str,
 
 
 def _startup_workflow_control(case: _StartupCase, state: object, org: object) -> None:
-    """Real supported activation -> admission_writer -> domain-store COMMIT.
+    """Real current authority writer commits an ordinary synthetic task.
 
-    Fresh fixture schema, real local bearer route and canonical principals.
-    No manufactured task/SID/result, no replaced capture, no guard bypass.
-    The author intent is observed queued; this is not an execution claim.
+    Retired document activation cannot supply this positive control. Native
+    ordinary task/ownership insertion still proves this owner reaches COMMIT.
     """
-    from fastapi.testclient import TestClient
-    from runtime.daemon.app import create_app
-    client = TestClient(create_app(state))
-    client.headers.update(_auth_headers())
-    base = '/api/v1/orgs/' + org.slug
-    definition = dict(kind='product-design', schema_version=1,
-        description='Startup isolation document admission control',
-        author=dict(role='product-lead', kind='agent', artifact='immutable-prd-revision'),
-        reviewers=[dict(role='founder', kind='human'), dict(role='implementer', kind='agent'), dict(role='tester', kind='agent')],
-        approval=dict(mode='all', revision='current', required_roles=['founder', 'implementer', 'tester']),
-        request_changes=dict(action='return-to-author'))
-    try:
-        published = client.post(base + '/workflows/templates/publish', json=dict(
-            operation_key='startup-control-template', team_slug='engineering', template_name='startup-control',
-            expected_current_version=0, definition=definition))
-        assert published.status_code == 201, published.text
-        template = published.json()
-        enabled = client.post(base + '/workflows/cutover/requests', json=dict(
-            operation_key='startup-synthetic-enable', action='enable', expected_generation=1))
-        assert enabled.status_code == 200 and enabled.json()['state'] == 'enabled', enabled.text
-        ready = org.workflow_authority.capture_admission().ready
-        body = dict(operation_key='startup-control-activation', instance_id='startup-control', expected_activation_revision=0,
-            template={key: template[key] for key in ('identity_id', 'version', 'definition_digest')},
-            authority=dict(namespace=ready.namespace, generation=ready.generation, snapshot_digest=ready.snapshot_digest),
-            scope=dict(brief='Synthetic bounded document admission control.'),
-            bindings={'product-lead': dict(kind='agent', principal='engineering_head', team='engineering'),
-                'founder': dict(kind='human', principal='founder', team=None),
-                'implementer': dict(kind='agent', principal='dev_agent', team='engineering'),
-                'tester': dict(kind='agent', principal='code_reviewer', team='engineering')},
-            eligible_replacements={role: [] for role in ('product-lead', 'founder', 'implementer', 'tester')},
-            allowed_actions=['draft-document', 'submit-immutable-document', 'collect-review', 'approve-planning-input', 'return-to-author'], inputs=[])
-        response = client.post(base + '/workflows/activations', json=body)
-        assert response.status_code == 201, response.text
-        receipt = response.json()
-        rows = _startup_rows(org)
-        task = next(r for r in rows['tasks'] if r['id'] == receipt['root_task_id'])
-        intent = next(r for r in rows['workflow_draft_dispatch_intents'] if r['id'] == receipt['intent_id'])
-        context = next(r for r in rows['workflow_contexts'] if r['id'] == intent['context_id'])
-        assert task['assigned_agent'] == 'engineering_head' and task['status'] == 'pending'
-        assert intent['state'] == 'queued' and intent['session_id'] is None and intent['host_launch_started'] == 0
-        assert hashlib.sha256(context['context_bytes']).hexdigest() == context['context_digest'] == receipt['context_digest']
-        assert json.loads(context['context_bytes'])['authority_snapshot'] == json.loads(ready.snapshot_bytes)
-        assert rows['task_results'] == []
-        _startup_record(case.request, 'workflow-business-committed', receipt=receipt, rows=rows)
-    finally:
-        client.close()
+    from runtime.models import TaskRecord
+    capture = org.workflow_authority.capture_admission()
+    task = TaskRecord(id='TASK-startup-authority-control', assigned_agent='engineering_head',
+        team='engineering', brief='Synthetic ordinary admission control')
+    with org.workflow_authority.admission_writer(capture):
+        org.db._insert_task_uncommitted(task)
+    rows = _startup_rows(org)
+    assert next(r for r in rows['tasks'] if r['id'] == task.id)['status'] == 'pending'
+    assert rows['task_results'] == []
+    _startup_record(case.request, 'ordinary-authority-committed', task_id=task.id, rows=rows)
 
 
 def _startup_producer_inputs(case: _StartupCase, orgs: tuple, boundary: str, *, selected_now: datetime | None = None) -> dict:

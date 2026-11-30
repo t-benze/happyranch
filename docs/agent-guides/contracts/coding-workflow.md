@@ -1,5 +1,79 @@
 # Coding workflow contracts
 
+THR-336 cleanup B disconnects the old Coding start decision, callback,
+progression, cancellation and rediscovery mounts. Singular starts accept only
+`workflow-sequential-start@1`; unsupported formats refuse before persisting a
+result. Generic Start@2 admission/continuation and current sequential callback,
+notification and cancellation custody remain with their original owners.
+Dormant old rows grant no operation; sequential original pins and uncertainty
+remain intact.
+
+THR-336 cleanup B retires the legacy Coding catalog/import, mappings/role
+selection, run/final-manager HTTP routes and Coding CLI family. The older
+source/history sections below do not expose those transports. Current sequential
+Start/compose/cancel-close and selected live Final retain their own APIs and
+shared local safeguards; stored pilot/history pins and dormant seed rows remain.
+
+THR-336 cleanup B also removes the old Coding host setup coordinator and v1
+reader campaign. Current sequential setup helpers, presets and bounded readers
+retain their existing contracts; historical host/campaign instructions grant no
+operation. The migration-only idle helper retires with its final setup consumer.
+
+Current local Final validates required-check evidence in
+`cli.commands.workflow_final_local`: the exact two lint names, strict positive
+INTEGER check/run IDs, SHA1 head, completed/success status and aware ordered
+timestamps retain their prior grammar and error type. Sequential Final uses the
+same GitHub-origin validator. The evidence model remains strict, extra-forbidden
+and non-frozen; this move grants no PR action or merge authority.
+
+Org load no longer calls the old Coding v1 built-in registration writer, and
+that writer is removed. Current sequential catalog registration keeps its
+existing native census instance, reservations, target/delta checks and
+selected definition/settings-chain replay with no run roots. The v1 resource capability reader retires with its final old library consumers.
+The current native census instance remains available to sequential registration.
+Dormant stored seed rows are untouched. The retained inventory uses `None` for its three retired-model annotations;
+runtime values, frozen shape, field order and certificate custody stay unchanged.
+
+Mixed cancellation no longer mounts the retired Coding or document inner
+writers. The selected closure must contain only ordinary or current sequential
+owners before any native mutation. Source/target certificates, same-snapshot
+absence-or-complete fallback, original ledgers and deadlines, reverse-dependency
+checks and opaque native-owner capture/handoff retain their existing custody.
+
+
+The caller-first K02 cleanup removes the unmounted old start service, its readiness and
+cancellation entry points, old progression writers/recovery callers, and standalone
+capability-read entry. Their shared exception and history helpers remain only for
+surviving retained readers. Current sequential Start, Return, mixed cancellation, native
+terminal observations and Pause owners keep their existing providers and contracts.
+
+
+THR-336 cleanup B detaches the old Coding setup/import/mapping/queued semantic
+loader. Complete current reads instead retain generic dormant source byte/hash,
+storage-class, marker and FK/link integrity, and refuse positive old operational
+data. Dormant seed rows are neither rewritten nor deleted. Current sequential
+source recognition and native completion-audit equality keep their existing
+providers, same-snapshot proofs and original retained allowance. The complete
+fallback, A-schema/C-selected charges, cumulative counters, deadlines and SQL
+hook restoration remain unchanged; uncertain or positive references never become
+an EMPTY certificate or receive fresh credit. This source change grants no live
+migration, settings, admission or execution authority.
+
+The old Coding source capture, settings publication/view and mapping-admission
+library definitions retire after their final old callers. Current native
+completion, typed storage and retained-absence helpers remain in their existing
+providers with unchanged validation and allowance.
+
+Old source/capability/setup replay is removed. All six native storage tuples
+stay in their original provider for current validation and retained absence.
+
+Retired release/template/settings publication grammar and old saved mapping
+models are removed. Shared strict JSON, typed byte/hash comparison and work
+accounting helpers remain for current readers and native census.
+
+Old Coding start/role/saved-source models are removed after their last semantic
+callers. The current generic Start and callback models remain independently owned.
+
 ## R2 B2+B3 Start@2
 
 THR-336 msg472 current precedence for Coding v3: each launch must supply all four
@@ -188,7 +262,8 @@ old layouts/pins/journals, installed owner indexes and complete independent
 schema comparisons remain intact. Marked storage requires compatible readers;
 this source change authorizes no live migration, enablement or workflow start.
 
-## Current built-in coding definition — ROOT13509 / THR320seq304
+<a id="current-built-in-coding-definition--root13509--thr320seq304"></a>
+## Historical Coding v1 built-in definition — ROOT13509 / THR320seq304
 
 Normally admitted orgs receive the unchanged packaged coding v1 definition
 without a human import. Normal org recovery constructs the private immutable
@@ -262,7 +337,8 @@ The twelve-object loaded observer does not attest this registrar/resolver.
 Source/static delivery is not deployment, loaded identity, settings persistence
 or scratch acceptance. Those and ordinary coding admission remain root-owned.
 
-## Current coding storage and setup — ROOT13150 / THR320seq261/267
+<a id="current-coding-storage-and-setup--root13150--thr320seq261267"></a>
+## Historical Coding v1 storage and setup — ROOT13150 / THR320seq261/267
 
 THR-404 group 6 scopes sequential Setup Save/Allow/Disable and immutable operation
 lookup to the selected definition identity's full settings/operation/receipt chain,
@@ -369,8 +445,7 @@ source/UI/loaded-object and original operation/receipt custody. Its normal run
 no longer invokes F/E→G→H→I→J migrations. The original supported deployment/start
 owns inert coding initialization; post-start revalidation requires complete
 coding storage on each normally admitted selected-runtime org, with document
-identity unchanged except I+coding=J. Existing explicit document migration tools
-remain separate. No old-folder or historical uncertainty settlement is a new
+identity unchanged except I+coding=J. The explicit document migration commands are retired. No old-folder or historical uncertainty settlement is a new
 initialization prerequisite. Missing settings projects Disabled; installation
 writes no settings, import, roles, grants or run and preserves Explicit settings.
 The twelve selected loaded-object producer/consumer bindings remain matched;
@@ -465,7 +540,8 @@ SessionTracker SKIPPED24342; Swift UNEXECUTED/FOUNDER-EXEMPTED/NONBLOCKING32093.
 
 
 <!-- K3a result-owned queued bootstrap: TASK12003 / ROOT10693 step87 -->
-## Result-owned coding start and queued ownership (K3a)
+<a id="result-owned-coding-start-and-queued-ownership-k3a"></a>
+## Historical Coding v1 start and queued ownership (K3a)
 
 The new closed manager decision is exactly `{action:workflow_start,workflow:COMMAND}`.
 `COMMAND` is canonical `workflow-coding-start@1` with exactly
@@ -473,7 +549,7 @@ The new closed manager decision is exactly `{action:workflow_start,workflow:COMM
 are the existing exact pins. Work is exactly `brief,repository_id,object_format,base,paths`:
 nonempty brief at most16384 UTF8 bytes, full lowercase SHA1/SHA256 base, and1..64
 validated relative selectors. There is no developer head before genuine output.
-`happyranch workflows coding run-start --from-file ABS --emit-decision` validates
+the retired legacy Coding command validates
 and prints only this decision for the initiating manager's own final callback.
 It contacts no daemon and allocates nothing. No fresh HTTP allocation route exists.
 
@@ -627,8 +703,8 @@ control/terminal writers remain later root-owned work. The initial selected move
 projection is historical; PR-3b removes the unused move-only closure reader.
 Current coding ownership and strict saved history remain unchanged.
 
-GET `/api/v1/orgs/{slug}/workflows/coding/runs/{instance_id}?session_id=CURRENT`
-and `workflows coding run-show INSTANCE --org ORG --session-id CURRENT --json`
+GET the retired legacy Coding HTTP transport
+and the retired legacy Coding command
 reuse current executable-manager loopback/session admission. Only the original
 source-manager principal may select metadata, before private run decoding;
 current mapping/effective-role authority is checked again. Closed
@@ -654,7 +730,8 @@ remain on sole ROOT10693. No live migration/assignment/deploy/restart/enable/cut
 
 
 <!-- Active coding contract: Founder THR139 seq640 / ROOT10693 step79 -->
-## Active coding contract — agent-read subjects (seq640)
+<a id="active-coding-contract--agent-read-subjects-seq640"></a>
+## Historical Coding v1 contract — agent-read subjects (seq640)
 
 Founder THR139 seq640 supersedes the earlier seq559/562 coding content-serving
 prerequisites and the historical K2b setup/mapping/source checkpoints below.
@@ -706,11 +783,11 @@ remain required. No new reader-only publication or replacement authority framewo
 ## Agent-read role defaults and pinned selection (seq640)
 
 K2c adds current executable-manager CLI POST/GET
-`/api/v1/orgs/{slug}/workflows/coding/mappings?session_id=CURRENT` and
-nonallocating POST `/api/v1/orgs/{slug}/workflows/coding/role-selections?session_id=CURRENT`.
+the retired legacy Coding HTTP transport and
+nonallocating POST the retired legacy Coding HTTP transport.
 These reuse existing native task-session/Pause/publication admission, with
 no bearer fallback, browser or remote connector reachability. CLI forms are
-`workflows coding mapping-publish --org ORG --session-id CURRENT --from-file ABS --json`,
+the retired legacy Coding command,
 `mapping-show --org ORG --session-id CURRENT --json`, and
 `role-select --org ORG --session-id CURRENT --from-file ABS --json`.
 Keep the original file/key on transport loss; no automatic retry.
@@ -809,8 +886,7 @@ No live migration/grant/assignment/deployment/restart/cutover/trial renewal foll
 Agent-only loopback POST `/workflows/coding/sources?session_id=CURRENT` and
 GET `/workflows/coding/sources/{authorization_id}?session_id=CURRENT` use the
 existing current manager transport, without bearer fallback or browser/remote
-reachability. CLI `workflows coding source-mint --org ORG --session-id CURRENT
---from-file ABS --json` and `source-show AUTHORIZATION --org ORG --session-id
+reachability. CLI the retired legacy Coding command and `source-show AUTHORIZATION --org ORG --session-id
 CURRENT --json` preserve one original file/key, with no automatic retry.
 Canonical bounded64KiB `workflow-coding-source-command@1` is exactly
 `{format,operation_key,parent_id,mapping:{id,generation,digest},action,work}`;
@@ -869,7 +945,7 @@ UNEXECUTED/FOUNDER-WAIVED139429/430. No live setup/adoption/grant/assignment fol
 
 SAME incomplete OPEN DRAFT PR1083 now includes the explicit nonallocating
 mapping writer and every own saved/native/current/cold/public/CLI consumer.
-POST `/api/v1/orgs/{slug}/workflows/coding/mappings?session_id=CURRENT`
+POST the retired legacy Coding HTTP transport
 accepts canonical `workflow-coding-mapping-command@1` with only
 `format,operation_key,expected_generation,mapping`; mapping has exactly
 `release,roles,eligible_replacements,repository_selectors,authority`. Each of
@@ -881,8 +957,7 @@ current setup/role/store eligibility. Both return the closed six-field
 `workflow-coding-mapping-receipt@1 {format,id,generation,mapping_digest,mapping,replayed}`.
 POST is201/new or200/exact replay, GET200; missing selection404, malformed422,
 revoked manager/scope403 and unavailable/stale/conflicting admission409.
-CLI `workflows coding mapping-publish --org ORG --session-id CURRENT
---from-file ABS --json` and `mapping-show --org ORG --session-id CURRENT --json`
+CLI the retired legacy Coding command and `mapping-show --org ORG --session-id CURRENT --json`
 use actual loopback session transport, without bearer fallback or automatic
 retry. Preserve the original key/file after transport loss. Both routes remain
 browser-excluded and native remote-denied on raw and normalized candidates
@@ -983,7 +1058,7 @@ remains DRAFT/unmerged until mapping/adoption/current K1 and source attenuation
 with actual nonallocating task/SID/invocation/Pause/ancestor capture producers and
 all their own readers are complete. First coding-run writer is K3, not this unit.
 
-POST `/api/v1/orgs/{slug}/workflows/release-templates/coding/1/import` uses the
+POST the retired legacy Coding HTTP transport uses the
 existing Founder human predicate and current native authority admission. It takes
 only canonical UTF8 `workflow-coding-release-import-command@1` with exactly
 `format,operation_key,expected_current_version`; the selector is INTEGER 0..1 (only0 can create the fixed version1) and
@@ -998,7 +1073,7 @@ grant. Manager import remains unavailable until genuine source attenuation and
 nonallocating admission producers ship on SAME K2b; identity/setup alone is not
 machine authority. Existing org/team publication grammar remains unchanged.
 
-CLI `happyranch workflows coding release-import --org ORG --from-file ABS --json`
+CLI the retired legacy Coding command
 sends the complete original file once with existing human transport; keep its
 original key/file after transport loss. `release-import-show --org ORG --json`
 uses GET on the SAME path. Both return a closed
@@ -1072,7 +1147,7 @@ issue; its new immutable issuance is an inactive tombstone. No body identity,
 agent session, bearer forwarding, query parameters or automatic retry is allowed.
 Existing `_require_human` derives the Founder principal on the server.
 
-CLI `happyranch workflows coding capability-set --org ORG --from-file ABS --json`
+CLI the retired legacy Coding command
 uses existing human transport and preserves the full original canonical command.
 GET `/api/v1/orgs/{slug}/workflows/coding/capabilities/{setup_key}` returns only
 the selected closed `workflow-coding-capability-setup-receipt@1`: original
@@ -1116,10 +1191,9 @@ Fresh FULL independent review and same-final-head scoped SOURCE QA return to
 SAME sole ROOT10693. No setup-only merge or complete K2b acceptance is claimed.
 
 **Disabled coding release catalog K0 — Founder THR139seq562/563, ROOT TASK10693.**
-GET `/api/v1/orgs/{slug}/workflows/release-templates/coding/1` authenticates the
+GET the retired legacy Coding HTTP transport authenticates the
 existing bearer and resolves an existing org before reading the constant package
-resource. CLI `happyranch workflows release-template coding --version 1 --org ORG
---json` calls that GET and validates the same closed receipt. Exactly634 canonical
+resource. CLI the retired legacy release-catalog command calls that GET and validates the same closed receipt. Exactly634 canonical
 UTF8 bytes pin SHA256 `6ee02be98738d3c95fe584b165abe07d0dbef66e510133c117ee0d62c953cad8`.
 The matched `workflow-release-template@1` receipt exposes exact bytes/base64,
 identity/version/digest and compiler/validator/source pins; readiness is ALWAYS
@@ -1218,8 +1292,8 @@ Exceptions/unexpected layout remain unavailable. Other fifth-history layouts
 retain their F/E/G/H/I paths; old families keep their construction and digests.
 The strict fresh-J initializer still requires empty native operational storage
 and valid remote markers; it correctly refuses this retained sequence row.
-Neither that guard nor any real migration changes; calling the real coding
-migration here would recurse through reference validation. A2 fresh POST
+That fresh-creation guard remains unchanged; independent references do not
+invoke retired workflow migration primitives. A2 fresh POST
 `/orgs` creates J + Coding + sequential storage + ownership-2; startup
 with an absent DB stays historical. Existing startup/reopen/enable only validates.
 Empty J uses the existing I draft/submission/handoff/
@@ -1227,62 +1301,20 @@ revision and document drain readers. Any J, even empty, blocks pre-J downgrade;
 retain compatible J code or a separately approved verified pre-J backup. No
 stripping, automatic migration or old-reader downgrade claim follows.
 
-Historical offline document/coding transitions remain separately owned,
-with target inspection; normal coding setup no longer requires that chain; submission/coding check3 differ from
-exact handoff/revision migration-required1, and refused1 stops. The first three
-writers remove only --check; coding requires --confirm-cooperative-offline.
+The former document/coding offline migration chain is retired. Current
+sequential setup retains its own path, lifecycle and original-owner checks.
 Exact import absence is HTTP404 coding_release_import_not_found/CLI1, never
 empty success or clearance of uncertain original file/key/body/effects/new-key
 retry. Founder save remains Admission Disabled; operational acceptance stays
 NOT RUN/open. See the ordered-coding-workflow spec's historical compatibility
 operator guidance for the host/offline/backup/owner prerequisites.
 
-The operator source `scripts/migrate_workflow_coding_schema.py --runtime-root
-/absolute/runtime --org ORG [--check] [--confirm-cooperative-offline]` implements
-the approved cooperative offline I→J path. All invocations open read-only first:
-valid I --check returns3 (migration needed), compatible empty J replay returns0,
-and invalid or unavailable observations return1. Only exact I with explicit
-cooperative offline confirmation can reopen mode=rw. The independently resolved
-owned org path and pre-open device/inode/mode observation bind the RO PRAGMA
-main path; ORIGINAL identity survives RO close/RW reopen, is compared before
-and after writer open, after BEGIN EXCLUSIVE and before commit. Main/path and
-attachment checks, regular/single-link/current uid, org root/slug/marker and
-symlink constraints retain the shipped G pattern. Missing observations or known
-path/file/lifecycle drift refuse with original-owner remediation; the writer's
-replacement file never becomes a new source baseline.
-
-This is cooperative pathname/file observation, not independent native descriptor
-proof or hostile/direct same-user swap protection. Founder270 approving265/269
-and Founder562 preserve that limit. Step43 withdraws step41/42's excess native
-opened-file bridge requirement; their categorical binding_unavailable refusal,
-FAILED11447 and adverse11446/11448 receipts remain historical. No native bridge,
-extension/dependency/VFS/raw-pointer/ctypes change is supplied or needed under
-this model. Direct same-user file/DB swapping between observations remains a
-disclosed cooperative limit; source-only delivery cannot certify its behavior.
-
-Writes require positive current stopped state and complete current writer,
-preparation and process exclusion throughout the affected registered-runtime,
-normal-org/shared-daemon/store/source/environment and cooperative-other-host
-window, including publications, profiles, moves, recovery and competing restarts.
-Establish human control before constructor effects or a preceding source update;
-repeat supported scope/process/lifecycle/identity observations before and after
-effects and keep the original SQLite reservations. One census, PID absence or a
-human yes alone is insufficient; unavailable present exclusion still refuses.
-Historical pending jobs on ended owners, nonquiescent receipts, failed old
-preparations/started audits and retained relocation storage alone require no
-closure certification. Preserve their labels/ownership/keys/bytes; never settle,
-relabel, clear or replay them. Current tasks, automatically consumable pending
-work, source-result processing and current publication/profile/Pause/move/recovery
-owners still hold. Complete data/history validation remains separate. This is
-cooperative exclusion, not a cross-host lock, hostile same-user or hard real-time
-guarantee. The original supported stop must succeed if attempted; independently
-selected already-stopped entry skips stop without reconstructing old shutdown.
-Exact I/source SQL types/rowids/bytes/FKs, unchanged retained equality, four empty
-additions, complete independent J validation, FK ON and rollback remain required.
-The primitive receives the script's original source identity and independently
-compares it, never derives a replacement baseline. Runnable source is supplied;
-valid check/replay/migration/rollback and drift refusal remain UNEXECUTED, with
-no migration-safety or OS isolation claim. Earlier scripts keep original targets.
+The cooperative offline I→J workflow migration command and primitive are retired
+under THR-336 cleanup B. No existing-org document/coding upgrade path remains.
+Fresh org creation uses final schema2 directly. Current path/identity observations,
+complete readers, generic byte/hash/FK checks, dormant builtin seed bytes and
+original-owner uncertainty remain unchanged. Retiring source grants no live
+operation, owner clearance, data rewrite, downgrade or schema DROP.
 
 The finite shared discriminator inventory covers typed scalar fields and
 structured metadata using the same rules. Malformed lexical member scanning
@@ -1314,7 +1346,8 @@ QA and Source Boundary Lint + Web Lint(Node24)/local all remain required, follow
 by manager guarded merge. Root owns K2a2–K6 and operational/real-agent acceptance.
 
 
-## Saved coding grammar source — K2a2a
+<a id="saved-coding-grammar-source--k2a2a"></a>
+## Historical saved Coding grammar — K2a2a
 
 Sole ROOT TASK10693, manager step48 and Founder THR139seq562/559/329
 bound `runtime/workflows/coding_saved_records.py` to pure, unmounted saved-record
@@ -1367,7 +1400,8 @@ no behavioral or test-authoring PASS. Fresh FULL independent review then
 same-final-head scoped SOURCE QA and manager guarded merge remain required.
 
 
-## Retained native setup issuance history — K2a2b1
+<a id="retained-native-setup-issuance-history--k2a2b1"></a>
+## Historical native setup issuance — K2a2b1
 
 Sole ROOT TASK10693 step50 / Founder THR139seq562/559/329 adds unmounted
 `coding_authority_history.read_setup_issuance_history`. The caller must admit
@@ -1421,7 +1455,8 @@ Fresh FULL independent review then same-final-head scoped SOURCE QA return to
 sole ROOT10693; no operational action or trial renewal is authorized.
 
 
-## Retained mapping history and setup links — K2a2b2
+<a id="retained-mapping-history-and-setup-links--k2a2b2"></a>
+## Historical mapping and setup links — K2a2b2
 
 Sole ROOT TASK10693 step53 / Founder THR139seq562/559/329 adds unmounted
 `coding_mapping_history.read_mapping_history`. Caller admission of the complete
@@ -1484,12 +1519,13 @@ Fresh FULL independent review then same-final-head scoped SOURCE QA return to
 sole ROOT10693; no maker verdict/merge/operational action or trial renewal.
 
 
-## Retained native capability ancestry — K2a2b3
+<a id="retained-native-capability-ancestry--k2a2b3"></a>
+## Historical native capability ancestry — K2a2b3
 
 Sole ROOT TASK10693 step56 / Founder THR139seq562/559/329 accepts capability
 encoding contract SHA25638d80c7a4cc7a3283fdea37dd6f21fb366df9c2eba5fc47415ebe2061051fc7f
-following independent DESIGN PASS11478. Unmounted
-`coding_capability_history.read_capability_history` adds the retained capability
+following independent DESIGN PASS11478.
+The former standalone capability entry (retired by THR-336 cleanup B) added the retained capability
 closure after the earlier K2a2b1/b2 checkpoints. Their historical descriptions
 of then-missing capability readers remain history; full K2a2 is still incomplete.
 
@@ -1557,7 +1593,8 @@ checks, normal publication/hooks and manager guarded merge. Root retains full
 K2a2–K6 and real-agent/two-org/override/backup-copy operational acceptance; human
 trial remains retired and no live operation is authorized.
 
-## Retained native source identities — K2a2b4
+<a id="retained-native-source-identities--k2a2b4"></a>
+## Historical native source identities — K2a2b4
 
 Sole ROOT10693 step60 / Founder THR139seq562/559/329 accepts TASK11484
 source appendix SHA2564ee1d1819d3b58ff1350b192d6438fa8ed8bf99ba7cc06abfb0fe315fb4312e1
@@ -1703,12 +1740,12 @@ UNEXECUTED/FOUNDER-WAIVED139429/430, never PASS. No live operation follows.
 <!-- K3b native development: TASK12023 / ROOT10693 step91 -->
 ## Disabled first-development native ownership (K3b)
 
-The production CodingDispatcher is mounted beside the coding start owner. Actual
-owned routing, queue admission and TaskInvocation use the explicit `coding`
-owner; source-wait and carrier remain structural. Both global start/callback
-readiness and actual coding queue/dispatch admission remain unconditionally
-unavailable before SID/host effects. No caller/config readiness Boolean exists.
-This source slice does not enable the coding engine or allocate a next stage.
+The old Coding dispatcher, queue/host/callback settlement class and generated
+stage instructions are removed under THR-336 cleanup B. The following journal
+description is historical. Current native `terminal_observation` and its typed
+value encoder remain in `coding_dispatch.py` for the current task invocation
+and Pause owners; their payload contract and validation are unchanged.
+The old execution class provides no current start or settlement authority.
 
 The first-development journal pairs full native rows with session_bound,
 launch_reserved, actual handle/PID launch_observed/host_reconciled, own INTEGER
@@ -1805,7 +1842,7 @@ ROOT10693; K3 controls/recovery/K4–K6 and operational acceptance remain root-o
 
 ROOT12299 step28 / Founder THR320seq4/18/27 releases only the first
 revision1 development -> code_review edge and the selected reviewer's native
-lifetime. Readiness and require_ready remain unconditionally disabled. No
+lifetime. The former readiness gates remained unconditionally disabled at that checkpoint. No
 settings/cross-team binding@3, QA/final-manager allocation, merge effect,
 activation or runtime acceptance is supplied. Earlier one-development checkpoint
 statements describe their original source; this additive contract controls the
@@ -1870,7 +1907,7 @@ separate runtimeROOT12293, adverse receipts and draftPR1134 remain unchanged.
 
 ROOT12299 step29 / Founder THR320seq4/18/27 extends the disabled revision1
 engine through ONE independent qa attempt. This section extends the preceding
-first-edge checkpoint. Readiness/require_ready remain unconditionally disabled;
+first-edge checkpoint. The former readiness gates remained unconditionally disabled;
 final-manager allocation, finalization, settings/cross-team binding@3 and all
 merge/enablement effects remain unimplemented.
 
@@ -1940,8 +1977,8 @@ all adverse lineage remain preserved.
 ## Disabled live final-manager source
 
 ROOT12299 step32 F03/F04/F05 correction / Founder THR320seq4/18/27 extends the same-PR disabled
-engine through a fourth actual coding-owned attempt. Readiness/require_ready
-remain unconditionally disabled. This source adds no execution, repository
+engine through a fourth actual coding-owned attempt. The former readiness gates
+remained unconditionally disabled. This source adds no execution, repository
 access, credential, settings/@3, control/reassignment, merge or activation grant.
 The preceding first-edge/QA sections describe their source checkpoints; literal
 historical event@3 held reviews and event@4 held QA (including PASS) remain held.
@@ -1983,7 +2020,7 @@ selected output or successful settlement. Source-tail observations retain their
 separate original identity. Native-manager@1/@2 keep their literal readers and
 successful @2 still requires complete original capture and all positive gates.
 The source wait/carrier never impersonates this task or reuses an upstream SID.
-The narrowly selected GET /workflows/coding/runs/{instance_id}/final-manager
+The narrowly selected GET the retired legacy Coding HTTP transport
 requires exactly session_id=CURRENT, the current original nonrecovery manager's
 OWN running leaf/run/attempt/principal/native owner, current Pause/authority/
 roles/scopes before private decoding and again on return. It returns workflow-coding-final-selection@2 with the selected repository reference,
@@ -2000,8 +2037,7 @@ existing decoder's finite semantics, not a broader normalization guarantee.
 Source-manager run-show and role publication predicates, SessionTracker and jobs document/legacy
 predicates remain unchanged. All file/network work is outside ownership locks.
 
-The LOCAL `happyranch workflows coding finalize --org ORG --session-id CURRENT
---from-file ABS --json` consumes closed canonical workflow-coding-finalize-command@1:
+The LOCAL the retired legacy Coding command consumes closed canonical workflow-coding-finalize-command@1:
 format, operation_key, repository_path (an existing absolute authorized worktree),
 instance_id, attempt_id, task_id, session_id, principal, revision=1, subject and
 upstream_results. Replace the supplement's repository_path instruction with that
@@ -2093,7 +2129,12 @@ entitlement and native constructor/isolation/scopes/scratch/installed-serving/
 operator/rollback acceptance. No automatic held-manager reallocation exists.
 <!-- /TASK12509 / ROOT12299 live final-manager source -->
 
-## Canonical Founder coding settings backend — R2
+<a id="canonical-founder-coding-settings-backend--r2"></a>
+## Historical Founder Coding v1 settings backend — R2
+
+THR-336 cleanup B retires its GET/options/PUT HTTP transport and TypeScript
+client. The following records the historical storage contract; it exposes no
+current settings API. Current Workflows → Setup uses sequential settings.
 
 Founder-only GET/PUT `/api/v1/orgs/{slug}/settings/coding` owns one canonical
 DB coding section, two-generation CAS, original-key replay and a genuine human
@@ -2136,8 +2177,8 @@ collectors/publication remain removed per THR-308 seq403. Source/static evidence
 does not establish runtime behavior or clear historical uncertainty.
 
 Since U8b (TASK-15605) that page no longer edited; THR-336 removed it (the URL redirects to
-Workflows → Setup) and historical saves are recoverable only by the read-only original-key
-GET through API/CLI. Historically, the
+Workflows → Setup). Cleanup B also retires the old settings transport and
+original-key lookup; historical rows stay dormant. Historically, the
 Founder page was `/orgs/:slug/settings/coding` (TASK12632): org-keyed view,
 four org-wide cross-team selectors, one explicit frozen key/body per Save, 409
 draft retention with explicit adoption, a provider-lifetime per-org send fence
@@ -2229,7 +2270,7 @@ current entitlements in its OWN live SID. Only that actor may perform its fresh
 expected-head non-admin action and independently observe remote MERGED/full
 actual commit/aware time BEFORE its own callback. Never reuse a predecessor
 intent, reservation, action or receipt. The daemon performs no PR I/O or effect
-recovery. Readiness/require_ready stay false; no allocation is executed here.
+recovery. The former readiness gates stayed false; no allocation is executed here.
 Source/static delivery is separate from installed/loaded/enabled acceptance.
 Native/SQL/workflow/CAS/replay/rollback proof is NOT RUN / PROOF NOT RUN without
 an entitled genuine venue. Python units RETIRED; integration INCLUDING callback/
@@ -2240,7 +2281,8 @@ reassignment and operational/scratch/Founder/two-org/rollback/live acceptance
 remain separately bounded root work. No DDL/release/auth/permission/live effect.
 
 
-## Coding-owned cancellation — ROOT12568 C11/F5/F8
+<a id="coding-owned-cancellation--root12568-c11f5f8"></a>
+## Historical Coding v1 cancellation — ROOT12568 C11/F5/F8
 
 The existing authorized task-cancel route now composes a coding cancellation
 writer even while coding admission is disabled. Under the real DB lock it
@@ -2346,206 +2388,20 @@ manager alone owns expected-head/non-admin guarded merge and independent remote
 confirmation in its own live session before callback. No schema/auth/permission/
 grant/restart/deploy/live experiment, self-merge or cleanup is authorized here.
 
-## Guided human host coding setup — ROOT12877 / THR320seq162
+## Historical Coding host setup — retired
 
-From the reviewed published host checkout, a genuine human terminal may run
-`python3 scripts/setup_coding.py --org happyranch`, then use the printed
-`/orgs/ORG/workflows/setup` (Workflows → Setup). Settings → Coding was removed
-(THR-336); historical read-only original-save recovery is API/CLI-only.
-This explicit coordinator reuses existing lifecycle/build and saved-definition observation
-owners. Normal OrgState.load atomically adds inert coding storage without
-upgrading document layouts; the coordinator invokes no migration chain. Managed markers,
-workspace/native ancestry, current all-runtime owners and unavailable complete
-present observations refuse before setup effects. It uses the existing source environment
-for read-only F/E/G/H/I/J preflight, never live Database/OrgState constructors.
-
-After positive maintenance clearance, human confirmation and revalidation,
-private durable command intent precedes stop; result/uncertainty receipts retain
-observed exits and bounded stream digests without copying lifecycle log bodies.
-Receipt-only/partial recovery directories are incomplete; only verified, durably published manifest.json accepted in this invocation
-establishes a complete backup. Failed receipt persistence prevents later effects.
-The start-reported uv wrapper PID and daemon.pid Python PID remain distinct:
-checked executable/source/home/custody, fresh start identities and direct ancestry
-must agree, then status uses the actual daemon PID/port. Both identities are
-revalidated through serving/import; missing/moving/reused facts hold.
-
-Private complete recovery inventory and WAL-inclusive SQLite backups precede
-locked dependency/UI preparation and controlled start. Full post-start coding
-readiness is validated alongside the actual preserved document layout; no
-F/E→G→H→I→J writer is part of normal coding setup. Stop stale/KILL/unknown closure, failed backup,
-source drift or uncertain writer stops the sequence without automatic restart,
-restore or replay. This is cooperative maintenance, not a new daemon lock.
-
-Actual serving boot/source/org/UI observations precede read-only saved template
-availability. The normal coordinator lists genuine teams, then the existing
-team-scoped template listing, and compares the saved fixed definition, IDs,
-digest/pins and truthful system/human publisher. It sends no importer POST and
-creates no human operation/intent. Genuine human originals retain their exact
-readback/custody, without replay or new key. The existing twelve loaded-object
-observations, OrgState alias and import-store binding checks remain required;
-they do not attest the new registrar/resolver or prove startup invocation.
-Missing/malformed/moving coverage and unrelated observation errors still hold;
-health200/disk HEAD/index equality are insufficient.
-
-The command chooses/saves/enables no roles or settings. Workflows Setup edits
-repo-free default agents only for stored sequential definitions. First save is
-Disabled; saving preserves admission and starts no work. Missing storage or an
-empty catalog requires separately authorized sequential installation and
-registration; this historical host command supplies neither. Historical Explicit
-settings do not transfer. Use Check original save for uncertainty. U9b now
-mounts reviewed-v2 public selection and old-fresh refusal together; see the
-[operator runbook](../../operations/sequential-coding-cutover.md).
-Source/static delivery is not host acceptance.
-Real workflow, Founder persistence, scratch/rejection/revision/control,
-cross-team/two-org, backup/restore/reopen/rollback acceptance remain NOT RUN/open
-before ordinary coding use. See the ordered-coding spec and runtime/CLI guides
-for flags, recovery receipts, explicit pinned bootstrap and observation limits.
-
-Under ROOT12912 / Founder THR320seq177–178, historical job/receipt/launch
-uncertainty alone is not a migration-maintenance refusal. Preserve all original
-labels, ownership, keys, bytes and adverse evidence without cancel/relabel/settle,
-journal clearing, replay or claims of never-ran/quiescence. Account for `_pending`
-and `_archive` boundaries only: do not descend/read/copy their members, archives
-or OP evidence, move or delete them. They are untouched migration exclusions,
-not backup targets. A real present writer involving them still conflicts; unknown
-ordinary/partial orgs and actually affected uncopied material still hold.
-
-The human-controlled complete cooperative window begins before constructor
-commands/RO effects and any preceding host update. It covers all affected
-registered runtimes, normal orgs, shared-daemon stores, source/environment users
-and other hosts through backup, preparation, every migration, controlled restart,
-import checks and return. Repeat supported current owner/process/preparation/
-lifecycle/identity checks before and after effects; retain SQLite reservations.
-A one-time census, PID absence or human confirmation alone supplies no exclusion.
-Missing present attribution holds. No cross-host lock, hostile same-user or hard
-real-time guarantee is claimed; failure retains safe custody for Engineering.
-
-Running entry requires complete trustworthy current observations and one original
-stop/intent/result/status/process closure. A failed/uncertain stop in this invocation
-never falls into stopped success. Independently selected positive already-stopped/
-excluded entry uses existing lifecycle/process/cooperative controls, skips stop
-truthfully and queries no stopped HTTP service; it reconstructs no old shutdown.
-Fresh distinct wrapper/Python checks remain mandatory after original start.
-Current failed views with opening preparations[], null cutoff/no installed
-identity are incomplete and hold running entry. Engineering/serving must establish
-a supported complete running observation, or the human operator must establish
-genuine positive stopped entry with existing controls. No error bypass or memory
-endpoint/reset is supplied. Final selected loaded-source/UI acceptance remains
-after restart, with all twelve actual selected objects, full D1 list validation,
-closed identity/budgets/bookends and human rendering before import.
-
-Stop's shutdown effects precede the full stopped backup; receipt-only evidence
-is incomplete. Full affected DB/config/source/environment/UI/shared-daemon recovery
-inventory, WAL-inclusive SQLite backup/integrity/FKs and verified copy hashes,
-identities, restore mappings and original credential custody precede preparation
-or schema mutation. No WAL/SHM reset/checkpoint occurs. Accept the complete manifest
-only after verification and exclusive durable publication; retain its identity/
-digest and require that accepted custody before later stages. Existence alone is
-insufficient. Each original writer0 requires its exact post-check0 and full target
-validation before accepted-layout advance. All earlier pre/post-reservation calls
-and all three I→J idle calls, including post-DDL, use current maintenance selection;
-the nonmigration roster caller retains its original semantics. Full schema/data/
-history/types/rowids/bytes/release/FK validation, original FK policies, RO→RW
-identity, reservations/offline bookends and rollback remain unchanged. Behavioral,
-backup/restore/reopen/rollback and operational acceptance remain NOT RUN/open.
-
-C06-B/C07 public recovery uses the existing guided command, without a prewritten
-inputs/roles/selector/mapping ledger. Setup first discovers complete literal
-root/parent/object metadata, membership, inode aliases and allowed-link/referent
-closure. Separate current-custodian questions bind exact machine membership to
-known/mixed/unknown public/package/generated roles, private separation and all
-writer/shared-inode-user control. Exceptions name exact paths/subtrees and only
-deny admission, including innocently named private material. Unknown/disputed or
-conflicting roles refuse unopened. These are genuine present facts, not an
-access grant, proof of human knowledge or a historical installation certificate;
-no such host knowledge/control is supplied by source delivery. Ordinary nonmatched
-shared DB/config/state stays with its existing backup owner; ordinary private
-business state is not relabeled public code, and credential exceptions still deny.
-
-Reference custody/public role precedes reference content access. When installed
-matches require public inputs, the conversation selects a literal private local
-archive directory (default `<backup.parent>/public-origin-inputs/<source-tree>`)
-and an exact prior-reviewed full source commit only if OLD locks differ. Setup
-produces exact lock/member joins, dependencies and a retained recovery plan;
-humans supply no per-file identities or archive mapping JSON. Missing-input
-output points to exact reviewed lock URLs/hashes. Only a human later obtains
-anonymous exact-lock public archives. Setup adds no download/network client,
-cache/home/auth-config scan or installation before complete recovery.
-
-Candidate role AND independent pinned Git blob, whole-lock-verified ordinary
-wheel/tar member or supported CPython expectation precede candidate open, even a
-header/hash. Names, package prefixes, RECORD, archive membership, UID/nlink or a
-generic yes alone never admit. The finite CPython recipe uses independent paired
-public source, exact cache tag/filename, optimization0/1/2, current compiler/marshal
-configuration and magic/header flags0/1/3, exact source timestamp/size or hash, and
-in-memory compile/serialization; the paired actual source is verified first.
-It never imports/unmarshals/executes candidates or writes caches. Node selects the
-exact longest lock installation path and safe ordinary tar member. Unsupported
-wheel/platform/generation, unsafe namespace, mismatch or ambiguity refuses;
-reference bytes and rebuilds never replace ORIGINAL recovery copies.
-
-Admitted reads/copies hold no-follow parent/file descriptors with full metadata
-and path bookends, byte equality and exclusive private independent copies.
-Stable source nlink>1 requires actual complete shared-user control; no link-breaking,
-chmod/chown or preparation repair. Record unobserved external aliases honestly;
-recovery promises selected content/paths, not their topology. Allowed env/node/raw
-CLAUDE→AGENTS links, including lib64, retain every intermediate hop and close
-through admitted originals or the positively untouched usable selected external
-base interpreter/chain. Other unknown
-external dependencies refuse. The existing daemon token stays unopened/uncopied
-in original custody, with metadata rechecks and an exact unchanged-owner effect
-reason; no blanket credential exception exists. Any affected genuine credential
-blocks completeness: return its exact object/custodian/proposed operation and
-C07 remover to Engineering before access.
-
-Retain ALL actual OLD source/env/node/dist/feature state and affected shared-daemon/
-runtime/ordinary-partial-org DB/config/referents. Existing WAL-consistent SQLite
-backup/integrity/FKs/mappings remain; SHM readmarks are not byte-immutable evidence.
-Shared cooperative bounds are200000 entries,512MiB archive bytes,1GiB expanded
-members,64MiB selected member,8MiB compiler source,1MiB lock input and600s origin
-work; no hard RSS/OS-I/O time or hostile-user fence is claimed. Closing verification
-recomputes full original membership/coverage, then verifies retained inputs/plan/
-copies and exclusively publishes/readbacks the durable manifest. Every later
-uv/npm/build/migration/start/import/return gate authenticates complete accepted
-OLD recovery custody, including reference/copy membership; after legitimate C07
-replacement it does not compare the new environment with OLD contents. Any drift,
-missing copy/reference, publication or later failure clears invocation acceptance,
-retains the first cause/partial originals/receipts and secondary persistence failure,
-and permits zero next effects, with no repair/retry/new key/restore/replay/restart.
-Behavior/recovery proof remains NOT RUN/PROOF NOT RUN; setup NOT READY, Coding Disabled.
-
-Every script-originated refusal has an incident/stage, last completed stage and
-accepted layout, truthful attempted/uncertain effects, and one instruction:
-`Send this output to engineering_manager`. Main owns the in-memory context before
-the unchanged host guard, including partial constructor failures. Pre-custody
-detail exists only in output; after permitted private receipt custody, an
-exclusive bounded diagnostic is called saved only after write/readback/fsync.
-No arbitrary exception/argv/environment/transport/log/credential bodies are
-printed. Persistence/reporting failure preserves the original cause/effects and
-uses a once-only fallback; all-sink failure, kill and pre-main failure have no
-delivery guarantee. Nothing-was-changed claims require positive pre-effect proof;
-constructor temporaries and RO SQLite sidecars prevent a global inference.
-
-The serving preparation field is the complete original five-field reference LIST:
-only valid empty permits the next original check; valid nonempty retains exact
-private references and holds, including observation_pending/null-cutoff facts.
-Missing, wrong-container and malformed rows (including a bad tail) refuse without
-coercion/filtering/deduplication. Closed identity, boot/cutoff, source/runtime/org
-and every independent error remain mandatory. New selected identity may require
-fresh genuine memory qualification; no epoch/collection acceptance is performed.
-
-Receipt-only/partial custody, stop attempt versus positive closure, partial/full
-backup, individual preparation commands/UI, every attempted migration versus last
-accepted layout, start/pair/serving, and original import file/intent/send/receipt/
-readback remain distinct. Failed commands remain failed; no next effect, automatic
-restart/restore/replay or new key follows uncertainty. Source delivery leaves
-Coding Disabled and real host/workflow/Founder/backup/recovery acceptance open.
+THR-336 cleanup B removes the old host coordinator and maintenance-preflight
+command. It no longer supplies stop/build/backup/restart or saved-import
+operations. Current Workflows → Setup and the separately retained sequential
+offline helpers keep their documented boundaries. Source delivery grants no
+live action; preserve original private receipts and unresolved ownership.
 
 ## Unattached reusable storage reference (THR336 U2a)
 
 TASK-14536 defines separate sequential persistence and standalone integrity
-readers. Historical Coding tables, stage/revision checks, pins, examples,
-`coding.v1.json`, `coding.v2.json` and fixed progression remain byte-identical.
+readers. Historical stored Coding rows, pins and example bytes remain unchanged.
+Cleanup B retires old operational stage/revision readers and the packaged Coding
+v1 resource; current Coding v2/v3 and Draft → Review v1 resource bytes stay fixed.
 The new companion reference adds explicit v2 source/carrier/visit marks beside
 unchanged v1 kinds; no adoption or task producer is attached.
 Org/initiating-principal/start-key and retained source/result/start uniqueness,

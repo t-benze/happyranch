@@ -48,7 +48,8 @@ nonpublishing sequential settlement, publication after wiring with
 [attachment custody](../agent-guides/contracts/runtime-lifecycle.md#a4-startup-attachment-custody).
 The focused no-upgrade proof is
 `bash scripts/test-daemon-startup-timing.sh --no-upgrade`; it observes private
-bare/legacy/schema1/current org storage and startup attachment without listeners/workers.
+bare/legacy/current org storage and startup attachment without listeners/workers.
+P11 retires the schema1 fixture with its creation/reference support.
 The former `--bootstrap-startup`, `--automatic-schema2` and timing
 `--startup_budget` selections are retired with their startup behavior.
 
@@ -68,7 +69,8 @@ and once-per-caller reuse accounting are unchanged. See the
 
 This is a source/doc parity checkpoint, not a new bootstrap phase or installer.
 The historical S2b schema2 upgrade and backup/preservation contract below
-is disconnected from current startup by P02. Current reader/install budgets
+was disconnected from startup by P02; P11 removes its underlying installer and
+schema1 reference. Current reader/fresh-creation budgets
 and integrity contracts retain their separate owners. Registration adds generic Coding v3 data only; public @2 admission/continuation
 is supported by R2 unit (b) above. Coding defaults stay Disabled/unset until explicit
 Founder setup/Allow. Live qualification, setup/roles/Allow,
@@ -78,43 +80,31 @@ deployment/restart and pilot remain separately authorized operations.
 
 ## Historical S2b automatic schema2 qualification
 
-Before P02, the A4 startup owner targeted schema2 through the S2a installer.
-Absent sequential storage creates schema2 directly. Validated schema1 with zero
-runs and zero history first receives a new verified backup, then upgrades inside
-the original owning transaction. Definitions, settings and original-save
-operations/evidence retain their exact SQL, typed cells and rowids. Any @1 run,
-including finished history, refuses upgrade visibly and stays on its original
-reader; no historical run is adopted, repaired or completed. Already-schema2
-selection performs no installation, backup, setup audit or registration DML.
-P01 makes positively fresh POST `/orgs` create schema2 directly. P02 disconnects
-the A4/S2b startup paths; the historical offline default belongs to later cleanup.
+Before P02, the A4 startup owner targeted schema2 through the S2a installer,
+including a verified-backup, zero-history-only schema1 upgrade. P02 disconnected
+that startup path; P10 retired the offline CLI; P11 removes the underlying
+installer, install allowance/inventory/uncertainty types, schema1 reference and
+upgrade construction. Residual schema1 storage now fails closed under complete
+and selected final-v2 reference comparison; it is never treated as absent or
+installable. No upgrade, restore or downgrade path remains here.
 
-New `workflow-setup-event@2` records target version 2. When a registered schema1
-attempt exists, every new phase pins that attempt ID and final-record SHA-256
-in `predecessor`; both backup/phase chains remain intact. Only that one linked
-1→2 transition is selectable, never a timestamp-selected retry. Schema1-only
-registered evidence remains startup provenance. Advisory status
-now observes the current layout as described below.
-A pre-intent schema1 refusal uses `workflow-setup-hold@2`, linked to the original
-registered attempt when present. Only positively proven no-effect holds report
-`installed_unverified`; uncertain original closure persists and serves `unknown`,
-with or without that predecessor, and later startup selection refuses fallback.
-These are startup/evidence outcomes; advisory status independently observes storage.
-A positively proven unchanged writer refusal uses terminal `not_upgraded`,
-also `installed_unverified`. Unknown/unfinished attempts stay unknown and are
-never replayed. Legacy absent-storage holds keep
-their original meaning. All startup evidence traversals retain native custody.
+P01 positively fresh POST `/orgs` still creates final schema2 directly. Its
+initializer, complete history/org/ownership/FK checks, physical fresh-target
+check, original budgets and definition-only preset registration are unchanged.
+Engine@1 history inside schema2 retains its original epoch, content-return and
+verified-check meaning, with native ownership versions2/3 and dormant family
+relations intact. Dormant builtin Coding v1 seeds remain unchanged.
 
-Backup directories remain 0700 and backup files 0600. Full integrity, exact
-preservation, actual writable FIRST/NEXT, default target validation and the
-original parent's single permit still precede COMMIT. No ordinary or installer
-cap, FK/authority/history predicate, 5s read deadline or startup window changes.
-Coding remains Disabled by default; public @2 admission/continuation is supported
-by R2 unit (b) above after explicit Founder setup/Allow.
+Existing setup/backup/hold evidence remains historical provenance. Its advisory
+parser and current storage-status projection retain their independent owners;
+no prior attempt is replayed or used to authorize installation. The historical
+A4/S2b and installer callback shell cases are retired with their owners. Current
+status/direct-v2, startup isolation, publication, physical integrity and timing
+checks remain in their existing venues. The no-upgrade startup fixture now
+covers bare, complete legacy J and final-v2 orgs; the schemaone fixture created
+schema1 and retires with that support.
 
-The historical A4/S2b shell blocks are retired by P02. Current status/direct-v2,
-startup isolation, publication and timing checks retain their existing venues.
-No live install, deploy, restart, setup/Allow or pilot run is authorized.
+No live install, deploy, restart, settings/Allow change or pilot run is authorized.
 
 <a id="a4-startup-and-r2-amendment--thr-336-msg250251-a42"></a>
 
@@ -150,11 +140,11 @@ steps. Reservations precede execution and each progress interval (at most 1000
 steps); unused final reservations stay charged across checks. The absolute
 deadline is clipped to the original operation deadline; the offline operation
 retains its 900-second ceiling. This ledger is separate from L32M, A/B/C2M,
-logical limits, inventory and installer ownership allowances. Creating a ledger
-without `SequentialInstallAllowance` never selects that allowance's larger
-ownership/inventory acquisition. Complete-reader and load policies are unchanged.
+logical limits and complete-reader acquisition. P11 removes the separate
+`SequentialInstallAllowance` and installer inventory; the integrity ledger does
+not extend complete-reader or load policies.
 
-The offline CLI and owning primitive require these checks in order:
+The historical offline CLI/primitive (retired by P10/P11) required these checks:
 
 1. The coherent read-only source, before accepting the operator's backup.
 2. The independently hashed backup reopened read-only/query-only, before
@@ -270,7 +260,8 @@ means the complete final schema2/ownership2 layout, marker 2 and exact reviewed
 Coding@2, Coding@3 and Draft→Review@1 catalog rows were observed in one read-only
 snapshot. Both F+coding live storage and fresh J+coding are accepted. Settings
 are optional: empty/Disabled defaults do not prevent readiness. Missing catalog
-rows or supported schema1 storage remain unverified; bad current markers/pins,
+rows remain unverified. P11 removes schema1 support: residual schema1 storage,
+bad current markers/pins,
 unsafe paths, unavailable fences, busy storage, identity drift and exhausted
 budgets fail closed. No history scan or status-driven install/registration runs.
 
@@ -362,7 +353,7 @@ operating qualification follows private-copy evidence.
 
 `OrgAccessFence@1` in `runtime/infrastructure/org_access_fence.py` owns a stable local flock inode named `<daemon_home>/org-access-fences/<sha256(canonical-runtime-root + NUL + slug)>.lock`. Literal no-follow directory traversal, own 0700 namespace, own single-link regular 0600 lock, supported local filesystem and independent existing DB device/inode observations precede admission. Unknown/remote filesystems, unsafe paths, lost original ownership or contention refuse before SQLite. Files are never unlinked or replaced. Inherited holders share the original open-file description; close never calls LOCK_UN.
 
-OrgState takes SH before naming preflight and Database construction and keeps it until its original local connection closes. Fresh creation/reclaim, source preflight/backup, direct producer fallback and disk-sweep/daily reader/audit intervals are enclosed by their actual owners. Schema migration/install scripts take EX for writes and SH for check-only branches; sequential Coding/venue setup takes EX after its original human/disposable-host exclusions. EX never replaces existing offline confirmation, registry/lifecycle, backup, integrity, full logical or custody requirements. No workflow-aware generic Database hook or constructor during fence discovery is introduced. Machine-global audit/metrics/direct-connect stores, immutable references, read-only diagnostics and private probes retain their census exclusions.
+OrgState takes SH before naming preflight and Database construction and keeps it until its original local connection closes. Fresh creation/reclaim, source preflight/backup, direct producer fallback and disk-sweep/daily reader/audit intervals are enclosed by their actual owners. Workflow migration/install entrypoints are retired; retained general migrations keep their own gates; sequential Coding/venue setup takes EX after its original human/disposable-host exclusions. EX never replaces existing offline confirmation, registry/lifecycle, backup, integrity, full logical or custody requirements. No workflow-aware generic Database hook or constructor during fence discovery is introduced. Machine-global audit/metrics/direct-connect stores, immutable references, read-only diagnostics and private probes retain their census exclusions.
 
 Profile writers acquire captured org SH gates sorted by stable fence key, rediscover exact dependency attachment membership, then acquire their existing profile flocks/publication/DB locks. Startup cache population first uses `state.py`'s metadata-only runtime org-root provider; it acquires those same gates before profile/cache effects. Normal profile writes refuse discovered but unloaded dependencies. During original dynamic attachment, only that loaded, unpublished candidate joins the exact discovered membership and sorted org-fence set; unrelated unloaded orgs still refuse publication. They cannot pass an org held EX. No setup path borrows a later profile lease.
 
@@ -480,12 +471,11 @@ the final A4 consumers retire. The shell-only `retained_attempt_status` helper
 also retires. No source, backup, stored event or uncertain original handle is
 rewritten, restored or cleared by source removal.
 
-The independent installer primitive's optional `before_commit` callback and
-focused `--bootstrap-precommit` cases remain with their existing owner. They
-observe real target validation, permit/deadline refusal, rollback and attempted
-COMMIT uncertainty. The shared I1a fixture, physical checks, current status,
-ordinary startup identity/failed-close/no-write checks and A1 custody remain;
-they do not claim continued A4 phase-publication behavior.
+P11 retires the independent installer primitive, its optional `before_commit`
+callback, the installer-only I1a fixture and `--bootstrap-precommit` cases. The
+generic physical checks, current status, ordinary startup identity/failed-close/
+no-write checks and A1 custody remain; they do not claim continued installer or
+A4 phase-publication behavior.
 
 <a id="a4-coherent-source-and-verified-backup-checkpoint"></a>
 

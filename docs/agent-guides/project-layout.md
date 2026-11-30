@@ -1,5 +1,41 @@
 # Project Layout
 
+THR-336 cleanup B keeps the authority package exports while retiring the old
+template-service re-exports. Current local Final owns its strict check-evidence,
+aware-time and GitHub-origin grammar; sequential Final imports that owner.
+Old operational models remain only until their remaining legacy consumers retire.
+
+The retained `runtime/workflows/coding_dispatch.py` provider now owns native
+terminal observation encoding used by current task invocation and Pause. Its
+old Coding dispatcher class and instruction producers are removed; retaining
+this provider does not restore old workflow execution.
+
+Org startup retains the native census provider in `coding_builtin.py` for
+current sequential registration; the old v1 registration writer and startup
+call are removed. Resource capability readers await their last old consumers.
+
+
+The old Coding start/progression service definitions and standalone cancellation
+provider are retired. Shared Coding exceptions, pure history helpers, native terminal
+observations and current sequential owners remain in their existing providers. The
+central old Coding semantic reader has retired under P21/F01; generic dormant
+integrity and current metadata recognition remain.
+
+
+P21/F01 retire the central old Coding semantic providers after detaching their mounted loader. The unchanged dormant DDL, native validator and metadata/inventory keepers remain beside the generic retained-data reader.
+
+
+K03/F02 remove the cleared old Coding start, progression and revision-writer modules. `coding_dispatch.py` remains as the current native terminal-observation provider for Pause; `coding_start_history.py` retains the full queued-storage and native completion-audit helpers used by current readers.
+
+
+K04 removes the unmounted old Coding native replay, progression history and cancellation reconstruction definitions. Current native observations, sequential source recognition and retained-absence helpers keep their original providers.
+
+
+K05/F03 remove the cleared old Coding cancellation, progression and revision history providers after their last callers. Current sequential native and budget helpers are retained.
+
+
+K06/F04 retain the complete `QueuedStorage`, completion-audit comparison and typed `encode_row` helpers in their original providers. Old mapping/native/source reconstruction and obsolete scan helpers retire; current retained-absence metadata discrimination and native validation remain.
+
 ## S9 shared-reader ownership
 
 Shared bounded acquisition remains in
@@ -31,29 +67,15 @@ run readers validate those normalized relationships on existing budgets. Session
 admission and run_step continuation remain S6a, cancellation S6b. No public @2
 mount or schema change is part of S5; historical @1 remains version-selected.
 
-## Older document-review transports removed — THR-336 msg157, P1a/P1b
+## Legacy document transports removed — THR-336 cleanup B
 
-P1b removes POST `/workflows/reviews/human-receipts`, POST
-`/workflows/reviews/stages` and the `happyranch workflows reviews sign` and
-`happyranch workflows reviews stage` CLI verbs. Their mutation-only route models,
-decoders, CLI helpers, service entry methods and reviewer instruction injection
-are removed. These transports no longer support replay; earlier descriptions
-below are historical. P2 removes the signing web mirror and its exclusive types;
-the selected-request GET client and reader types remain.
+Legacy template, activation, selected-review-request, handoff and revision
+HTTP routes, CLI verbs and browser mirrors are removed, including replay and
+history transports. The earlier rollout sections are historical. Current
+sequential workflows, ordinary callbacks and original native custody retain
+their own contracts. Dormant SQL bytes remain unchanged; cleanup grants no live
+migration, launch or settlement authority.
 
-P1a's `workflow_document_review_retired` (409) fences remain for fresh old-lane
-activation/return, author/revision staging, missing r1/r2 graphs and reviewer
-claim/launch, including queued Pause admission before native preparation.
-This covers product-design compiler@1, document compiler@2/@3 and artifact
-compiler@4 documents; the existing @4 code-unavailable refusal retains precedence.
-The selected-request GET and `workflows submissions request-show`, authorized
-history reads, exact retained immutable replay, authentic committed-evidence
-receipt/collection settlement and native callback/terminal/cancel ownership remain.
-Stage/human command models still validate stored history. All schema, startup,
-role/authority validators and stored status/event bytes remain unchanged, as does
-the native stage-deny tombstone. Any unfinished live old-lane data requires a
-separate disposition before rollout. Sequential document visits and Coding v1
-are unaffected.
 
 `runtime/platform/process_census.py` remains the census API. Its S1 `_LibProc`,
 exceptions and checked thread-local state are re-exported from the single
@@ -130,7 +152,7 @@ The new genuine task owns a new context/intent with admission_kind=revision,
 attempt/generation2 and unchanged activation1, owner/binding/authorization/root.
 POST `/workflows/revisions/{revision_operation_id}/submissions?session_id=CURRENT`
 stages `workflow-author-revision-command@1` with literal2 and artifact_kind=document.
-CLI `workflows revisions start/show/stage` matches these transports; stage requires
+The historical CLI matched these transports; staging required
 loopback session proof, without bearer fallback. Browser exposes owner/read only.
 Staged G bytes keep permanent NULL legacy result; only the new task's own full
 INTEGER callback and successful Boolean-quiescent terminal append the genuine
@@ -150,9 +172,8 @@ with an absent DB stays historical. Existing startup/reopen/enable only validate
 The A4 existing-org upgrade provider and evidence publisher are retired through
 P09; current readiness stays in `runtime/daemon/workflow_setup_status.py`, while
 ordinary startup custody, A1 fences and direct-v2 creation retain their owners.
-Explicit owned idle H→I operator source is
-`scripts/migrate_workflow_document_revision_schema.py --org-root ABSOLUTE_ORG_ROOT
---org-slug ORG [--check]`. No live migration was executed. Even empty I needs a
+The explicit H→I workflow migration command is retired under THR-336 cleanup B.
+Existing storage is never upgraded on startup/reopen/enable. Even empty I needs a
 compatible reader; no old-reader downgrade claim. Native denies the exact new
 author POST using independent raw/normalized one-pass candidates before credentials;
 shared normalizer/transport/auth/host permissions remain unchanged.
@@ -168,12 +189,11 @@ Request changes AND Sign off remain root-owned UNOBSERVED. This current C1
 section supersedes historical C1-pending/fresh-H checkpoint descriptions below.
 
 
-U3a(b) internal producers are `runtime/workflows/submissions.py` (immutable
-original-author H reservation, SAME-operation fulfillment, graph validation and
-completed-source discovery) and `review_dispatch.py` (actual F5 review ownership
-through the existing draft/native-host lifecycle). OrgState attaches them to the
-org Database and orchestrator. U3a(c) mounts workflow_submissions/workflow_reviews and provides the workflows CLI,
-workflowSubmissions/workflowReviews TS modules, OpenAPI and native denial mirrors.
+Historical U3a(b/c) document submission/review producers, mounts, CLI verbs and
+browser mirrors are removed by THR-336 cleanup B. Their dormant SQL capsules
+receive generic storage integrity only. Current sequential documents and native
+ownership retain their existing providers; original stored bytes grant no
+retired publication, dispatch, callback or replay operation.
 
 HappyRanch is an org-agnostic runtime for operating a multi-agent organization supervised by a single human founder. The repo provides the system kernel: orchestrator, daemon and CLI, audit, KB, threads, revisit, and escalation primitives. The organization it runs is loaded per runtime from `<runtime>/orgs/<slug>/org/`.
 
@@ -251,7 +271,8 @@ Tracked source is split by product surface:
 |-- labs/tenant_isolation/       # isolated tenant-isolation research harness
 |-- packaging/                   # daemon packaging/build entrypoints
 |-- scripts/                     # daemon/web helpers, local CI, and migrations
-|   |-- migrate_workflow_author_handoff_schema.py # explicit offline org-only G→H; no startup upgrade
+|   |-- migrate_workflow_draft_schema.py # retained org-path helper; no migration command
+|   |-- migrate_workflow_submission_schema.py # retained org-path/lifecycle helpers; no migration command
 |   `-- migrations/              # forward-only DB/filesystem migration scripts
 |-- skills/happyranch/           # founder-facing CLI skill and shell helper
 |-- docs/
@@ -422,3 +443,33 @@ validation, capture and coverage. `runtime/daemon/routes/knowledge.py` is the
 HTTP adapter; `cli/commands/knowledge.py` and `web/src/lib/api/knowledge.ts`
 mirror it. This owner installs no storage or background operation. See
 [the source contract](features-and-invariants.md#retired-knowledge-sources-s1-thr-296).
+
+THR-336 removes the cleared old Coding source-capture, mapping-admission and
+settings library providers after their final callers retire. Current sequential
+readers keep the native terminal and retained-absence providers.
+
+Old Coding import/role stores and their unused OrgState mounts retire with
+their last callers. The v1 resource capability is removed; the current native
+census and sequential catalog/settings-chain registration remain unchanged.
+
+Cleared old import/role/settings semantic providers are removed. The retained
+Coding inventory remains a frozen five-field class; its three retired model
+annotations narrow to None without changing native validation or queued storage.
+
+F07 removes only its cleared old library providers after their caller cuts.
+Current sequential storage, generic dormant integrity and native custody stay.
+
+F08 removes only its cleared old library providers after their caller cuts.
+Current sequential storage, generic dormant integrity and native custody stay.
+
+F09 removes only its cleared old library providers after their caller cuts.
+Current sequential storage, generic dormant integrity and native custody stay.
+
+F10 removes only its cleared old library providers after their caller cuts.
+Current sequential storage, generic dormant integrity and native custody stay.
+
+F11 removes only its cleared old library providers after their caller cuts.
+Current sequential storage, generic dormant integrity and native custody stay.
+
+F12 removes only its cleared old library providers after their caller cuts.
+Current sequential storage, generic dormant integrity and native custody stay.

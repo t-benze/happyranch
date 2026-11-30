@@ -2,6 +2,10 @@
 
 Source: founder THR-386 seq28.
 
+Legacy Coding CLI/catalog/run transports are retired by THR-336 cleanup B.
+Current sequential and ordinary repository review/QA/guarded-merge duties retain
+their shared Final safeguards; retiring a transport grants no merge authority.
+
 ## 1. Second repeat → lint rule
 
 Reviewers and QA tag every finding with a short category in their task completion

@@ -5,6 +5,13 @@ settlement, initiator-owned hold recovery and source-never-auto-completes semant
 [the current contract](reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
 Discovery/composition remain read-only; no UI or thread/wake/dream authority is added.
 
+THR-336 cleanup B detaches old document execution services from OrgState and
+native task paths. Unknown or retired ownership still refuses callback, launch,
+recovery and ordinary cancellation; it never grants ordinary task authority.
+Human-team failed-recovery and delegated-reviewer lookups now obtain the same
+org through the existing sequential dispatcher. Ordinary chains/fanout, Pause
+journals and conservative native cleanup observations retain their contracts.
+
 ## S5 version boundary
 
 S5 provides an internal plural Start@2 writer with a stable version3
@@ -155,7 +162,7 @@ ordinary task/agent/SID/in-progress/noncancelled identity reaches the ordinary
 UPDATE, with another ownership check inside its writer transaction. A genuine
 coding attempt uses its original native PID journal or refuses when unavailable;
 all other selections refuse. The five indirect ordinary mutation guards use
-this same selected lookup, never `queued_storage` for an unrelated run. Ordinary
+this same selected lookup, never an old all-org Coding inventory for an unrelated run. Ordinary
 update/chain/fanout guard checks and writes share their native writer interval.
 
 Companion storage preserves frozen `_TASK_COLUMNS`, SELECT-* task captures,
@@ -470,7 +477,7 @@ callback_admission, locked owner/task/session recheck, native writer. Source/car
 and cancellation still409; recovery.SEQUENTIAL_HELD_KINDS is unchanged. D5 reuses
 the existing coding_admission keyword for sequential capture, without a Database
 signature change or Coding budget reuse. Sequential typed refusals map409 at the
-CodingStartError position. Legacy/Coding/document projections retain their meanings.
+old Coding error position (that provider retired under THR-336 cleanup B). Legacy/Coding/document projections retain their meanings.
 
 Summary is the exact canonical workflow-sequential-callback@1 JSON STRING described
 in reusable-workflows.md, not an agent-authored result envelope. Actual decoded
@@ -646,12 +653,11 @@ UNVERIFIED; no live install/settings/admission/deploy/restart is authorized.
 
 The complete same-snapshot reader recognizes the entire closed sequential
 callback in `task_results.decision_json`. In `workflow_coding_schema.py`,
-`_validate_coding_data` passes its already validated sequential inventory and
+`_read_retained_coding` passes its already validated sequential inventory and
 original retained budget into `_refuse_coding_metadata`; its specialized type
-masks follow canonical column names in the selected projection. In
-`coding_start_history.py`, `read_queued` excludes recognized sequential sources
-from Coding callbacks/runs/owners and retains only a separate local proof inventory.
-Its existing native completion-audit acquisition additionally recognizes a strict,
+masks follow canonical column names in the selected projection. The same generic reader excludes recognized sequential sources
+from old Coding callbacks/runs/owners and retains a separate local proof inventory.
+Its native completion-audit acquisition recognizes a strict,
 duplicate-free full report matching exactly one such original result and its
 actual task/agent, including any existing INTEGER-result/SID attribution. Native
 self-evaluation and every non-decision member retain their residual marker checks.

@@ -10,6 +10,9 @@ uv run --frozen python scripts/verify_naming_structural_admission.py --case B-SA
 The task scratch parent must already exist, belong to this user and have a
 canonical path. Both destination children must be absent. The driver creates
 private directories and never accepts a DB path, URI, runtime or repair input.
+Each synthetic org lives at `<case>/orgs/synth-alpha`, so real load/reopen
+uses the current org fence. Attached fixtures close the original OrgState
+before reopening; the real fence is never substituted or bypassed.
 It sets isolated daemon home before product imports. It leaves evidence and
 scratch for the owning task's preservation/cleanup contract. Each case has a
 120-second process alarm. No providers, workers, scheduler, listener or lifespan

@@ -9,54 +9,13 @@ control. Use the maintained specs linked there for current implementation.
 
 ## Retired document-review contracts
 
-For a workflow-owned task, follow its immutable document contract and only its
-recipient-filtered inputs. Do not use generic delegation, fanout, coding, approval
-or merge actions. Historical @1/@2 tasks retain their original drafting contract.
-A newly pinned @3 original author with explicit stage+submit authority receives
-its bound handoff supplement: preserve exact UTF8 output under one stable
-operation key before the genuine final completion callback. Staging reserves
-bytes only; the owned service fulfills that SAME operation after committed
-successful/quiescent terminal proof and current authority checks. The stage
-CLI is `happyranch workflows submissions stage --org ORG --session-id SID
---from-file /absolute/command.json`. Supply the closed bound command, keep its
-original key on transport loss, and stage before the final callback. If the
-compatible adapter is unavailable, report that dependency; never fabricate a
-result or substitute an unapproved direct-submit/reviewer-stage operation.
-
-For a newly pinned @4 artifact original author, the template singleton selects
-kind. B1 admits documents only; code activation refuses before allocation.
-Follow the actual bound supplement and use workflow-author-handoff-command@2
-with artifact_kind document, never the historical @1 command for @4. The
-repository_binding/resolution slots are null and grant no repository capability.
-The `happyranch workflows reviews stage` and `happyranch workflows reviews sign`
-CLI verbs and POST `/workflows/reviews/stages` and
-`/workflows/reviews/human-receipts` are removed in P1b; do not call them.
-The selected-request GET and `happyranch workflows submissions request-show`
-remain under their existing selected-recipient access checks. Stored stage,
-command, proof and receipt formats remain historical validation contracts.
-Authentic already-committed evidence may still settle through genuine native
-callback/terminal handling. Report unavailable dependencies and failure/BLOCK
-evidence honestly. No execution/merge authority follows.
-
-A genuine new revision author follows the bound return brief and all collected
-r1 feedback, with only originally author-addressed inputs. Stage literal r2 using
-`happyranch workflows revisions stage REVISION_OPERATION --org ORG
---session-id CURRENT --from-file /absolute/command.json --json`. Supply exactly
-workflow-author-revision-command@1, operation_key, revision_operation_id,
-expected_revision=2, artifact_kind=document, submission_bytes_base64 and
-submission_digest. Keep the same key/body after transport loss and stage before
-the actual final callback. Admission, staged bytes and transport success supply
-no result, signature or review graph. Only this new task's own full INTEGER
-callback and successful Boolean-quiescent terminal can fulfill under current
-authority. Never revive the old task or reuse old findings/receipts as r2 approval.
-A new reviewer selected by its current @3 request can read only its own bounded
-r1 prior_review, not another reviewer's private inputs or proof material.
-
-Configured review tasks independently assess their pinned document and filtered
-inputs, then report through their actual task/session callback. Requests and
-callbacks remain unsigned; do not claim a receipt, joined approval or another
-principal's signature. Report unavailable dependencies honestly. In every lane,
-retain this skill's FINAL report-completion action and current session binding.
+THR-336 cleanup B removes the legacy document template, activation, selected
+review request, handoff and revision transports, including replay and history
+commands. Stored old formats and immutable bytes remain historical evidence;
+they grant no current operation. Preserve original uncertainty and report an
+unavailable dependency without fabricating a result or issuing a replacement
+action. Current sequential document visits follow their actual bound supplement
+and the genuine FINAL completion callback described in the main skill.
 
 ## Coding rollout and original-pin contracts
 
@@ -66,195 +25,19 @@ For a selected sequential code-change output, keep capability_claims empty. A pr
 
 U4a observes only literal no-follow ordinary clone/object metadata, refusing common-directory/gitdir indirection, gitfiles, object alternates/http-alternates, grafts, loose/packed replacement refs and linked/unsupported object topology before Git and again at close. Config include/includeIf and inherited Git overrides are unavailable; replacement objects stay disabled. Refusal yields Held / repository_unavailable without a subject, not a lifecycle write. Shallow history remains allowed because it does not redirect identity/storage. These bookends are observations, not a racing-rename fence.
 
-## Historical Explicit settings-pinned coding composition (ROOT13015)
+## Retired old Coding operating contracts
 
-THR-308 seq403 removes generic audit_log coding scanning and its watermark.
-Complete coding validation no longer detects arbitrary unrecognised coding audit
-rows or ordinary audit decoding/depth/size/digit failures through that scan.
-Direct audit-backed history readers, non-audit coding checks and structural/full FK
-checks remain; budget limits are unchanged and scan charges disappear.
+THR-336 cleanup B retires old Coding development/review/QA/final-manager
+supplements, start decisions, callback/progression/cancellation mounts and
+operating commands. Their stored bytes and prior uncertainty remain historical
+evidence only. Current sequential role duties follow the main skill's actual
+bound supplement and genuine FINAL callback; this reference grants no action.
 
-The ROOT13015 start@2/Explicit fresh-start composition is historical and
-superseded by U9; retain it only for authenticated admitted-run replay and
-continuation under the original command/key/pins. The old `run-start
---emit-decision` syntax validates and prints only; it grants no fresh route.
-Fresh old `workflow-coding-start@1`/`@2` starts now refuse with
-`coding_fresh_start_retired`, even with healthy old Explicit settings.
-Fresh Coding uses reviewed sequential v2 with latest Allowed NEW settings,
-compatible storage, mounted native runtime and current authority/eligible roles.
-Fresh selection and engine prepare-admission both retain latest-Allowed checks.
-Admission stays Disabled by default and ordinary routing stays legacy. Later
-Allowed/Disabled generations or default edits do not replace admitted original
-pins or strand genuine callbacks/settlement. Normal inert old-storage startup
-is separate from sequential installation and loaded/admitted acceptance.
+## Historical old Coding cancellation evidence
 
-Follow only the actual consumed stage supplement, exact selected repository/B/H/
-PR and genuine task/agent/SID/INTEGER result. Four distinct actual eligible org
-principals retain current repository permissions and independence. Only the live
-selected final manager performs LOCAL coding finalize, expected-head/non-admin
-merge and independent remote MERGED/full-commit/aware-time observation before its
-own callback. No coding job, daemon PR executor, legacy chain alias, ended-SID
-reuse or fabricated callback is permitted. A descriptor grants no access.
-
-Positive original host/outer settlement precedes additive return event@9. It
-completes source/carrier and publishes existing caller bookkeeping after commit;
-no new source/carrier result or carrier session exists. Complete readers retain
-old histories without adopting old complete runs as returns. Source readiness is
-engine capability only, never admission, loaded identity or scratch acceptance.
-No host/config/DB/import/activation work is authorized by source delivery; human
-operator setup and Founder settings remain separate. First genuine four-role
-scratch through merge precedes ordinary use. Deferred native recovery remains
-unavailable. Historical disabled checkpoints later in this skill retain their
-original-head evidence; U9 governs fresh starts and this section governs only
-admitted original-pin execution.
-Your genuine current-session report-completion remains the FINAL action.
-
-A bound `workflow-coding-development@1` supplement selects only the actual
-first-development task. Preserve its repository/object-format/fixed-base/path
-identity and use existing authorized repository tools. A descriptor grants no
-access, inspection or execution authority. Head remains absent until you actually
-produce the commit. Report only your own result through the supplied genuine
-task/SID final callback. No coding staging or advancement command is available
-in this disabled slice; never substitute a document staging command.
-
-
-A bound workflow-coding-development@1 or workflow-coding-review@1 supplement
-selects only your actual assigned stage/task/SID. Preserve release/mapping,
-revision, repository/object-format/fixed-base/paths and the reviewer's exact
-produced head/PR/developer result. Use existing authorized repository tools;
-metadata grants no access. Development introduces only its genuinely produced
-full commit; reviewer independently inspects that exact subject and returns
-APPROVE, REQUEST_CHANGES or BLOCK (including unavailable access).
-For a completed stage, summary is the canonical UTF8 JSON STRING of the closed
-workflow-coding-stage-output@1 envelope: format, instance_id, attempt_id,
-revision=1, stage=development|code_review, subject, findings, outcome. subject
-uses workflow-code-change@1 with kind=code-change, repository:{id}, object_format,
-head, comparison:{base}, navigation:{branch,pr_url}; findings are nonblank and
-at most16384 UTF8 bytes. Serialize sorted keys, compact separators, Unicode
-verbatim, finite values, no duplicates/unknown fields or trailing newline.
-Development outcome=produced and top-level verdict=null; completed reviewer
-verdict equals its exact outcome. Report actual failed/blocked causes without
-inventing a subject or receipt. Use your own genuine final report-completion
-callback as the FINAL action. No staging/advancement command is available;
-never substitute document staging. Callback alone does not advance, and a
-review result does not grant QA/final-manager execution or merge authority.
-
-
-A bound workflow-coding-qa@1 supplement selects only the actual assigned qa
-stage, selected qa_engineer role, task and current SID. Preserve its full
-workflow-coding-qa-scope@1: release/mapping/revision/work, actual QA assignment,
-exact repository/object-format/B/H/branch/PR and original developer AND independent
-reviewer attempt/task/SID/INTEGER result/outcome/subject. Use only existing
-authorized repository tools. Independently inspect that exact subject and write
-your own findings; use BLOCK for unavailable access or required proof. Metadata
-and prior approval grant no permission and never substitute for your inspection.
-For a completed assessment, summary is a canonical UTF8 JSON STRING with exactly
-format=workflow-coding-stage-output@1, instance_id, attempt_id, revision=1,
-stage=qa, subject (unchanged full workflow-code-change@1), findings (nonblank,
-at most16384 UTF8 bytes), outcome=PASS|REVISE|BLOCK. Top-level verdict exactly
-matches outcome. Use sorted keys/compact separators, Unicode verbatim, finite
-values and no duplicates/extra keys/trailing newline. Report genuine own
-failed/blocked causes without copying another principal findings or inventing
-results/receipts. No coding decision/job wait, staging or advancement command.
-Use only your genuine task/agent/SID report-completion as FINAL action. Native
-host and positive outer settlement remain separate; settled QA output stays held,
-even PASS, pending final-manager implementation. Readiness remains disabled.
-
-
-A workflow-coding-final-manager@2 supplement belongs only to its actual assigned
-coding-owned agent_manager invocation. SQL manager_closeout is translated explicitly;
-never classify it as legacy or reuse source/upstream/recovery SIDs. Preserve exact
-scope/release/mapping/revision/subject and all three original task/SID/INTEGER
-result/outcome/digest pins. Supply the closed finalize-command@1 from the supplement
-with your existing absolute authorized repository_path, saved stable operation_key
-and current SID to `happyranch workflows coding finalize --org ORG --session-id CURRENT
---from-file ABS --json`. Actual entitlement for that local command is separately
-required; descriptors grant no access. Preserve the selected authenticated repository
-reference and original native OrgPaths workspace capture. Only its repo_key checkout/
-authorized task worktrees and exact raw-origin digest/opaque ID may identify the
-GitHub target; navigation alone cannot. ONE captured workspace task/attempt
-reservation applies across cwd/key/path variants. Full selected/native/output/
-history identity must agree; missing, foreign or aliased roots refuse. Preserve
-existing/partial reservations even after failed recording; never choose a new cwd
-or key to repeat an uncertain action. It selects only your own current run evidence,
-observes exact successful checks once, saves task-local intent, immediately revalidates
-and calls the reviewed expected-head/no-admin guard. Preserve partial intent/action
-receipts and never rerun after uncertainty. Pending checks produce held output, no
-coding job/decision or automatic later manager allocation. Save exact canonical
-final-output@2 as your callback summary JSON STRING, stage=agent_manager, null verdict,
-no decisions/job waits; own findings and original causes only. Actual remote merge
-commit/aware time must be observed in THIS live session before claiming merged.
-Failed command remains failed/uncertain despite separate later effect observation.
-Callback through actual task/agent/SID is FINAL. Only genuine successful host and
-positive outer settlement can record performed work; daemon never performs PR I/O.
-Historical event@4 held QA PASS stays held; repaired event@6 accepts eligible settled QA
-PASS. Readiness remains disabled and source presence grants no execution/merge.
-
-The native-manager command/event@3 uncertainty records retain actual original
-preparation identity before binding, or original workspace/claim with missing
-current close after binding. Both remain held; no selected output, cleanup or
-successful settlement follows. Literal native-manager@1/@2 remain unchanged.
-The final-manager GET remains own-current-original CLI-only, browser-excluded and
-native-remote-denied. Source/static evidence supplies no runtime or authoring PASS.
-
-
-For historical admitted settings-pinned replay only, preserve the bound start@2 command with its
-settings generation/snapshot_digest and mapping Pin. `run-start --emit-decision`
-validates syntax and prints only the closed decision for the selected executable
-manager's own genuine callback; no allocation or authority follows. Historical
-start@1 retains its reader. This superseded disabled-source checkpoint grants no
-fresh start: old @1/@2 refuse with coding_fresh_start_retired; fresh Coding uses
-U9 reviewed v2 and latest Allowed NEW settings.
-New-family stage supplements carry the original settings pin and authenticated
-scope; later defaults or disable publications do not replace that assignment.
-Each selected principal uses its own actual team and authorized tools. Preserve
-original owner/key/evidence on refusal or uncertainty; never fabricate an actor,
-callback, native settlement or clearance. Current native/Pause/repository
-authority and genuine final-session callback obligations remain unchanged.
-
-
-A bound workflow-coding-development@2 / review@2 / qa@2 supplement selects the
-actual new revision2/3 task/SID. Preserve its revision-scope@1, fixed original
-repository/object-format/base/paths/release/mapping/settings pins and actual
-attempt_sequence/assignment_generation. Development addresses EVERY attributed
-returned finding and produces a genuinely changed head; previous_subject is
-history, never output or authority. Review/QA independently assess the EXACT new
-subject and current upstream pins, using existing authorized tools and own
-findings. References grant no access. Return the supplied closed stage-output@2
-with revision2/3, same key inventory, stage-specific produced / APPROVE|
-REQUEST_CHANGES|BLOCK / PASS|REVISE|BLOCK. Summary is canonical UTF8 JSON STRING,
-completed status and null developer verdict or matching reviewer/QA outcome.
-Report real failed/blocked causes honestly; use only this task/agent/SID FINAL
-callback. No staging/coding decision/job wait or old receipt reuse. Historic @1
-supplements/outputs stay revision1. Fresh tasks/results are not new configured
-principal requirements on every revision.
-
-A bound workflow-coding-final-manager@3 selects current revision2/3 only. Preserve
-final-scope@3, actual native workspace/reference and ALL three fresh current-subject
-results. Supply finalize-command@2 from that supplement to the SAME LOCAL finalize
-command with actual current SID/authorized path and stable key. Preserve all existing
-reservation/current-selection/expected-head/non-admin/one-action/remote-observation
-rules above. Save canonical final-output@3 as own summary before actual FINAL
-callback; no daemon-owned merge/recovery, stale approvals or synthetic receipt.
-Readiness remains disabled; source is not installed/loaded/enabled acceptance.
-
-
-A bound workflow-coding-final-manager@4 is a NEW genuine same-subject attempt,
-not a content revision or permission to replay its predecessor. Preserve its
-final-scope@4/predecessor, actual current attempt/task/SID/workspace/reference,
-all retained contributors and three original current upstream results. Use only
-its own supplied LOCAL finalize-command@1 (r1) or @2 (r2/3), stable own key and
-existing authorized repository tools. Independently recheck repository/base/head,
-original results/checks/current entitlements in THIS live session. Never reuse
-an old intent/reservation/action/result/callback or infer safety from absent PID,
-ended SID, task label or held state. Partial/uncertain effects stay with the
-original owner. Only this actual new manager may perform its fresh expected-head
-non-admin guarded action and independently observe remote MERGED/full actual
-commit/aware time BEFORE preserving own final-output@2 (r1) or @3 (r2/3) and
-its own genuine FINAL callback. No daemon effect/recovery, new role selection,
-job wait or coding decision. Historical @2/@3 instructions retain their meanings;
-readiness remains false and no live allocation/enablement follows source delivery.
-
+The following records the retired lane's original custody contract. It grants
+no old Coding cancellation or progression operation. Current sequential
+cancellation keeps its own native owners and original uncertainty rules.
 
 Coding cancellation is a business stop. Stop fresh repository/stage/result/
 successor/finalize work when the authorized original task cancellation wins.

@@ -46,9 +46,7 @@ def enqueue_task(
     from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
     ownership = classify_task(orchestrator._db, task_id, org_slug=slug)
     if ownership.kind != "legacy":
-        if ownership.kind in ("draft", "f5"):
-            state.queue.enqueue(slug, task_id)
-        elif ownership.kind in SEQUENTIAL_HELD_KINDS or ownership.kind == "reconciliation_required":
+        if ownership.kind in SEQUENTIAL_HELD_KINDS or ownership.kind == "reconciliation_required":
             # Not enqueued: the task stays pending until reconciled. Say so,
             # so a classifier refusal is never a silent stall.
             logger.warning(

@@ -670,35 +670,27 @@ logs/screenshots/review packets to Shared Artifacts as an ownership workaround.
 
 ## Retired document-review lane
 
-The older document-review lane is retired (`workflow_document_review_retired`,
-HTTP 409). Do not start or advance activation, return-to-author, author/revision
-staging, missing review graphs or reviewer claims/launches; do not retry a
-retirement refusal. Human-signing/reviewer-staging transports and their mutation
-replays are removed. Exact immutable operation replay and authorized selected
-history reads remain. Preserve privacy, original keys/bytes and already-owned
-native uncertainty. Authentic already-committed evidence may settle only through
-genuine native callback/terminal handling with the actual task/agent/SID and
-FINAL report-completion. Never invent completion or a new held reason; surface
-active/unfulfilled records for separately authorized disposition.
-Follow the immutable document contract and recipient-filtered inputs; no generic
-delegation, fanout, coding, approval or merge action is available in that lane.
-
-Historical author/revision/reviewer schemas are retained verbatim in
-[historical contracts](references/historical-contracts.md#retired-document-review-contracts),
-not as authority for fresh work. See the maintained
-document-workflow contract (`docs/agent-guides/contracts/document-workflows.md` in the happyranch repository).
-Active sequential document instructions are separate below.
+THR-336 cleanup B removes the legacy template, activation, review-request,
+handoff and revision HTTP/CLI transports, including replay and selected history
+commands. Do not call retired transports or infer an action from stored old
+formats. Preserve original bytes and uncertainty; report unavailable dependencies
+honestly. There is no replacement delegation, launch, approval or merge authority.
+Historical context is in
+[historical contracts](references/historical-contracts.md#retired-document-review-contracts).
+Current sequential document visits use their actual immutable bound supplement
+and the genuine FINAL completion callback below.
 
 ## Bound workflow lane
 
 Obey the actually bound trusted supplement and immutable output contract, using
 only its addressed inputs and your actual task/agent/SID. Do not select a lane by
 reconstructing rollout history. `workflow-sequential-node-brief@2` uses generic
-callback@2 and agent-owned Coding v3 role duties; original @1/v2 and legacy
+callback@2 and agent-owned Coding v3 role duties; original sequential @1/v2
 bindings retain their own callback grammar, subject, original keys/bytes/pins,
 limits and replay rules. V3 does not inherit historical special repository or
-finalize adapters. Fresh old coding start@1/@2 refuses
-`coding_fresh_start_retired`; later cap changes/Disable never replace admitted pins.
+finalize adapters. Old Coding start@1/@2 formats are unsupported; their callback,
+progression and cancellation mounts are retired. Later cap changes/Disable never
+replace admitted sequential pins.
 Coding starts still require the selected reviewed definition, latest Allowed NEW
 settings, compatible storage, mounted native engine and eligible current roles.
 Required genuine scratch/pilot acceptance precedes ordinary use; source/static

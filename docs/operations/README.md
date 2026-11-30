@@ -8,7 +8,6 @@ Use each document's status and authority requirements before acting.
 | [Mac release handbook](../runbooks/mac-release-handbook.md) | Mac candidate verification, signing and release procedures. | Mac release operators |
 | [Mac workflow operations](mac-workflow-operations.md) | Mac workflow budgets and failure diagnostics. | Release operators |
 | [Sequential Coding cutover](sequential-coding-cutover.md) | Draft install, cutover and backout procedure with separate operating authority. | Runtime operators |
-| [Sequential workflow storage](sequential-workflow-storage.md) | Draft storage installation, capacity and preservation requirements. | Runtime operators |
 | [Local CI](local-ci.md) | Supported verification commands, case maps and evidence limits. | Developers and reviewers |
 | [Jenkins jobs](jenkins-jobs.md) | Jenkins job operations, prerequisites and retained evidence. | CI operators |
 | [Python test reset](python-test-reset.md) | Retired test boundaries, current CI policy and coverage gaps. | Developers and reviewers |

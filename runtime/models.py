@@ -370,8 +370,7 @@ class NextStep(BaseModel):
             if isinstance(workflow, dict) and workflow.get("format") == "workflow-sequential-start@1":
                 from runtime.workflows.sequential_start import SequentialStartDecision
                 return SequentialStartDecision.model_validate(value).model_dump(mode="json")
-            from runtime.workflows.coding_start_records import CodingStartDecision
-            return CodingStartDecision.model_validate(value).model_dump()
+            raise ValueError('workflow_start_format_invalid')
         if isinstance(value, dict):
             # These names were ignored extras on historical ordinary decisions.
             value = {key: item for key, item in value.items()

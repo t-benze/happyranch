@@ -34,6 +34,10 @@ Live setup/Allow/deploy/restart/pilot are not performed by source delivery.
 Exact routes, custody and supported fixture commands:
 [R2 setup/admission contract](../agent-guides/contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission).
 
+THR-336 cleanup B retires the old special Coding catalog/mapping/run/Final
+transports. The sequential selected-live transport and shared local Final core
+specified here remain; there is no legacy Coding fallback.
+
 ## S8b registration and transport boundary (THR-336)
 
 Coding v3 is the generic Coding definition in `GENERIC_CATALOG` (the compatible

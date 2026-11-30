@@ -18,7 +18,8 @@ from runtime.daemon.sessions import SessionTracker
 from fastapi import HTTPException
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.database import Database
-from runtime.infrastructure.workflow_schema import install_or_recover
+from runtime.infrastructure.workflow_schema import _install_foundation, _execute_ddl, _install_owner_indexes, validate_workflow_schema
+from runtime.infrastructure.workflow_coding_schema import CANONICAL_WORKFLOW_CODING_DDL
 from runtime.infrastructure.workflow_task_ownership import install_task_ownership
 from runtime.infrastructure.task_pause_controls import install_pause_schema, TaskPauseStore
 from runtime.models import authority_policy_v2_attempt_id, AUTHORITY_POLICY_V2_CONTRACT_ID, AUTHORITY_POLICY_V2_CONTRACT_VERSION, AuthorityPolicyV2SessionBinding, TaskRecord, TaskStatus, authority_policy_v2_contract_digest
@@ -27,11 +28,16 @@ from runtime.orchestrator.orchestrator import Orchestrator, completion_report_fr
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.authority import refuse_authority_policy_v2_pre_final_on_startup
 from runtime.orchestrator.run_step import _consume_completion_report
+from runtime.workflows.sequential_release import read_coding_release
 
 
 def fixture(path):
     db = Database(path)
-    install_or_recover(db, expected_org_slug='scratch')
+    with db.workflow_schema_transaction() as conn:
+        _install_foundation(conn, expected_org_slug='scratch')
+        _execute_ddl(conn, CANONICAL_WORKFLOW_CODING_DDL)
+        _install_owner_indexes(conn, 'F', coding_extension=True, existing=frozenset())
+        validate_workflow_schema(conn, expected_org_slug='scratch')
     install_task_ownership(db, org_slug='scratch')
     selector = db.ensure_authority_selector('Engineering')
     receipt = db.create_and_activate_authority_policy_v2(dict(
@@ -92,7 +98,7 @@ class Events:
 
 
 def org_for(db):
-    return SimpleNamespace(db=db, slug='scratch', sessions=SessionTracker(), db_lock=asyncio.Lock(),
+    return SimpleNamespace(db=db, root=db.db_path.parent, slug='scratch', sessions=SessionTracker(), db_lock=asyncio.Lock(),
         teams=SimpleNamespace(is_team_manager=lambda agent: agent == 'manager'), event_bus=Events())
 
 
@@ -449,11 +455,12 @@ with tempfile.TemporaryDirectory(prefix='authority-omission-') as scratch:
             'attestation': dict(recovery_reason='Synthetic', policy_product_intent_unchanged=True,
                 no_budget_or_external_commitment=True, no_permission_or_cross_team_change=True,
                 no_schema_auth_security_privacy_or_data_access_change=True, no_unresolved_founder_gate=True)}, {}),
-        ('workflow_start', {'action': 'workflow_start', 'workflow': dict(format='workflow-coding-start@1',
-            operation_key='scratch-start', release=dict(identity='release/happyranch/coding', version=1,
-                definition_digest='6ee02be98738d3c95fe584b165abe07d0dbef66e510133c117ee0d62c953cad8'),
-            mapping=dict(id='scratch', generation=1, digest='a' * 64), implementer_override=None,
-            work=dict(brief='Synthetic', repository_id='workflow-repository:' + 'a' * 64, object_format='sha1', base='a' * 40, paths=['runtime']))}, {}),
+        ('workflow_start', {'action': 'workflow_start', 'workflow': dict(format='workflow-sequential-start@1',
+            operation_key='scratch-start', definition=read_coding_release().pin.model_dump(mode='json'),
+            settings=dict(generation=1, snapshot_digest='a' * 64), request='Synthetic', inputs=[],
+            bindings=[dict(role=role, principal=principal) for role, principal in
+                (('developer', 'dev'), ('reviewer', 'reviewer'), ('qa', 'qa'), ('final_manager', 'manager'))],
+            lower_limits=read_coding_release().definition.limits.model_dump(mode='json'))}, {}),
     )
     cases += [('retained/' + name, partial(retained_case, decision=decision, **options)) for name, decision, options in retained_cases]
     cases += [('lineage/' + name, partial(lineage_case, name=name)) for name in ORDINARY]
@@ -490,7 +497,7 @@ with tempfile.TemporaryDirectory(prefix='authority-omission-') as scratch:
             db.close()
     print('RESULT', len(cases) - len(failures), 'passed;', len(failures), 'failed;', len(cases), 'cases')
     print('NOT RUN: live-daemon/Product-E2E proof; no serving daemon or Product E2E invoked')
-    print('NOT RUN: successful workflow_start route and owned draft/f5/coding-attempt callbacks; require configured workflow/native launch and host evidence; no launch/evidence forging')
+    print('NOT RUN: successful workflow_start route and owned sequential callbacks; require configured workflow/native launch and host evidence; no launch/evidence forging')
     assert not failures, failures
 PY
 

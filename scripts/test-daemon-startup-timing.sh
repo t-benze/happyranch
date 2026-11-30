@@ -52,8 +52,7 @@ from runtime.daemon.routes.orgs import _seed_skeleton
 from runtime.daemon.org_state import OrgState
 from runtime.infrastructure.database import Database
 from runtime.infrastructure.workflow_schema import (
-    initialize_complete_org_schema, initialize_fresh_org_database, install_sequential_schema,
-    sequential_storage_inventory, _coding_org_identity, _schema_snapshot,
+    initialize_complete_org_schema, initialize_fresh_org_database,
 )
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
@@ -76,7 +75,7 @@ def workflow_snapshot(path: Path) -> tuple:
         return objects, rows
 
 
-for slug in ('bare', 'legacy', 'schemaone', 'current'):
+for slug in ('bare', 'legacy', 'current'):
     with tempfile.TemporaryDirectory(prefix='p02-no-upgrade-') as scratch:
         home = Path(scratch).resolve()
         runtime = RuntimeDir.init(home / 'runtime')
@@ -91,7 +90,7 @@ for slug in ('bare', 'legacy', 'schemaone', 'current'):
             db = (initialize_fresh_org_database(root / 'happyranch.db', expected_org_slug=slug)
                   if slug == 'current' else Database(root / 'happyranch.db'))
             try:
-                if slug in ('legacy', 'schemaone'):
+                if slug == 'legacy':
                     initialize_complete_org_schema(db, expected_org_slug=slug, layout='J')
                 initialize_fresh_reviewer_agents(OrgPaths(root), db)
             finally:
@@ -99,18 +98,7 @@ for slug in ('bare', 'legacy', 'schemaone', 'current'):
             if slug != 'bare':
                 # Normalize ordinary, retained startup extensions/registration.
                 org = OrgState.load(slug=slug, root=root, settings=entry.Settings())
-                if slug == 'schemaone':
-                    with _schema_snapshot(org.db._conn):
-                        identity = _coding_org_identity(org.db._conn, expected_org_slug=slug, expected_path=str(org.db.db_path))
-                        inventory = sequential_storage_inventory(org.db._conn)
-                    def offline() -> None:
-                        assert _coding_org_identity(org.db._conn, expected_org_slug=slug, expected_path=str(org.db.db_path)) == identity
-                    assert install_sequential_schema(org.db._conn, expected_org_slug=slug, expected_path=str(org.db.db_path),
-                        source_identity=identity, source_inventory=inventory, offline_check=offline) == 'installed'
                 org.close()
-                if slug == 'schemaone':
-                    org = OrgState.load(slug=slug, root=root, settings=entry.Settings())
-                    org.close()
             before = workflow_snapshot(root / 'happyranch.db')
             guard = NoStartupUpgrade()
             sys.meta_path.insert(0, guard)
@@ -136,20 +124,17 @@ from runtime.orchestrator.orchestrator import Orchestrator
 from runtime.workflows import recovery
 
 for org_slug in ('alpha', 'beta'):
-    for failure in (None, 'coding', 'sequential'):
+    for failure in (None, 'sequential'):
         stream.seek(0)
         stream.truncate()
-        coding = SimpleNamespace()
         sequential = SimpleNamespace(org=SimpleNamespace(slug=org_slug))
-        owner = SimpleNamespace(_slug=org_slug, _workflow_coding_dispatch=coding,
-                                _workflow_sequential_dispatch=sequential)
+        owner = SimpleNamespace(_slug=org_slug, _workflow_sequential_dispatch=sequential)
         queue = object()
         calls = []
 
-        def rediscover(dispatcher, *, queue, sequential=False):
-            kind = 'sequential' if sequential else 'coding'
-            calls.append((dispatcher, queue, sequential))
-            if kind == failure:
+        def rediscover(dispatcher, *, queue):
+            calls.append((dispatcher, queue))
+            if failure == 'sequential':
                 raise ValueError('synthetic reader refusal')
 
         totals = {phase: 0.0 for phase in entry._STARTUP_PHASES}
@@ -161,16 +146,16 @@ for org_slug in ('alpha', 'beta'):
                 Orchestrator._rediscover_returned(owner, queue=queue)
         finally:
             entry._STARTUP_PARTITION.reset(token)
-        assert calls == [(coding, queue, False), (sequential, queue, True)], calls
+        assert calls == [(sequential, queue)], calls
         lines = stream.getvalue().splitlines()
-        for kind in ('coding', 'sequential'):
+        for kind in ('sequential',):
             outcome = 'incomplete' if kind == failure else 'complete'
             prefix = f'startup_timing phase=org_rediscover_{kind} outcome={outcome} seconds='
             matching = [line for line in lines if line.startswith(prefix)]
             assert len(matching) == 1, (org_slug, failure, lines)
             seconds, suffix = matching[0][len(prefix):].split(' ', 1)
             assert float(seconds) >= 0 and suffix == f'org={org_slug}', matching
-        assert len(lines) == 2, lines
+        assert len(lines) == 1, lines
         assert all(totals[phase] == 0.0 for phase in entry._STARTUP_PHASES), totals
         print('PASS: per-org rediscovery timing, original queue/order/error handling:', org_slug, failure)
 

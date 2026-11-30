@@ -1,5 +1,18 @@
 # Reusable workflow contracts
 
+THR-336 cleanup B disconnects the old Coding start decision, callback,
+progression, cancellation and rediscovery mounts. Singular starts accept only
+`workflow-sequential-start@1`; unsupported formats refuse before persisting a
+result. Generic Start@2 admission/continuation and current sequential callback,
+notification and cancellation custody remain with their original owners.
+Dormant old rows grant no operation; sequential original pins and uncertainty
+remain intact. Ordinary cancellation authenticates the retained complete workflow reader
+in the same locked interval as the ordinary ancestor guard and task mutation. Structurally unreadable
+storage refuses with HTTP409 `sequential_cancellation_reconciliation_required`,
+unchanged database, no wake and one categorical log without private bytes or a
+traceback. Malformed definition validation belongs to current sequential owners;
+the retired Coding guard and its error code are removed.
+
 The bundled [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md)
 owns agent operating procedure: choosing workflows versus chains, discovery,
 explicit launch assignments, composition/submission, node reports and initiator
@@ -13,6 +26,63 @@ environment with no new directory or cleanup. This convention changes no
 private executable venue or explicit isolation recipe below. See
 [temporary storage](../agent-executors-and-permissions.md#task-temporary-storage-thr-307-seq430)
 for database data, browser profiles and the short Unix-socket fallback.
+
+THR-336 cleanup removes the old v1 built-in registration call/writer. Current
+sequential registration still selects definitions and their settings chains
+through `read_write_history`, including orphan-sensitive settings, with empty
+run/source roots. Its native census, reservation and target/delta checks remain.
+
+The mounted load and cutover readers no longer reconstruct the retired
+initial-draft, submission, author-handoff, revision or review dispatch graphs.
+Positive rows in those operational families refuse as
+`workflow_document_data_unsupported`; they are never treated as empty or drained.
+Canonical dormant DDL, schema markers, cutover history, generic source byte/digest
+and foreign-key checks, current ownership and the sequential readers remain.
+The supported Draft → Review bundle uses the current sequential engine.
+
+Mixed cancellation no longer mounts the retired Coding or document inner
+writers. The selected closure must contain only ordinary or current sequential
+owners before any native mutation. Source/target certificates, same-snapshot
+absence-or-complete fallback, original ledgers and deadlines, reverse-dependency
+checks and opaque native-owner capture/handoff retain their existing custody.
+
+
+THR-336 cleanup B detaches the old Coding setup/import/mapping/queued semantic
+loader. Complete current reads instead retain generic dormant source byte/hash,
+storage-class, marker and FK/link integrity, and refuse positive old operational
+data. Dormant seed rows are neither rewritten nor deleted. Current sequential
+source recognition and native completion-audit equality keep their existing
+providers, same-snapshot proofs and original retained allowance. The complete
+fallback, A-schema/C-selected charges, cumulative counters, deadlines and SQL
+hook restoration remain unchanged; uncertain or positive references never become
+an EMPTY certificate or receive fresh credit. This source change grants no live
+migration, settings, admission or execution authority.
+
+## Retained storage and preservation after cleanup B
+
+The retired offline storage runbook and Coding v1 packaged resource are removed.
+Dormant stored seed bytes, SQL tables, original rows/rowids and admitted-run pins
+remain untouched. Current packages retain Coding v2/v3 and Draft → Review v1;
+C22 owns their fixed resource hashes plus both retained example hashes.
+
+Only the positively fresh POST `/orgs` owner creates final-v2 storage and performs
+physical target validation. Existing-org startup validates without installing
+or upgrading. Complete readers retain all FK/domain checks and the original
+A/B/C row, byte, traversal and SQL allowances, cumulative retained L allowance,
+five-second deadline and ten-second all-org startup envelope. Selected catalog
+and fresh-creation readers keep their separately documented original contracts.
+No old operational grammar is reconstructed or accepted as empty.
+
+Generic install-time physical integrity primitives and daily I1b advisory checks
+remain with their current owners; inline physical checks stay removed under
+[I2](../../specs/2026-11-14-automatic-workflow-setup.md#i2-load-and-revalidation-policy).
+The cooperative org fence remains advisory exclusion, with stable lock files;
+unknown native ownership is never clearance. Existing backups, private receipts,
+original custody and uncertain effects stay preserved. Even empty installed
+schema2 requires compatible code: no old-code-only downgrade, automatic restore,
+DROP, live rewrite or destructive migration is authorized. Admission controls and
+[backout/drain](../../operations/sequential-coding-cutover.md) keep their existing
+owners and operating-authority requirements.
 
 ## R2 unit (c): supported Draft → Review bundle
 
@@ -495,9 +565,10 @@ members with committed original terminal and outer proofs
 are revisited under the authority writer and finished by the existing finish
 owner. This drains an outer-before-fence race without accepting output or
 allocating a visit. Missing proofs retain the outstanding original owner.
-This drain uses the complete layout reader before reading @2 columns; retained
-schema1 and absent sequential storage keep ordinary settlement unchanged and
-are never installed or migrated. Invalid supported @2 storage still refuses.
+This drain uses the complete layout reader before reading @2 columns. Absent
+sequential storage keeps ordinary settlement unchanged and is never installed or
+migrated. P11 retires schema1 layout support; residual schema1 and invalid
+supported @2 storage refuse through the complete reader.
 Unconsumed inbox and stored delivery rows remain immutable. Dependency observations derive
 `initiator_terminal` for a terminal source, or `unavailable` with
 `initiator_agent_unavailable` when the recorded agent is no longer an active,
@@ -1433,7 +1504,7 @@ public Coding selection and old-fresh refusal together. The three
 other files live only in documentation as **noncatalog** examples.
 
 Historical `templates.py`, `release_templates.py`, `coding.v1.json` and
-`coding_progression.py` remain byte-identical. U1 changed no storage/schema,
+`the retired old Coding progression provider` remain byte-identical. U1 changed no storage/schema,
 task producer, route, settings, admission, CLI, native enforcement or old-reader
 behavior. U2a's separate storage references are described below. Existing
 admitted histories keep their original family. Startup, installation, cutover
@@ -1456,7 +1527,10 @@ full review and scoped QA precede manager guarded merge.
 
 THR-336 / TASK-17139 added a separately selected schema2 reference. The former
 standalone installer accepted `--schema-version 2`; omission selected schema1 for
-compatibility. P10 retires that CLI. P01 fresh-org creation directly selects
+compatibility. P10 retires that CLI; P11 removes its underlying installer,
+allowance/inventory/uncertainty types, schema1 DDL and upgrade construction.
+Only final-v2 reference selection remains; residual schema1 layouts fail closed.
+P01 fresh-org creation directly selects
 schema2/ownership2; existing-org startup validates without installing or upgrading.
 This source change grants no live installation, migration,
 restart, @2 admission, controls or inbox processing.
@@ -1481,7 +1555,7 @@ execution authority. S2a originally refused all populated @2 runtime history. S3
 its inert first-admission assignments, as described above; later units own the
 remaining semantic writers/readers. @1 semantics never interpret @2 rows.
 
-Historical installer contract (retired by P10): an absent sequential family
+Historical installer contract (CLI retired by P10, underlying owner by P11): an absent sequential family
 installed schema2 directly when explicitly selected. An installed schema1 upgraded
 only with zero runs **and zero history** (visits, outputs, evidence, events and
 outbox), after the existing verified backup and
@@ -1491,9 +1565,16 @@ marker, runs, visits, outputs, events, outbox and ownership companion; definitio
 settings, original-save operations, evidence, all other SQL and typed cells/rowids
 were preserved exactly. Fresh and upgraded targets matched one independent
 complete reference. Full FK checks, original physical install checks, rollback/uncertainty
-handling and all existing allowances remain. There is no downgrade or restore.
+handling were part of that retired transaction. Current complete-reader and
+fresh-creation budgets remain unchanged. There is no downgrade or restore.
 
-The original schema1 constants/readers remain available and unchanged in meaning.
+Schema1 SQLite references are removed; engine@1 history in schema2 keeps its
+original parser, epoch, content-return and verified-check semantics. Final v2 DDL,
+ownership SQL/native versions2/3, dormant family relations and the original
+ten-table `SEQUENTIAL_TABLES` current view remain unchanged.
+`inspect_sequential_install` remains a no-allowance full-reader wrapper for the
+current venue: complete history/org/ownership checks and the whole FK refusal
+retain their original default budgets and error strings, with no installer.
 No generic `Database` workflow hook or limit increase is introduced. The supported
 private proof selector is `scripts/test-workflow-schema-load.sh --schema2=all`;
 [local verification](../../operations/local-ci.md) lists the named cases and limits.
@@ -1510,8 +1591,8 @@ readers-only composition below; TASK-14597 added the now-retired U2b
 installer/check source.
 Real installation and U3 producers remain separate.
 
-`runtime/infrastructure/workflow_sequential_schema.py` owns a separate version1
-marker and nine tables: definitions, settings snapshots, settings operations,
+Historically, U2a owned a separate version1 marker and nine tables (P11 removes
+that SQLite reference; current final schema2 is described above): definitions, settings snapshots, settings operations,
 runs, visits, outputs, evidence, events and outbox. Definitions, settings,
 operations, outputs, evidence, events and notifications are immutable, with
 UPDATE/DELETE refusal triggers. Runs retain immutable admission pins; visits
@@ -1650,6 +1731,9 @@ same-snapshot rows. Thus the separate Coding definition's scalar identity and
 identity inside `definition_bytes` belong to the complete sequential reader.
 The scan is retained; no prefix exemption, table hiding, metadata sanitizer,
 connection/budget adapter or non-sequential refusal change is introduced.
+Ordinary native ownership and metadata retain their uncharged discrimination;
+only reserved candidates and independently expected rows enter the original
+bounded acquisition with the original selected columns and cumulative allowance.
 Partial/lookalike/unknown structures refuse, and non-sequential reserved metadata
 still requires its original Coding family. Definitions, settings and empty storage
 do not imply engine availability or legacy fallback.
@@ -1661,8 +1745,8 @@ Both selected scalar readers return the exact sequential kind.
 Selected lookup uses the mark/binding index and scalar run/visit/native relations,
 not a full-history scan. Complete inventory remains at the compatibility boundary.
 No install/reopen/backout result or compatibility safety claim follows
-from this reader boundary. [Installation/backout contract](../../operations/sequential-workflow-storage.md)
-is UNVERIFIED. V3 and actual runs remain NOT RUN; old bytes and historical
+from this reader boundary. The [current preservation boundary](#retained-storage-and-preservation-after-cleanup-b)
+grants no installation or restore authority. V3 and actual runs remain NOT RUN; old bytes and historical
 receipts remain unchanged. U4–U9 remain held on the separate U4.0 NO-GO.
 
 
@@ -1678,13 +1762,13 @@ Coding@2/@3 selectors and setup publication remain unchanged.
 
 Fresh POST `/orgs` creation retains direct schema2 storage and physical target
 validation. Existing-org startup only validates; setup requires already-installed
-complete storage. The underlying historical installer/schema1 providers remain
-for the separate P11 disposition, including the current venue's full
-`inspect_sequential_install` reader. Default complete-reader budgets and all
+complete storage. P11 removes the underlying historical installer/schema1
+providers. The current venue keeps `inspect_sequential_install` solely as a
+no-allowance full-reader wrapper. Default complete-reader budgets and all
 history/org/ownership/FK checks remain unchanged.
 
 Historical U2b source delivery and TASK-15719/TASK-15741 isolated-copy sizing
-receipts remain attributed in the [storage runbook](../../operations/sequential-workflow-storage.md).
+receipts remain historical attribution; the retired offline storage runbook is removed.
 They grant no live installation, restore, retry, deployment or admission authority.
 Even empty installed ownership@2/storage requires compatible code; old-code-only
 downgrade is unsupported. Preserve original backups, settings, pins, events,
@@ -2315,12 +2399,11 @@ UNVERIFIED; no live install/settings/admission/deploy/restart is authorized.
 
 The complete same-snapshot reader recognizes the entire closed sequential
 callback in `task_results.decision_json`. In `workflow_coding_schema.py`,
-`_validate_coding_data` passes its already validated sequential inventory and
+`_read_retained_coding` passes its already validated sequential inventory and
 original retained budget into `_refuse_coding_metadata`; its specialized type
-masks follow canonical column names in the selected projection. In
-`coding_start_history.py`, `read_queued` excludes recognized sequential sources
-from Coding callbacks/runs/owners and retains only a separate local proof inventory.
-Its existing native completion-audit acquisition additionally recognizes a strict,
+masks follow canonical column names in the selected projection. The same generic reader excludes recognized sequential sources
+from old Coding callbacks/runs/owners and retains a separate local proof inventory.
+Its native completion-audit acquisition recognizes a strict,
 duplicate-free full report matching exactly one such original result and its
 actual task/agent, including any existing INTEGER-result/SID attribution. Native
 self-evaluation and every non-decision member retain their residual marker checks.

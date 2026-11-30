@@ -182,23 +182,6 @@ class CancelOwners:
                         failed=failed, cleanup=cleanup, native_entry=native_entry,
                         close_disposition=close_disposition, release_disposition=release_disposition,
                         budget=budget, retained_budget=retained).settled
-            elif kind.startswith('coding_'):
-                # Read the existing positive family reconstruction after its
-                # actual outer_settled COMMIT, bound to this exact invocation.
-                dispatcher = getattr(invocation.orch, '_workflow_coding_dispatch', None)
-                if (failed is False and dispatcher is not None and native_entry is not None
-                        and getattr(invocation, 'coding_settled_entry', None) is native_entry):
-                    from runtime.workflows.sequential_legacy_cancel import legacy_cancellation_scope
-                    with db.coherent_read_view() as conn, legacy_cancellation_scope(
-                            conn, org_slug=self.org.slug, task_id=invocation.task.id):
-                        entry = dispatcher._entry(conn, invocation.task.id)
-                        native = entry['native']
-                        if kind == 'coding_source_waiting':
-                            positive = native['source_settled'] is True
-                        elif kind == 'coding_attempt':
-                            state = native['stages'][next(a['id'] for a in entry['attempts'].values()
-                                if a['task_id'] == invocation.task.id)]
-                            positive = state['cleanup_recorded'] is True and state['cleanup'] is True
             # Ordinary/document families expose no existing positive family
             # cancellation outer owner. The manager's Option B fallback keeps
             # these captured invocations UNSETTLED rather than inventing one.

@@ -10,11 +10,13 @@
 > Original CAS/pins, native reservation/safety, authority, locks and budgets stay.
 > [Current reader contract](2026-11-09-sequential-history-reader-d2.md#settings-builtin-registration-and-fresh-creation--thr-404-group-6).
 
-> S2a versioning (THR-336 / TASK-17139): this spec's schema1 history is retained.
-> The separately selected schema2 reference, verified-backup empty-only upgrade,
-> visible nonempty refusal and inert membership/inbox/control records are defined
-> in the [current storage contract](../agent-guides/contracts/reusable-workflows.md#s2a-schema2-reference-inert).
-> A2/A4 keep selecting schema1 until S2b; no live install or @2 admission follows.
+> P11 supersession (THR-336 cleanup B): schema1 creation/reference, the S2b
+> installer and the empty-history upgrade are retired. Only final schema2 is
+> selected; residual schema1 storage refuses, never becoming absent/installable.
+> Engine@1 history within schema2 and original ownership/history semantics stay
+> unchanged. P01 fresh creation remains; existing-org startup never upgrades.
+> Earlier schema1/installer descriptions below are historical attribution.
+> See the [current storage contract](../agent-guides/contracts/reusable-workflows.md#s2a-schema2-reference-inert).
 
 
 > Supersession — 2026-11-16, I2 / Founder THR-336 msg194: full SQLite physical checks are removed from every load/revalidation, cutover recovery/projection/request/replay/get/downgrade and native constructor helper. Full foreign keys and parts 2–7, all budgets/deadlines and callers remain. Explicit install-time full checks and the daily advisory monitor remain separate. See [current policy](2026-11-14-automatic-workflow-setup.md#i2-load-and-revalidation-policy).
@@ -26,7 +28,7 @@ TASK14397 reviewed-baseline/technical-spec.md §8. This append-only pointer does
 not supersede that specification.
 
 Current source contract: [reusable workflow storage](../agent-guides/contracts/reusable-workflows.md#u2a-storage-and-standalone-reader-boundary).
-Installation/backout: [UNVERIFIED draft](../operations/sequential-workflow-storage.md).
+Installation/backout: [UNVERIFIED draft](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
 No production importer or writer is attached. Complete combined old-history
 integration remains a follow-up U2a boundary; U2b installation and V3 have not
 run. U3 source adoption and all U4–U9 holds remain separate.

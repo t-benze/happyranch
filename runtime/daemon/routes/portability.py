@@ -41,7 +41,6 @@ from runtime.portability.eligibility import (
 from runtime.portability.roots import classify_root_entries
 
 from runtime.orchestrator.run_step import (
-    _await_worktree_cleanup,
     _await_terminal_task_worktree,
     _capture_root_worktree_transition, _defer_root_worktree_batches, _RootWorktreeTransitions, _root_worktree_batch, _await_root_worktree_batch,
 )
@@ -289,18 +288,7 @@ async def reconcile_portability(
         from runtime.workflows.recovery import classify_task
         ownership = classify_task(org.db, task_id, org_slug=org.slug)
         if ownership.kind != "legacy":
-            if ownership.kind not in ('draft', 'f5'):
-                raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
-            owner = org.workflow_reviews if ownership.kind == 'f5' else org.workflow_drafts
-            if body.disposition == "cancel":
-                with _defer_root_worktree_batches(org.orchestrator, root_transitions) as delivery:
-                    try:
-                        return await _await_worktree_cleanup(owner.cancel, task_id)
-                    finally:
-                        root_tail_failed |= delivery['teardown_incomplete']
-            # A transport result/PID cannot establish finalized containment.
-            owner.reconcile(task_id)
-            raise HTTPException(status_code=409, detail={"code": "workflow_host_quiescence_unavailable"})
+            raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
 
         consumption = None
         async with org.db_lock:

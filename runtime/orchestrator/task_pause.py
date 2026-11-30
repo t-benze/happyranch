@@ -227,9 +227,7 @@ class TaskInvocation:
             raise
 
     def _prepare(self) -> None:
-        if self.owner == "coding":
-            self.orch._workflow_coding_dispatch.require_task_ready(self.task.id)
-        elif self.owner == "sequential":
+        if self.owner == "sequential":
             if not self.workflow_dispatcher.queue_admission_allowed(self.task.id, invocation=self):
                 raise DeferredRootPause("sequential_queue_unavailable")
         with self.store.writer(self.task.id, admission=True) as (root, row):
@@ -252,9 +250,6 @@ class TaskInvocation:
             self.store.save_journal_uncommitted(row)
         with self.store.db._lock:
             self.store._live[self.identity] = self
-            coding = getattr(self.orch, "_workflow_coding_dispatch", None)
-            if coding is not None:
-                coding.bind_queue_invocation(self)
             if self.owner == "sequential":
                 self.workflow_dispatcher.bind_queue_invocation(self)
 
@@ -379,9 +374,8 @@ class TaskInvocation:
             settled = db._settle_v2_continuation_generation_uncommitted(**arguments, now_dt=datetime.now(timezone.utc))
             if settled.status not in {"settled", "already_settled_exact"}:
                 raise DeferredRootPause("v2 settlement refused")
-        elif self.owner in ("draft", "coding", "sequential"):
-            dispatcher = self.workflow_dispatcher or self.orch._workflow_drafts
-            dispatcher._claim_launch_uncommitted(self)
+        elif self.owner == "sequential":
+            self.workflow_dispatcher._claim_launch_uncommitted(self)
         elif self.owner == "ordinary":
             if not db._try_claim_for_step_uncommitted(
                     self.task.id, self.task.status, self.task.block_kind, self.task.orchestration_step_count + 1):
@@ -415,14 +409,13 @@ class TaskInvocation:
         entry["context"]["audit_ids"] = audit_ids
         if self.admission_effects is not None:
             self.admission_effects()
-        if self.owner in ("coding", "sequential"):
+        if self.owner == "sequential":
             self.workflow_dispatcher._session_bound_uncommitted(self)
         return recovery_deadline
 
     def commit(self, ctx: Any = None) -> bool:
-        if self.owner in ("draft", "coding", "sequential"):
-            drafts = self.workflow_dispatcher or self.orch._workflow_drafts
-            return drafts._on_loop(drafts._commit_pause_launch(self, ctx))
+        if self.owner == "sequential":
+            return self.workflow_dispatcher._on_loop(self.workflow_dispatcher._commit_pause_launch(self, ctx))
         return self._commit_local(ctx)
 
     def _commit_local(self, ctx: Any = None) -> bool:
@@ -486,12 +479,7 @@ class TaskInvocation:
                 entry["phase"] = "possible_launch"
                 entry["captured_generation"] = None
                 self.store.save_journal_uncommitted(row)
-                if self.owner == "coding":
-                    # Close both native events, their actual admission record
-                    # and the final saved journal before this SAME COMMIT.
-                    from runtime.infrastructure.workflow_schema import validate_workflow_schema
-                    validate_workflow_schema(self.store.db._conn, expected_org_slug=self.store.org_slug)
-                elif self.owner == "sequential":
+                if self.owner == "sequential":
                     from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
                     run, _, _ = self.workflow_dispatcher._entry(self.store.db._conn, self.task.id)
                     validate_selected_run_uncommitted(self.store.db._conn, org_slug=self.store.org_slug, run_id=run["id"], scope="session")
@@ -612,7 +600,7 @@ class TaskInvocation:
                       backoff: float = 0.0, schedule: tuple[float, ...] | None = None,
                       enqueued_at: str | None = None) -> dict:
         """Retain the original retry budget; every actual retry arbitrates again."""
-        if self.owner in ("coding", "sequential") and ordinal:
+        if self.owner == "sequential" and ordinal:
             raise PauseControlError("pause_control_unavailable")
         self._begin_launch_attempt()
         if boundary == "host" and ordinal and self.unsettled:
@@ -1005,16 +993,6 @@ def settle_live(invocation: TaskInvocation, *, failed: bool = False, cleanup: An
         finally:
             active_error = sys.exception() or tail_error
             try:
-                coding = getattr(invocation.orch, "_workflow_coding_dispatch", None)
-                if coding is not None:
-                    try:
-                        coding.outer_settled(invocation, failed=failed, cleanup=cleanup, native_entry=native_entry,
-                            close_disposition=close_disposition, release_disposition=release_disposition)
-                    except BaseException as exc:
-                        if active_error is None:
-                            raise
-                        active_error.add_note(f"Coding tail observation failed for {invocation.identity}: {exc!r}")
-                        logging.getLogger(__name__).exception("coding tail observation failed; original error preserved")
                 sequential = getattr(invocation.orch, "_workflow_sequential_dispatch", None)
                 if sequential is not None:
                     try:
@@ -1354,14 +1332,8 @@ async def discover_root_pause_work(org: Any, queue: Any, root_id: str, generatio
                             org.orchestrator, queue, org.slug, task_id, metadata=dict(entry["owner_identity"])))
             elif eligible(org.orchestrator, task):
                 ownership = classify_task(org.db, task_id, org_slug=org.slug)
-                owner_notification = ownership.kind in {"draft", "f5", "coding_attempt", "seq_visit"}
-                if ownership.kind == "draft":
-                    publication = org.workflow_drafts.notify_queued(task_id, queue)
-                elif ownership.kind == "f5":
-                    publication = org.workflow_reviews.notify_queued(task_id, queue)
-                elif ownership.kind == 'coding_attempt':
-                    publication = org.workflow_coding_dispatch.notify_queued(task_id, queue)
-                elif ownership.kind == 'seq_visit':
+                owner_notification = ownership.kind == "seq_visit"
+                if ownership.kind == 'seq_visit':
                     publication = org.workflow_sequential_dispatch.notify_queued(task_id, queue)
                 elif ownership.kind == 'seq_source_wait_set':
                     publication = org.orchestrator._workflow_continuation.wake(task_id, queue=queue)
@@ -1446,12 +1418,6 @@ def pause_overview(org: Any, *, limit: int, before: str | None) -> dict:
     """Read a stable org-scoped root page; never discover or mutate work."""
     from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
     store = org.db._task_pause_store
-    capture = None
-    try:
-        capture = org.workflow_authority.capture_admission()
-    except Exception:
-        pass  # Current workflow readiness is unavailable, never inferred.
-    sessions = tuple(org.sessions.iter_active())
     import time
     deadline = time.monotonic() + 1.0
     sections = {name: [] for name in ("unheld_runnable", "pausing", "paused", "terminal_drain", "unavailable_roots")}
@@ -1501,19 +1467,6 @@ def pause_overview(org: Any, *, limit: int, before: str | None) -> dict:
                     # Complete saved ownership is known; downstream execution
                     # is unavailable. It cannot become an ordinary runnable root.
                     projection["evidence_complete"] = False
-                elif ownership.kind in ("draft", "f5") and ownership.state == "queued" and capture is not None:
-                    try:
-                        # This is a snapshot observation, never an admission
-                        # validator/lease. The final writer still uses the sole
-                        # authoritative captured-value validator.
-                        if org.workflow_authority._pointer(conn, org.workflow_authority.namespace) != capture.pointer:
-                            raise PauseControlError("pause_control_unavailable")
-                        dispatcher = org.workflow_reviews if ownership.kind == "f5" else org.workflow_drafts
-                        intent = dispatcher._intent(conn, task_id)
-                        dispatcher._eligible(conn, intent, capture, sessions)
-                        runnable = True
-                    except Exception:
-                        pass
                 if runnable:
                     sections["unheld_runnable"].append(projection)
                 elif ownership.kind != "legacy" or not projection["evidence_complete"]:

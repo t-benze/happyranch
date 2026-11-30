@@ -72,7 +72,7 @@
 | [2026-11-08-sequential-engine-u3d1.md](2026-11-08-sequential-engine-u3d1.md) | unlisted; retained reference | THR-336 | U3d-1 sequential callback and original-owner settlement consumer |
 | [2026-11-08-sequential-engine-u3d2.md](2026-11-08-sequential-engine-u3d2.md) | unlisted; retained reference; kept as unclear | THR-336 | U3d-2 sequential queue, launch and native owner ports |
 | [2026-11-08-sequential-storage-u2a.md](2026-11-08-sequential-storage-u2a.md) | unlisted; retained reference; kept as unclear | THR-336 | Sequential storage U2a source boundary |
-| [2026-11-08-sequential-storage-u2b.md](2026-11-08-sequential-storage-u2b.md) | unlisted; retained reference; kept as unclear | THR-336 | U2b explicit sequential storage installer/check source |
+| [2026-11-08-sequential-storage-u2b.md](2026-11-08-sequential-storage-u2b.md) | historical installer source; retired by cleanup B | THR-336 | U2b explicit sequential storage installer/check source |
 | [2026-11-08-sequential-venue-start.md](2026-11-08-sequential-venue-start.md) | unlisted; retained reference | THR-336 | U3s venue-only sequential start enablement — SB-1 (a) |
 | [2026-11-08-thread-resolution-auto-archive-design.md](2026-11-08-thread-resolution-auto-archive-design.md) | historical; kept as unclear | THR-339 | Explicit thread resolution and safe auto-archive v1 |
 | [2026-11-09-sequential-document-witness-u3f.md](2026-11-09-sequential-document-witness-u3f.md) | unlisted; retained reference | THR-336 | U3f / U5a sequential document witnesses |

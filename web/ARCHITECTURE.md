@@ -4,23 +4,12 @@ Localhost React SPA bundled into the FastAPI daemon. See
 `docs/specs/2026-05-14-web-ui-design.md` for the full web-UI
 design and `web/DESIGN_SYSTEM.md` for the design-system migration plan.
 
-## Workflow review API contracts
+## Document workflow transport retirement
 
-The browser-callable selected-request client in `lib/api/workflowReviews`
-and its request and receipt types remain required GET API mirrors.
-Frozen original owner-return replay uses current access, identity and authority
-admission separately from new-effect readiness. A pending genuine successor's
-held/noncurrent collection permits only explicit identical acknowledgement
-recovery; it never permits a new command. Current graph/status comes from the
-selected successor independently of retained r1. Pending author completion does
-not mean r2 reviews closed; unsupported further revision appears only for a
-current objected r2 graph.
-History has no effects, and fresh r2 never inherits an r1 response. Owner return
-retains an independent atomic POST recheck.
-
-QA's independently source-pinned public two-template scratch journey and root's
-actual Founder acceptance remain distinct. No new global mock/test seam, source
-execution/merge grant, or automated behavioral CI is introduced.
+THR-336 cleanup B removes the legacy template, activation, selected-request,
+handoff and revision API mirrors and their exclusive DTOs. Current sequential
+definitions, runs, settings and addressed output views use their existing typed
+clients below. Historical SQL bytes are retained without a legacy browser route.
 
 ## Sequential Workflows (U8a/U8b)
 
@@ -56,8 +45,8 @@ a conflict read below the known committed generation. For `generation_stale` the
 read must be strictly newer than the refused basis; for `operation_conflict` it
 may equal that basis (both also respect the committed floor). The former
 Settings → Coding tab was removed (THR-336): `/orgs/:slug/settings/coding`
-redirects to Workflows → Setup, and the historical original-key lookup
-(GET `/settings/coding?operation_key=KEY`) is reachable only via API/CLI. See
+redirects to Workflows → Setup. Cleanup B also retires the old settings routes,
+client/DTOs and original-key lookup; historical rows remain dormant. See
 `docs/specs/2026-11-12-sequential-coding-u8.md`.
 
 ## Layers (strict)

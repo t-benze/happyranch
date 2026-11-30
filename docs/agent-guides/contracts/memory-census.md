@@ -164,6 +164,16 @@ file allowances never replenish per attempt. Source/lint evidence is not loaded
 qualification, health, B/C acceptance or epoch start. Cooperative work checks
 provide no hard OS-I/O/RSS guarantee.
 
+THR-336 cleanup B binds workflow loaded-code identity to the serving final
+schema readers and sequential history/layout readers, plus the actual mounted
+`SequentialDispatcher` entry, queue-admission, callback and outer-settlement
+methods. The retired Coding release-import store and operational validators
+are no longer required. Observation still checks actual module/function/code
+identity, bound self/org, the OrgState validator alias and closing bindings;
+it never imports, reloads or constructs replacements to make evidence available.
+An existing unavailable alias or module remains unavailable. All source/file,
+byte/work/deadline limits and independent identity bookends are retained.
+
 The existing hard-failure warning may include one `loaded_source_comparison`
 for the first genuine loaded/source hash inequality: opening/closing pass,
 actual selection ordinal (including builtin adapters and backend methods), module,
