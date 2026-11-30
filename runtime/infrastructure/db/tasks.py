@@ -3779,7 +3779,7 @@ class TasksMixin:
         )
         return [row["id"] for row in cursor.fetchall()]
 
-    def health_task_counts(self, active_sessions: list[tuple[str, str, str]]) -> dict:
+    def health_task_counts(self, active_sessions: list[tuple[str, str, str, bool]]) -> dict:
         """Exclusive advisory states in one read snapshot; never admission authority."""
         states = dict.fromkeys(("internal_carrier", "executing", "parked_delegated",
             "human_waiting", "waiting_on_jobs", "waiting_control", "queued_eligible", "unknown"), 0)
@@ -3800,10 +3800,11 @@ class TasksMixin:
                     WHERE r.depth<64
                 ), active AS (
                     SELECT json_extract(value,'$[0]') id, COUNT(*) n,
-                        MAX(json_extract(value,'$[1]')) agent, MAX(json_extract(value,'$[2]')) session
+                        MAX(json_extract(value,'$[1]')) agent, MAX(json_extract(value,'$[2]')) session,
+                        MAX(json_extract(value,'$[3]')) started
                     FROM json_each(?) GROUP BY json_extract(value,'$[0]')
                 ), facts AS (
-                    SELECT t.status,t.block_kind,r.held,r.depth,o.kind,
+                    SELECT t.status,t.block_kind,r.held,r.depth,o.kind,a.started,
                         (o.kind IN ('seq_carrier','coding_carrier') OR c.task_id IS NOT NULL) carrier,
                         COALESCE(a.n,0) active,
                         (a.n=1 AND a.agent=t.assigned_agent AND a.session=t.current_session_id) matching,
@@ -3822,7 +3823,7 @@ class TasksMixin:
                     SELECT conflicting, CASE
                         WHEN conflicting OR depth IS NULL THEN 'unknown'
                         WHEN carrier THEN 'internal_carrier'
-                        WHEN status='in_progress' AND block_kind IS NULL AND matching
+                        WHEN status='in_progress' AND block_kind IS NULL AND matching AND started
                              AND kind IS NOT NULL THEN 'executing'
                         WHEN status='in_progress' AND block_kind='delegated' THEN 'parked_delegated'
                         WHEN status='escalated' THEN 'human_waiting'

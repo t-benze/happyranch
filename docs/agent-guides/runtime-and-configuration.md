@@ -1846,7 +1846,8 @@ the source population could not be read. Terminal tasks are excluded.
 
 Task mapping uses current lifecycle, ownership and SessionTracker bindings:
 authoritative sequential/coding carriers → `internal_carrier`; exact current
-session + in_progress/NULL block + known noncarrier ownership → `executing`;
+session + positive current-generation PID recorded by `on_started` +
+in_progress/NULL block + known noncarrier ownership → `executing`;
 delegated block → `parked_delegated`; escalated → `human_waiting`; job block →
 `waiting_on_jobs`; held pending → `waiting_control`; other known-owned pending →
 `queued_eligible`; missing/conflicting evidence → `unknown`. Carrier evidence
@@ -1857,7 +1858,10 @@ the parent chain (maximum depth 64); missing/cyclic/deeper ancestry is unknown.
 A held root can still have a genuinely executing session while Pause drains it;
 held alone is not contradictory execution evidence. Pending eligibility means
 record eligibility only, not a supervisor queue slot. Provider/admission reasons
-are not inferred. None of these states proves useful progress.
+are not inferred. Active registration precedes launch: without the positive
+generation-matched start PID it remains unknown. The PID supplies existing
+start evidence, never an OS liveness or cleanup probe. None of these states
+proves useful progress.
 
 `jobs_liveness.counts.live + counts.unknown` equals `jobs_in_flight`, the exact
 persisted running population, including beyond the list route's default 50.

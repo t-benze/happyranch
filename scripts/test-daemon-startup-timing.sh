@@ -505,6 +505,7 @@ try:
                         ('TASK-16', 'in_progress', None, None, 'internal_carrier'),
                         ('TASK-17', 'pending', None, 'TASK-18', 'unknown'),
                         ('TASK-18', 'pending', None, 'TASK-17', 'unknown'),
+                        ('TASK-19', 'in_progress', None, None, 'unknown'),
                     ]
                     for tid, status, block, parent, _ in cases:
                         db.insert_task(TaskRecord(id=tid, brief='Synthetic', status=status,
@@ -518,9 +519,10 @@ try:
                     db._conn.execute("INSERT INTO workflow_seq_runs VALUES ('TASK-15')")
                     db._conn.execute(PAUSE_SCHEMA_SQL)
                     db._conn.execute("INSERT INTO task_pause_controls VALUES ('TASK-9',1,1,1,NULL,NULL,'now','synthetic',NULL,'[]')")
-                    for tid in ('TASK-2', 'TASK-8', 'TASK-12', 'TASK-SEQ-fake'):
+                    for tid in ('TASK-2', 'TASK-8', 'TASK-12', 'TASK-SEQ-fake', 'TASK-19'):
                         db._conn.execute('UPDATE tasks SET current_session_id=? WHERE id=?', ('session-'+tid, tid))
                         tracker.set_active(tid, 'worker', 'wrong' if tid == 'TASK-12' else 'session-'+tid)
+                    tracker.set_pid('TASK-2', 'worker', 'session-TASK-2', 100)
                     db._conn.commit()
                     body = metrics(request)
                     expected = {key: sum(row[4] == key for row in cases) for key in

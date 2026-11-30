@@ -380,7 +380,11 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
     # Keep unrelated sources usable on failure; never present a partial sum
     # or a source-read exception as a measured zero.
     readers = {
-        "tasks": lambda org: org.db.health_task_counts(org.sessions.iter_active()),
+        "tasks": lambda org: org.db.health_task_counts([
+            (task, agent, session, (org.sessions.get_pid(task, agent) or 0) > 0
+             and org.sessions.get_active(task, agent) == session)
+            for task, agent, session in org.sessions.iter_active()
+        ]),
         "jobs": lambda org: (str(org.root), org.db, *org.db.health_running_jobs()),
         "executor_sessions": lambda org: org.sessions.count_active(),
     }

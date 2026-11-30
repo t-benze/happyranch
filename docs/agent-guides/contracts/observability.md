@@ -22,8 +22,10 @@ Health's additive `tasks.states` partitions exactly the nonterminal
 `queued_eligible`, `unknown`. `conflicting` is a subset of unknown, never another
 state to sum. `reconciliation_delta` is zero after a complete read; unavailable
 reads return null counts. Ownership tables identify carriers, never task names.
-Execution requires a matching current tracked session and known ownership;
-eligible pending records do not establish supervisor queue admission.
+Execution requires a matching current tracked session, its positive diagnostic
+PID recorded after start, and known ownership. An active binding without start
+evidence remains unknown; no OS liveness probe is inferred from that PID.
+Eligible pending records do not establish supervisor queue admission.
 
 `jobs_in_flight` remains the exact persisted running count. `jobs_liveness`
 partitions it into `counts.live` and `counts.unknown`, with zero reconciliation
