@@ -599,6 +599,15 @@ def _publish_canonical_specs(
     workspace: Path, slug: str, org_root: Path | None, db,
 ) -> list[dict]:
     """Authoritatively filter and publish one canonical spec set."""
+    from runtime.skills.system_contracts import SYSTEM_CONTRACTS
+
+    # A slug may predate its system-contract registration in custom history.
+    # Keep that history intact, but publish only the bundled system source.
+    system_slugs = {contract.id for contract in SYSTEM_CONTRACTS}
+    expected_specs = [
+        spec for spec in expected_specs
+        if spec["slug"] not in system_slugs or spec["version"] == "system"
+    ]
     # Lock order is workspace transaction -> org publication barrier -> DB
     # reads. Purge takes the same org barrier before its SQLite transaction.
     # Candidate building and session launch stay outside this narrow block;
@@ -621,7 +630,8 @@ def _publish_canonical_specs(
                 }
             expected_specs = [
                 spec for spec in expected_specs
-                if spec["slug"] not in current_custom
+                if spec["slug"] in system_slugs
+                or spec["slug"] not in current_custom
                 or (
                     current_custom[spec["slug"]]["purged_at"] is None
                     and str(current_custom[spec["slug"]]["current_version_id"])
@@ -955,13 +965,18 @@ def _build_custom_skill_canonical_specs(
                     "Artifact hash mismatch: expected "
                     f"{row['content_hash'][:16]}..., got {actual_hash[:16]}..."
                 )
+            from runtime.skills.custom.package import decode_package
+            members = decode_package(content, artifact_key)
             # Artifact-key/read/hash refusals above are affirmative pre-effect
             # failures for the task owner. Temporary/package construction below
             # can leave effects even when this helper later omits the spec.
             package_effects = True
             with tempfile.TemporaryDirectory() as temporary_dir:
                 source_dir = Path(temporary_dir)
-                (source_dir / "SKILL.md").write_bytes(content)
+                for path, data in members.items():
+                    target = source_dir / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
                 tree_hash = _compute_dir_hash(source_dir)
                 store.build_from_source(
                     row["slug"], str(row["version_id"]), row["content_hash"],

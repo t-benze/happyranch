@@ -1086,6 +1086,44 @@ backend fields, pre-import clock placement and Bash's portable clock fallback.
 It starts no serving daemon or worker, adds no CI trigger/check, and does not
 restore the retired Python unit selection or execute general integration/E2E.
 
+### Bounded Health history observation
+
+The same disposable SQLite/ASGI venue has focused persistence/history and
+read-only evidence coverage (no daemon lifespan, listeners, providers, native
+census or live DB):
+
+```bash
+PYTHONPATH=$PWD uv run --frozen pytest scripts/test_metrics_history.py scripts/test_native_launch_attempts.py -q --tb=short
+HEALTH_LEGACY_ROWS=40000 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_metrics_history.py -q --tb=short -s -k history_legacy_cost
+```
+
+The first command checks DST fall-back and half-open boundaries, sampled maxima,
+null gaps and minute-slot coverage, mixed/adjacent restart epochs, atomic <=16KiB
+aggregate persistence, idempotent/no-boot-backfill migration, bounded conversion,
+invalid legacy JSON without rewriting it, authenticated history compatibility,
+50-item pinned launch/receipt pages, partial/complete launch-source eviction,
+unavailable/cold counts, zero-event loaded sources, real writer failure counter
+timestamps separate from old events, and clocks which refresh never renews.
+The neighboring native-launch cases
+remain the writer/start/seam keepers; no retired `tests/` units are imported.
+
+The second command creates **40,000** oversized **48,825-byte** legacy JSON
+rows (1,953,000,000 payload bytes, approximately 30 days at minute cadence) in
+task-tmp. It measures store initialization and first projection query separately,
+records every <=256-row conversion request's maximum latency, completes lazy
+conversion, then measures **100 warm calls including JSONResponse serialization**
+at 400 buckets/25 series. It reports p95 by linear interpolation at index 94.05,
+response bytes, DB bytes, and each target's PASS/MISS. Seeding leaves the OS
+page cache warm: first-query time is cold projection, not cold storage. It never
+copies a live DB or runs VACUUM. Test scratch follows pytest's documented policy.
+Any D3 miss remains a miss. This command is a short standalone observation on
+the measured venue (~20s); use a durable job if expected runtime exceeds one
+minute on another machine. Required CI remains lint/static only.
+
+The existing startup driver below also measures format 3 persisted bytes. Its
+323-label reference excludes the three later routes; its current inventory
+includes the maintainer and two Health evidence endpoints (326 labels).
+
 ### Current metrics freshness and cost observation
 
 The same `bash scripts/test-daemon-startup-timing.sh` disposable venue extends
@@ -5266,3 +5304,30 @@ This adds no Vitest, E2E or CI gate. Missing browser capability is NOT RUN and l
 UI acceptance open. Final convergence remains the full standalone module,
 `scripts/local_ci.sh all`, OpenAPI `--check`, normal hooks and exact-head hosted
 lint; durable jobs and real receipts follow the assigned session contract.
+
+
+## Focused custom-skill reference packages (THR-203)
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_custom_skill_references -v
+node --experimental-transform-types --test web/scripts/skill-package-hash.test.mjs
+```
+
+Uses the existing no-launch synthetic ASGI/SQLite fixture and native Node script
+venue. Covers human/agent/maintainer append, package path/text/budget refusals,
+org-secret admission, immutable replay/hash/detail, both provider roots after a
+disposable DB/artifact relocation, recovery integrity, and CLI transport. No
+retired Python units, general integration, live org, provider or lifespan runs.
+Full portability export/import is NOT RUN: those operations are unimplemented.
+
+The existing ordinary-SPA browser evidence runner supports the focused reference
+view, both locales and both sizes:
+
+```bash
+cd web
+npm run build:local -- --outDir "$TMPDIR/skill-reference-dist"
+node scripts/w4a-browser-evidence.mjs --slice skill-references --dist "$TMPDIR/skill-reference-dist" --out /absolute/task-output/browser --head SOURCE_SHA
+```
+
+Build/full local CI and any verification expected to exceed one minute use the
+durable jobs contract. This adds no CI trigger or ad hoc Product E2E execution.

@@ -1,9 +1,10 @@
 /**
  * Mirror of runtime/daemon/routes/metrics.py (THR-066).
  *
- * Two bearer-authed, daemon-global routes (NOT org-scoped):
+ * Bearer-authed daemon metrics; launch evidence selects its actual source org:
  *   - GET /api/v1/metrics          — live snapshot + pull-gauges
- *   - GET /api/v1/metrics/history  — persisted snapshot rows, newest-first
+ *   - GET /api/v1/metrics/history  — bucketed by default; explicit raw compatibility
+ *   - GET /api/v1/metrics/launch-attempts and /receipts — paged evidence
  *
  * Honesty fence: the shapes below mirror the EXACT server payloads
  * (compose_metrics_snapshot + MetricsRegistry.snapshot). No invented fields.
@@ -29,7 +30,8 @@ export interface LoopStats {
 /** The full /metrics payload: registry snapshot + live pull-gauges.
  *  `http` includes a stable aggregate bucket keyed `"__all__"`.
  *  `format_version` is the snapshot-payload format marker: `2` = route-template
- *  labels (`METHOD <matched FastAPI template>`). It is ABSENT on legacy rows
+ *  labels (`METHOD <matched FastAPI template>`); `3` persists aggregates only.
+ *  It is ABSENT on legacy rows
  *  (raw-URL-path labels), so it is optional to keep both shapes parseable.
  *  `host_sessions` (THR-207) is the bounded host-session observability block
  *  present on live snapshots and newer persisted rows; legacy rows may lack it. */
@@ -44,7 +46,9 @@ export interface MetricsSnapshot {
   executor_sessions_active: number | null;
   run_step_queue_depth: number | null;
   format_version?: number;
+  http_route_label_count?: number;
   host_sessions?: HostSessionBlock;
+  launch_attempts?: LaunchAttemptCounts;
 }
 
 /* --------------------------------------------------------------------- */
@@ -59,7 +63,7 @@ export interface HostSessionBackend {
   healthy: boolean;
   probed_at: number;
   capabilities: Record<string, string>;
-  evidence: string | null;
+  evidence?: string | null;
 }
 
 /** Live admission / backpressure state from the daemon-wide controller. */
@@ -123,6 +127,9 @@ export interface HostSessionReceipts {
     process_peak: HostSessionPeakBucket;
   };
   recent?: HostSessionReceiptSummary[];
+  observed_at?: string | null;
+  more_results_available?: boolean | null;
+  next_cursor?: string | null;
 }
 
 /** One bounded per-receipt summary (measured values WITH provenance). */
@@ -187,8 +194,106 @@ export const getMetricsHistory = (
   // Pass an inline literal (not the interface-typed value) so it satisfies the
   // client's Record<string, …> params index signature.
   request('/metrics/history', {
-    params: { since: params.since, until: params.until, limit: params.limit },
+    // Preserve the existing charts until the bounded-history frontend PR.
+    params: { since: params.since, until: params.until, limit: params.limit, mode: 'raw' },
   });
+
+export interface BucketedMetricsHistory {
+  mode: 'bucketed';
+  definition_version: number;
+  since: string;
+  until: string;
+  interval: '[since,until)';
+  bucket_seconds: number;
+  buckets: Array<{
+    since: string;
+    until: string;
+    samples: number;
+    expected_slots: number;
+    observed_slots: number;
+    invalid_samples: number;
+    gap: boolean;
+    restart: null | {
+      epoch_count: number;
+      unknown_samples: number;
+      spans_restart: boolean;
+      changed_since_previous: boolean;
+      first_boot_id: string | null;
+      last_boot_id: string | null;
+      earliest_daemon_started_at: string | null;
+      latest_daemon_started_at: string | null;
+    };
+  }>;
+  series: Record<string, { max: Array<number | null>; mean: Array<number | null>; samples: number[] }>;
+  coverage: {
+    status: 'partial' | 'observed' | 'empty' | 'unavailable';
+    legacy_rows_pending: number;
+    converted_this_request: number;
+    samples: number;
+    invalid_samples: number;
+    earliest_observed_at: string | null;
+    latest_observed_at: string | null;
+    expected_slots: number;
+    observed_slots: number;
+    missing_slots: number;
+    widest_missing_slots: number;
+    cadence_seconds: number;
+    basis: string;
+    gaps_may_include_unconverted_legacy: boolean;
+  };
+  limitations: string[];
+}
+
+export const getBucketedMetricsHistory = (
+  params: { since?: string; until?: string; buckets?: number } = {},
+): Promise<BucketedMetricsHistory> => request('/metrics/history', { params: { ...params, mode: 'bucketed' } });
+
+export interface LaunchAttemptCounts {
+  counts: null | Record<'eligible' | 'started' | 'failed_before_start' | 'unresolved' | 'failure_after_start', number>;
+  source_available: boolean;
+  observed_at: string | null;
+  not_measured: number;
+  not_measured_observed_at: string | null;
+  counter_scope: 'process_lifetime';
+  recording: 'forward_only_partial';
+  scope: 'daemon_all_loaded_orgs_retained_audit';
+  refresh_seconds: number;
+  failure_after_start_basis: string;
+}
+
+export type LaunchAttemptKind = 'recent_attempts' | 'unresolved' | 'failed_before_start' | 'post_start_failure_evidence';
+export interface HealthEvidencePage<T> {
+  items: T[];
+  more_results_available: boolean | null;
+  next_cursor: string | null;
+  observed_at: string | null;
+  source_available: boolean;
+}
+
+export interface LaunchAttemptEvidence {
+  attempt_id: string;
+  audit_id: number;
+  scope_id: string;
+  agent: string;
+  invocation_kind: string | null;
+  logical_id: string | null;
+  session_id: string | null;
+  retry_ordinal: number | null;
+  state: 'unresolved' | 'failed_before_start';
+  first_observed_at: string;
+  started_at: string | null;
+  terminal_reason: string | null;
+  links: Record<string, string>;
+  evidence?: { source: 'task_results'; row_id: number; observed_at: string; correlation: 'session'; status: 'failed' };
+}
+
+export const getMetricsLaunchAttempts = (
+  params: { org: string; kind?: LaunchAttemptKind; cursor?: string; since?: string },
+): Promise<HealthEvidencePage<LaunchAttemptEvidence>> => request('/metrics/launch-attempts', { params: { ...params } });
+
+export const getMetricsReceipts = (
+  cursor?: string,
+): Promise<HealthEvidencePage<HostSessionReceiptSummary>> => request('/metrics/receipts', { params: { cursor } });
 
 /** Parse a raw history row's `snapshot_json`. Returns snapshot=null (never a
  *  guessed shape) if the JSON is malformed — the honest degrade path. */

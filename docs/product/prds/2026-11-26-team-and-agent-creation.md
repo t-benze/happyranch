@@ -1,11 +1,11 @@
-# Create team and Create agent
+# Create agent (a manager creates its team)
 
 | Field | Value |
 | --- | --- |
 | Status | canonical behavior contract; original feature and authorized v1.1 UX rework merged; scoped acceptance and evidence limits recorded below |
 | Owner | Product Lead; Engineering Manager owns delivery; QA and Product own acceptance |
-| Date | 2026-11-29 (v1.1 delivery reconciled; A1–A10 behavior contract unchanged) |
-| Source Links | Founder THR-402 seq5/16/33; Engineering seq14–15/32/37; Product seq39; THR-296 seq316, 402–409; THR-387 seq46/61; [v1.1 delivery PR1935](https://github.com/t-benze/happyranch/pull/1935); [accepted wording handoff](https://github.com/t-benze/happyranch/pull/1916#issuecomment-7242490080); [original source baseline](https://github.com/t-benze/happyranch/tree/bda86a149220e0b569826289a55511055e58b9ac); [2026-11-27 source check](https://github.com/t-benze/happyranch/tree/025cc2ee199060edd20d092b7f9ed4f67d609727); [historical May 30 design](https://github.com/t-benze/happyranch/blob/65107878735d082265f039456f0c9e062430dd84/docs/superpowers/specs/2026-05-30-add-org-and-agent-from-web-ui-design.md) |
+| Date | 2026-11-30 (one Create agent entry point, Founder THR-402 seq51; A1 outcome unchanged, now entered through Create agent → Manager) |
+| Source Links | Founder THR-402 seq5/16/33/51; Engineering seq14–15/32/37; Product seq39; THR-296 seq316, 402–409; THR-387 seq46/61; [v1.1 delivery PR1935](https://github.com/t-benze/happyranch/pull/1935); [accepted wording handoff](https://github.com/t-benze/happyranch/pull/1916#issuecomment-7242490080); [original source baseline](https://github.com/t-benze/happyranch/tree/bda86a149220e0b569826289a55511055e58b9ac); [2026-11-27 source check](https://github.com/t-benze/happyranch/tree/025cc2ee199060edd20d092b7f9ed4f67d609727); [historical May 30 design](https://github.com/t-benze/happyranch/blob/65107878735d082265f039456f0c9e062430dd84/docs/superpowers/specs/2026-05-30-add-org-and-agent-from-web-ui-design.md) |
 | Commitment Boundary | records the authorized feature and UX delivery; no roadmap, date, deployment, installed-build or live-roster commitment |
 | Founder Decisions | Required: none for this cutline. Ruled: retain Founder-managed Default; no agent movement across teams (THR-296 seq316); remote Client configuration remains read-only (THR-387 seq61). Arbitrary additional Founder-managed teams are outside scope. |
 
@@ -109,23 +109,30 @@ inventory, not a finding that either deployed journey works.
 ## Users and workflow
 
 The actor is the human Founder administering the selected org on the selected
-local runtime. Show both actions in Agents, including its empty state.
+local runtime. Agents shows ONE creation action, **Create agent**, including in
+its empty state; there is no separate Create team action (Founder THR-402 seq51).
+The hint “To create a team, create its manager.” appears next to Create agent
+and where teams are listed or empty in the form.
 
-1. **Create team:** open the shared form titled “Create team”; explain “Creates
-   a new team and its manager.” Require a new team name and the new manager's
-   fields below. Role is fixed to Manager. Submit one manager enrollment with
-   `new_team`. On confirmed success open the returned manager's canonical detail
-   with a completion panel, show the created team, and offer **Create agent in
-   the new team** with that team preselected. Completion follows the submitted
-   manager/worker outcome, including Manager entered through Create agent.
-2. **Create agent:** open the same form titled “Create agent”, default Worker.
-   Select an existing team explicitly; when entered from a team context, preselect
-   only that still-existing team. The Manager choice says “Creates a new team”
-   and switches to the same manager-plus-team fields. Returning to Worker does
-   not submit a hidden team-creation field. No implicit first-team selection.
+1. **Create a team (Create agent → Manager):** open the form titled “Create
+   agent” and choose the Manager role (“Creates and leads a new team”). Require
+   a new team name and the new manager's fields below; the form says “Creating
+   this manager also creates their team.” Review shows the manager and the new
+   team, and the action reads **Create manager and team**. Submit one manager
+   enrollment with `new_team`. On confirmed success open the returned manager's
+   canonical detail with a completion panel, show the created team, and offer
+   **Create agent in the new team** with that team preselected. Completion
+   follows the submitted manager/worker outcome.
+2. **Create agent (Worker):** the role choice is at the top of the form, default
+   Worker (“Joins an existing team”). Select an existing team explicitly; when
+   entered from a team context, preselect only that still-existing team.
+   Choosing Manager switches to the manager-plus-team fields; returning to
+   Worker does not submit a hidden team-creation field. No implicit first-team
+   selection. The Worker action reads Create agent.
 3. **No teams / unavailable data:** distinguish loading, failed read with Retry,
-   and a confirmed empty roster. An empty worker chooser offers Create team.
-   Never interpret a failed read as zero teams or invent an executor/team.
+   and a confirmed empty roster. An empty worker chooser points to choosing
+   Manager instead. Never interpret a failed read as zero teams or invent an
+   executor/team.
 
 The v1.1 surface shows the organization by its short code (slug), not its display
 name. In the desktop app, the drawer-owned Connection menu lists **This
@@ -155,8 +162,8 @@ routing. A task in a human-managed team still needs an explicit executable owner
 
 | Field | Required behavior |
 | --- | --- |
-| Agent name (manager name in Create team) | Required; 1–64 ASCII characters, starts with a letter, then letters/digits/`_`/`-`. Submit `display_name`, never manufacture a permanent ID. Preserve case for display; the naming service owns case-insensitive availability, reserved/former names and canonical-ID generation. |
-| Role | Worker by default in Create agent; Manager fixed in Create team. Explain the different team outcome before submit. |
+| Agent name (manager name when Manager is chosen) | Required; 1–64 ASCII characters, starts with a letter, then letters/digits/`_`/`-`. Submit `display_name`, never manufacture a permanent ID. Preserve case for display; the naming service owns case-insensitive availability, reserved/former names and canonical-ID generation. |
+| Role | Shown at the top of Create agent; Worker by default. Manager creates and leads a new team. Explain the different team outcome before submit. |
 | Existing team | Required for Worker; current authorized roster includes agent- and Founder-managed teams. Refresh if removed/stale; retain other input. |
 | New team name | Required for Manager. Product's new-input rule: 1–64 lowercase ASCII characters, starts with a letter, then digits/letters/`_`; no whitespace. Do not rewrite existing team keys. Reject duplicate keys and reserve `default` for Founder-managed Default. Client and server must agree. |
 | Team suggestion | Retain the current suggestion from manager name: lowercase, replace hyphens with underscores, remove the last underscore suffix. Label it editable; stop tracking after manual edit. Reopening or changing role must not silently overwrite an edited team name. |
@@ -192,7 +199,7 @@ Services sign-in alone does not grant runtime administration.
 | --- | --- |
 | Editing / cancel | Inline field errors and a reachable submit action. Cancel an unsent draft through existing owner/discard handling; successful completion resets the form for the next creation. |
 | Submitting | One in-flight request per action, including rapid click/Enter. Freeze the submitted snapshot. No automatic mutation retry, including auth-refresh replay. Retain the original target/org and pending owner through close/navigation/reopen. Closing a pending or unknown create only hides the surface; the Agents top bar's held-action chip presents the existing `agents.create` owner record for this org and reopens the same owned result without replay or new storage. |
-| Confirmed success | A successful enrollment receipt identifies the canonical agent; refresh agents, teams and identities. Navigate using that ID and show its completion panel; a team outcome offers Create agent in the new team. Failed roster/team readback keeps creation confirmed, explains the failure and offers GET-only Refresh of agents and teams. Keep follow-on unavailable until its team is present in the readback; never repeat the completed Create. |
+| Confirmed success | A successful enrollment receipt identifies the canonical agent; refresh agents, teams and identities. Navigate using that ID and show its completion panel; a team outcome (a manager was created) offers Create agent in the new team. Failed roster/team readback keeps creation confirmed, explains the failure and offers GET-only Refresh of agents and teams. Keep follow-on unavailable until its team is present in the readback; never repeat the completed Create. |
 | Known pre-effect refusal | For invalid/reserved name, duplicate team, unknown team or unavailable executor: explain the relevant field, retain other input and permit correction. Distinguish a native “not sent” refusal from an unknown sent result. |
 | Unknown result / partial setup | Timeout, interrupted response or bootstrap failure may follow persisted enrollment. Say “Result unknown” or “Agent created; setup incomplete” only as supported by evidence. Keep submitted values and provide Check result against the original org/target. Never assert rollback, resubmit automatically, rename-and-retry or delete a possibly created team/agent. |
 | Recovery | Fresh authorized identity/roster/detail reads may locate an existing agent; a matching name alone does not prove this request succeeded or setup completed. Offer View agent and the supported Engineering/setup recovery when readiness is unresolved. A new create is allowed only after the prior outcome is positively resolved. Pending/unknown owners block target/org changes or owner-discard transitions under the existing owner contract. |
@@ -249,8 +256,8 @@ pass or proof that every subcase ran.
 
 | ID | Pass condition |
 | --- | --- |
-| A1 | From populated and empty Agents, Create team opens the manager-plus-team form; one valid submit yields exactly one new team, one manager and zero workers, then opens that manager's canonical detail. The detail shows a completion panel; Create team offers Create agent in the new team. |
-| A2 | Create agent defaults Worker; explicit selection of an agent-led team or Default adds exactly one new worker to that team. Follow-on creation from A1 selects its team. Manager mode creates a new team and never replaces an existing manager. |
+| A1 | From populated and empty Agents, Create agent → Manager shows the manager-plus-team form (no separate Create team action exists); one valid submit (Create manager and team) yields exactly one new team, one manager and zero workers, then opens that manager's canonical detail. The detail shows a completion panel offering Create agent in the new team. |
+| A2 | Create agent defaults Worker; explicit selection of an agent-led team or Default adds exactly one new worker to that team. Follow-on creation from A1 selects its team. Choosing Manager creates a new team and never replaces an existing manager. |
 | A3 | Empty, whitespace, first-character, 64/65-character and invalid-character boundaries behave as specified. Case-insensitive agent-name collisions, reserved/former names, duplicate team and reserved Default fail before creation; corrected input succeeds. Existing nonconforming team keys remain selectable. |
 | A4 | Team/executor loading, read failure, empty and stale-choice cases are distinguishable; Retry refreshes without losing other fields. No submit with invalid or unknown selections. While executors are loading, unreadable or confirmed none, Create is unavailable with a localized reason; Retry only reads. Manual team edits survive role changes/reopen. |
 | A5 | Fresh org has human-managed Default; older-org ensure-default → enroll succeeds without restart. Compatible replay preserves workers/routing; conflict refuses; authority-not-ready stays incomplete. No existing agent moves. |
@@ -282,7 +289,7 @@ bulk enrollment, new top-level Teams surface, routing-policy change, permission
 editor, remote write exception, onboarding/account redesign or automatic cleanup.
 Reuse existing APIs and owner/recovery mechanisms before proposing new storage.
 
-The tradeoff is deliberate: Create team always requires configuring a manager;
+The tradeoff is deliberate: creating a team always means creating its manager;
 users wanting direct reports use Default. Arbitrary named Founder-managed teams
 would need an explicit future Founder policy choice and additional administration,
 authority and routing work; they do not block this authorized cutline. Engineering

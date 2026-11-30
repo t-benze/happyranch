@@ -1,17 +1,19 @@
 /**
- * AddAgentDialog — the ONE shared Founder creation surface, opened in two
- * modes (THR-402; PRD docs/product/prds/2026-11-26-team-and-agent-creation.md;
- * layout from Claude Design v1.1, Founder THR-402 seq33):
+ * AddAgentDialog — the ONE Founder creation surface, Create agent (THR-402;
+ * PRD docs/product/prds/2026-11-26-team-and-agent-creation.md; layout from
+ * Claude Design v1.1, Founder THR-402 seq33; one entry point, THR-402 seq51).
+ * There is no separate Create team entry: the role choice at the top of the
+ * form decides whether a team is created.
  *
- *   - Create team (`mode="team"`): the outcome is fixed ("A new team starts
- *     with one new manager"); the form asks for the manager name and the new
- *     team name. Submits one manager enrollment with `new_team`.
- *   - Create agent (`mode="agent"`): "What will this agent do?" — Join an
- *     existing team · Worker (default) or Lead a new team · Manager. A worker
- *     picks a team explicitly from cards that name each team's manager
- *     (Founder-managed Default included; nothing preselected unless a
- *     confirmed team context opened the form). Only the visible branch's team
- *     field is submitted.
+ *   - Worker (default): "Joins an existing team". A worker picks a team
+ *     explicitly from cards that name each team's manager (Founder-managed
+ *     Default included; nothing preselected unless a confirmed team context
+ *     opened the form).
+ *   - Manager: "Creates and leads a new team". The form asks for the new team
+ *     name ("Creating this manager also creates their team.") and submits one
+ *     manager enrollment with `new_team`; the action reads "Create manager and
+ *     team".
+ * Only the visible branch's team field is submitted.
  *
  * Surface: a right-anchored drawer (desktop) / full-height sheet (phone) with
  * a context header (Computer and Organization chips), three numbered groups
@@ -96,7 +98,6 @@ import {
   type CheckFinding,
   type CreateBody,
   type CreateField,
-  type CreateMode,
   type CreateRole,
   type FieldRefusal,
   type NotSentReason,
@@ -104,9 +105,9 @@ import {
 import {
   FieldError,
   FieldLabel,
-  FixedRelationship,
   GroupLegend,
   Help,
+  ManagerCreatesTeam,
   Note,
   OptionCard,
   RelationshipLine,
@@ -117,7 +118,8 @@ import {
 /** A confirmed create, reported to the Agents page for its completion panel. */
 export interface CreatedInfo {
   /** The created outcome: `team` = a new team and its manager; `agent` = a worker. */
-  outcome: CreateMode;
+  /** What was created: a manager creates a team. */
+  outcome: 'team' | 'agent';
   canonicalId: string;
   name: string;
   team: string;
@@ -125,8 +127,6 @@ export interface CreatedInfo {
 
 interface Props {
   open: boolean;
-  /** Which action opened the form. Ignored while a sent create is unresolved. */
-  mode: CreateMode;
   /** A confirmed team context (the team-success follow-on) preselects that team. */
   preselectTeam?: string;
   onOpenChange: (open: boolean) => void;
@@ -150,7 +150,6 @@ type Phase =
 interface Sent {
   body: CreateBody;
   slug: string;
-  mode: CreateMode;
   /** The computer at send time (the original custody), kept locale-neutral:
    * its label is rendered in the current locale. */
   computer: ComputerRef;
@@ -173,7 +172,7 @@ const INPUT_CLASS = 'bg-surface-canvas min-h-10.5';
 
 const q = <T extends Element>(selector: string): T | null => document.querySelector<T>(selector);
 
-export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', onOpenChange, onCreated }: Props): JSX.Element {
+export function AddAgentDialog({ open, preselectTeam = '', onOpenChange, onCreated }: Props): JSX.Element {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -184,9 +183,8 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
   const teamsReady = !teamsQuery.isLoading && !teamsQuery.isError && teamsQuery.data !== undefined;
   const teamNames = useMemo(() => (teamsReady ? teams.map((entry) => entry.name) : null), [teamsReady, teams]);
 
-  const [mode, setMode] = useState<CreateMode>(requestedMode);
   const [name, setName] = useState('');
-  const [role, setRole] = useState<CreateRole>(requestedMode === 'team' ? 'manager' : 'worker');
+  const [role, setRole] = useState<CreateRole>('worker');
   const [team, setTeam] = useState('');
   const [newTeam, setNewTeam] = useState('');
   const [teamEdited, setTeamEdited] = useState(false);
@@ -223,9 +221,8 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
   const openConnection = useOpenConnection();
   const retryRecovery = useRetryNativeRecovery();
 
-  const reset = (next: CreateMode, preselect = ''): void => {
-    setMode(next);
-    setRole(next === 'team' ? 'manager' : 'worker');
+  const reset = (preselect = ''): void => {
+    setRole('worker');
     setName('');
     setTeam(preselect);
     setNewTeam('');
@@ -262,8 +259,8 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
     subject: sent.current?.body.display_name ?? (name || null),
     org: slug ?? null,
     dirty,
-    draft: { mode, name, role, team, newTeam, executor, description, systemPrompt },
-    onDiscard: () => reset(mode, preselectTeam),
+    draft: { name, role, team, newTeam, executor, description, systemPrompt },
+    onDiscard: () => reset(preselectTeam),
     checkResult: async () => {
       const submitted = sent.current;
       // Only the ORIGINAL org's reads issued AFTER this check started can
@@ -286,12 +283,12 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
   const busy = create.isPending || owner.busy || status === 'pending';
   const frozen = busy || unknown || !editing;
 
-  // The opening action picks the mode, unless a sent create is unresolved or a
+  // Opening starts a fresh draft, unless a sent create is unresolved or a
   // created-without-ID result still needs its Check (both reopen as they were).
   const keepOnReopen = busy || unknown || (phase.kind === 'setupIncomplete' && phase.canonicalId === null);
   const wasOpen = useRef(open);
   useEffect(() => {
-    if (open && !wasOpen.current && !keepOnReopen) reset(requestedMode, preselectTeam);
+    if (open && !wasOpen.current && !keepOnReopen) reset(preselectTeam);
     wasOpen.current = open;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -304,7 +301,7 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
   useEffect(() => {
     if (!orgChanged) return;
     boundOrg.current = slug;
-    reset(requestedMode);
+    reset();
     onOpenChange(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orgChanged]);
@@ -500,7 +497,6 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
     sent.current = {
       body,
       slug,
-      mode,
       computer: liveComputerRef,
       time: new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date()),
     };
@@ -522,8 +518,7 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
     latch.current = false;
     if (result.ok) {
       const created = result.value;
-      // What was actually created, not the entry action: a manager (from
-      // either Create team or Create agent) created a new team.
+      // What was actually created: a manager created a new team.
       const info: CreatedInfo = {
         outcome: body.role === 'manager' ? 'team' : 'agent',
         canonicalId: created.canonical_id,
@@ -531,7 +526,7 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
         team: created.team,
       };
       navigate(`/orgs/${slug}/agents/${encodeURIComponent(created.canonical_id)}`);
-      reset(requestedMode);
+      reset();
       onOpenChange(false);
       onCreated?.(info);
       return;
@@ -625,7 +620,7 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
       effect: 'close',
       affects: (record) => record.id === owner.id,
       proceed: () => {
-        if (phase.kind !== 'edit') reset(requestedMode);
+        if (phase.kind !== 'edit') reset();
         onOpenChange(false);
       },
     });
@@ -634,7 +629,7 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
   // Only offered once the create is resolved (the owner no longer holds).
   const viewAgent = (canonicalId: string) => {
     if (slug) navigate(`/orgs/${slug}/agents/${encodeURIComponent(canonicalId)}`);
-    reset(requestedMode);
+    reset();
     onOpenChange(false);
   };
 
@@ -764,7 +759,7 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
 
   // ---- derived presentation ----
   const outcomeRole: CreateRole = frozen && sent.current ? sent.current.body.role : role;
-  const actionLabel = t(outcomeRole === 'manager' ? 'agents.page.createTeam' : 'agents.page.createAgent');
+  const actionLabel = t(outcomeRole === 'manager' ? 'agents.create.submitManager' : 'agents.page.createAgent');
   const teamEntry = teams.find((entry) => entry.name === team) ?? null;
   const founderTeam = (entry: { manager_kind?: string; is_default?: boolean } | null) =>
     !!entry && (entry.manager_kind === 'human' || entry.is_default === true);
@@ -818,13 +813,13 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
     requestAnimationFrame(() => resultPrimary.current?.focus());
   }, [open, resultKind]);
 
-  // Initial focus once the opening reset has rendered: the checked outcome
-  // radio (Create agent), the manager name (Create team), or the primary
-  // result action when a held result reopens (that effect is above).
+  // Initial focus once the opening reset has rendered: the checked role radio
+  // (Worker after a reset), or the primary result action when a held result
+  // reopens (that effect is above).
   const initialFocus = useRef(false);
   useEffect(() => {
     if (!open || !initialFocus.current) return;
-    if (!keepOnReopen && mode !== requestedMode) return;
+    if (!keepOnReopen && role !== 'worker') return;
     initialFocus.current = false;
     if (resultKind !== null) return;
     requestAnimationFrame(() =>
@@ -1154,14 +1149,15 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
           <Note
             kind="info"
             title={t('agents.create.teamsEmpty.title', { org: slug ?? '' })}
-            actions={mode === 'agent' && (
+            actions={(
               <Button type="button" size="sm" data-focus-team onClick={() => { onRoleChange('manager'); requestAnimationFrame(() => focusField('name')); }}>
                 {t('agents.create.teamsEmpty.switch')}
               </Button>
             )}
           >
             <p>{t('agents.create.teamsEmpty.body')}</p>
-            {mode === 'agent' && <p className="text-text-muted mt-1 text-xs">{t('agents.create.teamsEmpty.note')}</p>}
+            <p data-testid="create-team-hint">{t('agents.create.teamHint')}</p>
+            <p className="text-text-muted mt-1 text-xs">{t('agents.create.teamsEmpty.note')}</p>
           </Note>
         </div>
       ) : (
@@ -1195,6 +1191,7 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
           )}
         </div>
       )}
+      {teamsReady && teams.length > 0 && <Help id={`${FIELD_IDS.team}-hint`}>{t('agents.create.teamHint')}</Help>}
       <Help id={`${FIELD_IDS.team}-help`}>{t('agents.create.teamHelp')}</Help>
       <FieldError id={`${FIELD_IDS.team}-error`} message={errorFor('team')} />
       {relationship()}
@@ -1365,7 +1362,7 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
           <ReviewRow
             label={t('agents.create.review.role')}
             value={t(role === 'manager' ? 'agents.role.manager' : 'agents.role.worker')}
-            edit={mode === 'agent' ? editButton('role', t('agents.create.review.role')) : undefined}
+            edit={editButton('role', t('agents.create.review.role'))}
           />
           <ReviewRow
             label={t('agents.create.review.team')}
@@ -1428,33 +1425,29 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
           {/* 1 · Team and role */}
           <fieldset className="border-border-subtle m-0 min-w-0 border-0 border-b px-0 pt-5 pb-5">
             <GroupLegend n={1}>{t('agents.create.group.relationship')}</GroupLegend>
-            {mode === 'agent' ? (
-              <fieldset className="m-0 mt-4 min-w-0 border-0 p-0">
-                <legend className="text-text-primary mb-1.5 p-0 text-sm font-semibold">{t('agents.create.question')}</legend>
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  <OptionCard
-                    id="create-role-worker"
-                    name="create-role"
-                    value="worker"
-                    checked={role === 'worker'}
-                    title={t('agents.create.outcome.worker')}
-                    detail={t('agents.create.outcome.workerHint')}
-                    onChange={() => onRoleChange('worker')}
-                  />
-                  <OptionCard
-                    id="create-role-manager"
-                    name="create-role"
-                    value="manager"
-                    checked={role === 'manager'}
-                    title={t('agents.create.outcome.manager')}
-                    detail={t('agents.create.outcome.managerHint')}
-                    onChange={() => onRoleChange('manager')}
-                  />
-                </div>
-              </fieldset>
-            ) : (
-              <FixedRelationship title={t('agents.create.fixed.title')} body={t('agents.create.fixed.body')} />
-            )}
+            <fieldset className="m-0 mt-4 min-w-0 border-0 p-0">
+              <legend className="text-text-primary mb-1.5 p-0 text-sm font-semibold">{t('agents.create.question')}</legend>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <OptionCard
+                  id="create-role-worker"
+                  name="create-role"
+                  value="worker"
+                  checked={role === 'worker'}
+                  title={t('agents.create.outcome.worker')}
+                  detail={t('agents.create.outcome.workerHint')}
+                  onChange={() => onRoleChange('worker')}
+                />
+                <OptionCard
+                  id="create-role-manager"
+                  name="create-role"
+                  value="manager"
+                  checked={role === 'manager'}
+                  title={t('agents.create.outcome.manager')}
+                  detail={t('agents.create.outcome.managerHint')}
+                  onChange={() => onRoleChange('manager')}
+                />
+              </div>
+            </fieldset>
             {role === 'worker' ? (
               <>
                 {teamPicker}
@@ -1462,6 +1455,7 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
               </>
             ) : (
               <>
+                <ManagerCreatesTeam>{t('agents.create.managerCreatesTeam')}</ManagerCreatesTeam>
                 {nameField}
                 {teamKeyField}
               </>
@@ -1550,7 +1544,7 @@ export function AddAgentDialog({ open, mode: requestedMode, preselectTeam = '', 
       >
         <header className="border-border-subtle shrink-0 border-b px-5 pt-4 pb-3.5 sm:px-6">
           <DialogTitle className="font-display pe-10 text-2xl font-normal">
-            {t(mode === 'team' ? 'agents.create.titleTeam' : 'agents.create.titleAgent')}
+            {t('agents.create.titleAgent')}
           </DialogTitle>
           <div className="mt-2.5 flex flex-wrap gap-2 text-xs" data-testid="create-context">
             <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 ${targetBlock === 'remote' ? 'bg-info-soft border-info-soft' : targetBlock !== null ? 'bg-attention-soft text-attention-text border-attention-soft' : 'border-border-subtle bg-surface-raised text-text-secondary'}`}>

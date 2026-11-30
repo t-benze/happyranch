@@ -14,6 +14,12 @@ isolation or use-only guarantee. Never print, echo, log, commit or put values in
 callback text. Names alone appear in session framing. Changes apply to new
 processes; running processes and their existing descendants retain their copies.
 
+The bundled [org-secrets skill](../../runtime/skills/bundled/org-secrets/SKILL.md)
+provides practical names-only discovery and command examples. It is a mandatory
+system contract for every agent in task, thread, wake, dream, schedule and
+bootstrap contexts, including workspaces without repositories; no opt-in is
+required.
+
 ## Storage and key custody
 
 `<runtime>/orgs/<slug>/secrets/` is 0700; the fixed lock, encrypted JSON and

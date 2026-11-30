@@ -1,5 +1,5 @@
 /**
- * Create team / Create agent form rules (THR-402, PRD
+ * Create agent form rules (THR-402, PRD
  * docs/product/prds/2026-11-26-team-and-agent-creation.md).
  *
  * No React and no I/O (it imports only the transport's typed error classes),
@@ -29,7 +29,6 @@ export const AGENT_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 export const NEW_TEAM_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
 export type CreateRole = 'worker' | 'manager';
-export type CreateMode = 'team' | 'agent';
 export type CreateField = 'name' | 'team' | 'newTeam' | 'executor' | 'description' | 'systemPrompt';
 
 /** The editable team suggestion for a manager name: lowercase, `-`→`_`, drop the last `_suffix`. */

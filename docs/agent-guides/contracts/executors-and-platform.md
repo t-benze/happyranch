@@ -158,3 +158,5 @@ pre-Popen refusal can settle only the original attempt proven not launched;
 failed abandonment, prior uncertainty and all unrelated exception routes retain
 their existing conservative treatment. A clean refusal releases its owner and
 does not veto startup recovery of a later queued conversational reply.
+
+Custom-skill API/CLI text package format, limits, immutable hashing, NULL-manifest portability and reference inspection: [custom-skill packages](../custom-skill-packages.md).

@@ -15,9 +15,9 @@ injected only for TASK sessions with repo access.
 
 ## What create-skill does
 
-- Uses `slug`, `name`, `skill_md` (the SKILL.md body), and optional
-  `description`. The agent route ignores `references`, `assets`, `version`
-  and `policy_class`; reference and asset files are not saved. Validation uses
+- Uses `slug`, `name`, `skill_md` (the SKILL.md body), optional `description`
+  and `references` (the text-file records below). Nonempty `assets` are refused.
+  The agent route ignores `version` and `policy_class`. Validation uses
   fixed version `"1"` and policy class `standard_operational`.
 - The server deterministically validates the package: it checks metadata
   completeness, protected-slug collision, `standard_operational` policy class
@@ -74,7 +74,10 @@ session. The server also rejects its trusted identity keys before persistence.
   "slug": "my-workflow",
   "name": "My Workflow",
   "skill_md": "---\nname: my-workflow\ndescription: Summarize the workflow and when to use it\n---\n\nGuidance content here...",
-  "description": "Summarize the workflow and when to use it"
+  "description": "Summarize the workflow and when to use it",
+  "references": [
+    {"path": "references/checklist.md", "content": "# Checklist\nReview the inputs.\n"}
+  ]
 }
 ```
 
@@ -83,7 +86,7 @@ session. The server also rejects its trusted identity keys before persistence.
 - `slug` — unique within the org; must not collide with any system-contract
   slug in [system_contracts.py](../../system_contracts.py) or release-managed
   slug loaded by the [release registry](../../registry.py). Current shipped
-  bare slugs are `start-task`, `jobs`, `make-worktree`, `thread`, `dream`,
+  bare slugs are `start-task`, `jobs`, `org-secrets`, `make-worktree`, `thread`, `dream`,
   `todos`, `workspace-cleanup`, `create-skill`, `manage-agent`, `manage-repo`
   and `reflection`.
 - `name` — human-readable catalog label.
@@ -107,6 +110,21 @@ session. The server also rejects its trusted identity keys before persistence.
 
 ### Optional fields
 
+- `references` — a list of objects containing exactly `path` and `content`.
+  Only flat `references/<name>.md` or `.txt` files are accepted; no subfolders.
+  Names use ASCII letters, digits, dot, underscore or hyphen, start with a
+  letter/digit, and the whole path is at most 200 characters. Hidden files,
+  absolute paths, traversal, backslashes, empty segments, symlink records,
+  executables, binary/control bytes and duplicate/case-colliding paths are
+  refused. Content must be UTF-8 text without NUL. Each file (including
+  SKILL.md) is at most 64 KiB (65536 bytes); the whole package is at most
+  256 KiB (262144 source-content bytes), with at most 20 references in
+  addition to SKILL.md. The total includes SKILL.md as a conservative bound.
+  Every file passes org-secret admission and package validation before save.
+  Unsafe packages return 422 `invalid_package` without a version or artifact.
+  This is a complete version snapshot: omitting references saves SKILL.md only;
+  resend retained files on append. The CLI sends these inline records from
+  `--from-file`; there are no filesystem member paths or archive extraction.
 - `description` — optional one-line catalog summary. When omitted (or JSON
   `null`) the catalog description is derived from the validated frontmatter
   `description`; when supplied it must equal that value or the request is
@@ -137,7 +155,8 @@ A valid candidate also updates the catalog description from its frontmatter.
 
 ## Updating your skill
 
-Use the same `skills create` command and slug with changed `skill_md`. An agent
+Use the same `skills create` command and slug with changed `skill_md` or reference
+content, resending the complete reference list. An agent
 may append when it is the still-enrolled origin, the current executable manager
 of the agent-origin skill's owner team, or the maintainer explicitly assigned by
 the Founder. Human-origin skills require an explicit maintainer assignment.
@@ -153,7 +172,17 @@ The server records, in the SAME durable transaction as the package:
 - Verified `org_slug`, `task_id`, `agent_name`, and `session_id` (from
   SessionTracker context, never from body claims).
 - Nonempty task-brief digest (the task's current brief at submission time).
-- Content hash (SHA-256 of `skill_md`).
+- Content hash: SHA-256 of the content artifact. SKILL.md-only versions retain
+  exactly `sha256(skill_md)` and their existing artifact keys. Multi-file
+  versions hash canonical UTF-8 JSON (`happyranch-custom-skill/1`) containing
+  SKILL.md and all reference paths/content; changing any member changes the hash.
+  The immutable version and provenance cover the entire artifact. References
+  travel inside that artifact (portability C11); `references_manifest` and
+  `assets_manifest` stay NULL, avoiding C12b/C12c's unsupported-manifest refusal.
+  No schema change or migration restart is required. Workspace materialization
+  includes every file under both provider skill roots. The web detail shows
+  names, byte sizes and expandable content for the current version; web create
+  stays SKILL.md-only and web version edits retain the displayed references.
 - Validator version and structured findings.
 
 An empty, falsey or whitespace-only task brief returns HTTP 422

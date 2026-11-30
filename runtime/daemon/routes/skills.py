@@ -1364,7 +1364,12 @@ def skill_recover(body: SkillRecoverRequest, org: OrgDep) -> dict:
                 detail="Canonical package is absent; next materialization will build it", reason_codes=["package_not_found_on_disk"])
             with writer.validation():
                 raise HTTPException(status_code=404, detail="Canonical package is absent; nothing to recover")
-        expected_tree_hash = hashlib.sha256(b"SKILL.md\x00" + artifact_bytes + b"\x00").hexdigest()
+        from runtime.skills.custom.package import decode_package
+        members = decode_package(artifact_bytes, artifact_key)
+        tree_digest = hashlib.sha256()
+        for path, data in sorted(members.items()):
+            tree_digest.update(path.encode("utf-8") + b"\x00" + data + b"\x00")
+        expected_tree_hash = tree_digest.hexdigest()
         try:
             target_valid = store.compute_tree_hash(body.slug, body.version, body.content_hash) == expected_tree_hash
         except CanonicalStoreError:

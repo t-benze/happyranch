@@ -2,6 +2,7 @@
 import { request } from './client';
 
 export type EligibilityRule = { scope_type: 'agent' | 'team' | 'org'; scope_target?: string | null; effect: 'allow' | 'deny' };
+export type CustomSkillReference = { path: string; content: string };
 
 export interface CustomSkill {
   id?: string;
@@ -21,6 +22,7 @@ export interface CustomSkill {
   physical_erasure?: boolean;
   content_hash?: string;
   skill_md_cache?: string | null;
+  reference_files?: (CustomSkillReference & { size_bytes: number })[];
   hidden_reason?: string | null;
 }
 
@@ -34,7 +36,7 @@ export interface CustomSkillVersion {
   validation_state?: string;
 }
 
-export type CustomSkillInput = { slug: string; name: string; description?: string; skill_md: string };
+export type CustomSkillInput = { slug: string; name: string; description?: string; skill_md: string; references?: CustomSkillReference[] };
 export type CustomSkillsView = 'current' | 'removed';
 export type CustomSkillCreateResult = { skill_id: string; version_id: number; content_hash: string; validation_state: string; hidden_reason?: string };
 export type EligibilityImpact = { newly_visible: string[]; newly_hidden: string[]; unchanged: string[]; revision: number };
@@ -63,7 +65,7 @@ export const listCustomSkillVersions = (slug: string, skillId: string): Promise<
 export const getCustomSkillVersionDiff = (slug: string, skillId: string, a: number, b: number): Promise<{ a: CustomSkillVersion; b: CustomSkillVersion; diff: string[] }> =>
   request(`/orgs/${slug}/custom-skills/${encodeURIComponent(skillId)}/versions/${a}/diff/${b}`);
 
-export const addCustomSkillVersion = (slug: string, skillId: string, body: Pick<CustomSkillInput, 'skill_md'>): Promise<CustomSkillCreateResult> =>
+export const addCustomSkillVersion = (slug: string, skillId: string, body: Pick<CustomSkillInput, 'skill_md' | 'references'>): Promise<CustomSkillCreateResult> =>
   request(`/orgs/${slug}/custom-skills/${encodeURIComponent(skillId)}/versions`, { method: 'POST', body });
 
 export const retireCustomSkill = (slug: string, skillId: string, body?: { reason?: string }): Promise<CustomSkill> =>

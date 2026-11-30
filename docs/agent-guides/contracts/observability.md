@@ -61,9 +61,8 @@ lateness alarm. These fields make no root-cause or useful-progress claim.
 
 The authoritative field definitions, inventory and exact equality semantics are
 in [runtime metrics](../runtime-and-configuration.md#current-metrics-freshness-and-restart-epochs-thr-408-p1).
-Both current and persisted snapshots share the composer/schema, rather than
-claiming byte equality between observations taken at different times. History
-query behavior and retained source records are unchanged. Current payload
+Both current and persisted snapshots share the composer; format 3 persistence
+projects aggregates rather than copying evidence and per-route HTTP detail. Current payload
 ≤128KiB and collection p95 ≤100ms are measured with the documented disposable
 workload; a miss remains a miss.
 
@@ -80,7 +79,7 @@ metrics and readiness use current state; history permits an empty store.
 - **Usage v1 lifecycle attribution and reply linkage (THR-272 PR2/PR2b).** Invocation-time cohort identity is additive and never inferred from current agent configuration after the fact. `thread_invocations.executor` and `.model` are nullable TEXT populated with `started_at`; legacy rows remain NULL. `thread_invocations.reply_message_seq` is a nullable INTEGER set atomically with a reply message only when that transaction terminalizes the same thread/agent wake; a partial unique `(thread_id, reply_message_seq)` index enforces one wake per persisted message. NULL means the reply outcome was not recorded (legacy or no persisted message), not “no reply”; there is no inference or backfill. Task `session_start` retains `workspace` and also records runtime `session_id`, actual spawn purpose (`worker_execution`, `manager_decision`, or `unattributed`), executor, and nullable model. Decision versus worker purpose follows the immutable spawn mode (`task` versus `subtask`), not role, ownership, or root/leaf shape; THR-247 callback-only recovery sessions are `unattributed` and remain durably identifiable through `task_completion_recoveries.recovery_session_id`. `dream_started` records executor and nullable model. A missing configured model remains SQL/JSON null, never the guessed literal `default`; no historical backfill occurs. Current contract: `docs/specs/2026-09-30-usage-v1-design.md`.
 - **Usage v1 read model (THR-272 PR3).** Bearer-authenticated `GET /usage/workload` and `GET /usage/efficiency` compute adjacent rolling 168-hour windows from lifecycle facts before optional usage correlation. Workload emits only agents active in the current window; comparison never fabricates previous-only rows. Replies count only consumed REPLY wakes with non-NULL `reply_message_seq`, disclose recorded/total-consumed outcome coverage, and withhold the Replies delta if either window contains an unknown outcome. Task usage joins by task/agent/runtime session, thread usage by thread/agent/runtime session (invocation-token fallback), and dream usage by dream ID/agent—never provider session ID. Missing or ambiguous usage remains in denominators; normalization alone defines coverage and reported token observations. NULL model is the distinct unpinned cohort, recovery stays outside Efficiency rows, and server-computed deltas enforce row-level 95%/unattributed suppression plus metric-level baseline withholding. No DDL or writer behavior is involved. Current contract: `docs/specs/2026-09-30-usage-v1-design.md`.
 
-- **Metrics persistence** (THR-066): daemon-global `metrics.db` at `<runtime_root>/metrics.db` (NOT per-org). Append-only snapshots every ~60s, 30-day retention. The store is `runtime/daemon/metrics_store.py`; its cross-thread SQLite connection is serialized by one reentrant lock across initialization, reads/fetches, writes/commits, health, offline maintenance and close; the periodic writer piggybacks the work-hours and schedule scheduler loops. **Routes**: `GET /api/v1/metrics` (live snapshot + pull-gauges), `GET /api/v1/metrics/history` (persisted rows, newest-first, bearer-authed, `?since=&until=&limit=` query params). HTTP latency is labelled by the matched FastAPI **route template** (e.g. `POST /api/v1/orgs/{slug}/tasks/{task_id}/completion`), never the literal `request.url.path`; an unmatched request records `METHOD __unmatched__` and a handler exception records `METHOD __error__` (elapsed time still recorded, exception re-raised). Snapshots carry an additive `format_version` marker (`2` = template labels; a stored row without it is legacy raw-path format and stays readable). Each persist cycle logs non-sensitive storage telemetry (route-label cardinality, serialized bytes, row/prune counts, oldest/newest capture, DB/WAL bytes, page/free-list counts). Never delete `metrics.db`, `-wal`, or `-shm` manually. **Offline maintenance (startup-only, TASK-5443 replacement):** `python -m runtime.daemon --maintenance` (or `scripts/daemon.sh maintenance`) is an explicit one-shot that runs BEFORE the daemon binds an HTTP listener or starts its lifespan/schedulers/workers and then exits — it never serves traffic and never coexists with a running daemon. It runs the ordered MetricsStore sequence (strict-before prune at the unchanged 30-day cutoff → WAL checkpoint → `PRAGMA integrity_check` must be exactly `ok` → controlled `VACUUM` → post-VACUUM WAL checkpoint → post-vacuum integrity evidence), logs bounded before/after telemetry (DB/WAL bytes, rows, cutoff, page/free-list counts, duration, pre-/post-vacuum checkpoint and integrity outcomes, prune count, snapshot-size and route-label cardinality — never raw IDs/labels/content), and returns 0 on success / nonzero on fail-closed failure with a bounded, redacted classification (stable code or `operational-error`) plus fixed recovery guidance — never raw exception text, tracebacks, filesystem paths, or injected content — and no automatic retry (a fresh explicit invocation is required). Run it only while the daemon is stopped; it first takes the same daemon lifetime lock (lock failures keep the bounded redacted error), refuses when a daemon pid is alive, and SQLite fail-closes (checkpoint busy / VACUUM locked) if a live holder exists. There is deliberately no live maintenance route, gate, or scheduler.
+- **Metrics persistence** (THR-066): daemon-global `metrics.db` at `<runtime_root>/metrics.db` (NOT per-org). Append-only snapshots every ~60s, 30-day retention. The store is `runtime/daemon/metrics_store.py`; its cross-thread SQLite connection is serialized by one reentrant lock across initialization, reads/fetches, writes/commits, health, offline maintenance and close; the periodic writer piggybacks the work-hours and schedule scheduler loops. **Routes**: `GET /api/v1/metrics` (live snapshot + pull-gauges), `GET /api/v1/metrics/history` (bucketed series by default, explicit raw compatibility, bearer-authed, `?since=&until=&mode=&buckets=&limit=` query params). HTTP latency is labelled by the matched FastAPI **route template** (e.g. `POST /api/v1/orgs/{slug}/tasks/{task_id}/completion`), never the literal `request.url.path`; an unmatched request records `METHOD __unmatched__` and a handler exception records `METHOD __error__` (elapsed time still recorded, exception re-raised). Snapshots carry an additive `format_version` marker (`3` = aggregate persistence, `2` = template labels; a stored row without it is legacy raw-path format and stays readable). Each persist cycle logs non-sensitive storage telemetry (route-label cardinality, serialized bytes, row/prune counts, oldest/newest capture, DB/WAL bytes, page/free-list counts). Never delete `metrics.db`, `-wal`, or `-shm` manually. **Offline maintenance (startup-only, TASK-5443 replacement):** `python -m runtime.daemon --maintenance` (or `scripts/daemon.sh maintenance`) is an explicit one-shot that runs BEFORE the daemon binds an HTTP listener or starts its lifespan/schedulers/workers and then exits — it never serves traffic and never coexists with a running daemon. It runs the ordered MetricsStore sequence (strict-before prune at the unchanged 30-day cutoff → WAL checkpoint → `PRAGMA integrity_check` must be exactly `ok` → controlled `VACUUM` → post-VACUUM WAL checkpoint → post-vacuum integrity evidence), logs bounded before/after telemetry (DB/WAL bytes, rows, cutoff, page/free-list counts, duration, pre-/post-vacuum checkpoint and integrity outcomes, prune count, snapshot-size and route-label cardinality — never raw IDs/labels/content), and returns 0 on success / nonzero on fail-closed failure with a bounded, redacted classification (stable code or `operational-error`) plus fixed recovery guidance — never raw exception text, tracebacks, filesystem paths, or injected content — and no automatic retry (a fresh explicit invocation is required). Run it only while the daemon is stopped; it first takes the same daemon lifetime lock (lock failures keep the bounded redacted error), refuses when a daemon pid is alive, and SQLite fail-closes (checkpoint busy / VACUUM locked) if a live holder exists. There is deliberately no live maintenance route, gate, or scheduler.
 
 **Failure diagnostics (THR-220).** Failed thread-invocation audits retain capped raw stdout/stderr tails as additive payload keys. Task, thread, and dream reports select one bounded human cause from complete stderr before tailing; exact known benign launcher/trust lines do not win, while meaningful stderr (including lookalikes) does. The proven API-error/session-limit envelope separately retains its bounded reset notice on those existing surfaces. This is not a comprehensive redaction guarantee and does not alter raw classifier, rate-limit, exact-eviction, retry-owner, or breaker inputs. Claude's session-limit notice is terminal but is not a short-backoff rate-limit retry signal.
 
@@ -201,8 +200,107 @@ audits lack a matching runtime-session identity; the helper does not claim that
 scope-only matches establish a post-start failure. It exposes task, thread and
 audit investigation links only to routes present in `web/src/routes.tsx`.
 The process-lifetime `not_measured` counter is independent of the selected org
-and window. Recording is explicitly forward-only and partial. No Health payload
-is wired by this module and no rate is computed.
+and window. Recording is explicitly forward-only and partial. Health consumes read-only counts and pages as described below; no rate is computed.
+
+## Bounded Health history and evidence (THR-408 P5)
+
+`GET /api/v1/metrics/history` defaults to `mode=bucketed`, 400 buckets
+(`buckets=1..400`). A missing `until` pins server UTC now; missing `since`
+means the preceding 24 elapsed hours. Aware ISO offsets are normalized to UTC;
+naive/reversed bounds return 422. Bounds and every bucket are **[since,until)**,
+including across DST. `limit` applies only to `mode=raw`, the old inclusive,
+newest-first `{snapshots:[{id,captured_at,snapshot_json}]}` contract (1..5000).
+The existing web history adapter explicitly requests raw until its frontend
+replacement. That opt-in compatibility response is outside the bucketed byte
+budget and can still be large; the default API never returns raw receipt rows.
+
+Bucketed JSON contains `definition_version`, normalized bounds, `bucket_seconds`,
+`buckets`, `series`, `coverage`, and `limitations`. The shared bucket array has
+sample/invalid counts, expected/occupied UTC minute slots, `gap`, and `restart`.
+Each fixed named series has parallel `max`, `mean`, and `samples` arrays. Null
+with zero series samples is a gap/unknown, never measured zero. Maxima preserve
+observed peaks, not incidents between samples. Restart objects expose epoch
+count, first/last boot IDs, earliest/latest `daemon_started_at`, unknown-epoch
+samples, `spans_restart`, and `changed_since_previous` known sample bucket.
+These bounded extrema disclose even several restarts inside one bucket without
+an unbounded marker list. Legacy rows without epoch evidence stay unknown.
+
+The 25 series are task population and eight exclusive states; persisted/live/
+unknown jobs; executor sessions and run-step queue; host active/cap/queue/oldest
+wait seconds; receipt publications/residue count; and five recorded launch
+counts. SQL aggregates the scalar projection into at most 400 rows; HTTP p95
+history is deliberately absent. Coverage carries valid/invalid sample counts,
+earliest/latest valid observations, expected/occupied/missing UTC minute slots,
+widest consecutive missing slots, and pending legacy rows. Slot coverage is not
+uptime. Series sample counts independently disclose missing source values.
+There is no event-accounting completeness claim.
+
+**Migration:** `MetricsStore` idempotently adds `metrics_history_samples`
+(snapshot PK, UTC epoch, validity, boot/start markers, fixed scalar columns)
+and its epoch index. No existing column changes meaning and startup does no
+backfill. Each bucketed read converts at most **256** matching legacy JSON rows
+under the store lock; old JSON stays byte-for-byte intact. Invalid JSON is
+recorded invalid, never zero. While rows remain, coverage is `partial`, maxima
+are lower bounds, and gaps may contain unconverted evidence. Further reads
+continue the bounded conversion; no silent full-coverage claim or first-week
+budget waiver. New aggregate JSON and scalar rows commit atomically. Existing
+30-day pruning also prunes the projection. There is no VACUUM, file deletion,
+disk reclamation, new background migration or live deployment in this change.
+
+**Persistence:** format 3 keeps existing counts/freshness/epochs, loop records,
+host aggregates and only the `http.__all__` sample statistics. Receipt `recent`,
+survivor identities, backend evidence text and per-route HTTP entries stay on
+their diagnostic/live sources. Compact UTF-8 JSON is capped at **16,384 bytes**;
+an oversize sample fails containment/persistence telemetry rather than silently
+dropping numeric measurements. Legacy format 2/raw-path rows stay readable.
+The default collection cadence and retention do not change.
+
+**Launch counts:** current `/metrics.launch_attempts.counts` carries `eligible`,
+`started`, `failed_before_start`, `unresolved`, `failure_after_start`, or null
+when unavailable/cold. These counts overlap by definition, not exclusive states.
+Unresolved means no recorded pre-start failure, even after a start or a correlated
+failed session. `failure_after_start` is exact task/agent/runtime-session failed
+`task_results` evidence at/after start, not an assigned attempt outcome. Coverage
+is retained forward-only partial audit across loaded orgs. `not_measured` is the
+writer's single process-lifetime counter, never summed once per org. The cache
+refreshes on demand every 30s on one nonblocking worker; each org read retains
+the helper's read-only/zero-busy-timeout/250ms SQL budget. Attachment/DB identity
+changes invalidate it, and old workers cannot publish across invalidation.
+`not_measured_observed_at` records the writer's initial zero observation or
+latest counter increment, independently of audit event time. Reads and cache
+refreshes never renew this clock. `observed_at` and `sources.launch_attempts`
+retain original event time when events exist, so a recent counter increment
+cannot renew old event evidence. A successfully read zero-event loaded org is
+supported: its counts are zero and its source clock falls back to the writer's
+counter observation, rather than reporting missing evidence. Unknown clocks
+remain null; failed/cold audit reads remain unavailable/null, even when the
+process counter is known. No launch-failure rate is exposed.
+
+**Evidence:** bearer-authenticated `/metrics/launch-attempts?org=...&kind=...`
+requires a loaded source org, with optional aware `since` and opaque `cursor`.
+Kinds are `recent_attempts`, `unresolved`, `failed_before_start`, and
+`post_start_failure_evidence`. Every response returns `items` (at most 50),
+`more_results_available` (null on unavailable), `next_cursor`, source time,
+source availability, org/kind and recording/counter metadata, without an exact
+list total. Keep org/kind/since unchanged when returning the cursor. It pins
+the audit watermark, keyset position and retained audit-source window. A
+subsequent read compares the pinned oldest row and source-row count under that
+watermark in the same SQLite snapshot; partial or complete source eviction
+returns HTTP 409 and requires restarting the retained window. Later audit
+appends do not invalidate the cursor. Task-result evidence remains a separate
+current read snapshot. Returned investigation links preserve the actual org.
+
+`/metrics/receipts?cursor=...` pages the retained 64-receipt window at 50/page.
+Current `/metrics.host_sessions.receipts.recent` is the same first page with
+`more_results_available`/`next_cursor`. Cursors pin boot/publication identity;
+restart or eviction returns 409 rather than shifting the page or inventing old
+receipts. Publication sets `observed_at`; repeated reads never renew it. Receipts
+are process-local retained diagnostics, not a durable attempt ledger. Public
+`/health` still omits receipt detail and this private source clock. Survivor
+identities remain bounded to 16; other Health lists use fixed inventories.
+
+Focused fixtures and production-shaped measurement commands are in
+[local CI](../../operations/local-ci.md#bounded-health-history-observation).
 
 Focused standalone verification (synthetic SQLite, supervisor/backend boundary
 fixtures and real local generic/custom executor children, no provider calls):
