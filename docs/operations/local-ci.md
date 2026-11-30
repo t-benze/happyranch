@@ -718,12 +718,14 @@ native containment. The reused fixture creates final-v2 storage with the real
 fresh-org initializer before attachment and checks the complete layout, foreign
 keys, marker and all three current registered definitions. The existing subtree
 table retains native status/audit outcomes for point/cascade cancellation. The
-categorical log table includes a real malformed definition: exact 409/body,
+categorical log table includes a real malformed definition on a seeded current
+sequential owner: exact sequential 409/body,
 unchanged DB/task, one warning with exception classes, no private value,
 `input_value`, traceback or stack. Partial/foreign/altered storage and bad-marker
-cases retain structural/reader refusal and changed-target rollback before route
-refusal. These cases replace their A4-fixture counterparts without deleting
-assertions. The shell's current SQL-exhaustion, cancellation-close, launch-refusal,
+cases retain complete-reader refusal and sequential route refusal with the
+entire database unchanged and no parent wake. The old Coding writer sub-assertion
+and Coding guard log parameter retire with their removed services; current
+discovery/mixed/selected/ancestor privacy cases remain. The shell's current SQL-exhaustion, cancellation-close, launch-refusal,
 U1/U2 settlement, recovery-lineage, scoped-task history, control-conflict and
 initiator-join cases remain in place. This standalone script venue stays outside retired Python
 units and adds no required CI check or E2E trigger. General integration remains

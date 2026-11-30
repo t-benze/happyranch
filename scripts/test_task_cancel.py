@@ -247,17 +247,21 @@ async def test_refused_mixed_cancel_rolls_back_without_wake(org_client: OrgClien
     assert queued(org) == []
 
 
-@pytest.mark.parametrize('boundary', ['discovery', 'mixed', 'selected', 'ancestor', 'coding', 'definition'])
+@pytest.mark.parametrize('boundary', ['discovery', 'mixed', 'selected', 'ancestor', 'definition'])
 async def test_cancel_reconciliation_logs_cause(
     org_client: OrgClient, caplog: pytest.LogCaptureFixture, boundary: str,
 ) -> None:
     org, client = org_client
     seed(org, child_status=TaskStatus.CANCELLED if boundary == 'selected' else TaskStatus.PENDING)
-    before = org.db.get_task('TASK-child')
+    target = 'TASK-child'
     private = 'synthetic-private-cancellation-value'
     conn = org.db._conn
     if boundary == 'definition':
-        row = conn.execute('SELECT id,definition_bytes FROM workflow_seq_definitions').fetchone()
+        from scripts.workflow_storage_fixture import populate_sequential
+        populate_sequential(org.db, org_slug=org.slug)
+        target = 'visit-task'
+        assert classify_task(org.db, target, org_slug=org.slug).kind == 'seq_visit'
+        row = conn.execute("SELECT id,definition_bytes FROM workflow_seq_definitions WHERE id='definition'").fetchone()
         definition = json.loads(row['definition_bytes'])
         definition['unexpected_private_field'] = private
         raw = json.dumps(definition, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
@@ -271,6 +275,7 @@ async def test_cancel_reconciliation_logs_cause(
         for trigger in triggers:
             conn.execute(trigger['sql'])
         conn.commit()
+    before = org.db.get_task(target)
     snapshot = tuple(conn.iterdump())
     error = ValueError(private)
     if boundary in ('mixed', 'selected'):
@@ -290,17 +295,14 @@ async def test_cancel_reconciliation_logs_cause(
         elif boundary not in ('discovery', 'definition'):
             stack.enter_context(patch('runtime.workflows.sequential_mixed_cancel.has_sequential_descendant',
                                       return_value=boundary == 'mixed'))
-        if boundary == 'coding':
-            stack.enter_context(patch.object(org.workflow_coding_start, 'guard_cancellation',
-                                            side_effect=error))
-        elif boundary != 'definition':
+        if boundary != 'definition':
             stack.enter_context(patch(targets[boundary], side_effect=error))
-        response = await client.post(f'{PREFIX}/tasks/TASK-child/cancel', json={})
-    code = ('coding' if boundary in ('coding', 'definition') else 'sequential') + '_cancellation_reconciliation_required'
+        response = await client.post(f'{PREFIX}/tasks/{target}/cancel', json={})
+    code = 'sequential_cancellation_reconciliation_required'
     assert response.status_code == 409 and response.json()['detail'] == {'code': code}
     records = [record for record in caplog.records if code in record.getMessage()]
     assert len(records) == 1
-    assert 'TASK-child' in records[0].getMessage()
+    assert target in records[0].getMessage()
     assert private not in caplog.text and 'input_value=' not in caplog.text
     categories = ('SequentialContractError', 'ValidationError') if boundary == 'definition' else (type(error).__name__, 'TypeError')
     assert all(category in caplog.text for category in categories)
@@ -308,7 +310,7 @@ async def test_cancel_reconciliation_logs_cause(
         assert 'synthetic_authority_refusal' in caplog.text
     assert records[0].exc_info is None and records[0].stack_info is None
     assert 'Traceback' not in caplog.text
-    assert org.db.get_task('TASK-child') == before
+    assert org.db.get_task(target) == before
     assert tuple(conn.iterdump()) == snapshot
     assert queued(org) == []
 
@@ -343,14 +345,11 @@ async def test_cancel_refuses_corrupt_final_storage(
     cause = 'workflow_seq_schema_marker_invalid' if corruption == 'row' else 'workflow_seq_complete_layout_mismatch'
     with pytest.raises(ValueError, match='^' + cause + '$'):
         _read_workflow_schema(conn, expected_org_slug=org.slug)
-    with pytest.raises(ValueError, match='^' + cause + '$'):
-        with org.workflow_coding_dispatch._writer() as (writer, _):
-            writer.execute("UPDATE tasks SET note='must roll back' WHERE id='TASK-child'")
     assert tuple(conn.iterdump()) == before
     response = await client.post(f'{PREFIX}/tasks/TASK-child/cancel', json={})
     assert response.status_code == 409, response.text
-    assert response.json()['detail']['code'] == 'coding_cancellation_reconciliation_required'
-    records = [record for record in caplog.records if 'coding_cancellation_reconciliation_required' in record.getMessage()]
+    assert response.json()['detail']['code'] == 'sequential_cancellation_reconciliation_required'
+    records = [record for record in caplog.records if 'sequential_cancellation_reconciliation_required' in record.getMessage()]
     assert len(records) == 1 and records[0].exc_info is None and records[0].stack_info is None
     assert 'ValueError' in records[0].getMessage()
     assert 'TASK-child' in records[0].getMessage() and 'Traceback' not in caplog.text
