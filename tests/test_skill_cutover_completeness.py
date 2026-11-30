@@ -86,20 +86,28 @@ _REFLECTION_ELIGIBLE: frozenset[str] = frozenset({
 # superset to prevent cross-context withdrawal.
 SYSTEM_CONTRACT_EXPECTATIONS: dict[str, dict[bool, set[str]]] = {
     "task": {
-        True:  {"start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"},
-        False: {"start-task", "jobs", "thread", "dream", "todos", "workspace-cleanup"},
+        True:  {"start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"},
+        False: {"start-task", "jobs", "thread", "dream", "todos", "workspace-cleanup", "org-secrets", "workflows"},
     },
     "thread": {
-        True:  {"start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"},
-        False: {"start-task", "jobs", "thread", "dream", "todos", "workspace-cleanup"},
+        True:  {"start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"},
+        False: {"start-task", "jobs", "thread", "dream", "todos", "workspace-cleanup", "org-secrets", "workflows"},
     },
     "wake": {
-        True:  {"start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"},
-        False: {"start-task", "jobs", "thread", "dream", "todos", "workspace-cleanup"},
+        True:  {"start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"},
+        False: {"start-task", "jobs", "thread", "dream", "todos", "workspace-cleanup", "org-secrets", "workflows"},
+    },
+    "schedule": {
+        True:  {"start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"},
+        False: {"start-task", "jobs", "thread", "dream", "todos", "workspace-cleanup", "org-secrets", "workflows"},
+    },
+    "bootstrap": {
+        True:  {"start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"},
+        False: {"start-task", "jobs", "thread", "dream", "todos", "workspace-cleanup", "org-secrets", "workflows"},
     },
     "dream": {
-        True:  {"start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"},
-        False: {"start-task", "jobs", "thread", "dream", "todos", "workspace-cleanup"},
+        True:  {"start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"},
+        False: {"start-task", "jobs", "thread", "dream", "todos", "workspace-cleanup", "org-secrets", "workflows"},
     },
 }
 
@@ -376,7 +384,7 @@ class TestContractCompletenessPostCutover:
 
         for name, team, role, executor, _notes in _REPRESENTATIVE_ROSTER:
 
-            for context_str in ("task", "thread", "wake", "dream"):
+            for context_str in ("task", "thread", "wake", "dream", "schedule", "bootstrap"):
                 ctx_str = context_str  # used below
 
                 for has_repos in (True, False):

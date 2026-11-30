@@ -20,5 +20,11 @@ This directory contains three distinct skill surfaces:
   publication, and workspace materialization. They are runtime machinery, not
   another bundle of agent instructions.
 
+The bundled [org-secrets skill](bundled/org-secrets/SKILL.md) is a mandatory
+system contract in all six session contexts for every agent, including
+workspaces without repositories. It teaches names-only discovery and safe
+credential use; [the full guide](../../docs/agent-guides/org-secrets.md) owns
+the delivery and content-admission rules.
+
 The separate [top-level skills directory](../../skills/README.md) documents the
 founder-facing CLI skill.

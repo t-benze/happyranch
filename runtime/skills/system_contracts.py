@@ -75,6 +75,22 @@ class SystemContract:
 
 SYSTEM_CONTRACTS: tuple[SystemContract, ...] = (
     SystemContract(
+        id="org-secrets",
+        name="Org Secrets",
+        description="Find org-secret names and use session environment credentials safely.",
+        when_to_use="Use whenever a command needs an org credential.",
+        source_path="runtime/skills/bundled/org-secrets/SKILL.md",
+        contexts=(
+            SessionContext.TASK,
+            SessionContext.THREAD,
+            SessionContext.WAKE,
+            SessionContext.DREAM,
+            SessionContext.SCHEDULE,
+            SessionContext.BOOTSTRAP,
+        ),
+        requires_repo=False,
+    ),
+    SystemContract(
         id="create-skill",
         name="Create Skill",
         description=(
