@@ -219,7 +219,9 @@
     "PUT /api/v1/orgs/{slug}/secrets/{name}",
     "DELETE /api/v1/orgs/{slug}/secrets/{name}",
     "POST /api/v1/orgs/{slug}/secrets/key-status",
-    "GET /api/v1/orgs/{slug}/secrets/operations/{operation_id}"
+    "GET /api/v1/orgs/{slug}/secrets/operations/{operation_id}",
+    "GET /api/v1/metrics/launch-attempts",
+    "GET /api/v1/metrics/receipts"
   ],
   "excluded": {
     "POST /api/v1/orgs/{slug}/guests/mcp": "loopback external-app MCP only; never browser-consumed or remotely allowed",

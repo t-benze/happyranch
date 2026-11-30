@@ -256,7 +256,7 @@ async def snapshot_startup():
                    'no-pre-serving-write')
     # Live route composes its own content; history supports an empty store.
     assert metrics(request)['tasks']['pending_and_in_flight'] == 0
-    metrics_expect(metrics_history(request, since=None, until=None, limit=500)['snapshots'] == [],
+    metrics_expect(metrics_history(request, since=None, until=None, limit=500, mode='raw')['snapshots'] == [],
                    'pre-serving-history-empty')
     refused = entry._DiagnosticServer(entry.uvicorn.Config(metrics_app), metrics_app)
     refused.should_exit = True
@@ -284,9 +284,17 @@ async def snapshot_startup():
         expected = metrics(request)
         maybe_persist_metrics_snapshot(state, now)
         rows = state.metrics_store.query(limit=500)
-        assert len(rows) == 2 and json.loads(max(rows, key=lambda r: r['id'])['snapshot_json']) == expected, rows
+        assert len(rows) == 2
+        persisted = json.loads(max(rows, key=lambda r: r['id'])['snapshot_json'])
+        assert persisted['format_version'] == 3
+        for field in ('tasks', 'jobs_in_flight', 'executor_sessions_active', 'run_step_queue_depth',
+                      'boot_id', 'daemon_started_at', 'loops', 'sources', 'launch_attempts'):
+            assert persisted[field] == expected[field], field
+        assert 'recent' not in persisted['host_sessions']['receipts']
+        assert 'survivors' not in persisted['host_sessions']['residue']
+        assert persisted['http'] == ({'__all__': expected['http']['__all__']} if '__all__' in expected['http'] else {})
         assert type(expected['jobs_in_flight']) is int and expected['jobs_in_flight'] == 134, expected
-        print('METRICS persisted/live exact-running-jobs=134 payload-parity PASS')
+        print('METRICS persisted aggregates/live exact-running-jobs=134 aggregate-parity PASS')
         maybe_persist_metrics_snapshot(state, now)
         assert state.metrics_store.row_count() == 2, '55-second throttle changed'
     print('METRICS unchanged-composer-and-throttle PASS')
@@ -308,7 +316,7 @@ try:
                         agent_name='worker', title='Synthetic metrics population', rationale='',
                         script_text='true', interpreter=JobInterpreter.BASH, status=status,
                         created_at='2026-11-30T00:00:00Z'))
-            state.orgs[slug] = SimpleNamespace(root=Path(scratch) / slug, db=db,
+            state.orgs[slug] = SimpleNamespace(slug=slug, root=Path(scratch) / slug, db=db,
                 sessions=SimpleNamespace(count_active=lambda: 0, iter_active=lambda: []))
             running_total += running
             actual = metrics(request)['jobs_in_flight']
@@ -484,7 +492,7 @@ try:
                 original = dict(state.orgs)
                 try:
                     state.orgs.clear()
-                    state.orgs['states'] = SimpleNamespace(root=Path(case_root), db=db, sessions=tracker)
+                    state.orgs['states'] = SimpleNamespace(slug='states', root=Path(case_root), db=db, sessions=tracker)
                     cases = [
                         ('TASK-1', 'pending', None, None, 'internal_carrier'),
                         ('TASK-2', 'in_progress', None, None, 'executing'),
@@ -586,7 +594,7 @@ try:
                             title='Synthetic', rationale='', script_text='true', interpreter=JobInterpreter.BASH,
                             status=JobStatus.RUNNING, created_at='2026-11-30T00:00:00Z'))
                     state.orgs.clear()
-                    state.orgs['jobs'] = SimpleNamespace(root=Path(case_root), db=db,
+                    state.orgs['jobs'] = SimpleNamespace(slug='jobs', root=Path(case_root), db=db,
                         sessions=SimpleNamespace(count_active=lambda: 0, iter_active=lambda: []))
                     state.metrics_registry = MetricsRegistry()
                     with patch.object(liveness.time, 'monotonic', side_effect=lambda: clock[0]), \
@@ -700,7 +708,7 @@ try:
                 db.insert_job(JobRecord(id=f'JOB-{n}', task_id='TASK-0', agent_name='worker',
                     title='Synthetic', rationale='', script_text='true', interpreter=JobInterpreter.BASH,
                     status=JobStatus.RUNNING, created_at='2026-11-30T00:00:00Z'))
-            state.orgs[slug] = SimpleNamespace(root=Path(scratch) / slug, db=db,
+            state.orgs[slug] = SimpleNamespace(slug=slug, root=Path(scratch) / slug, db=db,
                 sessions=SimpleNamespace(count_active=lambda: 10, iter_active=lambda: []))
         for n in range(64):
             state.host_session_store.publish(Receipt(backend='synthetic', terminal_reason='success',
@@ -720,16 +728,18 @@ try:
         labels.update(set(state.metrics_registry._http) - {"__all__"})
         # Main gained this route after P1's 323-label reference measurement.
         # Preserve that exact reference fixture, then measure the current inventory too.
-        added_route = 'PUT /api/v1/orgs/{slug}/custom-skills/{skill_id}/maintainer'
-        assert added_route in labels
-        for label in sorted(labels - {added_route}):
+        added_routes = {'PUT /api/v1/orgs/{slug}/custom-skills/{skill_id}/maintainer',
+                        'GET /api/v1/metrics/launch-attempts', 'GET /api/v1/metrics/receipts'}
+        assert added_routes <= labels
+        for label in sorted(labels - added_routes):
             for n in range(1024):
                 state.metrics_registry.record_http_latency(label, .00123456789 + n / 100000)
         from starlette.responses import JSONResponse
         for fixture, expected_labels in (('reference', 323), ('current', len(labels))):
             if fixture == 'current':
-                for n in range(1024):
-                    state.metrics_registry.record_http_latency(added_route, .00123456789 + n / 100000)
+                for added_route in added_routes:
+                    for n in range(1024):
+                        state.metrics_registry.record_http_latency(added_route, .00123456789 + n / 100000)
             durations, sizes = [], []
             for n in range(105):
                 started = time.perf_counter()
@@ -749,6 +759,10 @@ try:
                 max_payload_bytes=max(sizes), collection_p95_ms=round(p95, 3),
                 payload_target='PASS' if max(sizes) <= 131072 else 'MISS',
                 collection_target='PASS' if p95 <= 100 else 'MISS')))
+            state.metrics_store.append_snapshot(datetime.now(timezone.utc).isoformat(), body)
+            stored_bytes = len(state.metrics_store.query(limit=1)[0]['snapshot_json'].encode())
+            assert stored_bytes <= 16384
+            print('METRICS SNAPSHOT BYTES', fixture, stored_bytes)
 
 finally:
     state.orgs.clear()

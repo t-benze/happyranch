@@ -1062,6 +1062,42 @@ backend fields, pre-import clock placement and Bash's portable clock fallback.
 It starts no serving daemon or worker, adds no CI trigger/check, and does not
 restore the retired Python unit selection or execute general integration/E2E.
 
+### Bounded Health history observation
+
+The same disposable SQLite/ASGI venue has focused persistence/history and
+read-only evidence coverage (no daemon lifespan, listeners, providers, native
+census or live DB):
+
+```bash
+PYTHONPATH=$PWD uv run --frozen pytest scripts/test_metrics_history.py scripts/test_native_launch_attempts.py -q --tb=short
+HEALTH_LEGACY_ROWS=40000 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_metrics_history.py -q --tb=short -s -k history_legacy_cost
+```
+
+The first command checks DST fall-back and half-open boundaries, sampled maxima,
+null gaps and minute-slot coverage, mixed/adjacent restart epochs, atomic <=16KiB
+aggregate persistence, idempotent/no-boot-backfill migration, bounded conversion,
+invalid legacy JSON without rewriting it, authenticated history compatibility,
+50-item pinned launch/receipt pages, eviction, unavailable/cold counts and source
+timestamps which refresh never renews. The neighboring native-launch cases
+remain the writer/start/seam keepers; no retired `tests/` units are imported.
+
+The second command creates **40,000** oversized **48,825-byte** legacy JSON
+rows (1,953,000,000 payload bytes, approximately 30 days at minute cadence) in
+task-tmp. It measures store initialization and first projection query separately,
+records every <=256-row conversion request's maximum latency, completes lazy
+conversion, then measures **100 warm calls including JSONResponse serialization**
+at 400 buckets/25 series. It reports p95 by linear interpolation at index 94.05,
+response bytes, DB bytes, and each target's PASS/MISS. Seeding leaves the OS
+page cache warm: first-query time is cold projection, not cold storage. It never
+copies a live DB or runs VACUUM. Test scratch follows pytest's documented policy.
+Any D3 miss remains a miss. This command is a short standalone observation on
+the measured venue (~20s); use a durable job if expected runtime exceeds one
+minute on another machine. Required CI remains lint/static only.
+
+The existing startup driver below also measures format 3 persisted bytes. Its
+323-label reference excludes the three later routes; its current inventory
+includes the maintainer and two Health evidence endpoints (326 labels).
+
 ### Current metrics freshness and cost observation
 
 The same `bash scripts/test-daemon-startup-timing.sh` disposable venue extends

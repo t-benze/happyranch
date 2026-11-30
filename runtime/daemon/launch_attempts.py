@@ -11,6 +11,7 @@ import sqlite3
 import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
+from threading import Lock, Thread
 
 from runtime.infrastructure import launch_attempt_audit
 from runtime.infrastructure.launch_attempt_audit import ACTIONS
@@ -30,6 +31,7 @@ WITH events AS (
 ), groups AS (
  SELECT attempt_id, task_id, agent, MAX(id) AS id,
         MAX(CASE WHEN action='native_launch_attempt_started' THEN timestamp END) AS started_at,
+        MAX(action='native_launch_attempt_eligible') AS eligible,
         MIN(timestamp) AS first_observed_at,
         MAX(action='native_launch_attempt_failed_before_start') AS failed
  FROM events
@@ -55,6 +57,7 @@ def investigation_links(org: str, scope: str, payload: dict) -> dict[str, str]:
 def read_launch_attempts(
     db_path: Path, org: str, *, cursors: dict[str, int] | None = None,
     cutoff_id: int | None = None, since: str | None = None,
+    views: tuple[str, ...] = VIEWS, include_counts: bool = False,
 ) -> dict:
     """Four independent 50+1 keyset pages at a pinned audit watermark.
 
@@ -83,7 +86,27 @@ def read_launch_attempts(
         if type(cutoff_id) is not int or cutoff_id < 0:
             raise ValueError('invalid cutoff')
         result['cutoff_id'] = cutoff_id
-        for view in VIEWS:
+        result['observed_at'] = connection.execute(_CTE + 'SELECT MAX(timestamp) FROM events',
+            (*ACTIONS, cutoff_id, since, since)).fetchone()[0]
+        if include_counts:
+            row = connection.execute(_CTE + '''
+                SELECT COALESCE(SUM(a.eligible),0) AS eligible,
+                       COUNT(a.started_at) AS started,
+                       COALESCE(SUM(a.failed),0) AS failed_before_start,
+                       COALESCE(SUM(a.failed=0),0) AS unresolved,
+                       COALESCE(SUM(a.started_at IS NOT NULL AND EXISTS (
+                         SELECT 1 FROM task_results tr
+                         WHERE json_extract(a.payload,'$.invocation_kind')='task'
+                           AND tr.task_id=a.task_id AND tr.agent=a.agent
+                           AND tr.session_id=json_extract(a.payload,'$.session_id')
+                           AND tr.status='failed' AND tr.created_at>=a.started_at
+                       )),0) AS failure_after_start,
+                       (SELECT MAX(timestamp) FROM events) AS observed_at
+                FROM attempts a
+            ''', (*ACTIONS, cutoff_id, since, since)).fetchone()
+            result['counts'] = {name: row[name] for name in COUNT_NAMES}
+            result['observed_at'] = row['observed_at']
+        for view in views:
             before = (cursors or {}).get(view, cutoff_id + 1)
             if type(before) is not int or before < 1:
                 raise ValueError('invalid cursor')
@@ -128,10 +151,73 @@ def read_launch_attempts(
         result['source_available'] = True
     except (sqlite3.Error, ValueError, TypeError):
         # No partial lists masquerade as complete/zero evidence.
-        for view in VIEWS:
+        result['counts'] = None
+        result['observed_at'] = None
+        for view in views:
             result[view] = {'items': [], 'more_results_available': None, 'next_before_id': None}
         result['unavailable_reason'] = 'launch_attempt_source_unavailable_or_budget_exhausted'
     finally:
         if connection is not None:
             connection.close()
     return result
+
+
+COUNT_NAMES = ('eligible', 'started', 'failed_before_start', 'unresolved', 'failure_after_start')
+
+
+class LaunchAttemptCache:
+    """Nonblocking dashboard read of bounded-budget, read-only audit counts."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._key: tuple | None = None
+        self._result: dict | None = None
+        self._worker: Thread | None = None
+        self._last_attempt = float('-inf')
+        self._generation = 0
+
+    def snapshot(self, key: tuple | None) -> dict:
+        with self._lock:
+            if key != self._key:
+                self._generation += 1
+                self._key, self._result = key, None
+                self._last_attempt = float('-inf')
+            if (key and time.monotonic() - self._last_attempt >= 30
+                    and (self._worker is None or not self._worker.is_alive())):
+                self._last_attempt = time.monotonic()
+                self._worker = Thread(target=self._refresh, args=(key, self._generation), daemon=True,
+                                      name='health-launch-observation')
+                try:
+                    self._worker.start()
+                except RuntimeError:
+                    self._result = None
+            result = dict(self._result or {})
+            available = key is not None and (not key or bool(result.get('source_available')))
+            result.update(source_available=available,
+                          counts=(dict.fromkeys(COUNT_NAMES, 0) if key == () else
+                                  result.get('counts') if available else None),
+                          observed_at=result.get('observed_at'),
+                          not_measured=launch_attempt_audit.WRITER.not_measured,
+                          counter_scope='process_lifetime', recording='forward_only_partial',
+                          scope='daemon_all_loaded_orgs_retained_audit', refresh_seconds=30,
+                          failure_after_start_basis='session-level task_results evidence; not attempt outcomes')
+            return result
+
+    def _refresh(self, key: tuple, generation: int) -> None:
+        counts = dict.fromkeys(COUNT_NAMES, 0)
+        stamps = []
+        available = True
+        # A single worker bounds concurrent scans. Each org query has the
+        # helper's 250ms VM budget; failures never turn into measured zeroes.
+        for slug, path, identity in key:
+            result = read_launch_attempts(Path(path), slug, views=(), include_counts=True)
+            available &= result['source_available']
+            if result['source_available']:
+                for name in counts:
+                    counts[name] += result['counts'][name]
+                if result['observed_at']:
+                    stamps.append(result['observed_at'])
+        with self._lock:
+            if self._key == key and self._generation == generation:
+                self._result = {'source_available': available, 'counts': counts if available else None,
+                                'observed_at': min(stamps) if stamps else None}

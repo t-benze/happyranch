@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from runtime.daemon.host_session_store import compose_host_sessions_block
 from runtime.daemon.metrics import monotonic_observed_at, source_freshness
+from runtime.daemon import metrics_history
 
 if TYPE_CHECKING:
     from runtime.daemon.state import DaemonState
@@ -34,7 +35,7 @@ _THROTTLE_SECONDS = 55
 # Slice 1).  ``2`` marks the route-template label semantics; a stored row
 # WITHOUT this field is legacy raw-URL-path label format and remains
 # queryable/readable (never rewritten in place).
-_SNAPSHOT_FORMAT_VERSION = 2
+_SNAPSHOT_FORMAT_VERSION = 2  # live route-template labels; persisted aggregates use 3
 _SNAPSHOT_FORMAT_FIELD = "format_version"
 
 
@@ -94,6 +95,7 @@ class MetricsStore:
                 """CREATE INDEX IF NOT EXISTS idx_metrics_snapshots_captured
                ON metrics_snapshots(captured_at)"""
             )
+            metrics_history.initialize(self._conn)
             self._conn.commit()
 
     # ------------------------------------------------------------------
@@ -101,13 +103,19 @@ class MetricsStore:
     # ------------------------------------------------------------------
 
     def append_snapshot(self, captured_at_iso: str, snapshot: dict[str, Any]) -> None:
-        """Append a single metrics snapshot row."""
+        """Atomically append an aggregate snapshot and its scalar projection."""
+        snapshot = metrics_history.compact_snapshot(snapshot)
+        encoded = json.dumps(snapshot, separators=(',', ':'), allow_nan=False)
+        if len(encoded.encode()) > metrics_history.MAX_SNAPSHOT_BYTES:
+            raise ValueError('aggregate metrics snapshot exceeds 16 KiB')
+        captured_at_iso = metrics_history.utc(captured_at_iso).isoformat()
         with self._lock:
-            self._conn.execute(
-                "INSERT INTO metrics_snapshots (captured_at, snapshot_json) VALUES (?, ?)",
-                (captured_at_iso, json.dumps(snapshot)),
-            )
-            self._conn.commit()
+            with self._conn:
+                row = self._conn.execute(
+                    "INSERT INTO metrics_snapshots (captured_at, snapshot_json) VALUES (?, ?)",
+                    (captured_at_iso, encoded),
+                )
+                metrics_history.project(self._conn, row.lastrowid, captured_at_iso, snapshot)
 
     # ------------------------------------------------------------------
     # Retention
@@ -119,12 +127,18 @@ class MetricsStore:
         Returns the number of rows deleted.
         """
         with self._lock:
-            cur = self._conn.execute(
-                "DELETE FROM metrics_snapshots WHERE captured_at < ?",
-                (before_iso,),
-            )
-            self._conn.commit()
+            with self._conn:
+                self._conn.execute('DELETE FROM metrics_history_samples WHERE captured_epoch < ?',
+                                   (metrics_history.utc(before_iso).timestamp(),))
+                cur = self._conn.execute(
+                    "DELETE FROM metrics_snapshots WHERE captured_at < ?",
+                    (before_iso,),
+                )
             return cur.rowcount
+
+    def history(self, since: str, until: str, buckets: int = 400) -> dict[str, Any]:
+        with self._lock:
+            return metrics_history.query(self._conn, since, until, buckets)
 
     # ------------------------------------------------------------------
     # Query
@@ -359,8 +373,7 @@ class MetricsStore:
 
 # ------------------------------------------------------------------
 # Shared composer — called by BOTH the /metrics route and the
-# periodic writer so the persisted payload stays byte-identical to
-# the live route response.
+# periodic writer. Persistence keeps aggregates rather than evidence lists.
 # ------------------------------------------------------------------
 
 def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
@@ -387,6 +400,7 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
         ]),
         "jobs": lambda org: (str(org.root), org.db, *org.db.health_running_jobs()),
         "executor_sessions": lambda org: org.sessions.count_active(),
+        "launch_attempts": lambda org: (org.slug, org.db.db_path, id(org.db)),
     }
     values = dict.fromkeys(readers)
     try:
@@ -420,6 +434,10 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
     snap['jobs_liveness'] = registry.job_liveness.snapshot(
         tuple(values['jobs']) if values['jobs'] is not None else None)
     snap["executor_sessions_active"] = sum(values["executor_sessions"]) if values['executor_sessions'] is not None else None
+    launch = snap['launch_attempts'] = registry.launch_attempts.snapshot(
+        tuple(values['launch_attempts']) if values['launch_attempts'] is not None else None)
+    sources['launch_attempts'] = source_freshness(
+        launch['observed_at'], now, available=launch['source_available'])
     try:
         snap["run_step_queue_depth"] = state.queue._queue.qsize()
     except Exception:
@@ -433,6 +451,10 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
     latest_tick = max((tick["last_tick_iso"] for tick in snap["loops"].values()), default=None)
     sources["loops"] = source_freshness(latest_tick, now)
     host = snap["host_sessions"] = compose_host_sessions_block(state)
+    # A receipt page is pinned to process identity and publication sequence;
+    # the next read cannot shift it when a newer receipt arrives.
+    from runtime.daemon.health_evidence import first_receipt_page
+    first_receipt_page(host, snap['boot_id'])
     observations = host.pop("source_observations")
     for name in ("host_receipts", "host_admission", "host_residue", "backend_probe"):
         observed = observations.get(name)
@@ -458,6 +480,8 @@ def _file_size(path: str) -> int | None:
 
 def _route_label_count(snapshot: dict[str, Any]) -> int:
     """Number of distinct route labels, excluding the ``__all__`` aggregate."""
+    if type(snapshot.get('http_route_label_count')) is int:
+        return snapshot['http_route_label_count']
     http = snapshot.get("http")
     if not isinstance(http, dict):
         return 0
@@ -475,7 +499,7 @@ def measure_storage_telemetry(
     """
     return {
         "route_label_count": _route_label_count(snapshot),
-        "serialized_bytes": len(json.dumps(snapshot)),
+        "serialized_bytes": len(json.dumps(metrics_history.compact_snapshot(snapshot), separators=(',', ':')).encode()),
         "row_count": store.row_count(),
         "oldest_captured_at": store.oldest_captured_at(),
         "newest_captured_at": store.newest_captured_at(),
