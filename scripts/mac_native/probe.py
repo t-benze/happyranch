@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-SUITES = ("truth", "teardown", "disk-sweep", "cleanup-helpers", "case-safety", "inode-telemetry", "supervisor", "repo-refresh", "cleanup-process-use", "toolchain", "packaged", "connector-launchd", "connector-managed", "env-sanitizer", "app-scheme")
+SUITES = ("truth", "teardown", "disk-sweep", "cleanup-helpers", "case-safety", "inode-telemetry", "supervisor", "repo-refresh", "cleanup-process-use", "toolchain", "packaged", "connector-launchd", "connector-managed", "env-sanitizer", "app-scheme", "client-census")
 PROC_PIDTBSDINFO = 3
 
 
@@ -1435,7 +1435,12 @@ def main() -> int:
         signal.signal(signal.SIGTERM, interrupt)
         signal.signal(signal.SIGINT, interrupt)
         try:
-            if args.suite == 'packaged':
+            if args.suite == 'client-census':
+                sys.path.insert(0, str(ROOT))
+                from scripts.mac_native.suite_client_census import run as client_census
+
+                client_census(report)
+            elif args.suite == 'packaged':
                 sys.path.insert(0, str(ROOT))
                 from scripts.mac_native.suite_packaged import run as packaged
 
