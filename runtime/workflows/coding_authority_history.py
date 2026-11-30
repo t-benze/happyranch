@@ -1,27 +1,11 @@
-"""SELECT-only native setup issuance history and K2b complete cold closure.
-
-Caller must first admit the complete native schema and own a coherent SQLite
-read transaction, connection and lock for the whole call (raw native values,
-no custom converters). This reader neither begins nor ends that transaction.
-It establishes retained row/command/admission/publication and setup containment
-facts only. It never authenticates a live human, grants current access, proves
-task/session/result ancestry. The historical public reader selects no current
-pointer. K2b's complete storage composition additionally validates the latest
-pointer without treating it as current authority. No cache, roster, file,
-object or network is read. Each producer supplies its own complete current-use
-consumers; future-stage readers do not precede human setup production.
-"""
+"""Shared bounded storage and decoded-value accounting for current readers."""
 from __future__ import annotations
 
-import base64
-import hashlib
-import json
 import math
 import re
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
 
 from runtime.workflows._read_exhaustion import check as _budget_check
 

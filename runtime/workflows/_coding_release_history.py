@@ -1,16 +1,7 @@
-"""Complete fixed-release publication history, SELECT-only and never authority.
-
-The caller owns a coherent snapshot of an independently admitted complete J
-schema. This module does not invoke schema validation, package I/O or current
-policy. The typed publication provenance contains the original command and
-native admission capture; ordinary document provenance stays unchanged.
-"""
+"""Bounded byte-copy and JSON work accounting for current native census."""
 from __future__ import annotations
 
-import base64
 import re
-import sqlite3
-from dataclasses import dataclass
 
 from runtime.workflows._read_exhaustion import check as _budget_check
 
