@@ -1,32 +1,10 @@
-"""Saved coding grammars, consumed by K2b setup; never current authorization.
-
-These readers do no store, roster, object, provider or network I/O. A parsed
-record is no authentic issuer, active grant, admission or valid native/J graph.
-Captures reconstruct historical native snapshots and profiles; selected grant
-preimages terminate in the original Founder command. Contained equalities are
-checked here, while native row authenticity and current eligibility require
-separate relational consumers. There is no resolver or trusted flag.
-"""
+"""Strict JSON, canonical bytes and typed validation shared by current readers."""
 from __future__ import annotations
 
-import base64
-import binascii
 import hashlib
 import json
-import re
-from dataclasses import dataclass
-from datetime import datetime
-from typing import Literal
 
-from pydantic import Field, TypeAdapter, model_validator
 
-from runtime.models import AuthorityPolicySelector
-from runtime.workflows.artifacts import Token
-from runtime.workflows.authority import WorkflowAuthorityError, validate_authority_snapshot
-from runtime.workflows.repository_artifacts import (
-    Component, RepositoryAdoption, RepositoryAdoptionProof, RepositoryAuthority,
-    RepositoryBinding, RepositoryId, RepositoryIssuer, RepositoryRecipient,
-)
 
 
 class CodingSavedRecordError(ValueError):

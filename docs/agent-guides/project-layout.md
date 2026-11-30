@@ -471,3 +471,6 @@ Current sequential storage, generic dormant integrity and native custody stay.
 
 F11 removes only its cleared old library providers after their caller cuts.
 Current sequential storage, generic dormant integrity and native custody stay.
+
+F12 removes only its cleared old library providers after their caller cuts.
+Current sequential storage, generic dormant integrity and native custody stay.
