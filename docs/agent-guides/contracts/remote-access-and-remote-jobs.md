@@ -2311,7 +2311,7 @@ binding is covered in the slice 2b-2 section below.
 
 ## Fixed Linux helper source (THR-327 slice 3a)
 
-Current Linux Main v2 (TASK-19975) consumes CancelInvite, RecoverInvite and RetryPolicyRenewal through a separate fixed three-command map with exact empty args, existing fresh interactive authorization and terminal-awaited unknown-effect receipts. V1 bytes/hello and helper/polkit policy are unchanged. ReplaceFailed remains CLI-only/pending THR-387 seq212; H20 is absent. Web accepts the existing optional F3 firewallPorts closed vocabulary as well as field absence; it never uses ports as cleanup evidence. Named renewal_failed is the sole renewal offer. Recover requires a fresh ready spent/interrupted invite, or a retained own partial terminal plus a newer known cancelled read. Partial history survives dialog/locale changes; Check again only reads. A contextless cancelled observation never proves cleanup or enables that continuation. Detailed Main resource/fingerprint, stale-read and closed-error rules are in the connection bridge spec; live/polkit/package acceptance remains separate.
+Current Linux Main v2 (TASK-19975; THR-387 seq216 / PR #1975) consumes CancelInvite, RecoverInvite, RetryPolicyRenewal and ReplaceFailed through a separate fixed four-command map with exact empty args, existing fresh interactive authorization and terminal-awaited unknown-effect receipts. V1 hello and its 19 commands/3 events are unchanged, as is helper/polkit policy; the host snapshot accepts optional canReplaceFailed without changing older frames. ReplaceFailed is offered only from fresh read-only StatusV2 can_replace_failed=true, projected as canReplaceFailed. It additionally requires native GTK confirmation with Cancel as the default and the loss-of-pairings warning before fresh helper/polkit authorization. After every result the app re-reads host status; completion alone never proves successful replacement, Off, cleanup or readiness. H20 is absent. Web accepts the existing optional F3 firewallPorts closed vocabulary as well as field absence; it never uses ports as cleanup evidence. Named renewal_failed is the sole renewal offer. Recover requires a fresh ready spent/interrupted invite, or a retained own partial terminal plus a newer known cancelled read. Partial history survives dialog/locale changes; Check again only reads. A contextless cancelled observation never proves cleanup or enables that continuation. Detailed Main resource/fingerprint, stale-read and closed-error rules are in the connection bridge spec; live/polkit/package acceptance remains separate.
 
 
 I5b delivers the Linux host CLI's seven zero-input lifecycle mappings:
@@ -3986,9 +3986,10 @@ expiry/close best-effort clears the clipboard only while it still
 holds our copied text. Close does not cancel the invite, and other apps/clipboard
 history can retain a copy. No desktop means unavailable/nativePermission before
 dispatch. At I5c delivery those four methods were CLI-only and StatusV2 was
-deferred. Current Main v2 adds CancelInvite/RecoverInvite/RetryPolicyRenewal
+deferred. Current Main v2 adds CancelInvite/RecoverInvite/RetryPolicyRenewal/ReplaceFailed
 with existing StatusV2 setup/invite observations and optional firewall data;
-ReplaceFailed remains CLI-only/pending, RefreshHomeAddress B13-deferred and Mac
+ReplaceFailed requires fresh read-only eligibility, native confirmation with Cancel
+as the default and a post-action status re-read; RefreshHomeAddress B13-deferred and Mac
 host closed. See the current Main v2 paragraph above; I5c facts remain historical.
 No schema, helper, polkit, run-as, sandbox, IPC, daemon route, dependency or
 packaging-list change is part of I5c. Source and synthetic/native-widget evidence
@@ -4461,7 +4462,9 @@ post-Disable capture with no activation/replacement/invite binding and a verifie
 inventory proves Off. Owner, custody, digests, residue and quiescence checks
 remain mandatory. This display proof never feeds device/lifecycle mutations,
 claims a slot, repairs files or prompts authorization. Failed/unrecognized proof
-refuses `host-state-unrecognized`, including unavailable bounded proof; existing
+refuses `host-state-unrecognized`, including unavailable bounded proof; recognized
+failed/partial installs with fresh replacement eligibility instead return a failed
+snapshot. This read-only display proof never supplies a mutation snapshot. Existing
 owner refusals retain their exact D-Bus categories. The Linux CLI/bridge projects
 these to `hostStateUnrecognized` with a plain installation-verification message
 (English and Simplified Chinese in the GUI). CLI stdout keeps its closed JSON
@@ -4477,7 +4480,11 @@ No device data, IDs or receipt fields cross StatusV2. Status v1 serialization is
 `StatusV2` requires the six dimensions
 `setup`, `runtime`, `invite`, `address`, `policy`, `cleanup`; wire JSON additionally
 has integer `version: 2` and may include the optional `firewall` observation
-specified in the THR-327 F2 amendment below. Each dimension has exactly `state`
+specified in the THR-327 F2 amendment below. Optional Boolean `can_replace_failed`
+uses the fresh setup observation's age and is omitted when setup is stale or
+unknown; original frames remain accepted. Main projects it as `canReplaceFailed`;
+absent, false, invalid, stale, unavailable or failed re-reads never offer replacement.
+Each dimension has exactly `state`
 and `age_seconds`; invite additionally has `deadline_utc_seconds`. All vocabularies include
 `unknown` and `stale`, plus only:
 
