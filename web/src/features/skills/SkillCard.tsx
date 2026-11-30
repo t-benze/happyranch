@@ -30,16 +30,6 @@ function SourceBadge({ item }: { item: CatalogSkillItem }): JSX.Element {
   );
 }
 
-function ContractBadge(): JSX.Element {
-  const { t } = useTranslation();
-  return (
-    <span className="text-2xs text-text-secondary bg-surface-sunken border-border-default inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-bold tracking-wide uppercase">
-      <Lock size={10} aria-hidden="true" />
-      {t('skills.badge.systemContract')}
-    </span>
-  );
-}
-
 export function SkillCard({ item }: { item: CatalogSkillItem }): JSX.Element {
   const { t } = useTranslation();
   const readOnly = isReadOnly(item);
@@ -67,7 +57,6 @@ export function SkillCard({ item }: { item: CatalogSkillItem }): JSX.Element {
       <div className="min-w-0 flex-1">
         <div className="mb-1.5 flex flex-wrap items-center gap-2">
           <SourceBadge item={item} />
-          {item.system_contract && <ContractBadge />}
           {/* Skill-level validation badge renders on EVERY catalog row,
               including read-only/system_contract — read-only only suppresses
               INTERACTIVE controls (toggle/unassign), not this status label. */}
@@ -120,10 +109,10 @@ export function SkillCard({ item }: { item: CatalogSkillItem }): JSX.Element {
         // surface (THR-092). Mirrors AuditTimeline's relative-wraps-absolute idiom.
         <div
           className="text-text-muted relative mt-0.5 shrink-0 self-start"
-          title={t('skills.card.readOnlyContract')}
+          title={t('skills.detail.readOnly')}
         >
           <Lock size={15} aria-hidden="true" />
-          <span className="sr-only">{t('skills.card.readOnlyContract')}</span>
+          <span className="sr-only">{t('skills.detail.readOnly')}</span>
         </div>
       )}
     </article>
