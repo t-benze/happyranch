@@ -326,6 +326,29 @@ with tempfile.TemporaryDirectory(prefix="happyranch-launcher-timing-") as scratc
     result = subprocess.run([sys.executable, "-m", "runtime.daemon"], env=entry_env,
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 1, result
+    assert "org_secret_diagnostic_unavailable" in result.stderr, result
+    assert "startup_timing " not in result.stderr, result
+    assert "startup_partition outcome=serving" not in result.stderr, result
+    assert blocked_home.read_text() == "refuse before daemon-home initialization or any listener"
+    print("PASS: actual entry keeps early diagnostics closed before secret-store publication")
+
+    # Prepare a real empty store before module entry so the unchanged closed
+    # formatter can expose timing logs. Isolate only the native keyring read;
+    # daemon-home refusal, store publication and logging stay production code.
+    setup = root / "startup-setup"
+    (setup / "org").mkdir(parents=True)
+    (setup / "sitecustomize.py").write_text('''from pathlib import Path
+from unittest.mock import patch
+from runtime.org_secrets.keyring import OSKeyring
+from runtime.org_secrets.store import store_for
+with patch.object(OSKeyring, "read", return_value=None):
+    snapshot = store_for(Path(__file__).parent / "org").content_snapshot()
+assert snapshot.availability == "available"
+''')
+    entry_env["PYTHONPATH"] = os.pathsep.join((str(setup), str(Path.cwd())))
+    result = subprocess.run([sys.executable, "-m", "runtime.daemon"], env=entry_env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 1, result
     assert "startup_timing phase=launcher outcome=complete seconds=" in result.stderr, result
     assert "startup_timing phase=imports outcome=complete seconds=" in result.stderr, result
     assert "startup_timing phase=normal_startup outcome=incomplete seconds=" in result.stderr, result
