@@ -330,7 +330,8 @@ const W4C_VALIDATION = { label: 'Recent', events: [
 ] };
 const W4C_CUSTOM = { skill_id: 'CS-1', slug: 'release-notes', name: 'Release Notes «raw»', description: 'Draft «raw» release notes.',
   current_version_id: 3, retired_at: null, validation_state: 'validated', content_hash: 'f'.repeat(64),
-  skill_md_cache: '---\nname: release-notes\n---\n# Release «raw» notes', hidden_reason: null };
+  skill_md_cache: '---\nname: release-notes\n---\n# Release «raw» notes', hidden_reason: null,
+  reference_files: [{ path: 'references/checklist.md', size_bytes: 32, content: '# Review checklist\nCheck inputs.' }, { path: 'references/notes.txt', size_bytes: 14, content: 'Review context' }] };
 const W4C_POLICY_HISTORY = { items: [], next_cursor: null };
 // The shared /agents roster. W4c adds the `lead` manager (the policy page and
 // entry card require a live manager with a unique teams.yaml registration);
@@ -947,8 +948,13 @@ const VIEW_ROUTES = [
   {
     id: 'skills-custom-detail', route: 'skills/custom/:skillId', path: `/orgs/${ORG}/skills/custom/CS-1`,
     ready: (locale) => `${bodyHas(tr(locale, 'skills.customDetail.versions'))}`,
-    keys: ['skills.backToCustom', 'skills.customDetail.metadata', 'skills.customDetail.versions', 'skills.customDetail.eligibility', 'skills.customDetail.currentGuidance', 'skills.customDetail.retire'],
-    verbatim: ['release-notes'],
+    keys: ['skills.backToCustom', 'skills.customDetail.metadata', 'skills.customDetail.versions', 'skills.customDetail.eligibility', 'skills.customDetail.currentGuidance', 'skills.customDetail.references', 'skills.customDetail.referenceAuthoring', 'skills.customDetail.retire'],
+    verbatim: ['release-notes', 'references/checklist.md', 'references/notes.txt', '# Review checklist', 'Review context'],
+    prep: async (page, h) => { await h.evaluate(page, `(() => { const section = document.getElementById('reference-files-heading').closest('section'); for (const detail of section.querySelectorAll('details')) detail.open = true; section.scrollIntoView(); return true; })()`); },
+    checks: (locale) => [
+      ['reference byte size', bodyHas(tr(locale, 'skills.customDetail.referenceBytes', { size: 32 })), true],
+      ['reference contents expanded', `document.querySelectorAll('[aria-labelledby="reference-files-heading"] details[open]').length`, 2],
+    ],
     contained: () => cardsContain(BORDERED_CARD_CHILD),
   },
 ];
@@ -960,6 +966,16 @@ const VIEW_ROUTES = [
  * is typed into the control first.
  */
 const SWITCH_ROUTES = [
+  ...[1440, 390].map((width) => ({
+    id: `skills-reference-draft-${width}`, width, height: width === 390 ? 844 : 900, path: `/orgs/${ORG}/skills/custom/CS-1`,
+    open: async (page, h) => { await h.waitTrue(page, `Boolean(document.querySelector('textarea'))`, 'version editor'); },
+    control: `document.querySelector('textarea')`,
+    container: `(CONTROL || { closest: () => null }).closest('section')`,
+    draft: 'Unsent guidance draft',
+    copy: (locale) => [tr(locale, 'skills.customDetail.references'), tr(locale, 'skills.customDetail.referenceAuthoring')],
+    checks: () => [['selection preserved', `(() => { const e = document.querySelector('textarea'); return [e.selectionStart, e.selectionEnd]; })()`, [21, 21]]],
+    shot: `zh-skills-reference-draft-switch-${width}`,
+  })),
   {
     id: 'usage-cohort-compare', path: `/orgs/${ORG}/usage`,
     open: async (page, h) => { await chooseUsage(page, h); await h.clickSrc(page, `document.querySelector('[role="switch"]')`); await h.waitTrue(page, bodyHas('−0.4%'), 'comparison response'); await h.evaluate(page, `window.__usageCompare = document.querySelector('[role="switch"]'); window.__usageTable = document.querySelectorAll('section table')[1]; true`); },
@@ -1092,7 +1108,7 @@ const SWITCH_ROUTES = [
 ];
 
 const selectedSlice = arg('slice', 'all');
-if (!['all', 'kb', 'usage', 'usage-fallback', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice)) throw new Error('unknown --slice');
+if (!['all', 'skill-references', 'kb', 'usage', 'usage-fallback', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice)) throw new Error('unknown --slice');
 const expectProfile = arg('expect-profile');
 const buildLog = arg('build-log') && resolve(arg('build-log'));
 if (selectedSlice === 'feature-flags' && (!['production', 'local', 'local-wh-off'].includes(expectProfile) || !buildLog || !existsSync(buildLog))) {
@@ -1121,8 +1137,8 @@ const EMPTY_ZONE_SWITCH = {
   checks: locale => [...switchUsage.checks(locale), ...emptyZoneChecks()],
   shot: 'zh-usage-empty-zone-switch-1440',
 };
-const ACTIVE_VIEWS = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-'));
-const ACTIVE_SWITCHES = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
+const ACTIVE_VIEWS = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-'));
+const ACTIVE_SWITCHES = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
 
 /** Resolve a VIEW_ROUTES key spec; a param value '@key' is itself translated. */
 function expected(locale, spec) {
@@ -1156,7 +1172,7 @@ async function main() {
   const { server, url: base } = await startServer(dist);
   // Unique, private and short for Chrome's singleton socket. Never remove
   // a pre-existing profile that may belong to another evidence run.
-  const userDataDir = mkdtempSync(`/tmp/w4a-${process.pid}-`);
+  const userDataDir = mkdtempSync(join(process.env.TMPDIR || "/tmp", `w4a-${process.pid}-`));
   let chrome;
   let cdp;
   let chromeVersion = null;
@@ -1669,7 +1685,7 @@ async function main() {
     // ============================================================ S
     beginCase('S', `${ACTIVE_SWITCHES.map((r) => r.id).join(' + ')}: en -> zh-CN -> en keeps nodes, focus (and draft), zero /api requests`);
     for (const row of ACTIVE_SWITCHES) {
-      const page = await openPage(`${base}${row.path}`, { init: `${seedLocale('en')}\n${CHINESE_NAVIGATOR}` });
+      const page = await openPage(`${base}${row.path}`, { init: `${seedLocale('en')}\n${CHINESE_NAVIGATOR}`, width: row.width ?? 1440, height: row.height ?? 900 });
       await row.open(page, h);
       await sleep(400);
       const CONTROL = `(${row.control})`;
@@ -1700,7 +1716,7 @@ async function main() {
         for (const text of row.copy(locale)) check(`S ${row.id} -> ${locale} shows "${text}"`, await evaluate(page, bodyHas(text)), true);
         check(`S ${row.id} -> ${locale} <html lang>`, s.lang, locale);
         check(`S ${row.id} -> ${locale} zero /api requests in switch window`, LEDGER.slice(from), []);
-        if (locale === 'zh-CN' && row.shot) await capture(page, row.shot, { viewport: '1440x900', locale, state: `${row.id} after en->zh-CN switch` });
+        if (locale === 'zh-CN' && row.shot) await capture(page, row.shot, { viewport: `${row.width ?? 1440}x${row.height ?? 900}`, locale, state: `${row.id} after en->zh-CN switch` });
       }
       if (row.after) {
         const from = LEDGER.length;

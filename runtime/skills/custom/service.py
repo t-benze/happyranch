@@ -5,11 +5,12 @@ and all policy replacement is performed in one SQLite transaction.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
+
+from runtime.skills.custom.package import package_hash
 
 
 _publication_barriers_guard = threading.Lock()
@@ -33,7 +34,8 @@ def _conn(db):
     return getattr(db, "_conn", db)
 
 
-def validate_package(org, *, slug: str, name: str, skill_md: str, writer=None) -> dict:
+def validate_package(org, *, slug: str, name: str, skill_md: str,
+                     references: dict[str, str] | None = None, writer=None) -> dict:
     """Run the built-in package validator for a custom-skill version."""
     # Keep custom skills on the same deterministic safety guard as the
     # built-in authoring pipeline; do not duplicate protected-slug policy.
@@ -47,6 +49,7 @@ def validate_package(org, *, slug: str, name: str, skill_md: str, writer=None) -
         version="1",
         policy_class="standard_operational",
         skill_md=skill_md,
+        references={path.removeprefix("references/"): text for path, text in (references or {}).items()},
         writer=writer,
     )
 
@@ -55,6 +58,7 @@ def create_version(conn, *, skill_id: str, skill_md: str, actor_kind: str,
                    actor: str, artifact_key: str, validation: dict,
                    task_id: str | None = None, session_id: str | None = None,
                    brief_digest: str | None = None,
+                   references: dict[str, str] | None = None,
                    parent_id: int | None = None,
                    validator_version: str = "THR-055/1.0.0") -> tuple[int, str, str]:
     """Append and validate an immutable content version.
@@ -63,7 +67,7 @@ def create_version(conn, *, skill_id: str, skill_md: str, actor_kind: str,
     under. Historical rows keep their stored value; only the caller threads the
     THR-262 marker.
     """
-    content_hash = hashlib.sha256(skill_md.encode()).hexdigest()
+    content_hash = package_hash(skill_md, references)
     valid = bool(validation["ok"])
     result = conn.execute(
         """INSERT INTO custom_skill_versions

@@ -425,16 +425,32 @@ write site) to filesystem bytes under the org root.
 ### C11 — `custom_skill_versions.content_artifact_key` → `ArtifactStore`
 
 - **Producer:** `custom_skill_versions.content_artifact_key` (TEXT) =
-  `custom-skills/<slug>/<digest>/SKILL.md`; paired with `content_hash` =
-  `sha256(skill_md)`. `database.py` lines ~1083–1102.
+  `custom-skills/<slug>/<digest>/SKILL.md` for single-file versions, or
+  `custom-skills/<slug>/<digest>/package.json` for multi-file text versions.
+  `content_hash` is always SHA-256 of the exact artifact bytes; for SKILL.md-only
+  packages this is unchanged `sha256(skill_md)`. No schema change.
 - **Resolver:** `runtime/infrastructure/artifact_store.py` `read()`:
   - materialization read: `runtime/orchestrator/workspace_adapters.py:801,829`
     `artifact_store.read(artifact_key)` (line ~801 constructs
     `ArtifactStore(OrgPaths(org_root).artifacts_dir)`);
   - recovery read: `runtime/daemon/routes/skills.py:1188`.
 - **Write site:** `runtime/daemon/routes/custom_skills.py:27`
-  `ArtifactStore(artifacts_dir).put(f"custom-skills/{slug}/{digest}/SKILL.md", …)`.
-- **Root:** `<org>/artifacts/custom-skills/<slug>/<digest>/SKILL.md`.
+  `_persist_validated_version` / `_write_artifact` store one content artifact.
+- **Root:** `<org>/artifacts/custom-skills/<slug>/<digest>/{SKILL.md,package.json}`.
+- **Multi-file grammar (THR-203 seq43):** package.json is canonical UTF-8 JSON
+  with sorted keys, no formatting whitespace/trailing newline and unescaped
+  Unicode: `{"format":"happyranch-custom-skill/1","references":{"references/name.md":"text"},"skill_md":"document"}`.
+  Reference paths are flat ASCII `references/<name>.md` or `.txt`; 20 references
+  maximum, 65536 bytes per file including SKILL.md, and 262144 total content
+  bytes including SKILL.md. Text rejects non-UTF-8, NUL and binary controls.
+  The runtime verifies artifact SHA-256 before decoding and materializes the
+  complete tree. No external path or archive member is resolved.
+  `references_manifest` and `assets_manifest` deliberately remain NULL: every
+  reference is inside the immutable C11 content artifact and shares its hash
+  and provenance. C12b/C12c populated-manifest refusal remains unchanged; this
+  design introduces no unsupported active manifest into relocated orgs.
+  FX-C11-PACKAGE covers a disposable DB/artifact relocation followed by both-root
+  materialization; complete archive export/import remains unimplemented.
 - **Traversal/symlink containment (actual current behavior):**
   `ArtifactStore.read()` (`artifact_store.py:112–118`) resolves `path_for`
   (containment) then `Path.read_bytes()`, which **follows an in-root symlink**.
@@ -1285,6 +1301,7 @@ fallback), `integrity` (hash/content mismatch), `escape` (traversal/absolute),
 | FX-C9-ABS | C9 | `work_hours(id="WORKHOUR-1", transcript_path="<src>/work_hours/WORKHOUR-1.md")` | `work_hours/WORKHOUR-1.md` | stale absolute (display-only) | none | read-only | no |
 | FX-C10-REL | C10 | `tasks(id="T-1", final_output_dir="output/T-1")` | `workspaces/a/output/T-1/*` | excluded workspace output | `missing`-after-import (dangling relative ref) | no | no |
 | FX-C11-OK | C11 | `custom_skill_versions(content_artifact_key="custom-skills/s/digest/SKILL.md", content_hash=<sha256>)` | `artifacts/custom-skills/s/digest/SKILL.md` matching hash (regular file, no symlink) | — | none (included; hash verified) | read-only | no |
+| FX-C11-PACKAGE | C11 | Multi-file version with NULL references_manifest/assets_manifest and content_hash=sha256(package.json bytes) | One canonical package.json containing SKILL.md plus flat text references | Disposable DB + artifacts copied to another org root | Hash preserved; both provider roots expose every reference; tampered artifact refuses materialization | read-only source | no |
 | FX-C11-HASHMISMATCH | C11 | same row, `content_hash=<wrong>` | file bytes differ | hash/content mismatch | `integrity` (refusal) | no | no |
 | FX-C11-MISSING | C11 | same row | file absent | missing-file | `missing` (refusal) | no | no |
 | FX-C11-OUTROOT-SYMLINK | C11 | same row | `artifacts/custom-skills/s/digest/SKILL.md → /etc/passwd` (outside root) | symlink (resolved target escapes root) | `escape` (`path_for` containment rejects resolved target) | no | no |

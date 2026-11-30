@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict
 from runtime.daemon.auth import _require_human, require_token
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.skills.custom import maintenance, service
+from runtime.skills.custom.package import PackageError, decode_package, encode_package, package_hash, reference_files
 from runtime.orchestrator.teams import TeamsRegistry
 from runtime.orchestrator.canonical_roster import canonical_roster
 from runtime.skills.eligibility import EligibilityRecipient, EligibilityRule, SkillEligibilityState, resolve_custom_skill_eligibility
@@ -120,18 +121,19 @@ def _rollback_compensating_artifact(conn, org, error: Exception, *, actor: str) 
             action="artifact_quota_refused", agent=actor, payload=detail, uncommitted=False,
         )
 
-def _artifact_key(slug: str, content: str) -> str:
-    """Deterministic content-addressed artifact key for a SKILL.md body."""
-    digest = hashlib.sha256(content.encode()).hexdigest()
-    return f"custom-skills/{slug}/{digest}/SKILL.md"
+def _artifact_key(slug: str, content: str, references: dict[str, str] | None = None) -> str:
+    """Content-addressed package; preserve historical single-file keys."""
+    digest = package_hash(content, references)
+    filename = "package.json" if references else "SKILL.md"
+    return f"custom-skills/{slug}/{digest}/{filename}"
 
-def _write_artifact(org, key: str, content: str) -> None:
+def _write_artifact(org, key: str, content: bytes) -> None:
     """Persist the content artifact. On failure, remove any partial residue."""
     from runtime.infrastructure.artifact_store import ArtifactStore, InvalidArtifactName
     from runtime.orchestrator._paths import OrgPaths
     store = ArtifactStore(OrgPaths(org.root).artifacts_dir)
     try:
-        store.put(key, content.encode())
+        store.put(key, content)
     except InvalidArtifactName as exc:
         # Validation/collision refusal wrote no artifact. In particular, never
         # compensate by deleting the pre-existing differently-spelled alias.
@@ -143,6 +145,33 @@ def _write_artifact(org, key: str, content: str) -> None:
         _remove_artifact_from_store(store, key)
         raise
 
+
+def _request_references(org, body: dict) -> dict[str, str]:
+    """Reject unsafe transport before validation, scratch or durable writes."""
+    try:
+        references = reference_files(body.get("skill_md", ""), body.get("references"))
+        if body.get("assets"):
+            raise PackageError("Custom-skill assets are not supported")
+    except PackageError as exc:
+        _error("invalid_package", 422, str(exc))
+    admit(org.root, references)
+    return references
+
+
+def _reference_details(org, row) -> list[dict]:
+    from runtime.infrastructure.artifact_store import ArtifactStore
+    from runtime.orchestrator._paths import OrgPaths
+
+    # Legacy detail reads do not acquire a new artifact dependency.
+    if not row["content_artifact_key"] or row["content_artifact_key"].endswith("/SKILL.md"):
+        return []
+    content = ArtifactStore(OrgPaths(org.root).artifacts_dir).read(row["content_artifact_key"])
+    if hashlib.sha256(content).hexdigest() != row["content_hash"]:
+        _error("artifact_hash_mismatch", 409)
+    members = decode_package(content, row["content_artifact_key"])
+    return [{"path": path, "size_bytes": len(data), "content": data.decode("utf-8")}
+            for path, data in members.items() if path != "SKILL.md"]
+
 def _persist_validated_version(
     conn, *, org, slug: str, skill_id: str, skill_md: str,
     actor_kind: str, actor: str, validation: dict,
@@ -152,6 +181,7 @@ def _persist_validated_version(
     requested_description: str | None = None,
     validator_version: str = "THR-262/1.0.0",
     authorization_basis: str | None = None,
+    references: dict[str, str] | None = None,
     writer,
 ) -> tuple[int, str, str, str, int | None]:
     """Append one validated version inside the caller's BEGIN IMMEDIATE block.
@@ -206,7 +236,8 @@ def _persist_validated_version(
     after this write (equal to ``version`` for valid appends and for initial
     creation; the retained prior pointer for invalid evidence appends).
     """
-    key = _artifact_key(slug, skill_md)
+    key = _artifact_key(slug, skill_md, references)
+    content = encode_package(skill_md, references)
     artifact_written = False
     try:
         with writer.validation():
@@ -216,6 +247,7 @@ def _persist_validated_version(
                     actor=actor, artifact_key=key, validation=validation,
                     task_id=task_id, session_id=session_id, brief_digest=brief_digest,
                     parent_id=parent_id, validator_version=validator_version,
+                    references=references,
                 )
             except sqlite3.IntegrityError as exc:
                 # Only the version INSERT can violate the append-only uniqueness
@@ -250,12 +282,12 @@ def _persist_validated_version(
         from runtime.infrastructure.artifact_store import InvalidArtifactName
         try:
             artifact_service(org).admit_in_caller_transaction(
-                conn, name=key, content=skill_md.encode(), actor_kind=actor_kind,
+                conn, name=key, content=content, actor_kind=actor_kind,
                 actor=actor, skill_slug=slug, version_id=version, task_id=task_id,
             )
         except (SharedArtifactError, InvalidArtifactName) as exc:
             raise artifact_http_error(exc) from exc
-        _write_artifact(org, key, skill_md)
+        _write_artifact(org, key, content)
         artifact_written = True
         current_row = conn.execute(
             "SELECT current_version_id FROM custom_skills WHERE id=?", (skill_id,)
@@ -354,6 +386,7 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
         if not skill_slug or not body.get("name") or not skill_md: _error("invalid_request", 422)
         _reject_invalid_logical_slug(skill_slug)
         admit(org.root, *fields(body, 'slug', 'name', 'description', 'skill_md'))
+        references = _request_references(org, body)
         with native_writer(org.db, publisher='custom_skill:create_agent_custom_skill') as writer:
             with writer.validation():
                 if org.sessions.get_active(task_id, agent) != session_id: _error("session_not_current", 403)
@@ -363,7 +396,7 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
                 if task.assigned_agent != agent or task.current_session_id != session_id: _error("session_not_current", 403)
                 if not task.brief or not task.brief.strip(): _error("task_brief_empty", 422)
             validation_result = service.validate_package(
-                org, slug=skill_slug, name=body["name"], skill_md=skill_md, writer=writer,
+                org, slug=skill_slug, name=body["name"], skill_md=skill_md, references=references, writer=writer,
             )
             with writer.validation():
                 if "slug_collision" in validation_result["reason_codes"]:
@@ -393,7 +426,7 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
                         skill_id = existing["id"]
                         version, digest_hash, validation, key, current = _persist_validated_version(
                             conn, writer=writer, org=org, slug=skill_slug, skill_id=skill_id,
-                            skill_md=skill_md, actor_kind="agent", actor=agent,
+                            skill_md=skill_md, references=references, actor_kind="agent", actor=agent,
                             validation=validation_result, parent_id=existing["current_version_id"],
                             task_id=task_id, session_id=session_id, brief_digest=digest,
                             requested_description=requested_description,
@@ -412,7 +445,7 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
                             )
                         version, digest_hash, validation, key, current = _persist_validated_version(
                             conn, writer=writer, org=org, slug=skill_slug, skill_id=skill_id,
-                            skill_md=skill_md, actor_kind="agent", actor=agent,
+                            skill_md=skill_md, references=references, actor_kind="agent", actor=agent,
                             validation=validation_result, task_id=task_id,
                             session_id=session_id, brief_digest=digest, event="created",
                             requested_description=requested_description,
@@ -473,9 +506,10 @@ def create_human(slug: str, body: dict = Body(...), org: OrgDep = None, _: None 
     if not skill_slug or not body.get("name") or not skill_md: _error("invalid_request", 422)
     _reject_invalid_logical_slug(skill_slug)
     admit(org.root, *fields(body, 'slug', 'name', 'description', 'skill_md'))
+    references = _request_references(org, body)
     with native_writer(org.db, publisher='custom_skill:create_human') as writer:
         validation_result = service.validate_package(
-            org, slug=skill_slug, name=body["name"], skill_md=skill_md, writer=writer,
+            org, slug=skill_slug, name=body["name"], skill_md=skill_md, references=references, writer=writer,
         )
         with writer.validation():
             if "slug_collision" in validation_result["reason_codes"]:
@@ -496,7 +530,7 @@ def create_human(slug: str, body: dict = Body(...), org: OrgDep = None, _: None 
                 conn.execute("INSERT INTO custom_skills (id,org_slug,slug,name,description,origin_kind,created_at,created_by) VALUES (?,?,?,?,?,'human',?,?)", (skill_id,slug,skill_slug,body["name"],requested_description if requested_description is not None else "",service.now(),"founder"))
                 version, content_hash, validation, key, current = _persist_validated_version(
                     conn, writer=writer, org=org, slug=skill_slug, skill_id=skill_id,
-                    skill_md=skill_md, actor_kind="human", actor="founder",
+                    skill_md=skill_md, references=references, actor_kind="human", actor="founder",
                     validation=validation_result, event="created",
                     requested_description=requested_description,
                 )
@@ -520,6 +554,7 @@ def detail(skill_id: str, org: OrgDep, _: None = Depends(_require_human)):
             "actor": tombstone["actor"] if tombstone else "founder",
         }
     skill = dict(row)
+    skill["reference_files"] = _reference_details(org, row)
     skill["hidden_reason"] = "no_eligibility_policy" if not service.current_rules(org.db, skill_id) else None
     return skill
 
@@ -614,8 +649,9 @@ def add_version(skill_id: str, body: dict = Body(...), org: OrgDep = None, _: No
             if not skill_md: _error("invalid_request",422)
             _reject_invalid_logical_slug(row["slug"])
             admit(org.root, row['slug'], row['name'])
+            references = _request_references(org, body)
         validation_result = service.validate_package(
-            org, slug=row["slug"], name=row["name"], skill_md=skill_md, writer=writer,
+            org, slug=row["slug"], name=row["name"], skill_md=skill_md, references=references, writer=writer,
         )
         with writer.validation():
             if "slug_collision" in validation_result["reason_codes"]:
@@ -630,7 +666,7 @@ def add_version(skill_id: str, body: dict = Body(...), org: OrgDep = None, _: No
                     if current_row["version_id"] != row["version_id"]: _error("stale_revision", 409)
                 version,content_hash,validation,key,current = _persist_validated_version(
                     conn, writer=writer, org=org, slug=row["slug"], skill_id=skill_id,
-                    skill_md=skill_md, actor_kind="human", actor="founder",
+                    skill_md=skill_md, references=references, actor_kind="human", actor="founder",
                     validation=validation_result, parent_id=row["version_id"],
                     requested_description=requested_description,
                 )

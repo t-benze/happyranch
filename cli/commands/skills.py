@@ -706,8 +706,19 @@ def cmd_skills_create(args: argparse.Namespace) -> None:
     # Read package file
     try:
         body = json.loads(Path(args.from_file).read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+    except (json.JSONDecodeError, UnicodeError, OSError) as exc:
         print(f"Error reading package file {args.from_file}: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    from runtime.skills.custom.package import PackageError, reference_files
+    try:
+        if not isinstance(body, dict):
+            raise PackageError("Package JSON must be an object")
+        reference_files(body.get("skill_md", ""), body.get("references"))
+        if body.get("assets"):
+            raise PackageError("Custom-skill assets are not supported")
+    except PackageError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
 
     # Reject forbidden identity fields in the package body
@@ -927,7 +938,7 @@ def register(sub) -> None:
     )
     p_create.add_argument(
         "--from-file", dest="from_file", required=True,
-        help="Path to package JSON file (metadata/content only, no identity fields)",
+        help="Path to package JSON (skill_md and optional references: [{path, content}]; no identity fields)",
     )
     p_create.add_argument(
         "--session-id", dest="session_id", required=True,
