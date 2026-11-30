@@ -21,6 +21,9 @@ observations and current sequential owners remain in their existing providers. T
 central old Coding semantic reader is still pending its separately assigned P21/F01
 retirement.
 
+
+P21/F01 retire the central old Coding semantic providers after detaching their mounted loader. The unchanged dormant DDL, native validator and metadata/inventory keepers remain beside the generic retained-data reader.
+
 ## S9 shared-reader ownership
 
 Shared bounded acquisition remains in

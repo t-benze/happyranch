@@ -2638,8 +2638,7 @@ Existing serving/runtime/org/health/audit and actual UI bytes plus
 human page observation must establish required facts. Selected memory loaded
 identity includes exactly twelve current workflow objects: workflow_schema
 validate_workflow_schema/_read_workflow_schema/_read_installed/_validate_source_data/
-_validate_release_database, workflow_coding_schema validate_coding_data/
-_read_coding_data/_validate_coding_data, and the actual org import store
+the former release/Coding semantic readers (retired by THR-336 cleanup B), and the historical org import store
 CodingReleaseImportStore.get/import_release/_current/_receipt. Already-loaded
 sys.modules, OrgState validator-alias and bound __func__/class/org agreement are
 mandatory; no fallback import/reload/new store or selected-function invocation.

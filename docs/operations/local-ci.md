@@ -3630,7 +3630,7 @@ reader observations). Step26 / TASK12457 adds the pristine complete-J constructo
 sibling, for66 assigned reader observations plus the unchanged14 safeguards. Full populated
 release/old-document/native fixtures inspect original identity/version/command,
 six typed rows, absent mapping prefix and complete queued outcomes; separate public
-`validate_workflow_schema`/`_validate_installed(data=False)`/`validate_coding_data`
+`validate_workflow_schema` and the former standalone Coding validation entries (retired by THR-336 cleanup B)
 returns remain J/J/None. Source-aware external profiling and SQL observe one
 complete acquisition and shared actual allowance identity, including supplied
 prior consumption and empty-J native typed/JSON discrimination. Wrong allowance

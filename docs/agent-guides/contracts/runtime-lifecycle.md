@@ -1602,7 +1602,7 @@ control authority changes with this resource-accounting correction.
 
 The complete same-snapshot reader recognizes the entire closed sequential
 callback in `task_results.decision_json`. In `workflow_coding_schema.py`,
-`_validate_coding_data` passes its already validated sequential inventory and
+`_read_retained_coding` passes its already validated sequential inventory and
 original retained budget into `_refuse_coding_metadata`; its specialized type
 masks follow canonical column names in the selected projection. In
 `coding_start_history.py`, `read_queued` excludes recognized sequential sources

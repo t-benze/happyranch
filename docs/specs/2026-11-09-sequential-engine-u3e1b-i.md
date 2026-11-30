@@ -32,7 +32,7 @@ Radius: new sequential_start.py and pure sequential_start_metadata.py; only
 NextStep._coding_start_is_closed, submit_completion sequential seams,
 CompletionBody.decision `then`/schema import (literal `if` preserved), and the
 sequential branch of _consume_completion_report. Accepted B additionally permits
-only workflow_coding_schema._validate_coding_data/_refuse_coding_metadata and
+only workflow_coding_schema._read_retained_coding/_refuse_coding_metadata and
 coding_start_history.read_queued signature/discrimination with minimal imports.
 Three maintained guides and this new spec supply parity. Enclosing
 workflow_schema.py/_read_workflow_schema, Coding parsers, native model definitions,
@@ -121,7 +121,7 @@ manager guarded merge remain; maker supplies no review/QA/merge verdict.
 
 The complete same-snapshot reader recognizes only the entire closed sequential
 callback in `task_results.decision_json`. In `workflow_coding_schema.py`,
-`_validate_coding_data` passes its already validated sequential inventory and
+`_read_retained_coding` passes its already validated sequential inventory and
 original retained budget into `_refuse_coding_metadata`; in
 `coding_start_history.py`, `read_queued` applies the same recognition before
 excluding a sequential callback from Coding parsing. Each original discriminator
