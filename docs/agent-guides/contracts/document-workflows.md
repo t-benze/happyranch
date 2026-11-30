@@ -2,6 +2,10 @@
 
 The supported [Draft → Review sequential bundle](reusable-workflows.md#r2-unit-c-supported-draft--review-bundle) uses generic callback@2 and addressed immutable outputs, separately from the retired old lane below. It does not restore activation, human signing/staging or review claim/launch.
 
+The caller-first library cleanup also removes the old Coding dispatcher class.
+Its native terminal observation encoder remains for current task and Pause
+consumers, with the original payload and validation.
+
 ## Retired document transports — THR-336 cleanup B
 
 The legacy template publication, activation, selected review request, author

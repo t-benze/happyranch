@@ -1683,12 +1683,12 @@ UNEXECUTED/FOUNDER-WAIVED139429/430, never PASS. No live operation follows.
 <!-- K3b native development: TASK12023 / ROOT10693 step91 -->
 ## Disabled first-development native ownership (K3b)
 
-The production CodingDispatcher is mounted beside the coding start owner. Actual
-owned routing, queue admission and TaskInvocation use the explicit `coding`
-owner; source-wait and carrier remain structural. Both global start/callback
-readiness and actual coding queue/dispatch admission remain unconditionally
-unavailable before SID/host effects. No caller/config readiness Boolean exists.
-This source slice does not enable the coding engine or allocate a next stage.
+The old Coding dispatcher, queue/host/callback settlement class and generated
+stage instructions are removed under THR-336 cleanup B. The following journal
+description is historical. Current native `terminal_observation` and its typed
+value encoder remain in `coding_dispatch.py` for the current task invocation
+and Pause owners; their payload contract and validation are unchanged.
+The old execution class provides no current start or settlement authority.
 
 The first-development journal pairs full native rows with session_bound,
 launch_reserved, actual handle/PID launch_observed/host_reconciled, own INTEGER
