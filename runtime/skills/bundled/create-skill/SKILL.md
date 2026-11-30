@@ -1,10 +1,11 @@
 ---
 name: create-skill
 description: >
-  Verified-agent custom-skill authoring from an active task session.
-  Creates a standard_operational custom skill with server-verified
-  task/session/agent/org provenance. The B2 record is created immediately
-  and hidden by default until founder-configured eligibility makes it visible.
+  Write or update a standard_operational HappyRanch custom skill from an active
+  task session for repeated, validated work agreed in a thread. Do not use for
+  one-off notes, KB facts, permission changes or shipped system skills.
+  Saves server-verified task/session/agent/org provenance; new records are hidden
+  until founder-configured eligibility makes them visible.
 ---
 
 # create-skill
@@ -12,6 +13,43 @@ description: >
 Use this skill when you have reusable guidance to capture as a custom skill
 from your current active task session. This is a system-contract skill
 injected only for TASK sessions with repo access.
+
+## Author a useful skill
+
+1. **Choose the right home.** Capture a repeatable practice after it has worked
+   and been agreed in its originating thread. Put durable shared facts and
+   rulings in KB, personal recall in memory, and one-off results in task output.
+   Changes to mandatory protocol or system skills use their existing maintained
+   source/review process; a custom skill cannot establish new authority.
+2. **Check for overlap.** Inspect the available skill names/descriptions and
+   relevant full instructions, including existing custom skills. Reuse a match;
+   update it within the maintainer rules below when the practice has evolved.
+   Create a new skill only for a distinct scope, never to evade a protected slug
+   or someone else's maintenance boundary.
+3. **Make selection precise.** Choose a short action/domain slug and matching
+   frontmatter `name`; use the catalog `name` as a readable label. Write the
+   description with what it does, explicit when-to-use wording and likely
+   when-not-to-use boundaries. Keep an optional catalog `description` identical
+   to the frontmatter value. See [authoring examples](references/authoring.md)
+   for a small template and trigger cases.
+4. **Write the working instructions.** State inputs, actionable steps, evidence
+   of success, and what to do on failure or when escalation is needed. Keep
+   SKILL.md short and task-specific. Link longer examples/checklists from it
+   into flat `references/<name>.md` or `.txt` files, saying when to read each.
+   The limits below are ceilings, not targets: at most 20 references, 64 KiB
+   per file and 256 KiB total source content, both including SKILL.md. Never
+   grant tools or permissions; the existing authority boundaries still apply.
+5. **Try the trigger before submission.** Compare the name/description against
+   a few realistic should-trigger and should-not-trigger requests, including a
+   near match covered by another skill. Check that the instructions support the
+   intended cases and exclude the others; revise ambiguous wording. Record the
+   cases/outcomes in task evidence. This wording check does not prove execution
+   or replace package validation.
+6. **Submit and follow through.** Use the form below, inspect validation state
+   and findings, and follow the error path rather than treating HTTP 201 alone
+   as success. In the originating thread, report the returned skill id/version,
+   scope, validation state and remaining limits. Explain that a new skill is
+   hidden until the Founder configures eligibility; creation does not enable it.
 
 ## What create-skill does
 
@@ -154,6 +192,12 @@ invalid version stays hidden as `current_version_invalid` until a valid successo
 A valid candidate also updates the catalog description from its frontmatter.
 
 ## Updating your skill
+
+Read the current version and its references first, and explain the intended
+correction in the originating thread/task evidence. Versions are immutable:
+append a changed complete snapshot rather than editing saved history. Do not
+invent a release number via `version`; the agent route ignores it and returns
+the saved `version_id`. Recheck the trigger cases affected by the correction.
 
 Use the same `skills create` command and slug with changed `skill_md` or reference
 content, resending the complete reference list. An agent
