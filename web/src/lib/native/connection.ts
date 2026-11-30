@@ -129,6 +129,7 @@ const FIREWALL_PORT_STATES: readonly string[] = ['added', 'preexisting_not_owned
   'pending', 'add_intent', 'remove_intent', 'removed', 'unverified'];
 
 export interface HostSnapshot {
+  addressState?: 'current' | 'changed' | 'failed' | 'unknown' | 'stale' | 'refreshing' | 'identity_changed' | 'uncertain';
   canReplaceFailed?: boolean;
   firewallWarning?: FirewallWarning;
   firewallPorts?: Record<'28443/tcp' | '23478/udp', FirewallPortState>;
@@ -269,8 +270,9 @@ function isClient(value: unknown): value is ClientSnapshot {
 function isHost(value: unknown): value is HostSnapshot {
   const keys = ['setup', 'runtime', 'observation', 'devices', 'pending', 'selected', 'inviteState', 'expiresAt'];
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const optional = ['canReplaceFailed', 'firewallWarning', 'firewallPorts'].filter((key) => key in value);
+  const optional = ['addressState', 'canReplaceFailed', 'firewallWarning', 'firewallPorts'].filter((key) => key in value);
   if (!closed(value, [...keys, ...optional])) return false;
+  if ('addressState' in value && !oneOf(value.addressState, ['current', 'changed', 'failed', 'unknown', 'stale', 'refreshing', 'identity_changed', 'uncertain'])) return false;
   if ('canReplaceFailed' in value && typeof value.canReplaceFailed !== 'boolean') return false;
   if ('firewallPorts' in value && (!closed(value.firewallPorts, ['28443/tcp', '23478/udp'])
       || !Object.values(value.firewallPorts).every((state) => oneOf(state, FIREWALL_PORT_STATES)))) return false;

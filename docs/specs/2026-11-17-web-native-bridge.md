@@ -410,6 +410,13 @@ New calls after retirement are refused before dispatch with effect `none`.
 
 ## 8. UX state coverage, acceptance and current signal gaps
 
+Linux `host.status` projects StatusV2's read-only address observation as optional
+`addressState` (existing address vocabulary). Old helpers omit it; unknown evidence
+remains absent, and observations older than 30 seconds project as stale. Connection
+shows an EN/zh-CN notice only for fresh `changed`, warning that remote devices may
+not reach this host. This detection slice adds no control: `host.refreshHomeAddress`
+and `RefreshHomeAddress` remain absent and uncallable.
+
 **The v2.1 state and acceptance appendix (TASK-17171; §1 filenames/digests) is current Product authority**, carrying founder seq23's B scope. Legacy L01–L20 → H01–H20; M01–M23 → C01–C23; X IDs are unchanged. The table below retains all 51 inherited states. Host rows apply to Linux in B; Client rows apply to Mac and Linux, with saved-access states on Linux explicitly gated and unresolved, not omitted. Mac host rows remain deferred requirements, not an implied implementation. “Existing”/“Adapter” identifies source-backed Linux host or Mac client behavior in §2; replacement lifecycle screens and native adapters remain unimplemented and unexecuted; slice 1a supplies only the web shell/schema. The design cannot manufacture unsupported readiness, expiry, early rejection or cleanup signals. V2.0 remains the earlier mapping artifact; v2.1 controls current presentation/acceptance, while the one-click spec's trust/R2 and action-preservation invariants remain.
 
 | UX ID | Bridge projection / action | Gap or preservation requirement |

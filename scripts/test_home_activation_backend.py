@@ -195,6 +195,82 @@ def composition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any
         v.observers.close()
 
 
+def distinct_headscale_owner(v: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Model installed service custody at NSS/stat seams, without host chown."""
+    owner = tuple(value + 100 for value in v.io.root_owner)
+    monkeypatch.setattr(v.io, '_headscale_shape', lambda: owner)
+    path = v.path('/var/lib/happyranch-remote-access/headscale-publication.json')
+    record = json.loads(path.read_bytes())
+    record.update(uid=owner[0], gid=owner[1])
+    path.write_text(json.dumps(record))
+    directory = str(v.path('/etc/happyranch/headscale'))
+    original_stat, original_fstat = os.stat, os.fstat
+
+    def metadata(value: Any, path: str) -> Any:
+        if path == directory or path.startswith(directory + '/'):
+            fields = {name: getattr(value, name) for name in dir(value) if name.startswith('st_')}
+            return SimpleNamespace(**(fields | dict(st_uid=owner[0], st_gid=owner[1])))
+        return value
+
+    def fstat(fd: int) -> Any:
+        return metadata(original_fstat(fd), os.readlink(f'/proc/self/fd/{fd}'))
+
+    def stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        value = original_stat(path, *args, **kwargs)
+        if isinstance(path, int):
+            path = os.readlink(f'/proc/self/fd/{path}')
+        elif not os.path.isabs(path):
+            parent = kwargs.get('dir_fd')
+            path = os.path.join(os.readlink(f'/proc/self/fd/{parent}') if parent is not None else os.getcwd(), path)
+        return metadata(value, str(path))
+
+    monkeypatch.setattr(os, 'stat', stat)
+    monkeypatch.setattr(os, 'fstat', fstat)
+
+
+@pytest.mark.parametrize('case,expected', [('current', 'current'), ('changed', 'changed'),
+    ('multiple', 'failed'), ('no-route', 'failed'), ('missing', 'unknown'), ('corrupt', 'failed'),
+    ('service-current', 'current'), ('service-changed', 'changed'), ('service-unsafe', 'failed')])
+def test_address_status_readonly(composition: Any, monkeypatch: pytest.MonkeyPatch,
+                                 case: str, expected: str) -> None:
+    from runtime.remote_access import helper_generation, headscale_service
+    v = composition
+    if case != 'missing':
+        v.io.provision(release_user=v.fixture.user, data_home=v.fixture.home)
+        v.io.prepare_headscale()
+    if case.startswith('service-'):
+        distinct_headscale_owner(v, monkeypatch)
+    if case in ('changed', 'service-changed'):
+        v.head.dial_ip = '192.168.1.41'
+    if case == 'service-unsafe':
+        v.path('/etc/happyranch/headscale').chmod(0o755)
+    if case in ('multiple', 'no-route'):
+        interfaces, routes = headscale_service.collect_lan_inventory()
+        monkeypatch.setattr(headscale_service, 'collect_lan_inventory',
+            lambda: (interfaces, routes * 2 if case == 'multiple' else ()))
+    if case == 'corrupt':
+        v.path('/var/lib/happyranch-remote-access/headscale-publication.json').write_bytes(b'{}')
+    # Each fixed child starts outside preparation, without a cached owner.
+    v.io._headscale_owner = None
+    assert v.io._headscale_preparing is False
+    before, calls = staged_inventory(v.fixture), list(v.calls)
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail('address status entered mutation admission or token input')
+    monkeypatch.setattr(v.lifecycle, 'capture', forbidden)
+    monkeypatch.setattr(v.io, '_input', forbidden)
+    def child(command: Any, **options: Any) -> Any:
+        assert command == helper_generation.LIFECYCLE_COMMAND
+        request = json.loads(options['input'])
+        assert request['method'] == 'Enable' and request['step'] == 'address'
+        assert request['expected'] is None and request['uid'] == os.getuid()
+        result = v.lifecycle.dispatch(**request)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(result).encode())
+    monkeypatch.setattr(helper_generation.subprocess, 'run', child)
+    assert helper_generation.HomeLifecycleClient('Enable', os.getuid()).address_status(2) == expected
+    assert staged_inventory(v.fixture) == before and v.calls == calls
+    assert v.io._headscale_preparing is False and v.io._headscale_owner is None
+
+
 def test_clean_enable_capture_without_headscale_account(composition: Any) -> None:
     v = composition
     assert v.io._headscale_shape() is None

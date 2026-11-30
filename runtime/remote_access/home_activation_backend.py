@@ -361,6 +361,30 @@ class HelperLifecycleBackend:
         finally:
             self.io._headscale_preparing = preparing
 
+    def address_status(self, uid: int) -> dict:
+        """Read-only comparison using the installer's publication and LAN rules.
+
+        No capture, token input, transaction, service effect or publication.
+        Missing publication supplies no fact; refused reads fail closed.
+        """
+        from runtime.remote_access import headscale_service, home_headscale
+        owner = self.io._headscale_owner
+        try:
+            receipt = self.store.current()
+            if receipt is not None and receipt.release_uid != uid:
+                raise ActivationRefused()
+            self.io._headscale_owner = self.io._headscale_shape()
+            with self.io._home_preparation_custody():
+                publication = self.io._headscale_publication()
+            if publication is None:
+                return {'address': 'unknown'}
+            current = home_headscale.select_lan_dial_ip(*headscale_service.collect_lan_inventory())
+            return {'address': 'current' if current == publication['dial_ip'] else 'changed'}
+        except Exception:
+            return {'address': 'failed'}
+        finally:
+            self.io._headscale_owner = owner
+
     def replacement_status(self) -> dict:
         """Read-only offer predicate; admission still captures its own inventory.
 
@@ -558,6 +582,8 @@ class HelperLifecycleBackend:
             return self.replacement_status()
         if method == 'RetryPolicyRenewal' and step == 'status' and expected is None:
             return self.policy_status(uid)
+        if method == 'Enable' and step == 'address' and expected is None:
+            return self.address_status(uid)
         if method == 'Enable' and step == 'firewall' and expected is None:
             remaining = 2.0 if deadline is None else deadline - time.monotonic()
             try:

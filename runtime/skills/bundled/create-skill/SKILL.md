@@ -1,10 +1,11 @@
 ---
 name: create-skill
 description: >
-  Verified-agent custom-skill authoring from an active task session.
-  Creates a standard_operational custom skill with server-verified
-  task/session/agent/org provenance. The B2 record is created immediately
-  and hidden by default until founder-configured eligibility makes it visible.
+  Write or update a standard_operational HappyRanch custom skill from an active
+  task session for repeated, validated work agreed in a thread. Do not use for
+  one-off notes, KB facts, permission changes or shipped system skills.
+  Saves server-verified task/session/agent/org provenance; new records are hidden
+  until founder-configured eligibility makes them visible.
 ---
 
 # create-skill
@@ -13,16 +14,54 @@ Use this skill when you have reusable guidance to capture as a custom skill
 from your current active task session. This is a system-contract skill
 injected only for TASK sessions with repo access.
 
+## Author a useful skill
+
+1. **Choose the right home.** Capture a repeatable practice after it has worked
+   and been agreed in its originating thread. Put durable shared facts and
+   rulings in KB, personal recall in memory, and one-off results in task output.
+   Changes to mandatory protocol or system skills use their existing maintained
+   source/review process; a custom skill cannot establish new authority.
+2. **Check for overlap.** Inspect the available skill names/descriptions and
+   relevant full instructions, including existing custom skills. Reuse a match;
+   update it within the maintainer rules below when the practice has evolved.
+   Create a new skill only for a distinct scope, never to evade a protected slug
+   or someone else's maintenance boundary.
+3. **Make selection precise.** Choose a short action/domain slug and matching
+   frontmatter `name`; use the catalog `name` as a readable label. Write the
+   description with what it does, explicit when-to-use wording and likely
+   when-not-to-use boundaries. Keep an optional catalog `description` identical
+   to the frontmatter value. See [authoring examples](references/authoring.md)
+   for a small template and trigger cases.
+4. **Write the working instructions.** State inputs, actionable steps, evidence
+   of success, and what to do on failure or when escalation is needed. Keep
+   SKILL.md short and task-specific. Link longer examples/checklists from it
+   into flat `references/<name>.md` or `.txt` files, saying when to read each.
+   The limits below are ceilings, not targets: at most 20 references, 64 KiB
+   per file and 256 KiB total source content, both including SKILL.md. Never
+   grant tools or permissions; the existing authority boundaries still apply.
+5. **Try the trigger before submission.** Compare the name/description against
+   a few realistic should-trigger and should-not-trigger requests, including a
+   near match covered by another skill. Check that the instructions support the
+   intended cases and exclude the others; revise ambiguous wording. Record the
+   cases/outcomes in task evidence. This wording check does not prove execution
+   or replace package validation.
+6. **Submit and follow through.** Use the form below, inspect validation state
+   and findings, and follow the error path rather than treating HTTP 201 alone
+   as success. In the originating thread, report the returned skill id/version,
+   scope, validation state and remaining limits. Explain that a new skill is
+   hidden until the Founder configures eligibility; creation does not enable it.
+
 ## What create-skill does
 
 - Uses `slug`, `name`, `skill_md` (the SKILL.md body), optional `description`
   and `references` (the text-file records below). Nonempty `assets` are refused.
   The agent route ignores `version` and `policy_class`. Validation uses
   fixed version `"1"` and policy class `standard_operational`.
-- The server deterministically validates the package: it checks metadata
-  completeness, protected-slug collision, `standard_operational` policy class
-  only, and rejects executable/credential/permission/sandbox/allow-rule/
-  executor/eligibility-bearing content.
+- The server checks frontmatter/metadata, protected-slug collisions, package
+  assembly, path/type/UTF-8/size/count structure, and stored org-secret matches.
+  The agent route fixes the policy class to `standard_operational`. It does not
+  semantically screen instruction prose. Authors must never write tool or
+  permission grants; that is an authoring rule, not server content enforcement.
 - The server derives your org, task, agent, and active session identity from
   its verified SessionTracker context — never from body, CLI flags, or
   request-path claims.
@@ -85,10 +124,10 @@ session. The server also rejects its trusted identity keys before persistence.
 
 - `slug` — unique within the org; must not collide with any system-contract
   slug in [system_contracts.py](../../system_contracts.py) or release-managed
-  slug loaded by the [release registry](../../registry.py). Current shipped
-  bare slugs are `start-task`, `jobs`, `org-secrets`, `make-worktree`, `thread`, `dream`,
-  `todos`, `workspace-cleanup`, `create-skill`, `manage-agent`, `manage-repo`
-  and `reflection`.
+  slug loaded by the [release registry](../../registry.py). Those registries
+  are authoritative. The current shipped bare slugs are `start-task`, `jobs`,
+  `org-secrets`, `make-worktree`, `thread`, `workflows`, `dream`, `todos`,
+  `workspace-cleanup`, `create-skill`, `manage-agent`, `manage-repo` and `reflection`.
 - `name` — human-readable catalog label.
 - `skill_md` — the SKILL.md document as a string. It MUST start with a
   column-zero `---` YAML frontmatter fence, contain a YAML mapping with the
@@ -155,6 +194,12 @@ A valid candidate also updates the catalog description from its frontmatter.
 
 ## Updating your skill
 
+Read the current version and its references first, and explain the intended
+correction in the originating thread/task evidence. Versions are immutable:
+append a changed complete snapshot rather than editing saved history. Do not
+invent a release number via `version`; the agent route ignores it and returns
+the saved `version_id`. Recheck the trigger cases affected by the correction.
+
 Use the same `skills create` command and slug with changed `skill_md` or reference
 content, resending the complete reference list. An agent
 may append when it is the still-enrolled origin, the current executable manager
@@ -208,8 +253,9 @@ validation, so a brief emptied during validation is also refused.
 - Protected slug collision → HTTP 409 `protected_slug`.
 - Byte-identical content replay (a version with this exact body already
   exists for this skill, current or historical) → HTTP 409
-  `version_content_exists` with zero residue: no artifact write or rewrite,
-  no new version row, no new event/audit row, no current-version change.
+  `version_content_exists`: content, versions, current pointer, artifacts and
+  custom-skill lifecycle events stay unchanged. Current and historical replays
+  still append native-writer `active` and `settled` audit rows.
 - Missing/empty required metadata (`slug`, `name`, `skill_md`) → HTTP 422 with structured error codes.
 - Non-conforming logical `slug` (non-ASCII, lookalike, fullwidth, non-ASCII
   digit, uppercase ASCII, over-length, leading/trailing/consecutive hyphen, or

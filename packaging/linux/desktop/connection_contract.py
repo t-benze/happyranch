@@ -630,6 +630,20 @@ class Protocol:
                     snapshot = {**snapshot, 'firewallPorts': dict(ports)}
             if firewall['age_seconds'] <= 30 and firewall['state'] in FIREWALL_ADVISORIES:
                 snapshot = {**snapshot, 'firewallWarning': firewall['state']}
+        address = value['address']
+        address_states = {'current', 'changed', 'failed', 'unknown', 'stale',
+                          'refreshing', 'identity_changed', 'uncertain'}
+        if (type(address) is not dict or set(address) != {'state', 'age_seconds'}
+                or type(address['state']) is not str or address['state'] not in address_states):
+            raise ValueError('invalid address detail')
+        state, age = address['state'], address['age_seconds']
+        if state == 'unknown':
+            if age is not None:
+                raise ValueError('invalid address age')
+        elif type(age) is not int or not 0 <= age <= 2147483647 or state == 'stale' and age <= 30:
+            raise ValueError('invalid address age')
+        else:
+            snapshot = {**snapshot, 'addressState': 'stale' if age > 30 else state}
         part = value['setup']
         states = {'prepared_no_receipt', 'failed_uncertain', 'partial_cleanup',
                   'runtime_unavailable', 'setup_unverified', 'renewal_failed'}

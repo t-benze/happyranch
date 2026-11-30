@@ -41,7 +41,7 @@ export interface MetricsSnapshot {
   http: Record<string, HttpRouteStats>;
   /** These four gauges are null when their source was unavailable at this
    *  observation; see the per-source `sources` freshness block in /metrics. */
-  tasks: { pending_and_in_flight: number | null };
+  tasks: TaskGauge;
   jobs_in_flight: number | null;
   executor_sessions_active: number | null;
   run_step_queue_depth: number | null;
@@ -49,6 +49,82 @@ export interface MetricsSnapshot {
   http_route_label_count?: number;
   host_sessions?: HostSessionBlock;
   launch_attempts?: LaunchAttemptCounts;
+  /* THR-408 P1 additive fields (compose_metrics_snapshot). Optional: older
+   * daemons and legacy persisted rows omit them, which means unknown. */
+  /** UTC server composition time. Never a source observation time. */
+  as_of?: string;
+  /** UTC pre-import process anchor and random per-process UUID. */
+  daemon_started_at?: string;
+  boot_id?: string;
+  /** Per-source observation clocks (`runtime/daemon/metrics.py:source_freshness`). */
+  sources?: Partial<Record<MetricsSourceName, SourceFreshness>>;
+  persistence?: PersistenceStatus;
+  loop_health?: LoopHealth;
+  jobs_liveness?: JobsLiveness;
+}
+
+export type MetricsSourceName =
+  | 'tasks' | 'jobs' | 'executor_sessions' | 'launch_attempts' | 'run_step_queue' | 'http' | 'loops'
+  | 'host_receipts' | 'host_admission' | 'host_residue' | 'backend_probe';
+
+/** `fresh`/`stale` (>45s at `as_of`), `missing` (never observed), `unavailable` (read failed/unwired). */
+export interface SourceFreshness {
+  status: 'fresh' | 'stale' | 'missing' | 'unavailable';
+  observed_at: string | null;
+}
+
+/** Exclusive nonterminal task partition; `conflicting` is a subset of `unknown`. */
+export type TaskStateName =
+  | 'internal_carrier' | 'executing' | 'parked_delegated' | 'human_waiting'
+  | 'waiting_on_jobs' | 'waiting_control' | 'queued_eligible' | 'unknown';
+
+export interface TaskGauge {
+  pending_and_in_flight: number | null;
+  states?: Record<TaskStateName, number> | null;
+  conflicting?: number | null;
+  reconciliation_delta?: number | null;
+}
+
+/** Collection persistence: stale above 180s; `failures_total` is since boot. */
+export interface PersistenceStatus {
+  status: 'fresh' | 'stale' | 'missing' | 'unavailable';
+  last_success_at: string | null;
+  failures_total: number;
+}
+
+export interface LoopHealthEntry {
+  interval_seconds: number | null;
+  last_tick_iso: string | null;
+  last_duration_seconds: number | null;
+  age_seconds: number | null;
+  late_after_seconds: number | null;
+  status: 'late' | 'healthy' | 'unknown' | 'not_periodic';
+}
+
+export interface LoopHealth {
+  expected: Record<string, LoopHealthEntry>;
+  late: string[];
+  healthy: string[];
+  unknown: string[];
+}
+
+/** Advisory cached job liveness (`runtime/daemon/job_liveness.py`). */
+export interface JobsLiveness {
+  population: number | null;
+  counts: { live: number; unknown: number } | null;
+  reconciliation_delta: number | null;
+  unknown_reasons: Record<string, number>;
+  status: 'unavailable' | 'empty' | 'stale' | 'partial' | 'observed';
+  /** Oldest actual cached probe attempt; independent of `as_of`. */
+  observed_at: string | null;
+  age_seconds: number | null;
+  coverage: { observed: number; unobserved: number; supported: number } | null;
+  method: string;
+  platform: string;
+  refresh_seconds: number;
+  stale_after_seconds: number;
+  max_jobs_per_org: number;
+  probe_budget_seconds: number;
 }
 
 /* --------------------------------------------------------------------- */

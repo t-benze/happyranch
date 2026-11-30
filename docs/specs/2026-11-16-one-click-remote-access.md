@@ -1108,6 +1108,14 @@ FAILED/partial manual installs under `/etc/happyranch`, `/opt/happyranch` and th
 state paths, `ReplaceFailed()` offers one truthful destructive replacement prompt.
 The Linux app offers **Replace failed setup** only when fresh StatusV2 Boolean `can_replace_failed` is true (projected as `canReplaceFailed`). Missing/false/stale evidence never offers replacement; a stopped service proves nothing. This optional version-2 extension accepts older frames and checks the existing read-only replacement inventory plus receipt absence without release-token reads, writes, stops, polkit or capture. Eligible failed/partial installs report a failed snapshot through the existing two-second status check. The app requires a native GTK confirmation (default Cancel, EN/zh-CN) retaining “Replace failed remote access; existing pairings will be lost”, followed by fresh helper authorization. Its action budget is 482000 ms and admission timeout 122000 ms. The app re-reads host status after every action; a terminal receipt does not establish successful replacement.
 
+Linux StatusV2 also detects home-address changes read-only, using the installer's
+kernel route selector and validated publication `dial_ip`. Connection displays a
+notice for fresh `changed` only; it warns that remote devices may not reach the
+host. Missing publication/observation stays unknown; ambiguous/no usable RFC1918
+route or refused publication reads report failed. Stale observations stay quiet.
+Detection adds no refresh action, permission prompt or mutation. H20's refresh
+helper, button and CLI remain deferred to the next slices.
+
 The CLI warning is exactly “Replace failed remote access; existing pairings will be lost”,
 followed on the controlling terminal by exactly `Continue? [y/N] ` (default No).
 Only an explicit `y` or `yes` dispatches; no tty, EOF or any other answer dispatches
