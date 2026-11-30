@@ -4500,3 +4500,24 @@ one deferral append. Open repository preparations, failed prepare/abandon,
 missing/stale certificates, current owners and terminal followups retain their
 blocks. No token/range/source/retry or founder-aborted terminality is reset.
 See the [host closure contract](../specs/2026-08-24-host-resource-concurrency.md) for the complete ordering and limits.
+
+
+## Database lock diagnostics (#1992 / THR-129)
+
+Database still serializes its shared SQLite connection with a native reentrant
+lock. The observational wrapper records the outer holder and current waiters,
+including raw `coherent_read_view`, `workflow_schema_transaction` and caller-owned
+acquires. One process-wide daemon watchdog scans live lock metadata once per
+second without taking Database._lock or executing SQL. After 30 seconds it logs
+the holder's thread name, identity, nesting depth and current stack plus waiter
+names, durations and stacks, including while an indefinite hold continues.
+Reports are limited to once per 60 seconds per continuous hold; nested acquires
+do not reset its age. Frames show code locations, never local variable values or
+SQL parameters. Completed synchronized-call wait/hold timing retains THR-129's
+one-second threshold and is separate from this in-hold alarm. Warning emission
+and census connection setup are inside release guards, including on exceptions.
+
+The alarm diagnoses ownership; it never breaks a lock, aborts a transaction or
+repairs native lifecycle state. No historical holder identity can be inferred
+from the #1992 stack alone. Periodic reaper DB operations run off the event loop;
+this is not a claim that every route or scheduler is free of synchronous DB work.

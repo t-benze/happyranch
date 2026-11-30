@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from runtime.daemon.queue import HEARTBEAT_INTERVAL_SECONDS
 from runtime.infrastructure.audit_logger import AuditLogger
+from runtime.infrastructure.async_work import joined_thread
 from runtime.models import TaskStatus
 
 if TYPE_CHECKING:
@@ -119,8 +120,8 @@ def _sweep_org_zombies(
 ) -> None:
     """Sweep one org for zombie tasks.
 
-    The periodic caller keeps lifecycle and queue publication on its event
-    loop, deferring only the existing child hooks and captured root cleanup.
+    The periodic caller runs DB/lifecycle work natively. TaskQueue marshals raw
+    puts to its loop; child hooks and captured root cleanup remain deferred.
     Synchronous callers retain the original inline hook behavior.
     """
     # Warm-up grace: don't trust staleness until daemon has been up >= 1
@@ -419,7 +420,7 @@ async def zombie_reaper_loop(
                 root_tail_failed = False
                 try:
                     with _defer_root_worktree_batches(org.orchestrator, root_transitions) as delivery:
-                        _sweep_org_zombies(
+                        await joined_thread(_sweep_org_zombies,
                             org.db, now=now, uptime=uptime,
                             warm_up_seconds=warm_up_seconds,
                             orchestrator=org.orchestrator, queue=state.queue,

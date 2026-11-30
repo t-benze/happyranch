@@ -44,6 +44,7 @@ from typing import Any, Callable
 from pydantic import ValidationError
 
 from runtime.infrastructure.db._shared import _parse_dt, _synchronized
+from runtime.infrastructure.db.lock_diagnostics import DiagnosticRLock
 from runtime.infrastructure.db.audit import AuditMixin
 from runtime.infrastructure.db.attachments import AttachmentsMixin
 from runtime.infrastructure.db.authority_v1 import (
@@ -500,7 +501,7 @@ class Database(
         # See `_synchronized` for the threading model. RLock (not Lock) because
         # e.g. `walk_ancestors` → `get_task` and `get_recall_payload` → `get_task`
         # both re-enter public methods while already holding the lock.
-        self._lock = threading.RLock()
+        self._lock = DiagnosticRLock()
         # THR-229 checkpoint C3b: process-local proof of an uninterrupted live
         # attempt owner.  The admission transaction registers the winning
         # ``(attempt_id, owner_attempt_id)`` here; the claim/claim-audit stages
@@ -529,9 +530,8 @@ class Database(
         # bound by the orchestration seam, never supplied as an allow boolean,
         # and it is the only evidence that an attempt belongs to an old boot.
         self._v2_process_boot_id: str | None = None
-        # THR-129 lock instrumentation: configurable warning threshold for
-        # lock wait/hold times (seconds). Test seam — tests set this to a low
-        # value to verify instrumentation fires.
+        # THR-129 completed-call timing threshold. The independent watchdog
+        # also reports ongoing holds (including raw contexts) after 30 seconds.
         self._lock_warn_threshold_seconds = 1.0
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False,
                                      timeout=5.0 if acquisition_timeout is None else acquisition_timeout)
@@ -672,8 +672,8 @@ class Database(
         or Database wrappers (production) to call ``db.execute()`` uniformly.
 
         Lock acquisition is centralized through ``_synchronized`` (same as all
-        other public methods) so lock wait/hold instrumentation covers every
-        shared-connection path uniformly. RLock reentrancy is preserved —
+        other public methods); the lock watchdog also covers raw contexts.
+        RLock reentrancy is preserved —
         ``execute`` called from within another ``_synchronized`` method
         re-acquires with near-zero wait.
         """
@@ -1494,11 +1494,15 @@ class Database(
         )
         admitted = _time.monotonic()
         deadline = min(budget.started + MAX_CENSUS_SECONDS, admitted + max(0.0, 3.0 - budget.sql_seconds))
-        budget.acquire(self._lock, deadline)
-        nested = getattr(self, "_collection_read_deadline", None) is not None
-        old_factory = self._conn.row_factory
+        nested = True
+        old_factory = None
         old_length = old_timeout = None
+        budget.acquire(self._lock, deadline)
         try:
+            # Connection access itself may fail (e.g. a poisoned writer set
+            # _conn=None). No fallible setup may escape the release guard.
+            old_factory = self._conn.row_factory
+            nested = getattr(self, "_collection_read_deadline", None) is not None
             if not nested:
                 self._collection_read_deadline = deadline
                 old_timeout = self._conn.execute("PRAGMA busy_timeout").fetchone()[0]

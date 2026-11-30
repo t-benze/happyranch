@@ -30,7 +30,10 @@ def _synchronized(method):
     Lock instrumentation (THR-129): times wait duration (acquire) and hold
     duration (method body). Warns when either exceeds the instance's
     ``_lock_warn_threshold_seconds`` (default 1.0 s). RLock reentrancy is
-    respected — nested acquires show near-zero wait time.
+    respected — nested acquires show near-zero wait time. Database._lock also
+    records raw acquires; its independent watchdog logs holder/waiter stacks
+    DURING holds over 30 seconds, at most once per 60 seconds per hold.
+    Completed-call timing here cannot identify an indefinitely stuck owner.
     """
     _db_logger = logging.getLogger("happyranch.database.lock")
 
@@ -40,15 +43,15 @@ def _synchronized(method):
         threshold = getattr(self, '_lock_warn_threshold_seconds', 1.0)
         t_wait_start = _time.monotonic()
         self._lock.acquire(blocking=True)
-        wait_sec = _time.monotonic() - t_wait_start
-        if wait_sec > threshold:
-            _db_logger.warning(
-                "Database._lock wait %.3fs > threshold %.3fs "
-                "for %s.%s (lock convoy may stall other routes)",
-                wait_sec, threshold,
-                type(self).__name__, method.__name__,
-            )
         try:
+            wait_sec = _time.monotonic() - t_wait_start
+            if wait_sec > threshold:
+                _db_logger.warning(
+                    "Database._lock wait %.3fs > threshold %.3fs "
+                    "for %s.%s (lock convoy may stall other routes)",
+                    wait_sec, threshold,
+                    type(self).__name__, method.__name__,
+                )
             t_hold_start = _time.monotonic()
             result = method(self, *args, **kwargs)
             hold_sec = _time.monotonic() - t_hold_start

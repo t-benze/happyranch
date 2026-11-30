@@ -5331,3 +5331,23 @@ node scripts/w4a-browser-evidence.mjs --slice skill-references --dist "$TMPDIR/s
 
 Build/full local CI and any verification expected to exceed one minute use the
 durable jobs contract. This adds no CI trigger or ad hoc Product E2E execution.
+
+
+## Database contention and reaper liveness (#1992)
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_database_lock_liveness -v
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s5=settlement_startup
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s5=settlement_delivery
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s5=settlement_safety
+```
+
+The standalone script uses private SQLite, real reaper/discovery entry points,
+barrier-controlled holders and awaited heartbeat bounds. It checks each
+sequential stage, Pause page/root discovery, zombie scanning, loop-owned raw
+queue delivery, cancellation ownership and watchdog output during all four
+lock acquisition forms. The release reader must wait for another connection
+owner. No daemon, live org, provider, retired suite or integration run is used.
+Existing schema-load settlement cases retain real atomic writer/publication
+coverage. Full lint/static and publication use the durable jobs contract;
+behavioral exercises add no required check or trigger.

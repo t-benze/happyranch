@@ -1379,6 +1379,16 @@ and stall observation stay before workers. Thread/main-loop attachment then runs
 `_rediscover_returned`, publishing continuation work once with fresh wake checks.
 No result or history certificate is cached across these functions; settlement
 writes and authority changes are followed by the original fresh validation.
+The reaper's blocking DB work runs on joined native workers: sequential page
+reads, candidate admission transactions, publication discovery, stall observation,
+Pause rediscovery and ordinary zombie scanning. Coroutine writer/teams/DB gates
+remain on the main loop; a candidate's entire synchronous transaction finishes
+on one worker before those gates release. Cancellation joins that same worker
+before unwinding ownership. DB-aware publication runs natively; TaskQueue binds
+the main loop and marshals only raw insertion back to it, returning the actual
+insertion outcome before acknowledgement. Pause job-launch coroutines are
+submitted back to the main loop outside every DB context.
+
 The reaper sleeps one normal interval (30 seconds) before its first full sweep,
 then retains its existing sweep-plus-interval cadence. A completion after startup
 publication remains in durable native/event/inbox/outbox history for the next
