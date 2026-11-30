@@ -55,7 +55,7 @@ An operator can answer four questions without reconstructing history manually:
 | Recipient agent | Use relevant guidance. | Receive only the version resolved for a new session; cannot alter the skill or its eligibility merely because it can see it. |
 | Engineering/support | Diagnose bad or missing materialization. | Read provenance, policy explanation, validation, version, and materialization evidence. |
 
-System contracts (`start-task`, `thread`, `jobs`, `make-worktree`, `dream`) remain runtime-owned, context-gated, and non-toggleable. First-party shipped skills remain release-managed. Global CLI/plugin skills remain outside HappyRanch custom-skill management. A custom skill never grants tools, credentials, network access, filesystem scope, sandbox changes, allow rules, executor configuration, or command authority.
+System contracts (`start-task`, `thread`, `jobs`, `make-worktree`, `dream`, `org-secrets`) remain runtime-owned, context-gated, and non-toggleable. First-party shipped skills remain release-managed. Global CLI/plugin skills remain outside HappyRanch custom-skill management. A custom skill never grants tools, credentials, network access, filesystem scope, sandbox changes, allow rules, executor configuration, or command authority.
 
 The human authority model is closed for v1: the pre-existing bearer-authenticated path is Founder-only for all human custom-skill writes (create, edit, validate, version, retire, restore) and eligibility writes (org/team/agent scope). No named organization administrators, team administrators, or delegated human roles exist in this version. The server enforces this via the existing bearer-authentication channel; no new auth, RBAC, membership storage, or permission model is introduced.
 

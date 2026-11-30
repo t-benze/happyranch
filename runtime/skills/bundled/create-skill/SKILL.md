@@ -86,7 +86,7 @@ session. The server also rejects its trusted identity keys before persistence.
 - `slug` — unique within the org; must not collide with any system-contract
   slug in [system_contracts.py](../../system_contracts.py) or release-managed
   slug loaded by the [release registry](../../registry.py). Current shipped
-  bare slugs are `start-task`, `jobs`, `make-worktree`, `thread`, `dream`,
+  bare slugs are `start-task`, `jobs`, `org-secrets`, `make-worktree`, `thread`, `dream`,
   `todos`, `workspace-cleanup`, `create-skill`, `manage-agent`, `manage-repo`
   and `reflection`.
 - `name` — human-readable catalog label.

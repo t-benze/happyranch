@@ -599,6 +599,15 @@ def _publish_canonical_specs(
     workspace: Path, slug: str, org_root: Path | None, db,
 ) -> list[dict]:
     """Authoritatively filter and publish one canonical spec set."""
+    from runtime.skills.system_contracts import SYSTEM_CONTRACTS
+
+    # A slug may predate its system-contract registration in custom history.
+    # Keep that history intact, but publish only the bundled system source.
+    system_slugs = {contract.id for contract in SYSTEM_CONTRACTS}
+    expected_specs = [
+        spec for spec in expected_specs
+        if spec["slug"] not in system_slugs or spec["version"] == "system"
+    ]
     # Lock order is workspace transaction -> org publication barrier -> DB
     # reads. Purge takes the same org barrier before its SQLite transaction.
     # Candidate building and session launch stay outside this narrow block;
@@ -621,7 +630,8 @@ def _publish_canonical_specs(
                 }
             expected_specs = [
                 spec for spec in expected_specs
-                if spec["slug"] not in current_custom
+                if spec["slug"] in system_slugs
+                or spec["slug"] not in current_custom
                 or (
                     current_custom[spec["slug"]]["purged_at"] is None
                     and str(current_custom[spec["slug"]]["current_version_id"])

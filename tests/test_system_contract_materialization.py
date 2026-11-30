@@ -647,7 +647,7 @@ class TestConcurrentMaterialization:
         from runtime.orchestrator.workspace_adapters import materialize_workspace_skills
 
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\ncontent for {sid}\n")
@@ -719,7 +719,7 @@ class TestConcurrentMaterialization:
         # All 6 system contracts must be present now that
         # _materialize_unified_canonical unions across all ordinary
         # contexts (dream is DREAM-only but still in the union).
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\ncontent for {sid}\n")
@@ -852,7 +852,7 @@ class TestConcurrentMaterialization:
 
         # Create source skills so the adapter has something to copy
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\n")
@@ -946,7 +946,7 @@ class TestConcurrentMaterialization:
 
         # ── Create source skills ──
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\nskill content\n")
@@ -1057,6 +1057,126 @@ class TestCrossContextSystemContractRetention:
     thread is in task/thread/wake/schedule/bootstrap but NOT dream.
     These distinct exposures let us prove cross-context preservation."""
 
+    @pytest.mark.parametrize("contract_slug", ["org-secrets", "workflows"])
+    @pytest.mark.parametrize("custom_state", ["active", "ineligible", "retired", "purged"])
+    def test_historical_custom_collision_preserves_system_source(
+        self, tmp_path, db, contract_slug, custom_state,
+    ):
+        """Historical custom rows cannot replace or withdraw a system contract."""
+        from runtime.infrastructure.artifact_store import ArtifactStore
+        from runtime.orchestrator._paths import OrgPaths
+        from runtime.orchestrator.workspace_adapters import (
+            materialize_workspace_skills,
+            materialize_workspace_skills_union,
+            validate_workspace_skills_integrity,
+        )
+        from runtime.skills.custom import service
+
+        settings = Settings(project_root=Path(__file__).resolve().parents[1])
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        org_root = tmp_path / "org"
+        artifacts = ArtifactStore(OrgPaths(org_root).artifacts_dir)
+        conn = db._conn
+        control_slug = "collision-control"
+        contents = {}
+        versions = {}
+        for skill_slug in (contract_slug, control_slug):
+            skill_id = f"custom:{skill_slug}"
+            content = f"# Historical custom {skill_slug}\nCustom instructions.\n"
+            contents[skill_slug] = content.encode()
+            artifact_key = f"custom/{skill_slug}.md"
+            artifacts.put(artifact_key, contents[skill_slug])
+            conn.execute(
+                "INSERT INTO custom_skills "
+                "(id, org_slug, slug, name, origin_kind, created_at, created_by) "
+                "VALUES (?, 'test', ?, ?, 'human', ?, 'founder')",
+                (skill_id, skill_slug, skill_slug, service.now()),
+            )
+            version_id, _, _ = service.create_version(
+                conn, skill_id=skill_id, skill_md=content, actor_kind="human",
+                actor="founder", artifact_key=artifact_key, validation={"ok": True},
+            )
+            versions[skill_slug] = str(version_id)
+            conn.execute(
+                "UPDATE custom_skills SET current_version_id=? WHERE id=?",
+                (version_id, skill_id),
+            )
+            service.replace_rules(
+                conn, skill_id=skill_id, actor="founder", revision=1,
+                rules=[{"scope_type": "org", "scope_target": None, "effect": "allow"}],
+                newly_visible=["dev_agent"], newly_hidden=[],
+            )
+        conn.commit()
+
+        common = dict(
+            slug="test", provider="codex", agent_name="dev_agent", team="engineering",
+            skills_root=tmp_path / "no-managed-skills", org_root=org_root, db=db,
+        )
+        materialize_workspace_skills(workspace, settings, context="thread", **common)
+        for root in (".claude/skills", ".agents/skills"):
+            assert (workspace / root / control_slug / "SKILL.md").read_bytes() == contents[control_slug]
+
+        # Advance both historical rows; the ordinary custom control must still
+        # withdraw on policy denial, retirement or purge, including old links.
+        for skill_slug in (contract_slug, control_slug):
+            skill_id = f"custom:{skill_slug}"
+            if custom_state in {"retired", "purged"}:
+                conn.execute(
+                    "UPDATE custom_skills SET retired_at=?, retired_by='founder' WHERE id=?",
+                    (service.now(), skill_id),
+                )
+                service.append_event(conn, skill_id, "retired", "founder", int(versions[skill_slug]))
+            if custom_state == "purged":
+                purge_id = f"purge:{skill_slug}"
+                purged_at = service.now()
+                conn.execute(
+                    "UPDATE custom_skills SET purged_at=?, purge_id=? WHERE id=?",
+                    (purged_at, purge_id, skill_id),
+                )
+                conn.execute(
+                    "INSERT INTO custom_skill_purge_events "
+                    "(purge_id, skill_id, org_slug, slug, actor, purged_at) "
+                    "VALUES (?, ?, 'test', ?, 'founder', ?)",
+                    (purge_id, skill_id, skill_slug, purged_at),
+                )
+            if custom_state in {"ineligible", "purged"}:
+                service.replace_rules(
+                    conn, skill_id=skill_id, actor="founder", revision=2,
+                    rules=([{"scope_type": "org", "scope_target": None, "effect": "deny"}]
+                           if custom_state == "ineligible" else []),
+                    newly_visible=[], newly_hidden=["dev_agent"],
+                )
+        conn.commit()
+        history = list(conn.iterdump())
+        system_bytes = (settings.get_bundled_skills_dir() / contract_slug / "SKILL.md").read_bytes()
+        assert system_bytes != contents[contract_slug]
+
+        # Ordinary launches and executor switches share the publication rule.
+        for materialize, context in (
+            (materialize_workspace_skills, {"context": "thread"}),
+            (materialize_workspace_skills_union, {"contexts": ["bootstrap"]}),
+        ):
+            specs = materialize(workspace, settings, **common, **context)
+            assert [s["version"] for s in specs if s["slug"] == contract_slug] == ["system"]
+            assert [s["version"] for s in specs if s["slug"] == control_slug] == (
+                [versions[control_slug]] if custom_state == "active" else []
+            )
+            for root in (".claude/skills", ".agents/skills"):
+                link = workspace / root / contract_slug
+                assert link.is_symlink()
+                assert (link / "SKILL.md").read_bytes() == system_bytes
+                control = workspace / root / control_slug
+                if custom_state == "active":
+                    assert control.is_symlink()
+                    assert (control / "SKILL.md").read_bytes() == contents[control_slug]
+                else:
+                    assert not control.exists() and not control.is_symlink()
+            validate_workspace_skills_integrity(workspace, specs, settings=settings)
+            assert list(conn.iterdump()) == history
+            for skill_slug, content in contents.items():
+                assert artifacts.read(f"custom/{skill_slug}.md") == content
+
     def test_task_thread_task_preserves_start_task_across_both_roots(
         self, tmp_path, monkeypatch,
     ):
@@ -1074,7 +1194,7 @@ class TestCrossContextSystemContractRetention:
 
         # ── Create all 5 system-contract source dirs ──
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\ncontent for {sid}\n")
@@ -1197,7 +1317,7 @@ class TestCrossContextSystemContractRetention:
         from runtime.skills.canonical_store import CanonicalSkillStore
 
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\ncontent for {sid}\n")
@@ -1297,7 +1417,7 @@ class TestCrossContextSystemContractRetention:
         )
 
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\ncontent for {sid}\n")
@@ -1353,7 +1473,7 @@ class TestCrossContextSystemContractRetention:
 
         # ── System-contract source dirs (all 5 required for union) ──
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\ncontent for {sid}\n")
@@ -1479,7 +1599,7 @@ class TestUnknownContextNoOp:
         )
 
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\ncontent for {sid}\n")
@@ -1522,7 +1642,7 @@ class TestUnknownContextNoOp:
         )
 
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\ncontent for {sid}\n")
@@ -1559,7 +1679,7 @@ class TestUnknownContextNoOp:
         from runtime.skills.canonical_store import CanonicalSkillStore
 
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\ncontent for {sid}\n")
@@ -1624,11 +1744,13 @@ class TestUnknownContextNoOp:
             f"Only in after:  {set(snap_after.keys()) - set(snap_before.keys())}"
         )
 
+    @pytest.mark.parametrize("agent_name", ["dev_agent", "engineering_manager"])
+    @pytest.mark.parametrize("has_repos", [True, False])
     def test_valid_contexts_still_materialize_correctly(
-        self, tmp_path, monkeypatch,
+        self, tmp_path, monkeypatch, agent_name, has_repos,
     ):
         """Regression: every valid ordinary SessionContext value must still
-        produce the complete ordinary union across both roots."""
+        deliver org-secrets without opt-in, with or without repositories."""
         import os
         import runtime.orchestrator.workspace_adapters as wa
         from runtime.orchestrator.workspace_adapters import (
@@ -1636,7 +1758,7 @@ class TestUnknownContextNoOp:
         )
 
         src = tmp_path / "runtime" / "skills" / "bundled"
-        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup"]:
+        for sid in ["start-task", "jobs", "make-worktree", "thread", "dream", "todos", "create-skill", "workspace-cleanup", "org-secrets", "workflows"]:
             d = src / sid
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"# {sid}\ncontent for {sid}\n")
@@ -1648,24 +1770,33 @@ class TestUnknownContextNoOp:
         for ctx_name in valid_contexts:
             workspace = tmp_path / f"workspace_{ctx_name}"
             workspace.mkdir(parents=True)
-            (workspace / "repos" / "test" / ".git").mkdir(parents=True)
+            if has_repos:
+                (workspace / "repos" / "test" / ".git").mkdir(parents=True)
+
+            resolved = resolve_system_contracts_for_session(
+                SessionContext(ctx_name), workspace=workspace,
+            )
+            assert "org-secrets" in {contract.id for contract in resolved}
 
             specs = materialize_workspace_skills(
                 workspace, settings, slug="test", context=ctx_name,
-                provider="claude", agent_name="dev_agent",
+                provider="claude", agent_name=agent_name,
                 team="engineering", skills_root=tmp_path / "managed_skills",
             )
             # Every valid context must produce the full union (at least
             # start-task, jobs, make-worktree, thread, dream).
             slugs = {s["slug"] for s in specs}
-            for expected in ["start-task", "jobs", "make-worktree", "thread", "dream"]:
+            expected_ids = ["start-task", "jobs", "thread", "dream", "org-secrets"]
+            if has_repos:
+                expected_ids.append("make-worktree")
+            for expected in expected_ids:
                 assert expected in slugs, (
                     f"Valid context {ctx_name!r} did not produce "
                     f"system contract {expected!r}"
                 )
             # Every link must exist as a symlink in both roots
             for subd in [".claude/skills", ".agents/skills"]:
-                for expected in ["start-task", "jobs", "make-worktree", "thread", "dream"]:
+                for expected in expected_ids:
                     link_dir = workspace / subd / expected
                     assert link_dir.is_symlink(), (
                         f"Context {ctx_name!r}: {subd}/{expected} "
