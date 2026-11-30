@@ -6620,17 +6620,26 @@ last page says “End of the retained results”, and a null flag says it is
 unknown. No exact total or “of N” exists. Pages have no polling or focus
 refetch; “Restart from first page” starts a new read generation, so an older
 page's evidence is never renewed. `useReceiptEvidencePage` pages
-`/metrics/receipts` the same way.
+`/metrics/receipts` the same way. Previous/next/restart move focus to the
+destination page heading only after that page has rendered (a slow or uncached
+page included); a destination without a heading focuses its limit/empty state.
 
 Read errors are distinct limit states that keep the known daemon-wide count and
-its last observed time: 401 Health read denied, 403 organization evidence
+its last observed time. While Health is mounted the drawer keeps the last
+successful observation (launch: source available with counts and a source
+clock; receipts: block present). When a later snapshot has no complete reading
+(`source_available:false`, null counts or null clocks) the drawer shows that
+last count with its ORIGINAL source time and age, labelled as the last
+successful observation, never as a current count, and never renews its time
+(the W1 tiles are unchanged). Limits: 401 Health read denied, 403 organization evidence
 denied, 404 organization missing (not loaded), 409 results changed/expired
 (restart from the first page; never shown as empty), `source_available:false`
 or transport failure unavailable. Empty first pages are distinct: no stored
 observations (`observed_at` null), no known records within coverage, and —
 for the two failure kinds — unresolved attempts remain (a first-page
 `unresolved` read for the same org/since has items; failures cannot be ruled
-out). Each item shows scope, attempt ID, producer (agent/session/retry), first
+out) or unresolved attempts not known (that read is pending, failed, or answered
+`source_available:false`; never shown as none within coverage). Each item shows scope, attempt ID, producer (agent/session/retry), first
 observed, started, outcome time (only a correlated failed task result has one;
 otherwise “Not reported by the source”), stage confidence, verbatim recorded
 reason, primary outcome and a separate cleanup result, source coverage (audit /
@@ -6643,6 +6652,9 @@ Return state (S15): the open list's kind/org/scope live in the Health URL
 (`evidence`, `evidenceOrg`, `evidenceScope`, replace). Clicking any drawer link
 or the refusal audit link first writes a one-shot `sessionStorage`
 `hr-health-return` record (URL, list cursors/page, read generation, inspector
-time, page and list scroll, focused element). Back to the same URL restores
-the page, inspector selection (now page-owned `selectedAt`), scroll and focus;
-the window is already persisted. Escape/Close returns focus to the tile button.
+time, page and list scroll, focused element, original opener). Back to the
+same URL restores the page, inspector selection (now page-owned `selectedAt`),
+scroll and focus; the window is already persisted. Escape/Close returns focus to
+the control that originally opened the drawer, also after a link/Back round trip
+and a kind change; only a direct URL entry falls back to the current kind's tile
+button.

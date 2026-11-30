@@ -36,7 +36,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { formatCount } from '@/lib/format';
 import type { MessageKey } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { fmtTime } from './HealthPanels';
+import { fmtAge, fmtTime } from './HealthPanels';
 
 /* ------------------------------------------------------------------ */
 /*  View state (URL + one-shot return snapshot)                         */
@@ -83,6 +83,8 @@ export interface ReturnSnapshot {
   pageScroll: number;
   listScroll: number;
   focus: string | null;
+  /** The control that originally opened the drawer; Close returns here. */
+  opener?: string | null;
 }
 
 const RETURN_KEY = 'hr-health-return';
@@ -183,7 +185,67 @@ function Field({ label, children, mono }: { label: string; children: ReactNode; 
 
 interface KnownFact {
   count: number | null;
+  /** The source clock of the observation that produced `count`. */
   observedAt: string | null;
+  /** True when the source has no complete current reading and `count` is the last
+   *  successful observation, shown with its original (never renewed) time. */
+  retained: boolean;
+}
+
+/** One successful observation of the daemon-global counts. */
+interface Observation<T> {
+  value: T;
+  observedAt: string | null;
+}
+
+/**
+ * Last successful observations of the tile counts, kept while Health is
+ * mounted (S11/AC-H11). A launch observation counts only when the source is
+ * available with counts AND a source clock; a later unavailable snapshot
+ * (source_available:false, null counts or null clocks) never replaces it and
+ * never renews its time.
+ */
+interface LastKnown {
+  launch: Observation<NonNullable<NonNullable<MetricsSnapshot['launch_attempts']>['counts']>> | null;
+  receipts: Observation<number> | null;
+}
+
+function useLastKnown(snapshot: MetricsSnapshot | undefined): LastKnown {
+  const last = useRef<LastKnown>({ launch: null, receipts: null });
+  const la = snapshot?.launch_attempts;
+  const launchAt = snapshot?.sources?.launch_attempts?.observed_at ?? la?.observed_at ?? null;
+  if (la?.source_available && la.counts && launchAt) last.current = { ...last.current, launch: { value: la.counts, observedAt: launchAt } };
+  const receipts = snapshot?.host_sessions?.receipts;
+  if (receipts) last.current = { ...last.current, receipts: { value: receipts.published_total, observedAt: receipts.observed_at ?? null } };
+  return last.current;
+}
+
+/** The current count when it is a complete observation; otherwise the last
+ *  successful one (labelled retained); otherwise what the snapshot has. */
+function pickKnown(current: { count: number | null; observedAt: string | null; complete: boolean }, last: Observation<number> | null): KnownFact {
+  if (current.complete) return { count: current.count, observedAt: current.observedAt, retained: false };
+  if (last) return { count: last.value, observedAt: last.observedAt, retained: true };
+  return { count: current.count, observedAt: current.observedAt, retained: false };
+}
+
+/** "Last observed <time> · <age> ago", or never observed. */
+function KnownTime({ known }: { known: KnownFact }): JSX.Element {
+  const { t, locale } = useTranslation();
+  if (!known.observedAt) return <>{t('health.observed.never')}</>;
+  const age = Math.max(0, (Date.now() - Date.parse(known.observedAt)) / 1000);
+  return (
+    <span data-known-at={known.observedAt}>
+      {t('health.ev.knownAt', { time: fmtTime(known.observedAt, locale) })}
+      {' · '}
+      {t('health.diag.ago', { age: fmtAge(age, t) })}
+    </span>
+  );
+}
+
+function RetainedNote({ known }: { known: KnownFact }): JSX.Element | null {
+  const { t } = useTranslation();
+  if (!known.retained) return null;
+  return <span className="block" data-known-retained="true">{t('health.ev.knownRetained')}</span>;
 }
 
 function LimitNotice({ limit, known, org, onRestart, receipts }: {
@@ -193,7 +255,7 @@ function LimitNotice({ limit, known, org, onRestart, receipts }: {
   onRestart: () => void;
   receipts: boolean;
 }): JSX.Element {
-  const { t, locale } = useTranslation();
+  const { t } = useTranslation();
   const body: Record<EvidenceLimit, string> = {
     health_read_denied: t('health.ev.limit.healthReadDenied'),
     denied: t('health.ev.limit.denied', { org: org ?? '—' }),
@@ -202,7 +264,7 @@ function LimitNotice({ limit, known, org, onRestart, receipts }: {
     unavailable: t('health.ev.limit.unavailable'),
   };
   return (
-    <div role="status" data-limit={limit} className="border-attention bg-attention-soft rounded-md border p-3">
+    <div role="status" data-limit={limit} data-page-dest tabIndex={-1} className="border-attention bg-attention-soft rounded-md border p-3 outline-none">
       <p className="text-text-primary text-body-sm font-semibold">
         <span aria-hidden="true">{LIMIT_MARK[limit]} </span>
         {t(`health.ev.limitTitle.${limit}` as MessageKey)}
@@ -213,7 +275,8 @@ function LimitNotice({ limit, known, org, onRestart, receipts }: {
           ? t('health.ev.knownUnknown')
           : t('health.ev.known', { count: formatCount(known.count) })}
         {' · '}
-        {known.observedAt ? t('health.ev.knownAt', { time: fmtTime(known.observedAt, locale) }) : t('health.observed.never')}
+        <KnownTime known={known} />
+        <RetainedNote known={known} />
       </p>
       {(limit === 'expired' || limit === 'unavailable') && (
         <Button type="button" size="sm" variant="secondary" className="mt-3" onClick={onRestart}>{t('health.ev.restart')}</Button>
@@ -392,6 +455,7 @@ export interface EvidenceDrawerProps {
 export function EvidenceDrawer(props: EvidenceDrawerProps): JSX.Element {
   const { view, onClose, returnFocusId } = props;
   const { t } = useTranslation();
+  const lastKnown = useLastKnown(props.snapshot);
   return (
     <Drawer open={view !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
       {view && (
@@ -414,7 +478,9 @@ export function EvidenceDrawer(props: EvidenceDrawerProps): JSX.Element {
               <Button type="button" size="sm" variant="secondary">{t('health.ev.close')}</Button>
             </DrawerClose>
           </div>
-          {view.kind === 'receipts' ? <ReceiptBody {...props} view={view} /> : <LaunchBody {...props} view={view as EvidenceView & { kind: LaunchAttemptKind; org: string }} />}
+          {view.kind === 'receipts'
+            ? <ReceiptBody {...props} view={view} lastKnown={lastKnown} />
+            : <LaunchBody {...props} view={view as EvidenceView & { kind: LaunchAttemptKind; org: string }} lastKnown={lastKnown} />}
         </DrawerContent>
       )}
     </Drawer>
@@ -487,13 +553,28 @@ function PageHeading({ page, count, headingRef }: { page: number; count: number;
   );
 }
 
-function usePaging(view: EvidenceView, onChange: (v: EvidenceView) => void, headingRef: RefObject<HTMLHeadingElement>, listRef: RefObject<HTMLDivElement>, windowMs: number) {
-  const move = (next: EvidenceView): void => {
-    onChange(next);
-    requestAnimationFrame(() => {
-      if (listRef.current) listRef.current.scrollTop = 0;
-      headingRef.current?.focus();
+/**
+ * Prev/next/restart. Focus moves to the destination page heading only once
+ * that page has rendered (`settled`: its data or its limit state), so an
+ * uncached or slow page cannot drop focus while it is loading. A destination
+ * without a heading (limit or empty state) focuses that state instead.
+ */
+function usePaging(view: EvidenceView, onChange: (v: EvidenceView) => void, headingRef: RefObject<HTMLHeadingElement>, listRef: RefObject<HTMLDivElement>, windowMs: number, settled: boolean) {
+  const pending = useRef<string | null>(null);
+  const target = `${view.epoch}:${view.page}:${view.cursors[view.page] ?? ''}`;
+  useEffect(() => {
+    if (pending.current !== target || !settled) return;
+    pending.current = null;
+    const frame = requestAnimationFrame(() => {
+      const list = listRef.current;
+      if (list) list.scrollTop = 0;
+      (headingRef.current ?? list?.querySelector<HTMLElement>('[data-page-dest]'))?.focus();
     });
+    return () => cancelAnimationFrame(frame);
+  }, [target, settled, headingRef, listRef]);
+  const move = (next: EvidenceView): void => {
+    pending.current = `${next.epoch}:${next.page}:${next.cursors[next.page] ?? ''}`;
+    onChange(next);
   };
   return {
     next: (cursor: string) => move({ ...view, cursors: [...view.cursors.slice(0, view.page + 1), cursor], page: view.page + 1 }),
@@ -502,7 +583,7 @@ function usePaging(view: EvidenceView, onChange: (v: EvidenceView) => void, head
   };
 }
 
-function LaunchBody({ view, snapshot, windowLabel, windowMs, onChange, onLeave, restore, onRestored }: EvidenceDrawerProps & { view: EvidenceView & { kind: LaunchAttemptKind; org: string } }): JSX.Element {
+function LaunchBody({ view, snapshot, windowLabel, windowMs, onChange, onLeave, restore, onRestored, lastKnown }: EvidenceDrawerProps & { view: EvidenceView & { kind: LaunchAttemptKind; org: string }; lastKnown: LastKnown }): JSX.Element {
   const { t, locale } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -513,14 +594,21 @@ function LaunchBody({ view, snapshot, windowLabel, windowMs, onChange, onLeave, 
   const firstEmpty = view.page === 0 && data?.source_available === true && data.items.length === 0;
   const wantsUnresolved = firstEmpty && data.observed_at !== null && (view.kind === 'failed_before_start' || view.kind === 'post_start_failure_evidence');
   const unresolvedQ = useLaunchEvidencePage(wantsUnresolved ? { org: view.org, kind: 'unresolved', since: view.since, cursor: null, epoch: view.epoch } : null);
-  const paging = usePaging(view, onChange, headingRef, listRef, windowMs);
+  const paging = usePaging(view, onChange, headingRef, listRef, windowMs, !!data || q.isError);
   useListRestore(listRef, !!data, restore, onRestored);
 
   const la = snapshot?.launch_attempts;
-  const known: KnownFact = {
-    count: la?.source_available && la.counts ? la.counts[KIND_COUNT[view.kind]] : null,
-    observedAt: snapshot?.sources?.launch_attempts?.observed_at ?? la?.observed_at ?? null,
-  };
+  const laCount = la?.source_available && la.counts ? la.counts[KIND_COUNT[view.kind]] : null;
+  const laAt = snapshot?.sources?.launch_attempts?.observed_at ?? la?.observed_at ?? null;
+  const known = pickKnown(
+    { count: laCount, observedAt: laAt, complete: laCount !== null && laAt !== null },
+    lastKnown.launch ? { value: lastKnown.launch.value[KIND_COUNT[view.kind]], observedAt: lastKnown.launch.observedAt } : null,
+  );
+  // F2: an auxiliary unresolved read that answers source_available:false is
+  // unknown, exactly like a failed read — never "none within coverage".
+  const unresolvedState: 'checking' | 'unknown' | 'found' | 'none' = unresolvedQ.isError || (unresolvedQ.data && !unresolvedQ.data.source_available)
+    ? 'unknown'
+    : !unresolvedQ.data ? 'checking' : unresolvedQ.data.items.length ? 'found' : 'none';
   const loaded = orgs.data?.orgs.map((o) => o.slug) ?? [];
   const orgOptions = Array.from(new Set([view.org, ...loaded]));
   const notLoaded = orgs.data && !loaded.includes(view.org);
@@ -534,11 +622,13 @@ function LaunchBody({ view, snapshot, windowLabel, windowMs, onChange, onLeave, 
     body = <LimitNotice limit="unavailable" known={known} org={view.org} onRestart={paging.restart} receipts={false} />;
   } else if (data.items.length === 0 && view.page === 0) {
     const empty = data.observed_at === null ? 'none'
-      : unresolvedQ.data?.items.length ? 'unresolved' : 'covered';
+      : !wantsUnresolved ? 'covered'
+        : unresolvedState === 'found' ? 'unresolved'
+          : unresolvedState === 'none' ? 'covered' : 'unknown';
     body = (
-      <div role="status" data-empty={empty} className="border-border-default mt-4 rounded-md border p-3">
+      <div role="status" data-empty={empty} data-page-dest tabIndex={-1} className="border-border-default mt-4 rounded-md border p-3 outline-none">
         <p className="text-text-primary text-body-sm font-semibold">
-          <span aria-hidden="true">{empty === 'none' ? '○ ' : empty === 'unresolved' ? '? ' : '— '}</span>
+          <span aria-hidden="true">{empty === 'none' ? '○ ' : empty === 'unresolved' || empty === 'unknown' ? '? ' : '— '}</span>
           {t(`health.ev.empty.${empty}Title` as MessageKey)}
         </p>
         <p className="text-text-primary text-body-sm mt-1">
@@ -546,11 +636,16 @@ function LaunchBody({ view, snapshot, windowLabel, windowMs, onChange, onLeave, 
             ? t('health.ev.empty.none', { org: view.org })
             : empty === 'unresolved'
               ? t('health.ev.empty.unresolved', { org: view.org, kind: t(KIND_TITLE[view.kind]) })
-              : t('health.ev.empty.covered', { org: view.org, kind: t(KIND_TITLE[view.kind]) })}
+              : empty === 'unknown'
+                ? t('health.ev.empty.unknown', { org: view.org, kind: t(KIND_TITLE[view.kind]) })
+                : t('health.ev.empty.covered', { org: view.org, kind: t(KIND_TITLE[view.kind]) })}
         </p>
         {data.observed_at && <p className="text-text-secondary text-caption mt-1">{t('health.ev.latestEvent', { time: fmtTime(data.observed_at, locale) })}</p>}
-        {wantsUnresolved && !unresolvedQ.data && !unresolvedQ.isError && <p className="text-text-muted text-caption mt-1">{t('health.ev.checkingUnresolved')}</p>}
+        {wantsUnresolved && unresolvedState === 'checking' && <p className="text-text-muted text-caption mt-1">{t('health.ev.checkingUnresolved')}</p>}
         {wantsUnresolved && unresolvedQ.isError && <p className="text-text-muted text-caption mt-1">{t('health.ev.unresolvedUnknown')}</p>}
+        {wantsUnresolved && !unresolvedQ.isError && unresolvedQ.data && !unresolvedQ.data.source_available && (
+          <p className="text-text-muted text-caption mt-1">{t('health.ev.unresolvedUnavailable')}</p>
+        )}
         {empty === 'unresolved' && (
           <Button type="button" size="sm" variant="secondary" className="mt-3" onClick={() => onChange(startView('unresolved', view.org, view.scope, windowMs))}>
             {t('health.ev.viewUnresolved')}
@@ -613,8 +708,10 @@ function LaunchBody({ view, snapshot, windowLabel, windowMs, onChange, onLeave, 
         {notLoaded && <p className="text-text-muted text-caption mt-1">{t('health.ev.orgNotLoadedNote', { org: view.org })}</p>}
         <p className="text-text-secondary text-caption mt-2">
           {known.count === null ? t('health.ev.knownUnknown') : t('health.ev.known', { count: formatCount(known.count) })}
+          {known.retained && <>{' · '}<KnownTime known={known} /></>}
           {' · '}
           {t('health.ev.listScope', { org: view.org })}
+          <RetainedNote known={known} />
         </p>
       </div>
       <FieldMeanings receipts={false} />
@@ -626,17 +723,20 @@ function LaunchBody({ view, snapshot, windowLabel, windowMs, onChange, onLeave, 
   );
 }
 
-function ReceiptBody({ view, snapshot, windowMs, onChange, restore, onRestored, duration }: EvidenceDrawerProps & { view: EvidenceView }): JSX.Element {
+function ReceiptBody({ view, snapshot, windowMs, onChange, restore, onRestored, duration, lastKnown }: EvidenceDrawerProps & { view: EvidenceView; lastKnown: LastKnown }): JSX.Element {
   const { t, locale } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const cursor = view.cursors[view.page] ?? null;
   const q: MetricsQuery<HealthEvidencePage<HostSessionReceiptSummary>> = useReceiptEvidencePage(cursor, view.epoch);
   const data = q.data;
-  const paging = usePaging(view, onChange, headingRef, listRef, windowMs);
+  const paging = usePaging(view, onChange, headingRef, listRef, windowMs, !!data || q.isError);
   useListRestore(listRef, !!data, restore, onRestored);
   const receipts = snapshot?.host_sessions?.receipts;
-  const known: KnownFact = { count: receipts ? receipts.published_total : null, observedAt: receipts?.observed_at ?? null };
+  const known = pickKnown(
+    { count: receipts ? receipts.published_total : null, observedAt: receipts?.observed_at ?? null, complete: !!receipts },
+    lastKnown.receipts,
+  );
 
   let body: ReactNode;
   if (q.isError) body = <LimitNotice limit={classifyLimit(q.error)} known={known} org={null} onRestart={paging.restart} receipts />;
@@ -644,7 +744,7 @@ function ReceiptBody({ view, snapshot, windowMs, onChange, restore, onRestored, 
   else if (!data.source_available) body = <LimitNotice limit="unavailable" known={known} org={null} onRestart={paging.restart} receipts />;
   else if (data.items.length === 0 && view.page === 0) {
     body = (
-      <div role="status" data-empty="none" className="border-border-default mt-4 rounded-md border p-3">
+      <div role="status" data-empty="none" data-page-dest tabIndex={-1} className="border-border-default mt-4 rounded-md border p-3 outline-none">
         <p className="text-text-primary text-body-sm font-semibold"><span aria-hidden="true">○ </span>{t('health.ev.empty.noneTitle')}</p>
         <p className="text-text-primary text-body-sm mt-1">{t('health.ev.rc.empty')}</p>
       </div>
@@ -663,8 +763,10 @@ function ReceiptBody({ view, snapshot, windowMs, onChange, restore, onRestored, 
     <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-4" data-testid="evidence-list">
       <p className="text-text-secondary text-caption">
         {known.count === null ? t('health.ev.knownUnknown') : t('health.ev.rc.known', { count: formatCount(known.count) })}
+        {known.retained && <>{' · '}<KnownTime known={known} /></>}
         {' · '}
         {data?.observed_at ? t('health.ev.rc.published', { time: fmtTime(data.observed_at, locale) }) : t('health.observed.never')}
+        <RetainedNote known={known} />
       </p>
       <FieldMeanings receipts />
       {body}

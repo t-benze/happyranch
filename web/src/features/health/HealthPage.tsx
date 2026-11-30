@@ -340,7 +340,11 @@ export function HealthPage(): JSX.Element {
   const [selectedAt, setSelectedAt] = useState<number | null>(initial?.selectedAt ?? null);
   const [listRestore, setListRestore] = useState(view && initial && 'href' in initial ? { listScroll: initial.listScroll, focus: initial.focus } : null);
   const pageRestore = useRef(initial && 'href' in initial ? { scroll: initial.pageScroll, focus: view ? null : initial.focus } : null);
-  const [returnFocusId, setReturnFocusId] = useState<string | null>(view ? `health-ev-trigger-${view.kind}` : null);
+  // Close returns to the control that originally opened the drawer; a direct
+  // URL entry (no snapshot) has no opener, so it uses the kind's tile button.
+  const [returnFocusId, setReturnFocusId] = useState<string | null>(
+    !view ? null : initial && 'href' in initial && initial.opener ? initial.opener : `health-ev-trigger-${view.kind}`,
+  );
   const scrollerRef = useRef<HTMLDivElement>(null);
   useEffect(() => clearReturn(), []);
 
@@ -396,8 +400,9 @@ export function HealthPage(): JSX.Element {
       pageScroll: scrollerRef.current?.scrollTop ?? 0,
       listScroll,
       focus: focusId,
+      opener: view ? returnFocusId : null,
     });
-  }, [location.pathname, location.search, view, selectedAt]);
+  }, [location.pathname, location.search, view, selectedAt, returnFocusId]);
   const onRestored = useCallback(() => setListRestore(null), []);
   const clock: LiveClock = { asOf: snapshot?.as_of, receivedAt: liveQ.dataUpdatedAt, now };
   const windowLabel = t(win.label);
