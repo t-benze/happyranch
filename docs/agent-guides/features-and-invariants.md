@@ -3376,6 +3376,43 @@ otherwise inadmissible names does not grant upload admission or MIME support.
 Focused synthetic checks: `uv run python scripts/verify_attachment_downloads.py`;
 these do not run in lint-only merge CI or start a live daemon.
 
+### Thread attachment viewer (THR-413 Phase 1)
+
+On the thread detail page, activating a message attachment chip
+(`MessageBubble` `onAttachmentOpen`) or a rail Attachments entry opens the same
+in-page viewer (`web/src/features/threads/AttachmentViewer.tsx`); opening never
+downloads. Download is an explicit button in the viewer header. Contract:
+
+- Bytes come from the same authenticated fetch Download uses
+  (`artifacts.fetchThreadAttachmentBlob` / `fetchArtifactBlob` →
+  `fetchDownloadBlob` in `web/src/lib/api/artifacts.ts`): bearer token, one
+  re-send after a 401, pinned-target fencing and `parseArtifactError`. No new
+  route or public URL. Reads are bounded by the family budget
+  (`web/src/lib/attachmentPreview.ts`; the reader is cancelled past it); object
+  URLs are revoked on change and close.
+- Families: formatted Markdown (≤ 262,144 bytes; larger is shown as text with
+  the partial notice), escaped text/code/JSON/CSV/YAML/log/diff and HTML
+  source (≤ 1 MiB fetched, ≤ 200,000 code points / 10,000 lines shown), raster
+  images (≤ 20 MiB, ≤ 40 MP), static SVG only as `<img>` from a blob URL
+  (≤ 1 MiB), PDF (≤ 50 MiB; pdfjs-dist, lazy chunk, bundled same-origin worker,
+  current page only, ≤ 16 MP per page), native `<audio>`/`<video>` without
+  autoplay. Everything else is download-only.
+- A source-access result (401 sign-in, 403 denied, 404 missing, 410
+  expired/deleted) wins over every renderer fallback; unsupported and
+  over-budget files are probed with a zero-byte read first. Sign-in/denied hide
+  the filename and metadata and disable Download with an adjacent reason.
+- Markdown runs in `Markdown`'s `attachmentDocument` mode: raw HTML is never
+  rendered, no image loads (alt text + "Remote image not loaded"), no Mermaid,
+  and only absolute http(s) links are links (visibly external,
+  `target="_blank" rel="noopener noreferrer"`); every other target is inert text.
+- Radix dialog with `aria-modal`, focus trap and inert background; initial focus
+  on the title; Esc/Close return focus to the opener without moving the
+  transcript scroll or the reply draft; backdrop clicks do nothing. Narrow
+  screens (< 640px) use a full-viewport layout with 44px targets.
+- Native shells: their CSP (`img-src 'self' data: blob:`, no `media-src`)
+  allows blob images but not blob audio/video, so media there falls back to the
+  "can't play" state with Download. Browser mode has no CSP.
+
 The web thread composer (`web/src/design-system/patterns/Composer.tsx`), the thread detail page
 (`web/src/features/threads/ThreadsPage.tsx`) and the new-thread dialog
 (`web/src/shared/threads/NewThreadDialog.tsx`) upload each selected file to the org-shared

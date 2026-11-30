@@ -67,6 +67,7 @@ import { ArchiveDialog } from './ArchiveDialog';
 import { InviteDialog } from './InviteDialog';
 import { GuestInviteDialog } from './GuestInviteDialog';
 import { GuestSeats } from './GuestSeats';
+import { AttachmentViewer } from './AttachmentViewer';
 import {
   guestEndCauseLabel,
   guestErrorKey,
@@ -1288,6 +1289,9 @@ function DetailColumn({
   // Real produced artifacts aggregated from the transcript (THREADDET-02).
   // Computed before the early returns so the hook order stays stable.
   const artifacts = useMemo(() => collectThreadArtifacts(messages), [messages]);
+  // THR-413: the attachment shown in the in-page viewer (message chips and the
+  // rail Attachments list open the same viewer); null = closed.
+  const [viewerAttachment, setViewerAttachment] = useState<ThreadAttachment | null>(null);
   // Latest responder state per agent — feeds the participants rail status
   // column (honest, derived from the same responder_status the strip shows).
   const statusByAgent = useMemo(() => latestResponderStatusByAgent(messages), [messages]);
@@ -1492,6 +1496,7 @@ function DetailColumn({
               nowMs={nowMs}
               replyDelivery={replyDelivery}
               guests={guests}
+              onOpenAttachment={setViewerAttachment}
             />
           </div>
           {/* THR-376 .composer: border-top wrapper, padding 12/28/16 (14px sides
@@ -1717,19 +1722,30 @@ function DetailColumn({
           </div>
 
           {/* Artifacts — real attachments produced across the transcript,
-              deduped by artifact_name; rendered only when some exist. Neutral
-              text entries (the transcript bubbles carry the download links). */}
+              deduped by artifact_name; rendered only when some exist. Each
+              entry opens the same in-page attachment viewer as the message
+              chips (THR-413); opening never downloads. */}
           {artifacts.length > 0 && (
             <div>
               <h3 className={RAIL_LABEL}>{t('threads.page.rail.artifacts')}</h3>
               <ul>
                 {artifacts.map((a) => (
-                  <li
-                    key={a.thread_attachment_id ?? a.artifact_name}
-                    className="text-text-secondary text-body-sm block truncate py-0.5"
-                    title={a.display_name}
-                  >
-                    {a.display_name}
+                  <li key={a.thread_attachment_id ?? a.artifact_name}>
+                    {slug && threadId ? (
+                      <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        onClick={() => setViewerAttachment(a)}
+                        className="text-text-secondary text-body-sm hover:text-text-primary focus-visible:ring-ring block w-full cursor-pointer truncate rounded-sm py-0.5 text-left focus-visible:ring-2 focus-visible:outline-none"
+                        title={a.display_name}
+                      >
+                        {a.display_name}
+                      </button>
+                    ) : (
+                      <span className="text-text-secondary text-body-sm block truncate py-0.5" title={a.display_name}>
+                        {a.display_name}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -1772,6 +1788,14 @@ function DetailColumn({
           onClose={() => setGuestDialog(null)}
         />
       )}
+      {slug && threadId && (
+        <AttachmentViewer
+          attachment={viewerAttachment}
+          slug={slug}
+          threadId={threadId}
+          onClose={() => setViewerAttachment(null)}
+        />
+      )}
     </section>
   );
 }
@@ -1790,9 +1814,11 @@ interface TranscriptProps {
   replyDelivery: ReplyDeliveryEntry[];
   /** Desktop-app guest seats (THR-362): labels for `guest:` speakers/events. */
   guests?: ThreadGuest[];
+  /** Open the in-page attachment viewer (THR-413) for a message chip. */
+  onOpenAttachment?: (attachment: ThreadAttachment) => void;
 }
 
-function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, replyDelivery, guests }: TranscriptProps): JSX.Element {
+function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment }: TranscriptProps): JSX.Element {
   const { t, locale } = useTranslation();
   const guestLabels = useMemo(() => guestLabelMap(guests), [guests]);
   const endRef = useRef<HTMLDivElement>(null);
@@ -1936,13 +1962,7 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
               }}
               formatTimestamp={formatTime}
               formatTimestampTitle={formatTitle}
-              onAttachmentDownload={slug && threadId ? (attachment) => {
-                if (attachment.thread_attachment_id) {
-                  artifactsApi.downloadThreadAttachment(slug, threadId, attachment.thread_attachment_id, attachment.display_name);
-                } else {
-                  artifactsApi.downloadArtifact(slug, attachment.artifact_name);
-                }
-              } : undefined}
+              onAttachmentOpen={slug && threadId ? onOpenAttachment : undefined}
             />
           );
           const receipts = m.kind === 'message' && (

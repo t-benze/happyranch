@@ -39,11 +39,11 @@ interface MessageBubbleProps {
   /** Used for `system` variant — a pre-rendered one-line description. */
   systemDescription?: React.ReactNode;
   attachments?: ThreadAttachment[];
-  /** Called when the user clicks an attachment chip. The owner wires this to
-   *  an authed download action (e.g. artifactsApi.downloadArtifact or
-   *  artifactsApi.downloadThreadAttachment). The full attachment object is
-   *  passed so the handler can branch on thread_attachment_id vs artifact_name. */
-  onAttachmentDownload?: (attachment: ThreadAttachment) => void;
+  /** Called when the user activates an attachment chip. The owner opens the
+   *  in-page attachment viewer (THR-413); opening never downloads — Download
+   *  is an explicit action inside the viewer. The full attachment object lets
+   *  the handler branch on thread_attachment_id vs artifact_name. */
+  onAttachmentOpen?: (attachment: ThreadAttachment) => void;
   /**
    * Optional localized product copy (THR-118 W3a). Omitted fields keep the
    * historical English copy.
@@ -103,7 +103,7 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
     body,
     declineReason,
     attachments,
-    onAttachmentDownload,
+    onAttachmentOpen,
   } = props;
 
   const attachmentRow = variant !== 'decline' && attachments && attachments.length > 0 && (
@@ -114,7 +114,8 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
           <button
             type="button"
             key={attachment.thread_attachment_id ?? attachment.artifact_name}
-            onClick={() => onAttachmentDownload?.(attachment)}
+            onClick={() => onAttachmentOpen?.(attachment)}
+            aria-haspopup="dialog"
             className="border-border-subtle bg-surface-raised text-caption hover:bg-surface-hover inline-flex max-w-full items-center gap-2 rounded-md border px-2 py-1 cursor-pointer"
           >
             <span className="max-w-64 truncate">{attachment.display_name}</span>

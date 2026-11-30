@@ -80,6 +80,18 @@ const DialogContent = React.forwardRef<
 ));
 DialogContent.displayName = DialogPrimitive.Content.displayName;
 
+/**
+ * Unstyled dialog surface for callers that own their whole layout (e.g. the
+ * THR-413 attachment viewer): Radix role=dialog, aria-modal, focus trap and
+ * inert background, but no preset geometry, padding or built-in close control.
+ * Render it inside <DialogPortal> after a <DialogOverlay />.
+ */
+const DialogSurface = React.forwardRef<
+  React.ElementRef<typeof DialogPrimitive.Content>,
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
+>((props, ref) => <DialogPrimitive.Content ref={ref} {...props} />);
+DialogSurface.displayName = 'DialogSurface';
+
 const DialogHeader = ({
   className,
   ...props
@@ -133,6 +145,7 @@ export {
   DialogClose,
   DialogOverlay,
   DialogContent,
+  DialogSurface,
   DialogHeader,
   DialogFooter,
   DialogTitle,

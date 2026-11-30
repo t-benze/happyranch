@@ -9,7 +9,7 @@ import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 import rehypeHighlight from 'rehype-highlight';
 import { Suspense, lazy, createContext, useContext, type ComponentProps } from 'react';
-import { ImageOff } from 'lucide-react';
+import { ExternalLink, ImageOff } from 'lucide-react';
 
 const Mermaid = lazy(() => import('./Mermaid'));
 // Only this Markdown instance's optional chrome copy crosses the stable renderer.
@@ -152,14 +152,111 @@ function sourceMentions(body: string) {
   };
 }
 
-export function Markdown({ body, threadMentions = false, mermaidLoadingLabel = 'Rendering diagram…', remoteImageLabel = 'Remote image not loaded' }: {
+/**
+ * Attachment-document mode (THR-413 viewer). The Markdown is an untrusted file,
+ * not a thread message, so the rules are stricter than {@link MarkdownLink} /
+ * {@link MarkdownImage}:
+ *   - no image ever loads (remote, relative or same-origin): alt text plus the
+ *     "Remote image not loaded" label, with no load control;
+ *   - only an absolute http(s) link is a link. It is visibly external and opens
+ *     only on deliberate activation, in a new browsing context with no opener
+ *     or referrer (the app's existing `target="_blank" rel="noopener
+ *     noreferrer"` path; the native shells hand such a link to the system
+ *     browser). Every other href (javascript:, data:, file:, relative,
+ *     fragment, mailto…) renders as inert text;
+ *   - no Mermaid/diagram execution; raw HTML is never rendered (react-markdown
+ *     without rehype-raw drops it).
+ */
+interface DocumentLabels {
+  remoteImage: string;
+  externalLink: string;
+}
+const DocumentLabelsContext = createContext<DocumentLabels>({
+  remoteImage: 'Remote image not loaded',
+  externalLink: 'External link — opens outside HappyRanch',
+});
+
+function isExternalHttp(href: string): boolean {
+  if (!/^https?:\/\//i.test(href.trim())) return false;
+  try {
+    const url = new URL(href);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function DocumentLink(props: ComponentProps<'a'> & { node?: unknown }): JSX.Element {
+  const labels = useContext(DocumentLabelsContext);
+  const { node: _node, children, href, title } = props;
+  if (typeof href === 'string' && isExternalHttp(href)) {
+    return (
+      <InsideLink.Provider value>
+        <a href={href} title={title} target="_blank" rel="noopener noreferrer" data-external-link="">
+          {children}
+          <ExternalLink aria-hidden="true" className="gl-prose-external-icon" />
+          <span className="sr-only"> ({labels.externalLink})</span>
+        </a>
+      </InsideLink.Provider>
+    );
+  }
+  return <span className="gl-prose-inert-link" data-inert-link="">{children}</span>;
+}
+
+function DocumentImage(props: ComponentProps<'img'> & { node?: unknown }): JSX.Element {
+  const labels = useContext(DocumentLabelsContext);
+  const alt = typeof props.alt === 'string' ? props.alt.trim() : '';
+  return (
+    <span className="gl-prose-remote-image" data-remote-image="blocked">
+      <ImageOff aria-hidden="true" className="gl-prose-remote-image-icon" />
+      {alt && <span className="gl-prose-remote-image-alt">{alt}</span>}
+      <span className="gl-prose-remote-image-label">{labels.remoteImage}</span>
+    </span>
+  );
+}
+
+function DocumentCode(props: ComponentProps<'code'> & { node?: unknown }): JSX.Element {
+  const { node: _node, children, className, ...rest } = props;
+  return <code className={className} {...rest}>{children}</code>;
+}
+
+export function Markdown({
+  body,
+  threadMentions = false,
+  mermaidLoadingLabel = 'Rendering diagram…',
+  remoteImageLabel = 'Remote image not loaded',
+  attachmentDocument = false,
+  externalLinkLabel = 'External link — opens outside HappyRanch',
+}: {
   body: string;
   threadMentions?: boolean;
   /** App-owned loading chrome only; authored Markdown stays verbatim. */
   mermaidLoadingLabel?: string;
   /** App-owned placeholder label for a blocked third-party image. */
   remoteImageLabel?: string;
+  /**
+   * Render an untrusted attachment file (THR-413 viewer) under the stricter
+   * document rules above instead of the thread-message rules.
+   */
+  attachmentDocument?: boolean;
+  /** App-owned accessible suffix for an external link in attachment-document mode. */
+  externalLinkLabel?: string;
 }): JSX.Element {
+  if (attachmentDocument) {
+    return (
+      <div className="gl-prose gl-prose-document">
+        <DocumentLabelsContext.Provider value={{ remoteImage: remoteImageLabel, externalLink: externalLinkLabel }}>
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            rehypePlugins={[[rehypeHighlight, { ignoreMissing: true, detect: false }]]}
+            components={{ code: DocumentCode, a: DocumentLink, img: DocumentImage }}
+          >
+            {body}
+          </ReactMarkdown>
+        </DocumentLabelsContext.Provider>
+      </div>
+    );
+  }
   return (
     <div className="gl-prose">
       <MermaidLoadingLabel.Provider value={mermaidLoadingLabel}>

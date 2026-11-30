@@ -25,3 +25,12 @@
 .gl-prose .gl-prose-mermaid { background: var(--color-surface-raised); border: 1px solid var(--color-border-subtle); border-radius: 6px; padding: 0.8em; overflow-x: auto; }
 .gl-prose .gl-prose-mermaid-loading,
 .gl-prose .gl-prose-mermaid-failed { color: var(--color-text-muted); font-style: italic; }
+/* THR-413 attachment viewer: an untrusted Markdown file read as a document
+   (76ch reading column at 16 / 1.7). External links carry an icon; any other
+   link target renders as inert text. */
+.gl-prose-document { font-size: 16px; line-height: 1.7; max-width: 76ch; margin-inline: auto; }
+.gl-prose-document h1 { font-family: var(--font-display); font-weight: 500; font-size: 2em; }
+.gl-prose-document h2 { font-size: 1.3em; }
+.gl-prose-document p { margin: 0.75em 0; }
+.gl-prose .gl-prose-external-icon { display: inline-block; width: 0.8em; height: 0.8em; margin-left: 0.2em; vertical-align: -0.05em; }
+.gl-prose .gl-prose-inert-link { color: var(--color-text-secondary); }

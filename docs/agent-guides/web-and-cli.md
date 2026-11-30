@@ -244,7 +244,8 @@ is unchanged.
 `request()` throws `NativeRecoveryError` (a subclass of `ApiError` with the
 same status/code/detail plus `recovery`), so existing per-feature handling
 still applies. The direct-fetch artifacts calls (upload, list, download,
-thread-attachment download, delete), `tasks.uploadTaskAttachment`, the bearer
+thread-attachment download and the attachment viewer's byte fetch, which
+share one `fetchDownloadBlob` path, delete), `tasks.uploadTaskAttachment`, the bearer
 bootstrap and both SSE helpers (`subscribeSSE` and
 `features/jobs/jobEventsHook.ts`) record the same state. A recovery answer is
 never an auth failure: it never clears or re-acquires the bearer and never
