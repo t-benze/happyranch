@@ -38,6 +38,9 @@ with their retired transports; generic stored source integrity remains.
 Old document revision storage and template compilation models retire with their
 semantic consumers. Current sequential definitions keep their own compiler pins.
 
+Old draft/review dispatch and receipt service classes retire after their
+mounts. Their dormant rows do not regain execution or callback authority.
+
 ## Retired document transports — THR-336 cleanup B
 
 The legacy template publication, activation, selected review request, author

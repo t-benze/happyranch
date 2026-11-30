@@ -315,18 +315,6 @@ def review_row(conn: sqlite3.Connection, operation: dict) -> dict | None:
         request_digest=staged['request_digest'], created_at=operation['created_at'])
 
 
-def selected_subject(conn: sqlite3.Connection, scope: dict) -> tuple[dict, dict]:
-    if review_family(scope) == 3:
-        operation = _record(conn, 'workflow_document_revision_operations', scope['revision_operation_id'])
-        proof = validate_revision_record(conn, operation, expected_org_slug=scope['org_slug'])
-        row = review_row(conn, operation)
-        if row is None:
-            raise ValueError(CODE)
-        return row, proof
-    row = _record(conn, 'workflow_author_handoffs', scope['handoff_id'])
-    return row, _handoff_record(conn, row, expected_org_slug=scope['org_slug'])
-
-
 def revision_review_scope(*, row: dict, proof: dict, context: dict, contract: dict, role: str,
                           request_id: str, round_id: str, binding: dict, generation: int) -> dict:
     pins = proof['pins']

@@ -95,14 +95,6 @@ def review_scope(*, row: dict, proof: dict, context: dict, contract: dict, role:
                                  role=role, request_id=request_id, round_id=round_id, binding=binding)
 
 
-def subject_proof(conn: sqlite3.Connection, row: dict) -> dict:
-    if row['revision'] == 2:
-        from runtime.workflows.revisions import validate_revision_record
-        operation = _record(conn, 'workflow_document_revision_operations', row['id'])
-        return validate_revision_record(conn, operation, expected_org_slug=row['org_slug'])
-    return _handoff_record(conn, row, expected_org_slug=row['org_slug'])
-
-
 def history_successor(conn: sqlite3.Connection, instance_id: str, *, fulfilled: bool = False) -> bool:
     from runtime.workflows.revisions import successor_for_history
     row = successor_for_history(conn, instance_id)
