@@ -1803,6 +1803,9 @@ periodic writer call the shared `compose_metrics_snapshot(state)` helper in
 `runtime/daemon/metrics_store.py` so the persisted payload stays byte-identical
 to the live route response.
 
+`jobs_in_flight` is the exact count of jobs with `status=running` across all
+loaded orgs, without the job list's pagination limit.
+
 The store is constructed at daemon startup on `DaemonState` (from
 `DaemonState.from_runtime` or `DaemonState.idle`). Schema creation is
 idempotent (`CREATE TABLE IF NOT EXISTS`); re-initializing the store after a
