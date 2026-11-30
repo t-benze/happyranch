@@ -952,7 +952,7 @@ profile removal, custom-skill retire/restore, Organization's Work Hours
 toggle; the registry never marks these `failed`) shows “… Change this on
 {Host}. Nothing was sent.” / “… 未发送任何内容。” for the latest request; the
 next request clears it. The ownerless Create organization (Add organization,
-onboarding) form and the Create team / Create agent form (itself an
+onboarding) form and the Create agent form (itself an
 `agents.create` config owner, see below; a remote refusal is not sent, so it
 registers no unknown result) use `useRemoteRefusal`: they keep the entered
 fields and show the refused copy at once, before status reports the remote
@@ -2017,21 +2017,26 @@ source. Final independent full review/QA, applicable checks/hooks and guarded
 merge remain required. Source publication authorizes no deployment.
 See the [current naming contract](../specs/2026-10-09-identity-names-core.md).
 
-## Founder Create team / Create agent dialog
+## Founder Create agent dialog
 
-Agents (header and empty roster) offers **Create team** and **Create agent**,
-which open ONE shared surface (`features/agents/AddAgentDialog.tsx`, presentation
+Agents (header and empty roster) offers ONE creation action, **Create agent**
+(Founder THR-402 seq51; no separate Create team action), with the hint "To
+create a team, create its manager." (`agents.create.teamHint`, also shown where
+the form lists teams or has none). It opens ONE surface (`features/agents/AddAgentDialog.tsx`, presentation
 in `createParts.tsx`; rules in `createAgentForm.ts`, checked by
 `web/scripts/create-agent-form.test.mjs`). Layout follows Claude Design v1.1
 (Founder THR-402 seq33): a right-anchored drawer (desktop) / full-height sheet
 (phone) with Computer and Organization chips, groups Team and role → Agent
 responsibilities → Runtime, a live review rail whose rows each have Edit (focus
 only; a closed disclosure is opened first), and a footer status line + Cancel +
-the outcome-named action. Create team shows the fixed relationship and sends
-`new_team`; Create agent asks "What will this agent do?" (Worker default) with
-team cards naming each team's manager (no implicit selection, except the
-team-success follow-on, which preselects its confirmed team) and sends `team`;
-choosing Manager there switches to `new_team`. Exactly one is sent.
+the outcome-named action. The role choice is at the top ("What will this agent
+do?"): Worker (default, "Joins an existing team") shows team cards naming each
+team's manager (no implicit selection, except the team-success follow-on, which
+preselects its confirmed team), sends `team` and its action reads Create agent;
+Manager ("Creates and leads a new team") shows the new team name field with
+"Creating this manager also creates their team.", sends `new_team` and its
+action reads Create manager and team. Exactly one is sent. An empty worker team
+list offers Choose Manager instead.
 Disclosure state (executor list, example, review instructions, submitted details,
 Finish setup) is React state, so a locale change keeps it, focus and caret.
 Format/required errors show after input or a Create attempt; an attempt focuses

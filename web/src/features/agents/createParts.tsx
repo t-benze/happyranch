@@ -1,5 +1,5 @@
 /**
- * Presentational pieces of the Create team / Create agent surface (THR-402
+ * Presentational pieces of the Create agent surface (THR-402
  * design v1.1). Props in, JSX out: every string arrives localized from
  * `AddAgentDialog`, which owns state, validation and submission.
  */
@@ -142,15 +142,12 @@ export function OptionCard({
   );
 }
 
-/** "A new team starts with one new manager." (Create team only). */
-export function FixedRelationship({ title, body }: { title: string; body: string }): JSX.Element {
+/** "Creating this manager also creates their team." (Manager role only). */
+export function ManagerCreatesTeam({ children }: { children: ReactNode }): JSX.Element {
   return (
-    <div data-testid="create-role-fixed" className="bg-info-soft mt-3.5 flex items-start gap-3 rounded-md px-3.5 py-3">
+    <div data-testid="create-manager-team" className="bg-info-soft mt-3.5 flex items-start gap-3 rounded-md px-3.5 py-3">
       <Users aria-hidden="true" className="text-text-secondary mt-0.5 h-4 w-4 shrink-0" />
-      <div className="min-w-0">
-        <p className="text-text-primary text-sm font-semibold">{title}</p>
-        <p className="text-text-secondary text-xs">{body}</p>
-      </div>
+      <p className="text-text-primary min-w-0 text-sm font-semibold">{children}</p>
     </div>
   );
 }
