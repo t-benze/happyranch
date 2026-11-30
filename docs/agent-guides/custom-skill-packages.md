@@ -6,6 +6,14 @@ the same complete package snapshot. Ownership, maintainers, provenance,
 validation/pointer selection and default-hidden eligibility remain unchanged.
 This format grants no tools or permissions.
 
+For when a practice should become a skill, overlap checks, trigger wording,
+instruction structure, version/maintainer follow-through and originating-thread
+reporting, use the bundled [create-skill authoring guidance](../../runtime/skills/bundled/create-skill/SKILL.md#author-a-useful-skill).
+Its [authoring examples](../../runtime/skills/bundled/create-skill/references/authoring.md)
+include a compact template and should-trigger/should-not-trigger cases. Keep
+the main SKILL.md concise and move longer examples/checklists into the flat
+text references described here.
+
 ```json
 {
   "slug": "review-guide",
