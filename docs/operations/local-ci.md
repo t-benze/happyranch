@@ -476,6 +476,16 @@ companion/browser transition.
 
 ## Focused automatic host-cleanup companion recovery
 
+Task-owner recovery uses the same standalone synthetic-org/native-I/O venue:
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.TaskCleanupRecoveryTests -v
+```
+
+It covers prior-boot closure, exact launch/current-row binding, incomplete native
+coverage, later owners, same-key uncertain COMMIT/unlink recovery, preserved budgets
+and independent job rows. It starts no live daemon, provider or general integration.
+
 ```bash
 uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests -v
 ```

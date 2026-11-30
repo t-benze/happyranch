@@ -1,0 +1,84 @@
+{
+  "causes": [
+    {
+      "code": "launch_uncertain",
+      "generation": 3
+    }
+  ],
+  "generation": 17,
+  "last_checked_at": 1.1,
+  "latest_observation": {
+    "active_state": "inactive",
+    "boot_id": "12345678-1234-1234-1234-123456789abc",
+    "cgroup_device": null,
+    "cgroup_inode": null,
+    "cgroup_result": "absent",
+    "control_group": "",
+    "finished_at": 1.1,
+    "identity_matches": true,
+    "invocation_id": "",
+    "members": [],
+    "membership": "empty",
+    "original_checks": [
+      {
+        "observed_start": null,
+        "observed_state": null,
+        "original": {
+          "pid": 123,
+          "start_identity": "1"
+        },
+        "result": "absent"
+      }
+    ],
+    "process_checks_complete": true,
+    "started_at": 1.0,
+    "sub_state": "dead",
+    "survivor_checks": [],
+    "unit": "happyranch-session-TASK-synthetic.scope",
+    "unit_result": "not_found",
+    "unit_terminal": true
+  },
+  "original_observation": null,
+  "owner": {
+    "agent_id": "worker",
+    "attempt_id": "dddddddddddddddddddddddddddddddd",
+    "database": "/synthetic/runtime/org.db",
+    "invocation_id": null,
+    "org": "synthetic",
+    "preparation_id": "cccccccccccccccccccccccccccccccc",
+    "runtime": "/synthetic/runtime",
+    "session_id": "synthetic-session",
+    "thread_id": null
+  },
+  "phase": "publish_pending",
+  "prelaunch_closed": false,
+  "record_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "remembered_complete": true,
+  "remembered_processes": [],
+  "reserved_unit": "happyranch-session-TASK-synthetic.scope",
+  "retry_index": 5,
+  "target": {
+    "backend": "linux-systemd-cgroup-v2",
+    "backend_version": "0.1",
+    "boot_id": "12345678-1234-1234-1234-123456789abc",
+    "cgroup_device": 1,
+    "cgroup_inode": 1,
+    "cgroup_root": "/sys/fs/cgroup",
+    "expected_cgroup": "/synthetic.slice/happyranch-session-TASK-synthetic.scope",
+    "invocation_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "original_processes": [
+      {
+        "pid": 123,
+        "start_identity": "1"
+      }
+    ],
+    "parent_cgroup": "/synthetic.slice",
+    "parent_device": 1,
+    "parent_inode": 1,
+    "prelaunch_absent": true,
+    "root_device": 1,
+    "root_inode": 1,
+    "unit": "happyranch-session-TASK-synthetic.scope"
+  },
+  "version": 1
+}
