@@ -2264,6 +2264,8 @@ class SchemaMixin:
                 retired_reason      TEXT,
                 purged_at           TEXT,
                 purge_id            TEXT,
+                owner_team          TEXT,
+                maintainer_agent    TEXT,
                 FOREIGN KEY (current_version_id) REFERENCES custom_skill_versions(id)
             );
             CREATE UNIQUE INDEX IF NOT EXISTS idx_custom_skills_org_slug
@@ -2414,6 +2416,8 @@ class SchemaMixin:
         for ddl in (
             "ALTER TABLE custom_skills ADD COLUMN purged_at TEXT",
             "ALTER TABLE custom_skills ADD COLUMN purge_id TEXT",
+            "ALTER TABLE custom_skills ADD COLUMN owner_team TEXT",
+            "ALTER TABLE custom_skills ADD COLUMN maintainer_agent TEXT",
         ):
             try:
                 self._conn.execute(ddl)

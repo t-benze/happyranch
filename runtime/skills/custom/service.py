@@ -80,9 +80,11 @@ def create_version(conn, *, skill_id: str, skill_md: str, actor_kind: str,
 
 
 def append_event(conn, skill_id: str, event_type: str, actor: str, version_id: int | None,
-                 *, task_id: str | None = None, session_id: str | None = None) -> None:
-    conn.execute("INSERT INTO custom_skill_events (skill_id,event_type,actor,version_id,created_at,task_id,session_id) VALUES (?,?,?,?,?,?,?)",
-                 (skill_id, event_type, actor, version_id, now(), task_id, session_id))
+                 *, task_id: str | None = None, session_id: str | None = None,
+                 metadata: dict | None = None) -> None:
+    conn.execute("INSERT INTO custom_skill_events (skill_id,event_type,actor,version_id,created_at,task_id,session_id,metadata_json) VALUES (?,?,?,?,?,?,?,?)",
+                 (skill_id, event_type, actor, version_id, now(), task_id, session_id,
+                  json.dumps(metadata) if metadata is not None else None))
 
 
 def current(conn, skill_id: str):

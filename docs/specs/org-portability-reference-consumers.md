@@ -1066,6 +1066,20 @@ emitted column, no phantom mapping key, and no blank/unknown classification —
 all passed. This is the auditable completeness proof; it is produced by running
 the command, not by hand.
 
+### THR-203 maintenance columns added after the recorded inventory
+
+The historical 351-column emission and its digest above remain the original
+record. The additive custom-skill maintenance migration adds these columns:
+
+| Column | Type | Classification | Consumer |
+| --- | --- | --- | --- |
+| `custom_skills.owner_team` | nullable TEXT | no-fs-consumer:identity | Current team-manager lookup for agent appends; no filesystem resolution. |
+| `custom_skills.maintainer_agent` | nullable TEXT | no-fs-consumer:identity | Exact Founder-assigned permanent agent ID for appends; no filesystem resolution. |
+
+Both values travel as ordinary database identity metadata. Neither constructs
+an artifact path or changes C11/C12 content storage. This addition does not
+rerun or claim a new completeness proof for the historical inventory.
+
 ### Legacy-table enumeration (dormant-legacy — not in the 351-column fresh schema)
 
 A pre-retirement DB contains tables beyond the 28 `_create_tables()` tables.

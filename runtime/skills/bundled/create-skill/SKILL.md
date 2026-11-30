@@ -137,9 +137,11 @@ A valid candidate also updates the catalog description from its frontmatter.
 
 ## Updating your skill
 
-Use the same `skills create` command and slug with changed `skill_md`. Only the
-originating agent may append a new immutable version; another agent or a
-human-originated skill returns 403 `not_origin_owner`. A valid version becomes
+Use the same `skills create` command and slug with changed `skill_md`. An agent
+may append when it is the still-enrolled origin, the current executable manager
+of the agent-origin skill's owner team, or the maintainer explicitly assigned by
+the Founder. Human-origin skills require an explicit maintainer assignment.
+Other callers receive 403 `not_skill_maintainer`. A valid version becomes
 current; an invalid version is retained only as evidence when a current version
 already exists. Byte-identical current or historical content returns 409
 `version_content_exists`.
@@ -162,7 +164,7 @@ validation, so a brief emptied during validation is also refused.
 ## Error handling
 
 - Missing `--from-file` or `--session-id` → argparse exit 2; supply both flags.
-- `not_origin_owner` (403) → append only to your own originated skill, or use a new slug.
+- `not_skill_maintainer` (403) → append only as the enrolled origin, owner-team manager, or Founder-assigned maintainer; otherwise ask the Founder to assign a maintainer.
 - `session_not_current` (403) → stop; use only the injected current session, never borrow another SID.
 - `recovery_purpose_forbidden` (403) → author only from an ordinary active task session.
 - `task_not_found` (422) → report the missing bound task; do not invent task identity.
