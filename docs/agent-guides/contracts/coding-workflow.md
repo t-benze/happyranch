@@ -64,6 +64,9 @@ library definitions retire after their final old callers. Current native
 completion, typed storage and retained-absence helpers remain in their existing
 providers with unchanged validation and allowance.
 
+Old source/capability/setup replay is removed. All six native storage tuples
+stay in their original provider for current validation and retained absence.
+
 ## R2 B2+B3 Start@2
 
 THR-336 msg472 current precedence for Coding v3: each launch must supply all four

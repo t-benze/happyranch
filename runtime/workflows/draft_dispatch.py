@@ -18,12 +18,3 @@ if TYPE_CHECKING:
     from runtime.daemon.org_state import OrgState
     from runtime.platform.session_backend import RunningHandle
     from runtime.workflows.authority import AuthorityAdmissionCapture
-
-
-def canonical_bytes(value: object) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, allow_nan=False).encode("utf-8")
-
-
-def digest(value: bytes) -> str:
-    return hashlib.sha256(value).hexdigest()

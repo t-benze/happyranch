@@ -25,19 +25,14 @@ from datetime import datetime
 
 from runtime.workflows._read_exhaustion import check as _budget_check
 
-from runtime.workflows.coding_saved_records import (
-    CodingSavedRecordError, read_saved_issuance, read_saved_setup,
-)
 
 _VALUE_LIMIT = 1048576
-_ROW_LIMIT = 1024
 _BYTE_LIMIT = 16 * _VALUE_LIMIT
 _CALL_ROW_LIMIT = 8192
 # Includes retained schema and closed multi-template Start@2 recognition.
 # A two-template Start@2 batch exceeds the former 16384-step allowance.
 _TRAVERSAL_LIMIT = 32768
 _INTEGER_MAX = 9223372036854775807
-_SOURCE_PIN = 'coding-capability-issuer@1'
 _REFUSAL = 'coding_authority_history_invalid'
 
 
@@ -45,42 +40,9 @@ class CodingAuthorityHistoryError(ValueError):
     """Category-only refusal; no native row, bytes or SQL diagnostics."""
 
 
-@dataclass(frozen=True)
-class HistoricalSetupIssuance:
-    """Exact historical native wrapper and its independently hashed subtree."""
-
-    authorization_id: str
-    namespace: str
-    revision: int
-    authority_bytes: bytes
-    authority_digest: str
-    created_at: str
-    setup_bytes: bytes | None
-
-
-@dataclass(frozen=True)
-class SetupIssuanceHistory:
-    """Contiguous prefix ending at the selected retained authorization ID.
-
-    Later withdrawal does not invalidate an old issue. No activity/current
-    selection is asserted; setup ID is never an authorization row ID alias.
-    """
-
-    issuances: tuple[HistoricalSetupIssuance, ...]
-
-    @property
-    def selected(self) -> HistoricalSetupIssuance:
-        return self.issuances[-1]
-
-
 def _check(condition: bool) -> None:
     if not condition:
         raise CodingAuthorityHistoryError(_REFUSAL)
-
-
-def _canonical(value: object) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(',', ':'),
-                      ensure_ascii=False, allow_nan=False).encode('utf8')
 
 
 def _digest(raw: bytes) -> str:
@@ -300,11 +262,6 @@ def _rows(conn: sqlite3.Connection, sql: str, args: tuple,
         cursor.close()
 
 
-def _admission(conn: sqlite3.Connection, issuance: dict, budget: _Budget) -> None:
-    expected = issuance['admission']['record']
-    _capture_admission(conn, expected, issuance['admission']['capture'], budget)
-
-
 def _capture_admission(conn: sqlite3.Connection, expected: dict,
                        capture: dict, budget: _Budget) -> None:
     # Private composition only: callers first parse the complete saved owner
@@ -355,268 +312,3 @@ def _capture_admission(conn: sqlite3.Connection, expected: dict,
            and fence == pointer['profile_fence'] and state == 'cache_installed')
     # The shipped saved readers reconstruct the complete v1/v2 snapshot,
     # profiles and full mirror. Today's cache/roster/mirror are not witnesses.
-
-
-def _setup_configuration(scope: dict, snapshot: dict) -> None:
-    """Exact published manager/repository/store configuration, no live I/O.
-
-    Used at original issuance and independently at current use. This proves
-    configured eligibility only, never adoption, task or executor permission.
-    """
-    agents = {agent['name']: agent for agent in snapshot['agents'] if agent['status'] == 'active'}
-    selector = scope['manager_selector']
-    manager = agents.get(selector['principal'])
-    teams = [team for team in snapshot['teams'] if team['name'] == selector['team']]
-    if (manager is None or manager['role'] != 'manager' or manager['team'] != selector['team']
-            or not manager['executor'] or len(teams) != 1):
-        raise CodingAuthorityHistoryError(_REFUSAL)
-    lead = teams[0]['manager']
-    if lead != (selector['principal'] if snapshot['schema_version'] == 1 else
-                dict(kind='agent', principal=selector['principal'])):
-        raise CodingAuthorityHistoryError(_REFUSAL)
-    repositories = []
-    for key, origin in manager['repos'].items():
-        identity = 'workflow-repository:' + _digest(_canonical(
-            [snapshot['org_slug'], key, _digest(origin.encode('utf8'))]))
-        if identity == scope['repository_id']:
-            repositories.append((key, origin))
-    if len(repositories) != 1:
-        raise CodingAuthorityHistoryError(_REFUSAL)
-    key, origin = repositories[0]
-    for owner_id in scope['scope']['store_owners']:
-        owner = agents.get(owner_id)
-        if owner is None or owner['repos'].get(key) != origin or not owner['executor']:
-            raise CodingAuthorityHistoryError(_REFUSAL)
-
-
-def _inventory(conn: sqlite3.Connection, org_slug: str,
-               budget: _Budget) -> list[tuple[HistoricalSetupIssuance, dict, dict]]:
-    prefix = f'org/{org_slug}/coding-setup/'
-    inventory: list[tuple[HistoricalSetupIssuance, dict, dict]] = []
-    operations: set[str] = set()
-    setups: set[str] = set()
-    identities: set[str] = set()
-    revisions: set[tuple[str, int]] = set()
-    # Org-wide enumeration is required for (org,human:founder,key) replay and
-    # setup-subtree uniqueness, rather than trusting a caller's selected dict.
-    # Every CASE gates type and caps variable-size values before Python fetch.
-    # The shared budget counts accepted raw inventory/admission/journal bytes;
-    # the bounded overflow row is fetched only to refuse, never retained.
-    for row in _bounded_rows(conn, 'workflow_authorization_revisions',
-        ('id', 'namespace', 'revision', 'authority_bytes', 'authority_digest', 'source_pin', 'created_at'),
-        (('text',), ('text',), ('integer',), ('blob',), ('text',), ('text',), ('text',)),
-        budget, where='substr(namespace,1,?)=?', args=(len(prefix), prefix), maximum=_ROW_LIMIT):
-        identity, namespace, revision, raw, digest, source, created_at = budget.row(
-            row, ('text', 'text', 'integer', 'blob', 'text', 'text', 'text'), counted=True, charged=True)
-        _token(identity)
-        _integer(revision, 1)
-        _check(source == _SOURCE_PIN and digest == _digest(raw)
-               and identity not in identities and (namespace, revision) not in revisions)
-        identities.add(identity)
-        revisions.add((namespace, revision))
-        saved = read_saved_issuance(raw, expected_org_slug=org_slug)
-        _check(saved.command_bytes is not None)
-        record = _decoded(json.loads(raw), budget)
-        command = _decoded(json.loads(saved.command_bytes), budget)
-        _check(namespace == prefix + command['setup_key']
-               and command['expected_authorization_revision'] == revision - 1
-               and created_at == record['created_at']
-               and command['operation_key'] not in operations)
-        operations.add(command['operation_key'])
-        setup_bytes = None
-        if record['mode'] == 'issue':
-            setup_bytes = _canonical(record['setup'])
-            read_saved_setup(setup_bytes, expected_org_slug=org_slug)
-            setup_id = record['setup']['id']
-            _check(setup_id not in setups)
-            setups.add(setup_id)
-        inventory.append((HistoricalSetupIssuance(
-            identity, namespace, revision, raw, digest, created_at, setup_bytes), record, command))
-    inventory.sort(key=lambda item: (item[0].namespace, item[0].revision, item[0].authorization_id))
-    return inventory
-
-
-def _verify_prefix(conn: sqlite3.Connection,
-                   required: list[tuple[HistoricalSetupIssuance, dict, dict]],
-                   target: HistoricalSetupIssuance, budget: _Budget,
-                   verified: set[str]) -> SetupIssuanceHistory:
-    # Ordered SQL plus complete prefix: no gap/fork/newest-row fallback.
-    _check(len(required) == target.revision)
-    prior_issue = False
-    previous_time: datetime | None = None
-    admission_ids: set[str] = set()
-    result: list[HistoricalSetupIssuance] = []
-    for expected_revision, (entry, record, command) in enumerate(required, 1):
-        budget.step()
-        _check(entry.revision == expected_revision
-               and command['expected_authorization_revision'] == expected_revision - 1)
-        timestamp = datetime.fromisoformat(entry.created_at.replace('Z', '+00:00'))
-        _check(previous_time is None or previous_time <= timestamp)
-        previous_time = timestamp
-        if record['mode'] == 'withdraw':
-            _check(prior_issue)
-        else:
-            prior_issue = True
-        admission_id = record['admission']['record']['id']
-        _check(admission_id not in admission_ids)
-        admission_ids.add(admission_id)
-        if entry.authorization_id not in verified:
-            _admission(conn, record, budget)
-            verified.add(entry.authorization_id)
-        result.append(entry)
-    return SetupIssuanceHistory(tuple(result))
-
-
-class _SetupHistoryReader:
-    """Call-local native lookup; no injected records, resolver or new budget.
-
-    Inventory and verified admissions are reused within the caller's one
-    snapshot only. Full setup bytes select the actual containing issuance;
-    a setup ID is never treated as an authorization ID or wrapper digest.
-    """
-
-    def __init__(self, conn: sqlite3.Connection, org_slug: str, budget: _Budget) -> None:
-        self.conn = conn
-        self.org_slug = org_slug
-        self.budget = budget
-        self.loaded = False
-        self.identities: dict[str, HistoricalSetupIssuance] = {}
-        self.setups: dict[str, HistoricalSetupIssuance] = {}
-        self.namespaces: dict[str, list[tuple[HistoricalSetupIssuance, dict, dict]]] = {}
-        self.histories: dict[str, SetupIssuanceHistory] = {}
-        self.verified: set[str] = set()
-
-    def _load(self) -> None:
-        if self.loaded:
-            return
-        for entry, record, command in _inventory(self.conn, self.org_slug, self.budget):
-            self.budget.step()
-            self.identities[entry.authorization_id] = entry
-            self.namespaces.setdefault(entry.namespace, []).append((entry, record, command))
-            if entry.setup_bytes is not None:
-                self.setups[record['setup']['id']] = entry
-        self.loaded = True
-
-    def history(self, authorization_id: str) -> SetupIssuanceHistory:
-        self.budget.step()
-        self._load()
-        _check(authorization_id in self.identities)
-        if authorization_id not in self.histories:
-            target = self.identities[authorization_id]
-            required = []
-            for entry in self.namespaces[target.namespace]:
-                self.budget.step()
-                if entry[0].revision <= target.revision:
-                    required.append(entry)
-            self.histories[authorization_id] = _verify_prefix(
-                self.conn, required, target, self.budget, self.verified)
-        return self.histories[authorization_id]
-
-    def setup(self, setup_id: str, setup_bytes: bytes) -> SetupIssuanceHistory:
-        self.budget.step()
-        self._load()
-        _check(setup_id in self.setups)
-        target = self.setups[setup_id]
-        _check(target.setup_bytes == setup_bytes)
-        return self.history(target.authorization_id)
-
-
-def _history(conn: sqlite3.Connection, org_slug: str,
-             authorization_id: str) -> SetupIssuanceHistory:
-    return _SetupHistoryReader(conn, org_slug, _Budget()).history(authorization_id)
-
-
-def read_setup_issuance_history(conn: sqlite3.Connection, *, expected_org_slug: str,
-                                authorization_id: str) -> SetupIssuanceHistory:
-    """Resolve one retained native identity and its complete historical prefix.
-
-    Complete native schema admission and a caller-owned coherent read snapshot
-    are prerequisites. At most1024 accepted org setup rows, 1MiB per native
-    text/BLOB value before fetch, and exact native INTEGER scalar projections.
-    Original typeof accompanies every value, including nullable owner NULL.
-    Fresh remaining row/byte gates precede each singleton keyset fetch;
-    16MiB aggregate accepted raw text/BLOB bytes is enforced; this is not a
-    total memory/SQLite/decoded-copy ceiling. A bounded
-    overflow row is fetched only to refuse; no evidence is truncated/coerced.
-    Org-wide wrapper inventory establishes unique operations and
-    setup subtrees. Admissions/journals are proved for every revision through
-    the selected row only, not unrelated or later histories. The selected
-    issue's exact setup_bytes are its subtree, never authority_bytes/digest.
-    No implicit transaction, writer, repair, current authority or resolver.
-    """
-    try:
-        _check(type(conn) is sqlite3.Connection and conn.in_transaction)
-        _check(type(expected_org_slug) is str
-               and re.fullmatch(r'[a-z][a-z0-9-]{0,62}', expected_org_slug) is not None)
-        _token(authorization_id)
-        return _history(conn, expected_org_slug, authorization_id)
-    except (sqlite3.Error, CodingSavedRecordError, ValueError, TypeError,
-            KeyError, UnicodeError, RecursionError, OverflowError):
-        raise CodingAuthorityHistoryError(_REFUSAL) from None
-
-
-@dataclass(frozen=True)
-class SetupStorage:
-    """Complete cold setup closure, without any claim of current authority."""
-
-    issuances: tuple[HistoricalSetupIssuance, ...]
-    pointers: tuple[tuple[str, str], ...]
-
-
-def _read_setup_storage(conn: sqlite3.Connection, *, expected_org_slug: str,
-                        reader: _SetupHistoryReader) -> SetupStorage:
-    """Validate every setup prefix and its exact latest native pointer.
-
-    Caller owns the coherent transaction and independently recognized complete
-    J schema. No schema reader is called here, avoiding recursive admission.
-    Revocation/current configuration never changes historical validity.
-    """
-    try:
-        _check(type(conn) is sqlite3.Connection and conn.in_transaction)
-        _check(type(expected_org_slug) is str
-               and re.fullmatch(r'[a-z][a-z0-9-]{0,62}', expected_org_slug) is not None)
-        reader._load()
-        admissions: set[str] = set()
-        for entries in reader.namespaces.values():
-            reader.history(entries[-1][0].authorization_id)
-            for _, record, _ in entries:
-                if record['mode'] == 'issue':
-                    _setup_configuration(record['setup'], _decoded(json.loads(base64.b64decode(
-                        record['admission']['capture']['snapshot_bytes_base64'], validate=True)), reader.budget))
-                identity = record['admission']['record']['id']
-                _check(identity not in admissions)
-                admissions.add(identity)
-        prefix = f'org/{expected_org_slug}/coding-setup/'
-        pointers = []
-        for row in _bounded_rows(conn, 'workflow_active_authorizations',
-            ('namespace', 'authorization_revision_id'), (('text',), ('text',)), reader.budget,
-            where='substr(namespace,1,?)=?', args=(len(prefix), prefix), maximum=_ROW_LIMIT):
-            namespace, identity = reader.budget.row(row, ('text', 'text'), counted=True, charged=True)
-            _check(namespace in reader.namespaces
-                   and identity == reader.namespaces[namespace][-1][0].authorization_id)
-            pointers.append((namespace, identity))
-        _check(len(pointers) == len(reader.namespaces)
-               and len({namespace for namespace, _ in pointers}) == len(pointers))
-        for identity in reader.identities:
-            aliases = list(_bounded_rows(conn, 'workflow_active_authorizations',
-                ('namespace', 'authorization_revision_id'), (('text',), ('text',)), reader.budget,
-                where='authorization_revision_id=?', args=(identity,), maximum=1))
-            if aliases:
-                alias = reader.budget.row(aliases[0], ('text', 'text'), counted=True, charged=True)
-                _check(alias in pointers)
-            reader.budget.step()
-            bound = conn.execute('SELECT 1 FROM workflow_binding_snapshots '
-                                 'WHERE authorization_revision_id=? LIMIT 1', (identity,)).fetchone()
-            if bound is not None:
-                reader.budget.candidate()
-                _check(False)
-        return SetupStorage(tuple(reader.identities.values()), tuple(pointers))
-    except (sqlite3.Error, CodingSavedRecordError, ValueError, TypeError,
-            KeyError, UnicodeError, RecursionError, OverflowError):
-        raise CodingAuthorityHistoryError(_REFUSAL) from None
-
-
-def read_setup_storage(conn: sqlite3.Connection, *, expected_org_slug: str) -> SetupStorage:
-    """Complete cold setup closure with a fresh public-call budget."""
-    return _read_setup_storage(conn, expected_org_slug=expected_org_slug,
-        reader=_SetupHistoryReader(conn, expected_org_slug, _Budget()))

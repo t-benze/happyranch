@@ -18,15 +18,7 @@ from runtime.infrastructure.workflow_schema import (
     require_author_handoff_schema, validate_workflow_schema,
 )
 from runtime.models import TaskRecord
-from runtime.workflows.activation import WorkflowActivationError
 from runtime.workflows.artifacts import (
     document_from_handoff, document_from_submission, document_review_brief, document_review_scope,
     artifact_review_scope, artifact_review_brief, context_contract, review_family,
 )
-
-
-def _record(conn: sqlite3.Connection, table: str, identity: str) -> dict:
-    rows = _records(conn, f'SELECT * FROM {table} WHERE id=?', (identity,))
-    if len(rows) != 1:
-        raise WorkflowActivationError('workflow_author_handoff_storage_corrupt')
-    return rows[0]
