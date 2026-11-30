@@ -4476,7 +4476,8 @@ I3b/I4a project invite/cleanup
 observations, and I4b-2 reads policy/timer state through the same fixed bundled
 child into the existing policy dimension. Linux address detection compares the kernel LAN
 selection (`select_lan_dial_ip` / `collect_lan_inventory`, unchanged installer rules)
-with `dial_ip` in the validated installed Headscale publication. It reports `current`
+with `dial_ip` in the validated installed Headscale publication, using the existing
+inert Headscale custody context and restoring it after the read. It reports `current`
 or `changed`; ambiguous/missing RFC1918 routes or refused publication reads report
 `failed`. No publication or unavailable/budget-exhausted read reports `unknown`.
 The optional bounded read uses the existing fixed child, never mutation admission,

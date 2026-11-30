@@ -368,18 +368,22 @@ class HelperLifecycleBackend:
         Missing publication supplies no fact; refused reads fail closed.
         """
         from runtime.remote_access import headscale_service, home_headscale
+        owner = self.io._headscale_owner
         try:
             receipt = self.store.current()
             if receipt is not None and receipt.release_uid != uid:
                 raise ActivationRefused()
             self.io._headscale_owner = self.io._headscale_shape()
-            publication = self.io._headscale_publication()
+            with self.io._home_preparation_custody():
+                publication = self.io._headscale_publication()
             if publication is None:
                 return {'address': 'unknown'}
             current = home_headscale.select_lan_dial_ip(*headscale_service.collect_lan_inventory())
             return {'address': 'current' if current == publication['dial_ip'] else 'changed'}
         except Exception:
             return {'address': 'failed'}
+        finally:
+            self.io._headscale_owner = owner
 
     def replacement_status(self) -> dict:
         """Read-only offer predicate; admission still captures its own inventory.

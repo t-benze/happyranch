@@ -25,6 +25,8 @@ from typing import Any
 
 import pytest
 
+from scripts.test_home_activation_backend import composition, distinct_headscale_owner, staged_inventory
+
 # Test process only: Gio is an already-required system dependency, not a pip package.
 sys.path.insert(0, '/usr/lib/python3/dist-packages')
 from gi.repository import Gio, GLib
@@ -1379,23 +1381,44 @@ def test_exit_releases_name_before_quit_and_refuses_unique_name_race(venue: Any)
     assert not authority.calls and not operations.effects
 
 
-@pytest.mark.parametrize('state', ['current', 'changed', 'failed', 'unknown', 'unavailable'])
-def test_status_v2_address_readonly(venue: Any, monkeypatch: Any, state: str) -> None:
+@pytest.mark.parametrize('state', ['current', 'changed', 'failed', 'unknown', 'unavailable',
+                                 'service-current', 'service-changed'])
+def test_status_v2_address_readonly(venue: Any, monkeypatch: Any, request: Any, state: str) -> None:
     helper, authority, operations, client, _ = venue
+    installed = None
+    if state.startswith('service-'):
+        installed = request.getfixturevalue('composition')
+        installed.io.provision(release_user=installed.fixture.user, data_home=installed.fixture.home)
+        installed.io.prepare_headscale()
+        distinct_headscale_owner(installed, monkeypatch)
+        if state == 'service-changed':
+            installed.head.dial_ip = '192.168.1.41'
+        installed.io._headscale_owner = None
+        assert installed.io._headscale_preparing is False
+        before, calls = staged_inventory(installed.fixture), list(installed.calls)
+        def forbidden(*args: Any, **kwargs: Any) -> None:
+            pytest.fail('StatusV2 address read entered mutation admission or token input')
+        monkeypatch.setattr(installed.lifecycle, 'capture', forbidden)
+        monkeypatch.setattr(installed.io, '_input', forbidden)
     def address(self: Any, remaining: float) -> str:
         assert 0 < remaining <= .35
         if state == 'unavailable':
             raise HELPER._helper_generation.GenerationUnavailable()
+        if installed is not None:
+            return installed.lifecycle.address_status(os.getuid())['address']
         return state
     monkeypatch.setattr(HELPER._helper_generation.HomeLifecycleClient, 'address_status', address)
     monkeypatch.setattr(HELPER._helper_generation.HomeLifecycleClient, 'policy_status',
                         lambda *a: {'policy': 'current'})
     monkeypatch.setattr(helper, '_invite_status', lambda *a: (None, None))
     value = Call(client, 'StatusV2').finish()
-    expected = 'unknown' if state == 'unavailable' else state
+    expected = 'unknown' if state == 'unavailable' else state.removeprefix('service-')
     assert value['address'] == {'state': expected, 'age_seconds': None if expected == 'unknown' else 0}
     assert value['setup']['state'] == 'ready'
     assert not authority.calls and not operations.effects
+    if installed is not None:
+        assert staged_inventory(installed.fixture) == before and installed.calls == calls
+        assert installed.io._headscale_preparing is False and installed.io._headscale_owner is None
 
 
 @pytest.mark.parametrize('phase,expected', [('prepared', 'in_progress'), ('ready', 'ready'),
