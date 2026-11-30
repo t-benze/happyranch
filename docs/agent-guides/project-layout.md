@@ -27,6 +27,9 @@ P21/F01 retire the central old Coding semantic providers after detaching their m
 
 K03/F02 remove the cleared old Coding start, progression and revision-writer modules. `coding_dispatch.py` remains as the current native terminal-observation provider for Pause; `coding_start_history.py` retains the full queued-storage and native completion-audit helpers used by current readers.
 
+
+K04 removes the unmounted old Coding native replay, progression history and cancellation reconstruction definitions. Current native observations, sequential source recognition and retained-absence helpers keep their original providers.
+
 ## S9 shared-reader ownership
 
 Shared bounded acquisition remains in

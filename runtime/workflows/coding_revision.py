@@ -124,27 +124,6 @@ def revision_brief(work: dict, stage: str) -> str:
             'Produce a genuinely changed commit with existing authorized tools; no previous approval applies.\n' + work['brief'])
 
 
-def fulfilled_revision(attempt: dict, callback: dict | None, work: dict, budget: object) -> bool:
-    """A new-family positive outer closure may fulfill content before allocation.
-
-    Unusable output is retained for the native held disposition. Budget and
-    scope-read refusal propagate; they are never converted into missing output.
-    """
-    from runtime.workflows._coding_settings_execution import _read_json
-    if attempt['stage'] != 'development' or attempt['revision'] <= 1 or callback is None:
-        return False
-    _check(type(callback['output_summary']) is str and len(callback['output_summary']) <= 65536)
-    budget.consumed += 12 * len(callback['output_summary'])
-    _budget_check(budget.remaining_bytes >= 0, _check, budget, 'bytes', 12 * len(callback['output_summary']), budget.remaining_bytes + 12 * len(callback['output_summary']))
-    scope = _read_json(attempt['scope_bytes'], budget, 1048576)
-    try:
-        output = parse_stage_output(callback, instance=attempt['instance_id'], attempt=attempt, work=work)
-    except (ValueError, TypeError, UnicodeError):
-        return False
-    _decoded(output, budget)
-    return output['subject']['head'] != scope['previous_subject']['head']
-
-
 def scope_allowance(attempts: dict, command: dict, subject: dict, returns: list,
                     upstream: dict | None, budget: object) -> None:
     """Charge original objects before producing repeated scope/canonical copies."""
