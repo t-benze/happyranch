@@ -33,7 +33,7 @@ NextStep._coding_start_is_closed, submit_completion sequential seams,
 CompletionBody.decision `then`/schema import (literal `if` preserved), and the
 sequential branch of _consume_completion_report. Accepted B additionally permits
 only workflow_coding_schema._read_retained_coding/_refuse_coding_metadata and
-coding_start_history.read_queued signature/discrimination with minimal imports.
+the former queued-reader discrimination seam (retired by THR-336 cleanup B); current recognition now lives in the generic retained-data reader.
 Three maintained guides and this new spec supply parity. Enclosing
 workflow_schema.py/_read_workflow_schema, Coding parsers, native model definitions,
 StartCommand/definitions, DDL/D2/engine/caps/authority/venue/dispatch/cancel/return/
@@ -123,7 +123,7 @@ The complete same-snapshot reader recognizes only the entire closed sequential
 callback in `task_results.decision_json`. In `workflow_coding_schema.py`,
 `_read_retained_coding` passes its already validated sequential inventory and
 original retained budget into `_refuse_coding_metadata`; in
-`coding_start_history.py`, `read_queued` applies the same recognition before
+`coding_start_history.py`, the former queued reader (retired by THR-336 cleanup B) applies the same recognition before
 excluding a sequential callback from Coding parsing. Each original discriminator
 runs first. Failed strict recognition raises that exact original first error
 with every charge retained. Successful recognition continues through unchanged

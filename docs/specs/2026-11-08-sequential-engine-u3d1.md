@@ -61,7 +61,7 @@ immutable-document1048576 inclusive. Domain JSON uses unchanged canonical U1
 rules; documents are strict UTF8 without conversion. Produced/APPROVE/PASS/merged
 requires content; other outcomes require empty content, own causal findings and
 no claims. Native failed/blocked cannot report a positive domain result.
-Refusals are categorical409 at the existing CodingStartError position; earlier
+Refusals are categorical409 at the existing old Coding error position (that provider retired under THR-336 cleanup B); earlier
 opaque gates retain their order. Exact normalized native projection replay is
 read-only, even after tracker removal, never advances and never allocates a
 second result. Changed summary/scalars/metadata refuses. No automatic retry.

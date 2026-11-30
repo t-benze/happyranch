@@ -12,7 +12,7 @@ from runtime.workflows._read_exhaustion import check as _budget_check
 from runtime.workflows.coding_authority_history import _capture_admission, _decoded
 from runtime.workflows.coding_bootstrap import decode_row, encode_row, identity, final_brief, final_scope, qa_brief, qa_scope, review_brief, review_scope
 from runtime.workflows._coding_settings_execution import _read_authority, _read_json
-from runtime.workflows.coding_saved_records import _canonical, _check, _closed, _hash, _timestamp
+from runtime.workflows.coding_saved_records import _canonical, _check, _closed, _hash
 from runtime.workflows.coding_start_records import effective_mapping, parse_final_output, parse_stage_output
 
 EDGE_KINDS = ('artifact_staged', 'contribution_recorded', 'stage_queued', 'advance')

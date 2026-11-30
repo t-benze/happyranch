@@ -1604,10 +1604,9 @@ The complete same-snapshot reader recognizes the entire closed sequential
 callback in `task_results.decision_json`. In `workflow_coding_schema.py`,
 `_read_retained_coding` passes its already validated sequential inventory and
 original retained budget into `_refuse_coding_metadata`; its specialized type
-masks follow canonical column names in the selected projection. In
-`coding_start_history.py`, `read_queued` excludes recognized sequential sources
-from Coding callbacks/runs/owners and retains only a separate local proof inventory.
-Its existing native completion-audit acquisition additionally recognizes a strict,
+masks follow canonical column names in the selected projection. The same generic reader excludes recognized sequential sources
+from old Coding callbacks/runs/owners and retains a separate local proof inventory.
+Its native completion-audit acquisition recognizes a strict,
 duplicate-free full report matching exactly one such original result and its
 actual task/agent, including any existing INTEGER-result/SID attribution. Native
 self-evaluation and every non-decision member retain their residual marker checks.

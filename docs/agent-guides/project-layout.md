@@ -18,11 +18,14 @@ call are removed. Resource capability readers await their last old consumers.
 The old Coding start/progression service definitions and standalone cancellation
 provider are retired. Shared Coding exceptions, pure history helpers, native terminal
 observations and current sequential owners remain in their existing providers. The
-central old Coding semantic reader is still pending its separately assigned P21/F01
-retirement.
+central old Coding semantic reader has retired under P21/F01; generic dormant
+integrity and current metadata recognition remain.
 
 
 P21/F01 retire the central old Coding semantic providers after detaching their mounted loader. The unchanged dormant DDL, native validator and metadata/inventory keepers remain beside the generic retained-data reader.
+
+
+K03/F02 remove the cleared old Coding start, progression and revision-writer modules. `coding_dispatch.py` remains as the current native terminal-observation provider for Pause; `coding_start_history.py` retains the full queued-storage and native completion-audit helpers used by current readers.
 
 ## S9 shared-reader ownership
 

@@ -2,14 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime, timezone
 from typing import Any
 
 from runtime.workflows.coding_saved_records import _check
-
-
-def stamp() -> str:
-    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 
 
 def _native_value(value: Any) -> Any:
