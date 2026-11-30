@@ -229,7 +229,7 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | C17–C19 | BLOCK/timeout holds, genuine initiator controls and final return, real Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
 | C20 | Actual two-entry resource/selection ledgers under unchanged caps and SQL/row/work/byte/deadline refusal, no DDL/version changes. Retain `--fresh-catalog=registration`, `--bootstrap-startup`, and `--start2=native_bounds` for startup/populated qualification. |
 | C21 | Valid Founder/template/authority/role activation reaches old-lane retirement409; removed human stage/sign routes and CLI verbs remain absent; retained history reads. Other old author/revision/claim guards remain source-unchanged; this focused row does not claim new live old-lane execution. |
-| C22 | Five fixed historical resource hashes. Raw base/head comparisons below are separate and mandatory; all does not invent a raw oracle. |
+| C22 | Five fixed supported bundle/example hashes (Coding v2/v3, Draft → Review v1 and both examples); old Coding v1 package ownership retires in P51. Raw base/head comparisons below are separate and mandatory; all does not invent a raw oracle. |
 | C23–C26 | Actual manager/worker and node briefs; two real identities' generations/CAS/global operation keys and admitted pins; unchanged Coding Setup list/export; exact documented Founder API sequence. |
 | C27 | Real TaskQueue → Dispatcher → run_step → SequentialDispatcher → _run_agent → node_instruction → launch COMMIT → subprocess boundary. Only the provider `_run_command` is stubbed; the real scratch preparation and launch COMMIT must succeed. Set absolute `WORKFLOW_QUEUED_DB` to export the actual refused DB on first invocation, then restore it into a fresh private runtime on a later invocation; no live DB is used. |
 | C28 | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
@@ -1250,7 +1250,7 @@ custody. This records I2's loss of load-time physical-only defect detection.
 Uncommitted rollback restores the index/table relationship and requires a fresh
 complete check. Full, `--sequential-reuse` and `--sequential-corruption` include
 these cases. No live database, raw page write or production hook is involved.
-For A0b-2's capacity disposition, see the [storage contract](sequential-workflow-storage.md):
+For A0b-2's capacity disposition, see the [storage contract](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b):
 installed happyranch's default FIRST/attempted NEXT is recorded as expected
 refusal with zero changes/certificate/observer leaks and an original-base
 comparison; its successful capacity gate moves to I2. All caps/checks remain.
@@ -3657,7 +3657,9 @@ a reduced schema, module mocks or a different isolation mechanism. Source must
 be a registered non-primary worktree at the supplied clean actual commit;
 proof variants likewise require their own real clean local commits. The explicit
 inventory names the existing conservative212-module closure, package ancestors,
-two literal dynamic import targets and fixed `coding.v1.json` resource. Hashes
+two literal dynamic import targets at that historical checkpoint. Cleanup B
+removes the old Coding v1 resource with its operational readers; the historical
+verifier inventory is not current import or package qualification. Hashes
 are derived from actual committed source before/after each invocation, allowing
 an allocated proof commit without replacing its expected head or byte fence.
 Unknown static/dynamic imports, resource access, escaped paths or drift refuse.

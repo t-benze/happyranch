@@ -726,7 +726,7 @@ scope; retained row readers still require its authenticated sequential rows.
 See the [post-install legacy-reader contract](../../specs/2026-11-14-automatic-workflow-setup.md#post-install-legacy-readers-1744).
 No installation is authorized by source delivery.
 See [the reusable storage boundary](reusable-workflows.md#u2a-storage-and-standalone-reader-boundary)
-and [UNVERIFIED operator draft](../../operations/sequential-workflow-storage.md).
+and [UNVERIFIED operator draft](reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
 
 
 ## Sequential U6b2b document cancellation composition (TASK-15349)

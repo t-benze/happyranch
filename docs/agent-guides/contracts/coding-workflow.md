@@ -2388,8 +2388,9 @@ live action; preserve original private receipts and unresolved ownership.
 ## Unattached reusable storage reference (THR336 U2a)
 
 TASK-14536 defines separate sequential persistence and standalone integrity
-readers. Historical Coding tables, stage/revision checks, pins, examples,
-`coding.v1.json`, `coding.v2.json` and fixed progression remain byte-identical.
+readers. Historical stored Coding rows, pins and example bytes remain unchanged.
+Cleanup B retires old operational stage/revision readers and the packaged Coding
+v1 resource; current Coding v2/v3 and Draft → Review v1 resource bytes stay fixed.
 The new companion reference adds explicit v2 source/carrier/visit marks beside
 unchanged v1 kinds; no adoption or task producer is attached.
 Org/initiating-principal/start-key and retained source/result/start uniqueness,

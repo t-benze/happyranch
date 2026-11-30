@@ -58,6 +58,32 @@ hook restoration remain unchanged; uncertain or positive references never become
 an EMPTY certificate or receive fresh credit. This source change grants no live
 migration, settings, admission or execution authority.
 
+## Retained storage and preservation after cleanup B
+
+The retired offline storage runbook and Coding v1 packaged resource are removed.
+Dormant stored seed bytes, SQL tables, original rows/rowids and admitted-run pins
+remain untouched. Current packages retain Coding v2/v3 and Draft → Review v1;
+C22 owns their fixed resource hashes plus both retained example hashes.
+
+Only the positively fresh POST `/orgs` owner creates final-v2 storage and performs
+physical target validation. Existing-org startup validates without installing
+or upgrading. Complete readers retain all FK/domain checks and the original
+A/B/C row, byte, traversal and SQL allowances, cumulative retained L allowance,
+five-second deadline and ten-second all-org startup envelope. Selected catalog
+and fresh-creation readers keep their separately documented original contracts.
+No old operational grammar is reconstructed or accepted as empty.
+
+Generic install-time physical integrity primitives and daily I1b advisory checks
+remain with their current owners; inline physical checks stay removed under
+[I2](../../specs/2026-11-14-automatic-workflow-setup.md#i2-load-and-revalidation-policy).
+The cooperative org fence remains advisory exclusion, with stable lock files;
+unknown native ownership is never clearance. Existing backups, private receipts,
+original custody and uncertain effects stay preserved. Even empty installed
+schema2 requires compatible code: no old-code-only downgrade, automatic restore,
+DROP, live rewrite or destructive migration is authorized. Admission controls and
+[backout/drain](../../operations/sequential-coding-cutover.md) keep their existing
+owners and operating-authority requirements.
+
 ## R2 unit (c): supported Draft → Review bundle
 
 `release/happyranch/draft-review@1` is a supported bundled definition on generic
@@ -1716,8 +1742,8 @@ Both selected scalar readers return the exact sequential kind.
 Selected lookup uses the mark/binding index and scalar run/visit/native relations,
 not a full-history scan. Complete inventory remains at the compatibility boundary.
 No install/reopen/backout result or compatibility safety claim follows
-from this reader boundary. [Installation/backout contract](../../operations/sequential-workflow-storage.md)
-is UNVERIFIED. V3 and actual runs remain NOT RUN; old bytes and historical
+from this reader boundary. The [current preservation boundary](#retained-storage-and-preservation-after-cleanup-b)
+grants no installation or restore authority. V3 and actual runs remain NOT RUN; old bytes and historical
 receipts remain unchanged. U4–U9 remain held on the separate U4.0 NO-GO.
 
 
@@ -1739,7 +1765,7 @@ no-allowance full-reader wrapper. Default complete-reader budgets and all
 history/org/ownership/FK checks remain unchanged.
 
 Historical U2b source delivery and TASK-15719/TASK-15741 isolated-copy sizing
-receipts remain attributed in the [storage runbook](../../operations/sequential-workflow-storage.md).
+receipts remain historical attribution; the retired offline storage runbook is removed.
 They grant no live installation, restore, retry, deployment or admission authority.
 Even empty installed ownership@2/storage requires compatible code; old-code-only
 downgrade is unsupported. Preserve original backups, settings, pins, events,

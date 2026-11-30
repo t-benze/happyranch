@@ -11449,11 +11449,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             hashes={
                 'docs/agent-guides/contracts/reusable-workflows-examples/draft-review-v1.json':'9bd833e0ea0f474ef1bcdc5d291603d508320747a4699e9cdb3286e8b5c97800',
                 'docs/agent-guides/contracts/reusable-workflows-examples/draft-review-v2-data-variation.json':'f3906d2a17efdda13bf7776e74a9b9c26c0b8d1e6e57913edc99ba74985d3713',
-                'runtime/workflows/builtin_templates/coding.v1.json':'6ee02be98738d3c95fe584b165abe07d0dbef66e510133c117ee0d62c953cad8',
+                'runtime/workflows/builtin_templates/draft-review.v1.json':'7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
                 'runtime/workflows/builtin_templates/coding.v2.json':'5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065',
                 'runtime/workflows/builtin_templates/coding.v3.json':'ee1e8f6d3d8117c8c0f9b1b551c166e58944ae3ef137e89b68b30f6fd08f7c36'}
             assert all(hashlib.sha256(Path(p).read_bytes()).hexdigest()==h for p,h in hashes.items())
-            print('C22 five fixed hashes; raw base/head exporters + cmp REQUIRED separately',flush=True)
+            print('C22 five fixed supported-resource/example hashes; raw base/head exporters + cmp REQUIRED separately',flush=True)
             return
         if case=='C15':
             for revisions in (2,1):

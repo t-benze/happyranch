@@ -98,7 +98,7 @@ Successful installed happyranch FIRST/NEXT/Pause/all-org-tail capacity acceptanc
 uses I2's fresh base/capture and current 10s all-org envelope. Installed
 danze/family/genuine fresh FIRST/NEXT
 returns on both runtimes and every other A0b-2 case remain required; see the
-[storage capacity contract](sequential-workflow-storage.md).
+[storage capacity contract](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
 
 **SOURCE ONLY: atomic public Coding cutover and old-fresh fence delivered.**
 TASK-15624's atomic fence remains; R1c now selects public bundled definitions
@@ -129,7 +129,7 @@ do no install/backup/setup-audit/registration writes. Schema1-only evidence and
 proven unchanged upgrade refusals report `installed_unverified` for schema2.
 Unknown original closure persists and serves `unknown` in version-2 holds even
 with an original registered schema1 journal; later startup refuses fallback.
-See the [storage runbook](sequential-workflow-storage.md#automatic-schema2-target-s2b).
+See the [storage runbook](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
 
 This storage change neither admits @2 nor changes saved Coding settings, roles
 or Allow. The separate fresh-org A2 initializer and offline default remain

@@ -82,7 +82,7 @@ without DB changes, partial certificates or observer leaks, with the same-image
 original-base comparison. Record **EXPECTED REFUSAL - part 1 retained until I2**.
 Installed happyranch successful FIRST/NEXT/Pause/all-org-tail capacity acceptance
 is I2's fresh-base/fresh-capture gate. All other A0b-2 cases remain required; see
-the [capacity contract](../operations/sequential-workflow-storage.md).
+the [capacity contract](contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
 
 A0b finite SQL prerequisite for automatic workflow setup: shared bounded readers
 evaluate each singleton's whole-row shape/size once; sequential ownership uses
@@ -3488,26 +3488,14 @@ UNEXECUTED and FOUNDER-WAIVED139429/430; lint/static evidence is not behavioral
 acceptance.
 
 
-## Disabled coding release catalog — K0
+## Retired Coding v1 release catalog
 
-`runtime/workflows/builtin_templates/coding.v1.json` is the sole canonical release
-resource,634 bytes without newline, SHA256
-`6ee02be98738d3c95fe584b165abe07d0dbef66e510133c117ee0d62c953cad8`.
-Exactly one wheel force-include pair supplies it to the existing shared
-`packaging/daemon.spec` inventory for daemon and CLI; the spec stays unchanged.
-The reader resolves `importlib.resources.files("runtime").joinpath("workflows",
-"builtin_templates","coding.v1.json")`, reading at most16384 bytes; exact634-byte validation also
-rejects any longer resource, including a read that reaches that bound. No caller path, source fallback or default replacement exists.
-Missing/unreadable/unsupported loader holds503 resource_unavailable; invalid
-bytes refuse500 resource_corrupt. Static inventory is not installed-wheel or
-frozen-loader evidence; both remain unverified. No startup read/seed, migration,
-capability issuance, mapping, readiness flag, deployment or restart follows.
+Cleanup B removes the old Coding v1 resource and its exact wheel/Linux payload
+entries after all operational consumers retire. Dormant stored seed bytes remain
+unchanged. Current Coding v2/v3 and Draft → Review v1 resources, manifest hashes,
+registration and admitted-run pins remain with their current owners. See the
+[current bundled contract](contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
 
-See [the current ordered-coding K0 contract](../specs/2026-10-14-ordered-coding-workflow.md).
-Independent final-head source review/scoped QA and lint/static checks remain
-separate gates. Python units RETIRED; integration including callback SKIPPED24342;
-behavioral/negative/mutation/repetition/protected proof UNEXECUTED /
-FOUNDER-WAIVED139429/430. No package/native build or ad hoc daily E2E is authorized.
 
 ## Bounded repository artifact source — K1
 
