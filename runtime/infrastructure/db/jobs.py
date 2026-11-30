@@ -250,6 +250,21 @@ class JobsMixin:
             raise
 
     @_synchronized
+    def count_jobs_db(self, *, status: str | list[str] | None = None) -> int:
+        """Return the exact job count with the same status filter as list_jobs_db."""
+        params: list[str] = []
+        where = ""
+        if status is not None:
+            statuses = [status] if isinstance(status, str) else list(status)
+            placeholders = ",".join("?" * len(statuses))
+            where = f"WHERE status IN ({placeholders})"
+            params.extend(statuses)
+        row = self._conn.execute(
+            f"SELECT COUNT(*) AS n FROM jobs {where}", params,
+        ).fetchone()
+        return row["n"]
+
+    @_synchronized
     def list_jobs_db(
         self,
         *,

@@ -379,7 +379,7 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
     with state.capture_orgs() as orgs:
         for org in orgs.values():
             task_count += len(org.db.get_nonterminal_task_ids())
-            job_count += len(org.db.list_jobs_db(status="running"))
+            job_count += org.db.count_jobs_db(status="running")
             session_count += org.sessions.count_active()
 
     snap["tasks"] = {"pending_and_in_flight": task_count}

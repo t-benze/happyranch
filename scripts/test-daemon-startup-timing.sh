@@ -237,8 +237,9 @@ for name, value in cases.items():
 
 # Drive the real persistence/composer/store through the actual server endpoint.
 # Only ASGI/listener creation is isolated; no daemon or worker is started.
-from runtime.daemon.metrics_store import maybe_persist_metrics_snapshot, compose_metrics_snapshot
+from runtime.daemon.metrics_store import maybe_persist_metrics_snapshot
 from runtime.daemon.routes.metrics import metrics, metrics_history
+from runtime.models import JobInterpreter, JobRecord, JobStatus
 state = entry.DaemonState.idle(entry.Settings())
 metrics_app = SimpleNamespace(state=SimpleNamespace(daemon=state))
 request = SimpleNamespace(app=metrics_app)
@@ -271,17 +272,47 @@ async def snapshot_startup():
     metrics_expect(state.metrics_store.row_count() == 1, 'first-write-after-serving')
     # Freeze only the registry clock while comparing the two real consumers.
     with patch('time.monotonic', return_value=state._last_metrics_snapshot_at + 56):
-        expected = compose_metrics_snapshot(state)
+        expected = metrics(request)
         maybe_persist_metrics_snapshot(state, now)
         rows = state.metrics_store.query(limit=500)
         assert len(rows) == 2 and json.loads(max(rows, key=lambda r: r['id'])['snapshot_json']) == expected, rows
+        assert type(expected['jobs_in_flight']) is int and expected['jobs_in_flight'] == 134, expected
+        print('METRICS persisted/live exact-running-jobs=134 payload-parity PASS')
         maybe_persist_metrics_snapshot(state, now)
         assert state.metrics_store.row_count() == 2, '55-second throttle changed'
     print('METRICS unchanged-composer-and-throttle PASS')
 
 try:
-    asyncio.run(snapshot_startup())
+    assert metrics(request)['jobs_in_flight'] == 0
+    with tempfile.TemporaryDirectory(prefix='metrics-job-count-') as scratch, ExitStack() as jobs:
+        running_total = 0
+        for slug, running in (('alpha', 73), ('beta', 61)):
+            db = Database(Path(scratch) / slug / 'happyranch.db')
+            jobs.callback(db.close)
+            for status in JobStatus:
+                for i in range(running if status == JobStatus.RUNNING else 2):
+                    db.insert_job(JobRecord(id=f'JOB-{status}-{i}', task_id='TASK-001',
+                        agent_name='worker', title='Synthetic metrics population', rationale='',
+                        script_text='true', interpreter=JobInterpreter.BASH, status=status,
+                        created_at='2026-11-30T00:00:00Z'))
+            state.orgs[slug] = SimpleNamespace(db=db, sessions=SimpleNamespace(count_active=lambda: 0))
+            running_total += running
+            actual = metrics(request)['jobs_in_flight']
+            print(f'METRICS exact-running-jobs orgs={len(state.orgs)} expected={running_total} actual={actual}')
+            assert type(actual) is int and actual == running_total, (slug, actual, running_total)
+            for statuses, expected in ((None, running + 8), ('running', running), ('pending', 2),
+                    (['running', 'pending'], running + 2), (['running', 'running'], running),
+                    ([], 0), ('missing', 0), ('', 0)):
+                assert db.count_jobs_db(status=statuses) == expected, (slug, statuses, expected)
+            with sqlite3.connect(db.db_path) as independent:
+                sql_count = independent.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
+            helper_count = db.count_jobs_db(status='running')
+            assert helper_count == sql_count == running, (slug, helper_count, sql_count, running)
+            print(f'RECONCILE {slug}: count_jobs_db={helper_count} SQL_COUNT={sql_count} seeded_running={running} '
+                  f'seeded_nonrunning=8 list_default={len(db.list_jobs_db(status="running"))} PASS')
+        asyncio.run(snapshot_startup())
 finally:
+    state.orgs.clear()
     state.metrics_store.close()
     state.direct_connect_authority_store.close()
 assert not metrics_failures, metrics_failures
@@ -292,6 +323,29 @@ with tempfile.TemporaryDirectory(prefix="happyranch-launcher-timing-") as scratc
     blocked_home.write_text("refuse before daemon-home initialization or any listener")
     entry_env = dict(os.environ, HAPPYRANCH_DAEMON_HOME=str(blocked_home),
                      HAPPYRANCH_LAUNCHER_START_EPOCH=str(time.time()))
+    result = subprocess.run([sys.executable, "-m", "runtime.daemon"], env=entry_env,
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 1, result
+    assert "org_secret_diagnostic_unavailable" in result.stderr, result
+    assert "startup_timing " not in result.stderr, result
+    assert "startup_partition outcome=serving" not in result.stderr, result
+    assert blocked_home.read_text() == "refuse before daemon-home initialization or any listener"
+    print("PASS: actual entry keeps early diagnostics closed before secret-store publication")
+
+    # Prepare a real empty store before module entry so the unchanged closed
+    # formatter can expose timing logs. Isolate only the native keyring read;
+    # daemon-home refusal, store publication and logging stay production code.
+    setup = root / "startup-setup"
+    (setup / "org").mkdir(parents=True)
+    (setup / "sitecustomize.py").write_text('''from pathlib import Path
+from unittest.mock import patch
+from runtime.org_secrets.keyring import OSKeyring
+from runtime.org_secrets.store import store_for
+with patch.object(OSKeyring, "read", return_value=None):
+    snapshot = store_for(Path(__file__).parent / "org").content_snapshot()
+assert snapshot.availability == "available"
+''')
+    entry_env["PYTHONPATH"] = os.pathsep.join((str(setup), str(Path.cwd())))
     result = subprocess.run([sys.executable, "-m", "runtime.daemon"], env=entry_env,
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 1, result
