@@ -85,6 +85,13 @@ collision-free generic scope convention documented under artifacts/config in
 `audit_log.task_id` meaning nor historical lifecycle scope keys. No migration,
 index or backfill is added; existing task/action indices are reused.
 
+Human failed-leaf recovery reads these task-scoped rows as informational
+observations for exactly the three actions above, including original and
+recovery-session attempts. The rows and payloads remain intact. They neither
+select a recovery result nor establish its cause; selected owner/session/result
+checks and foreign/unknown-action rejection remain unchanged. See the
+[recovery-history contract](task-orchestration.md).
+
 Launch/supervisor paths only submit bounded in-memory queue entries; they never
 perform or await the sink write. Full queues drop immediately and increment
 `not_measured`. The single off-launch worker delegates through `AuditLogger` to
@@ -138,3 +145,7 @@ the two exclusions, positive PID versus placeholder PID, frozen pre-start
 reasons, fresh/restored retries, cleanup failure stage, actual shared-writer
 raising/stalled commits, native transaction exclusion, external DB locks, bounded
 queue drops, unresolved reporting, exact session evidence and pagination.
+The same venue drives the real fresh-org schema, roster, supervisor/shared sink
+and human failed-recovery history reader: all three native actions preserve an
+eligible selected recovery; a foreign unknown action still yields
+`ambiguous_history` and wrong selected owner/session/result still refuses.

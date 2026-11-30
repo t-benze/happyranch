@@ -93,6 +93,81 @@ def rows(db):
         "SELECT * FROM audit_log WHERE action LIKE 'native_launch_attempt_%' ORDER BY id")]
 
 
+@pytest.mark.parametrize('case', ['started', 'prepare_failure'])
+@pytest.mark.parametrize('observed_session', ['sess-origin', 'sess-recovery'])
+def test_human_failed_recovery_history_accepts_native_observations(tmp_path, monkeypatch, case, observed_session):
+    from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+    from runtime.models import TaskRecord, TaskStatus
+    from runtime.orchestrator.teams import TeamsRegistry
+
+    monkeypatch.setattr('runtime.infrastructure.org_access_fence.original_org_fence', lambda _: None)
+    monkeypatch.setattr('runtime.daemon.sessions.OrgFenceGuardian',
+                        lambda _: SimpleNamespace(close_confirmed=lambda: None))
+    agents = tmp_path / 'org/agents'
+    agents.mkdir(parents=True)
+    for name in ('parent', 'worker'):
+        (agents / f'{name}.md').write_text(
+            f'---\nname: {name}\nrole: worker\nteam: human_team\nexecutor: claude\n---\nSynthetic agent.\n')
+    (tmp_path / 'org/teams.yaml').write_text(
+        'teams:\n  human_team:\n    manager: {kind: human, principal: founder}\n    workers: [parent, worker]\n')
+    teams = TeamsRegistry.load(tmp_path)
+    db = initialize_fresh_org_database(tmp_path / 'happyranch.db', expected_org_slug='synthetic')
+    org = SimpleNamespace(root=tmp_path, slug='synthetic', teams=teams)
+    org.orchestrator = SimpleNamespace(_db=db, teams=teams)
+    org.orchestrator._workflow_drafts = db._workflow_drafts = SimpleNamespace(org=org)
+    try:
+        db.insert_task(TaskRecord(id='TASK-parent', assigned_agent='parent', team='human_team', brief='Synthetic parent'))
+        db.insert_task(TaskRecord(id='TASK-child', assigned_agent='worker', team='human_team',
+            brief='Synthetic child', task_type='subtask', parent_task_id='TASK-parent',
+            status=TaskStatus.IN_PROGRESS, current_session_id='sess-recovery'))
+        stamp = '2026-01-01T00:00:00+00:00'
+        result_id = db._conn.execute(
+            'INSERT INTO task_results(task_id,agent,session_id,status,output_summary,confidence_score,created_at) '
+            'VALUES(?,?,?,?,?,?,?)',
+            ('TASK-child', 'worker', 'sess-recovery', 'blocked', 'Synthetic blocked recovery', 90, stamp)).lastrowid
+        db._conn.execute(
+            'INSERT INTO task_completion_recoveries(task_id,agent,origin_session_id,recovery_session_id,'
+            'provider_session_id,claimed_at,expires_at,state,accepted_result_id,accepted_result_session_id) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?)',
+            ('TASK-child', 'worker', 'sess-origin', 'sess-recovery', 'synthetic-provider', stamp,
+             '2026-01-01T01:00:00+00:00', 'callback_accepted', result_id, 'sess-recovery'))
+        db._conn.commit()
+        for sid, purpose in [('sess-origin', 'worker_execution'), ('sess-recovery', 'unattributed')]:
+            db.insert_audit_log('TASK-child', 'worker', 'session_start', dict(
+                workspace=str(tmp_path), session_id=sid, invocation_purpose=purpose, executor='synthetic', model=None))
+        params = dict(task_id='TASK-child', agent='worker', session_id='sess-recovery',
+                      result_row_id=result_id, allow_unbound_live=True)
+        assert db.human_failed_recovery_context(**params)[0] == 'eligible'
+
+        backend = Backend(case)
+        supervisor = build_default_host_supervisor(backend=backend)
+        outcome = supervisor.run(request(db, logical='TASK-child', sink=AuditLogger(db).native_launch_sink(
+            'TASK-child', observed_session)), launch_spec=LaunchSpec(argv=('synthetic-never-executed',)),
+            launch_body=lambda _: LaunchResult(success=True, duration_seconds=0))
+        eventually(lambda: len(rows(db)) == 2)
+        evidence = rows(db)
+        final = 'started' if case == 'started' else 'failed_before_start'
+        assert [r['action'] for r in evidence] == [audit.PREFIX + 'eligible', audit.PREFIX + final]
+        assert all(r['task_id'] == 'TASK-child' and r['payload']['session_id'] == observed_session for r in evidence)
+        assert outcome.terminal_reason.value == ('success' if case == 'started' else 'prepare_failure')
+        assert supervisor._admission.released_total() == 1
+        disposition, context = db.human_failed_recovery_context(**params)
+        assert disposition == 'eligible', 'observational native rows must not block selected recovery'
+        assert context['selected_row']['id'] == result_id
+        assert context['episode']['recovery_session_id'] == 'sess-recovery'
+        for changed in ({'agent': 'foreign'}, {'session_id': 'sess-foreign'}, {'result_row_id': result_id + 1}):
+            assert db.human_failed_recovery_context(**{**params, **changed}) == ('lost_owner', None)
+
+        # A near-prefix action must not acquire an informational exemption.
+        db.insert_audit_log('TASK-child', 'foreign', 'native_launch_attempt_unknown',
+                            {'session_id': 'sess-foreign'})
+        assert db.human_failed_recovery_context(**params) == ('ambiguous_history', None)
+        assert rows(db)[:2] == evidence, 'recovery reads must preserve native audit rows and payloads'
+    finally:
+        eventually(lambda: not audit.WRITER._pending)
+        db.close()
+
+
 @pytest.mark.parametrize('kind', ['task', 'thread', 'dream', 'wake', 'schedule'])
 @pytest.mark.parametrize('case', ['started', 'prepare_failure', 'spawn_failure'])
 def test_five_launch_kinds_persist_correlated_phases(db, kind, case):

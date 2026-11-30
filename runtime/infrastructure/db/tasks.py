@@ -4111,6 +4111,8 @@ class TasksMixin:
                          # Native launch/refusal accounting observes attempts;
                          # it does not select or consume a recovery result.
                          "task_native_launch_boundary",
+                         "native_launch_attempt_eligible", "native_launch_attempt_started",
+                         "native_launch_attempt_failed_before_start",
                          # AuditLogger's native task-scoped memory observations.
                          # Other memory CRUD/read rows use AGENT- scope, outside
                          # get_audit_logs(task_id); collection controls are not

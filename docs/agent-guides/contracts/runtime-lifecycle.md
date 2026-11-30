@@ -1877,6 +1877,14 @@ observations do not modify terminal authority, retry policy, cancel controls,
 freeze/abandon order, containment, cleanup/receipt publication or lease release.
 No existing lifecycle/boundary payload is extended.
 
+When task-scoped observations reach human failed-leaf completion recovery,
+`Database.human_failed_recovery_context` treats exactly these three actions as
+informational. Original and recovery-session observations remain persisted with
+their native payloads and do not select or consume the accepted result. Unknown
+actions still produce `ambiguous_history` before failure/review/marker/job/parent
+effects, and selected owner/session/result and other causal-history checks remain
+unchanged; see the [recovery-history contract](task-orchestration.md).
+
 The bounded writer in `runtime/infrastructure/launch_attempt_audit.py` enqueues
 without calling the sink on the launch thread. One daemon sink worker and one
 expiry observer share at most 256 pending writes per process. Failed worker
