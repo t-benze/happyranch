@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -379,6 +380,61 @@ def _coding_metadata_candidate(raw: object, *, location: str) -> bool:
     return False
 
 
+def _coding_scan_rows(conn: sqlite3.Connection, table: str, columns: list[str], *,
+                      where: str, args: tuple, ordered: bool) -> Iterator[tuple | sqlite3.Row]:
+    """Scan non-audit metadata with original fetch/type/UTF8 failures."""
+    quoted = '"' + table.replace('"', '""') + '"'
+    projection = ','.join('"' + name.replace('"', '""') + '"' for name in columns)
+    query = ('SELECT rowid' + (',' + projection if projection else '')
+             + ' FROM ' + quoted + where + (' ORDER BY rowid' if ordered else ''))
+    cursor = conn.execute(query, args)
+    try:
+        yield from cursor
+    finally:
+        cursor.close()
+
+
+def _coding_candidate_rows(conn, table, columns, allowed, budget, *, scalar,
+                           structured, keys, known):
+    """Locate independently expected rows and reserved metadata, never admit by ID.
+
+    Ordinary shared history keeps its preceding unbounded discriminator. Known
+    coding rows bypass ONLY that ordinary scan; all coding candidates
+    are freshly acquired with the original bounded cell gates and shared budget.
+    """
+    from runtime.workflows.coding_authority_history import _bounded_rows
+    key_names = ['"' + key.replace('"', '""') + '"' for key in keys]
+    key_sql = '(' + ','.join(key_names) + ')' if len(keys) > 1 else key_names[0]
+    placeholders = '(' + ','.join('?' for _ in keys) + ')' if len(keys) > 1 else '?'
+    for identity in known:
+        selected = list(_bounded_rows(conn, table, tuple(columns), allowed, budget,
+            where=key_sql + '=' + placeholders, args=tuple(value for _, value in identity),
+            maximum=1, with_rowid=True))
+        if len(selected) != 1:
+            raise ValueError('workflow_coding_expected_row_missing')
+        row = selected[0]
+        yield (row[0], True, *row[1:len(columns) + 1])
+    metadata = list(dict.fromkeys((*scalar, *structured)))
+    predicates, args = [], ()
+    if known:
+        predicates.append('(' + ' OR '.join(name + ' IS NULL' for name in key_names)
+                          + ' OR ' + key_sql + ' NOT IN ('
+                          + ','.join(placeholders for _ in known) + '))')
+        args += tuple(value for identity in known for _, value in identity)
+    where = ' WHERE ' + ' AND '.join(predicates) if predicates else ''
+    with closing(_coding_scan_rows(conn, table, metadata, where=where, args=args, ordered=True)) as scan:
+        for rowid, *values in scan:
+            candidate = any(_coding_scalar(name, raw) if name in scalar else
+                            _coding_metadata_candidate(raw, location=f'{table}.{name}')
+                            for name, raw in zip(metadata, values, strict=True))
+            if not candidate:
+                yield (rowid, False, None)  # ordinary prefix observation, not a coding row
+                continue
+            with closing(_bounded_rows(conn, table, tuple(columns), allowed, budget,
+                    where='rowid=?', args=(rowid,), maximum=1, with_rowid=True)) as candidates:
+                yield from ((row[0], False, *row[1:len(columns) + 1]) for row in candidates)
+
+
 def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | None,
                           budget: _Budget | None = None) -> _CodingInventory | None:
     """Generic dormant integrity and unsupported-data refusal, without old replay.
@@ -421,25 +477,40 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
         structured = [name for name in columns
                       if (name.endswith(('_bytes', '_json')) or name in ('payload', 'author_principal', 'published_by'))
                       and name not in ('submission_bytes', 'candidate_bytes')]
-        selected = columns if table.startswith('workflow_') else list(dict.fromkeys((*scalar, *structured)))
+        # Preserve the original full-row enrollment and candidate projection.
+        # A workflow table can also contain ordinary, uncharged native history.
+        native_full = (table in sequential or table in dormant or table in (
+            'workflow_authorization_revisions', 'workflow_active_authorizations',
+            'workflow_template_publish_operations', 'workflow_admission_records',
+            'workflow_coding_mappings', 'workflow_coding_runs',
+            'workflow_coding_attempts', 'workflow_coding_events'))
+        selected = columns if native_full else list(dict.fromkeys((*scalar, *structured)))
         if not selected:
             continue
         keys = tuple(row[1] for row in sorted(conn.execute(f'PRAGMA table_xinfo("{table}")'),
-                                             key=lambda row: row[5]) if row[5])
+                                             key=lambda row: row[5]) if row[5]) or ('rowid',)
         expected_rows = {}
+        known = set()
         for expected in sequential.get(table, ()):
             if budget is not None:
                 budget.step()
             expected_rows[tuple((type(expected[key]), expected[key]) for key in keys)] = expected
+        for identity in expected_rows:
+            if budget is not None:
+                budget.step()
+            known.add(identity)
         with ExitStack() as scans:
-            if budget is not None and table.startswith('workflow_'):
-                rows = scans.enter_context(closing(_bounded_rows(conn, table, tuple(selected),
-                    _coding_column_masks(table, tuple(selected)), budget, with_rowid=True)))
+            if budget is not None:
+                rows = scans.enter_context(closing(_coding_candidate_rows(conn, table, selected,
+                    _coding_column_masks(table, tuple(selected)), budget,
+                    scalar=scalar, structured=structured, keys=keys, known=known)))
             else:
-                rows = scans.enter_context(closing(conn.execute(
-                    'SELECT rowid,' + ','.join('"' + name + '"' for name in selected) + ' FROM "' + table + '"')))
-            for rowid, *values in rows:
-                values = values[:len(selected)]
+                scan = scans.enter_context(closing(_coding_scan_rows(
+                    conn, table, selected, where='', args=(), ordered=False)))
+                rows = ((row[0], False, *row[1:]) for row in scan)
+            for rowid, expected_candidate, *values in rows:
+                if budget is not None and values == [None]:
+                    continue  # Original ordinary discriminator, no Coding spend.
                 data = dict(zip(selected, values, strict=True))
                 if table in sequential:
                     expected = expected_rows.get(tuple((type(data[key]), data[key]) for key in keys))
@@ -455,17 +526,9 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
                 # checks in _validate_source_data, never retired release grammar.
                 if table in dormant:
                     continue
+                if expected_candidate:
+                    raise ValueError('workflow_coding_expected_row_mismatch')
                 for column, raw in data.items():
-                    if column not in scalar and column not in structured:
-                        continue
-                    candidate = (_coding_scalar(column, raw) if column in scalar else
-                                 _coding_metadata_candidate(raw, location=table + '.' + column))
-                    if not table.startswith('workflow_') and not candidate:
-                        continue  # Ordinary native history keeps its uncharged discriminator.
-                    if not table.startswith('workflow_') and budget is not None and candidate:
-                        acquired, = _bounded_rows(conn, table, (column,), _coding_column_masks(table, (column,)),
-                            budget, where='rowid=?', args=(rowid,), maximum=1)
-                        raw = acquired[0]
                     if budget is not None:
                         budget.step()
                     if column in scalar:
@@ -473,6 +536,7 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
                             raise ValueError('workflow_coding_data_unsupported: ' + table + '.' + column)
                     else:
                         decision = table == 'task_results' and column == 'decision_json'
+                        candidate = decision and _coding_metadata_candidate(raw, location=table + '.' + column)
                         _refuse_coding_metadata(raw, location=table + '.' + column, budget=budget,
                             recognition_budget=enclosing_budget if decision else None,
                             sequential=sequential if decision else None, result_id=rowid if decision else None)

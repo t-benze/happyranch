@@ -1731,6 +1731,9 @@ same-snapshot rows. Thus the separate Coding definition's scalar identity and
 identity inside `definition_bytes` belong to the complete sequential reader.
 The scan is retained; no prefix exemption, table hiding, metadata sanitizer,
 connection/budget adapter or non-sequential refusal change is introduced.
+Ordinary native ownership and metadata retain their uncharged discrimination;
+only reserved candidates and independently expected rows enter the original
+bounded acquisition with the original selected columns and cumulative allowance.
 Partial/lookalike/unknown structures refuse, and non-sequential reserved metadata
 still requires its original Coding family. Definitions, settings and empty storage
 do not imply engine availability or legacy fallback.

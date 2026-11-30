@@ -16663,6 +16663,28 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
         (root / 'org/config.yaml').write_text('reviewer_agents: []\n')
         from runtime.orchestrator.org_config import initialize_fresh_reviewer_agents
         initialize_fresh_reviewer_agents(OrgPaths(root), db)
+        # Ordinary task history must not spend the retained Coding allowance.
+        # Keep this production-sized fixture through the actual OrgState loads.
+        baseline_budget = _Budget()
+        with org_load_validation(db, org_slug='scratch'):
+            assert seq_read(db, budget=baseline_budget)[0] == 'J'
+        with db._lock:
+            db._conn.execute('BEGIN IMMEDIATE')
+            for index in range(6000):
+                db._insert_task_uncommitted(TaskRecord(id=f'TASK-ordinary-history-{index}',
+                    brief='Synthetic ordinary ownership history'))
+            db._conn.commit()
+        assert db._conn.execute("SELECT count(*) FROM workflow_task_ownership WHERE kind='legacy'").fetchone()[0] == 6001
+        changes = db._conn.total_changes
+        history_budget = _Budget()
+        try:
+            with org_load_validation(db, org_slug='scratch'):
+                assert seq_read(db, budget=history_budget)[0] == 'J'
+        finally:
+            assert db._conn.total_changes == changes, 'ordinary history validation changed storage'
+            assert not db._conn.in_transaction, 'ordinary history validation leaked its snapshot'
+        assert counters(history_budget) == counters(baseline_budget), 'ordinary history spent retained Coding budget'
+        print('PASS A0b ordinary ownership history: 6000 native tasks accepted, unchanged storage and Coding charge', counters(history_budget), flush=True)
         observed_loads = []
         @contextmanager
         def capture_load(database, **kwargs):
