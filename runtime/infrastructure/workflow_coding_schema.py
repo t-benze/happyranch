@@ -412,6 +412,131 @@ def _coding_metadata_candidate(raw: object, *, location: str) -> bool:
     return False
 
 
+def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | None,
+                          budget: _Budget | None = None) -> _CodingInventory | None:
+    """Generic dormant integrity and unsupported-data refusal, without old replay.
+
+    The enclosing reader owns the admitted layout and snapshot. Current native
+    source recognition uses the same authenticated sequential rows and retained
+    allowance; positive old operational facts never become an EMPTY result.
+    """
+    from runtime.infrastructure.workflow_schema import _sequential_validated_rows
+    from runtime.workflows.coding_authority_history import _Budget, _bounded_rows
+    from runtime.workflows.coding_source_history import _RESULT_COLUMNS, _RESULT_TYPES, _AUDIT_COLUMNS, _AUDIT_TYPES
+    from runtime.workflows.coding_start_history import QueuedStorage, _sequential_completion_audit
+
+    if not conn.in_transaction or (budget is not None and type(budget) is not _Budget):
+        raise ValueError('workflow_coding_data_invalid_budget')
+    coding = has_coding_schema_objects(conn)
+    if coding:
+        _validate_coding_dependencies(conn)
+    enclosing_budget = budget
+    budget = (_Budget() if budget is None else budget) if coding and expected_org_slug is not None else None
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if 'org_settings' in tables and conn.execute(
+            "SELECT 1 FROM org_settings WHERE section='coding' LIMIT 1").fetchone() is not None:
+        raise ValueError('workflow_coding_data_unsupported: org_settings.coding')
+    for table in ('workflow_coding_mappings', 'workflow_coding_runs',
+                  'workflow_coding_attempts', 'workflow_coding_events'):
+        if table in tables and conn.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone() is not None:
+            raise ValueError('workflow_coding_data_unsupported: ' + table)
+    sequential = _sequential_validated_rows(conn)
+    storage, sources = QueuedStorage(), {}
+    dormant = {'workflow_template_identities', 'workflow_template_drafts',
+               'workflow_template_versions', 'workflow_template_identity_versions'}
+    for table in sorted(tables):
+        if not (table.startswith('workflow_') or table in ('tasks', 'task_results')):
+            continue
+        columns = [row[1] for row in conn.execute(f'PRAGMA table_xinfo("{table}")')]
+        scalar = [name for name in columns if name in CODING_PREFIXES
+                  or name in CODING_VALUES or name in CODING_NAMESPACE_COLUMNS]
+        structured = [name for name in columns
+                      if (name.endswith(('_bytes', '_json')) or name in ('payload', 'author_principal', 'published_by'))
+                      and name not in ('submission_bytes', 'candidate_bytes')]
+        selected = columns if table.startswith('workflow_') else list(dict.fromkeys((*scalar, *structured)))
+        if not selected:
+            continue
+        keys = tuple(row[1] for row in sorted(conn.execute(f'PRAGMA table_xinfo("{table}")'),
+                                             key=lambda row: row[5]) if row[5])
+        expected_rows = {}
+        for expected in sequential.get(table, ()):
+            if budget is not None:
+                budget.step()
+            expected_rows[tuple((type(expected[key]), expected[key]) for key in keys)] = expected
+        with ExitStack() as scans:
+            if budget is not None and table.startswith('workflow_'):
+                rows = scans.enter_context(closing(_bounded_rows(conn, table, tuple(selected),
+                    _coding_column_masks(table, tuple(selected)), budget, with_rowid=True)))
+            else:
+                rows = scans.enter_context(closing(conn.execute(
+                    'SELECT rowid,' + ','.join('"' + name + '"' for name in selected) + ' FROM "' + table + '"')))
+            for rowid, *values in rows:
+                values = values[:len(selected)]
+                data = dict(zip(selected, values, strict=True))
+                if table in sequential:
+                    expected = expected_rows.get(tuple((type(data[key]), data[key]) for key in keys))
+                    if (expected is None or data.keys() != expected.keys()
+                            or any(type(data[key]) is not type(value) or data[key] != value
+                                   for key, value in expected.items())):
+                        raise ValueError('workflow_seq_legacy_row_mismatch')
+                    if budget is not None:
+                        for _ in data:
+                            budget.step()
+                    continue
+                # Dormant immutable capsules receive canonical byte/hash/link
+                # checks in _validate_source_data, never retired release grammar.
+                if table in dormant:
+                    continue
+                for column, raw in data.items():
+                    if column not in scalar and column not in structured:
+                        continue
+                    candidate = (_coding_scalar(column, raw) if column in scalar else
+                                 _coding_metadata_candidate(raw, location=table + '.' + column))
+                    if not table.startswith('workflow_') and not candidate:
+                        continue  # Ordinary native history keeps its uncharged discriminator.
+                    if not table.startswith('workflow_') and budget is not None and candidate:
+                        acquired, = _bounded_rows(conn, table, (column,), _coding_column_masks(table, (column,)),
+                            budget, where='rowid=?', args=(rowid,), maximum=1)
+                        raw = acquired[0]
+                    if budget is not None:
+                        budget.step()
+                    if column in scalar:
+                        if _coding_scalar(column, raw):
+                            raise ValueError('workflow_coding_data_unsupported: ' + table + '.' + column)
+                    else:
+                        decision = table == 'task_results' and column == 'decision_json'
+                        _refuse_coding_metadata(raw, location=table + '.' + column, budget=budget,
+                            recognition_budget=enclosing_budget if decision else None,
+                            sequential=sequential if decision else None, result_id=rowid if decision else None)
+                        if decision and candidate and budget is not None:
+                            row, = _bounded_rows(conn, table, _RESULT_COLUMNS, _RESULT_TYPES, budget,
+                                where='id=?', args=(rowid,), maximum=1)
+                            from runtime.workflows.sequential_start_metadata import _reserve
+                            _reserve(budget, 512)
+                            sources[rowid] = dict(zip(_RESULT_COLUMNS, row[:len(_RESULT_COLUMNS)], strict=True))
+    if 'audit_log' in tables:
+        with closing(conn.execute("SELECT rowid,action,payload FROM audit_log WHERE action IN "
+                "(SELECT action FROM (SELECT DISTINCT action FROM audit_log) WHERE "
+                "substr(lower(action),1,7)='coding_' OR action IN ('completion_report','org_config_write'))")) as audits:
+            for row in audits:
+                rowid, action, raw = row
+                if action.lower().startswith('coding_'):
+                    raise ValueError('workflow_coding_data_unsupported: audit_log.action')
+                if not _coding_metadata_candidate(raw, location='audit_log.payload'):
+                    continue
+                if budget is not None:
+                    acquired, = _bounded_rows(conn, 'audit_log', _AUDIT_COLUMNS, _AUDIT_TYPES, budget,
+                        where='id=?', args=(rowid,), maximum=1)
+                    audit = dict(zip(_AUDIT_COLUMNS, acquired[:len(_AUDIT_COLUMNS)], strict=True))
+                    if action == 'completion_report' and _sequential_completion_audit(audit, sources, budget):
+                        from runtime.workflows.sequential_start_metadata import _reserve
+                        _reserve(budget, 40 * sum(len(v) for v in audit.values() if type(v) in (str, bytes)) + 8192)
+                        storage.add('audit_log', audit)
+                        continue
+                    raw = audit['payload']
+                _refuse_coding_metadata(raw, location='audit_log.payload', budget=budget)
+    return _CodingInventory(budget, None, None, None, storage) if budget is not None else None
+
 def _coding_scan_rows(conn: sqlite3.Connection, table: str, columns: list[str], *,
                       where: str, args: tuple, ordered: bool) -> Iterator[tuple | sqlite3.Row]:
     """Scan non-audit metadata with original fetch/type/UTF8 failures."""

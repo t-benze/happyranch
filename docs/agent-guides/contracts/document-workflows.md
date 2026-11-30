@@ -12,6 +12,18 @@ cancellation library entry points after their runtime mounts retired. Shared
 native/history helpers stay while current or later retained readers consume them; this
 removal grants no document or Coding execution authority.
 
+
+THR-336 cleanup B detaches the old Coding setup/import/mapping/queued semantic
+loader. Complete current reads instead retain generic dormant source byte/hash,
+storage-class, marker and FK/link integrity, and refuse positive old operational
+data. Dormant seed rows are neither rewritten nor deleted. Current sequential
+source recognition and native completion-audit equality keep their existing
+providers, same-snapshot proofs and original retained allowance. The complete
+fallback, A-schema/C-selected charges, cumulative counters, deadlines and SQL
+hook restoration remain unchanged; uncertain or positive references never become
+an EMPTY certificate or receive fresh credit. This source change grants no live
+migration, settings, admission or execution authority.
+
 ## Retired document transports — THR-336 cleanup B
 
 The legacy template publication, activation, selected review request, author

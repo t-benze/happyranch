@@ -1210,30 +1210,24 @@ domain move or native settlement is claimed. The full venue,
 uncommitted cases preserve the caller transaction and require a fresh complete
 read after rollback.
 
-`--dormant-source-corruption` selects the retained immutable template draft/version,
-authority and builtin capsule checks. Its fixture contains no retired document
-operational graph. Digest, draft/version equality and the still-present builtin
-reader checks keep their exact refusal categories across first/local/external/
-uncommitted phases, transaction custody and fresh validation after rollback.
-The old document submission, draft dispatch, handoff, review and revision grammar
-matrices and their private graph fixtures retire with the P20 validators they
-solely exercised. I2-C6 keeps the real public complete-reader/cutover refusal on
-positive retired operational data and checks unchanged durable bytes and history;
-the source/schema/index/FK/native/physical and non-workflow corruption cases stay.
+`--dormant-source-corruption` selects nine retained immutable source cases
+(document and dormant Coding seed) in all four original phases. The fixture
+contains no old operational graph or registration writer. Complete and load
+readers must agree on canonical bytes/digests, storage classes, draft/version
+pins and equality, identity/version links and current pointers. The generic
+refusal category is `workflow_source_data_corrupt`; no old release grammar is
+replayed. Transaction custody, certificate invalidation and fresh validation
+after rollback keep their original assertions.
 
-`--coding-authority-corruption` selects the same table's retained human-import
-and setup issue/withdraw closures. Fourteen import rows cover original command,
-publisher and capture, draft/definition/pins/identity/link, replay request/result,
-native admission issuer/generation and publication state/fence. Fifteen setup
-rows cover both original issue and subsequent withdrawal pins/timestamps/revisions,
-missing issue, stale/missing latest pointer, both admissions/generations and
-publication state/fence. A withdrawn pointer must still validate the complete
-historical issue prefix. Every row runs first/local/external/uncommitted and
-compares the exact public complete-reader refusal, including its causal chain;
-rollback must restore the valid history and require a fresh complete check.
-Fixtures use fixed synthetic archival snapshots and native rows, without current
-setup, role/Allow, repository access, task/run or native-settlement claims.
-Full, `--sequential-reuse` and `--sequential-corruption` include these 116 phases.
+Old document graph and Coding setup/import/mapping/source/start reconstruction
+matrices and their private fixtures retire with the detached P20/P21 readers.
+Only those retired operational protocols lose their tests. Current schema,
+metadata, source/index/FK/native/physical, budget and non-workflow cases stay.
+I2-C6 keeps the public complete/cutover refusal on positive retired operational
+data and unchanged durable bytes/history. Current selected/complete readers,
+Start recognition, completion-audit comparison, mixed cancellation and original
+A/C/retained ledgers remain independently covered by their existing groups.
+
 `--sequential-uncommitted` selects the preceding sequential definition/settings/
 pin/native/mark/output/schema/index/FK rows inside explicit caller transactions,
 including restored triggers and rollback followed by a fresh complete read.
@@ -1248,12 +1242,6 @@ custody. This records I2's loss of load-time physical-only defect detection.
 Uncommitted rollback restores the index/table relationship and requires a fresh
 complete check. Full, `--sequential-reuse` and `--sequential-corruption` include
 these cases. No live database, raw page write or production hook is involved.
-`--coding-history-corruption` selects the same keeper's 226 distinct Coding
-mapping/settings/custody/nonallocating-source rows. Each has a passing nonempty
-complete-reader baseline and the original four phase assertions. The native
-release_identity CHECK is suspended only during the one synthetic mutation and
-restored to its exact prior value in finally; the pinned first refusal remains
-coding_mapping_history_invalid. No corrupt row is silently omitted.
 For A0b-2's capacity disposition, see the [storage contract](sequential-workflow-storage.md):
 installed happyranch's default FIRST/attempted NEXT is recorded as expected
 refusal with zero changes/certificate/observer leaks and an original-base

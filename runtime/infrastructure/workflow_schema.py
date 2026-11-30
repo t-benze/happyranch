@@ -955,15 +955,15 @@ def _read_installed(
 ) -> tuple[Literal['F', 'E', 'G', 'H', 'I', 'J'], _CodingInventory | None]:
     layout, coding_extension = _read_structure(conn)
 
-    from runtime.infrastructure.workflow_coding_schema import _read_coding_data
-    coding = _read_coding_data(conn, layout=layout, expected_org_slug=expected_org_slug,
+    from runtime.infrastructure.workflow_coding_schema import _read_retained_coding
+    coding = _read_retained_coding(conn, expected_org_slug=expected_org_slug,
                                budget=budget)
     # Unknown native admission owners (including unsupported coding families)
     # never become a legacy observation on an earlier workflow layout.
     from runtime.infrastructure.task_pause_controls import validate_pause_schema
     validate_pause_schema(conn, org_slug=expected_org_slug, allow_absent=True)
-    # J with complete setup closure still requires all retained I/document/native readers even
-    # on cutover's metadata path. The flag never bypasses the new boundary.
+    # J requires generic dormant source integrity and native readers even on
+    # cutover's metadata path. The flag never bypasses this boundary.
     if coding_extension:
         validate_data = True
         _validate_source_data(conn, coding=coding)
@@ -1162,27 +1162,16 @@ def _validate_source_data(conn: sqlite3.Connection, *, coding: _CodingInventory 
         ('workflow_contexts', 'context_bytes', 'context_digest'),
     ):
         for row in _records(conn, f'SELECT * FROM {table}'):
-            value = _stored_json(row[column], row[digest])
-            if table.startswith('workflow_template_'):
-                if row['namespace'] == 'release/happyranch':
-                    if coding is not None:
-                        # Only the internally reconstructed same-snapshot result
-                        # reaches here. Preserve original-row equality and JSON
-                        # checks without an uncharged per-row history reread.
-                        release = coding.release
-                        for _, expected in release.rows if release is not None else ():
-                            for _ in expected:
-                                coding.budget.step()
-                    else:
-                        from runtime.workflows._coding_registered_release import read_registered_release
-                        with _schema_snapshot(conn):
-                            release = read_registered_release(conn, expected_org_slug=None)
-                    if release is None or not release.matches(table, row):
-                        raise ValueError('workflow_source_data_corrupt')
-                    continue
-                from runtime.workflows.templates import _validate_definition_pins
-                if _validate_definition_pins(value, compiler_pin=row['compiler_pin'],
-                        validator_pin=row['validator_pin'], source_pin=row['source_pin']) != row[column]:
+            _stored_json(row[column], row[digest])
+    # Retired template grammar supplies no storage-class exemption. These are
+    # immutable source capsules, not old publication or authorization replay.
+    for table in ('workflow_template_identities', 'workflow_template_drafts',
+                  'workflow_template_versions', 'workflow_template_identity_versions',
+                  'workflow_authorization_revisions'):
+        for row in _records(conn, 'SELECT * FROM ' + table):
+            for key, value in row.items():
+                expected = bytes if key.endswith('_bytes') else int if key in ('version', 'current_version', 'revision') else str
+                if type(value) is not expected:
                     raise ValueError('workflow_source_data_corrupt')
     for version in _records(conn, 'SELECT * FROM workflow_template_versions'):
         draft = _records(conn, 'SELECT * FROM workflow_template_drafts WHERE id=?', (version['draft_id'],))[0]
@@ -1190,19 +1179,18 @@ def _validate_source_data(conn: sqlite3.Connection, *, coding: _CodingInventory 
                     'compiler_pin', 'validator_pin', 'source_pin'):
             if version[key] != draft[key]:
                 raise ValueError('workflow_source_data_corrupt')
-    for activation in _records(conn, 'SELECT * FROM workflow_activations'):
-        row = _records(conn, 'SELECT i.id AS instance_id,t.namespace,t.id AS version_id,m.template_identity_id '
-                       'FROM workflow_instances i JOIN workflow_template_versions t ON t.id=? '
-                       'JOIN workflow_template_identity_versions m ON m.template_version_id=t.id WHERE i.id=?',
-                       (activation['template_version_id'], activation['instance_id']))
-        if (len(row) != 1 or row[0]['version_id'] != activation['template_version_id']
-                or row[0]['namespace'] != activation['authority_namespace']
-                or row[0]['template_identity_id'] != activation['template_identity_id']):
+    for link in _records(conn, 'SELECT * FROM workflow_template_identity_versions'):
+        versions = _records(conn, 'SELECT * FROM workflow_template_versions WHERE id=?', (link['template_version_id'],))
+        identities = _records(conn, 'SELECT * FROM workflow_template_identities WHERE id=?', (link['template_identity_id'],))
+        if (len(versions) != 1 or len(identities) != 1
+                or link['version'] != versions[0]['version']
+                or link['content_digest'] != versions[0]['definition_digest']
+                or any(identities[0][key] != versions[0][key] for key in ('namespace', 'template_name'))):
             raise ValueError('workflow_source_data_corrupt')
-    for pointer in _records(conn, 'SELECT * FROM workflow_active_activations'):
-        row = _records(conn, 'SELECT * FROM workflow_activations WHERE id=?', (pointer['activation_id'],))[0]
-        if (row['instance_id'] != pointer['instance_id'] or row['activation_revision'] != pointer['activation_revision']
-                or row['state'] != 'active'):
+    for identity in _records(conn, 'SELECT * FROM workflow_template_identities'):
+        if identity['current_version'] != 0 and not conn.execute(
+                'SELECT 1 FROM workflow_template_identity_versions WHERE template_identity_id=? AND version=?',
+                (identity['id'], identity['current_version'])).fetchone():
             raise ValueError('workflow_source_data_corrupt')
 
 

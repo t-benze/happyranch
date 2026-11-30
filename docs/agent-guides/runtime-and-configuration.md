@@ -103,6 +103,18 @@ The post-terminal journal writer records ended producers without clearing unknow
 See [the lifecycle contract](contracts/runtime-lifecycle.md#ordinary-pause-unknown-crash-recovery-thr-350).
 This source change grants no restart, deploy or historical-row repair.
 
+
+THR-336 cleanup B detaches the old Coding setup/import/mapping/queued semantic
+loader. Complete current reads instead retain generic dormant source byte/hash,
+storage-class, marker and FK/link integrity, and refuse positive old operational
+data. Dormant seed rows are neither rewritten nor deleted. Current sequential
+source recognition and native completion-audit equality keep their existing
+providers, same-snapshot proofs and original retained allowance. The complete
+fallback, A-schema/C-selected charges, cumulative counters, deadlines and SQL
+hook restoration remain unchanged; uncertain or positive references never become
+an EMPTY certificate or receive fresh credit. This source change grants no live
+migration, settings, admission or execution authority.
+
 ## Memory compaction defaults
 
 Org `org/config.yaml` uses `memory_compaction.enabled: true` and
