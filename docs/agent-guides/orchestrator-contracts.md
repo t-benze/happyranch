@@ -5,29 +5,15 @@ settlement, initiator-owned hold recovery and source-never-auto-completes semant
 [the current contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
 Discovery/composition remain read-only; no UI or thread/wake/dream authority is added.
 
-## Older document-review transports removed — THR-336 msg157, P1a/P1b
+## Legacy document transports removed — THR-336 cleanup B
 
-P1b removes POST `/workflows/reviews/human-receipts`, POST
-`/workflows/reviews/stages` and the `happyranch workflows reviews sign` and
-`happyranch workflows reviews stage` CLI verbs. Their mutation-only route models,
-decoders, CLI helpers, service entry methods and reviewer instruction injection
-are removed. These transports no longer support replay; earlier descriptions
-below are historical. P2 removes the signing web mirror and its exclusive types;
-the selected-request GET client and reader types remain.
+Legacy template, activation, selected-review-request, handoff and revision
+HTTP routes, CLI verbs and browser mirrors are removed, including replay and
+history transports. The earlier rollout sections are historical. Current
+sequential workflows, ordinary callbacks and original native custody retain
+their own contracts. Dormant SQL bytes remain unchanged; cleanup grants no live
+migration, launch or settlement authority.
 
-P1a's `workflow_document_review_retired` (409) fences remain for fresh old-lane
-activation/return, author/revision staging, missing r1/r2 graphs and reviewer
-claim/launch, including queued Pause admission before native preparation.
-This covers product-design compiler@1, document compiler@2/@3 and artifact
-compiler@4 documents; the existing @4 code-unavailable refusal retains precedence.
-The selected-request GET and `workflows submissions request-show`, authorized
-history reads, exact retained immutable replay, authentic committed-evidence
-receipt/collection settlement and native callback/terminal/cancel ownership remain.
-Stage/human command models still validate stored history. All schema, startup,
-role/authority validators and stored status/event bytes remain unchanged, as does
-the native stage-deny tombstone. Any unfinished live old-lane data requires a
-separate disposition before rollout. Sequential document visits and Coding v1
-are unaffected.
 
 THR-308 seq403 removes the generic `audit_log` coding scan, its process-local
 watermark and collector/publication plumbing, including its scan diagnostic.
@@ -1317,7 +1303,7 @@ The new genuine task owns a new context/intent with admission_kind=revision,
 attempt/generation2 and unchanged activation1, owner/binding/authorization/root.
 POST `/workflows/revisions/{revision_operation_id}/submissions?session_id=CURRENT`
 stages `workflow-author-revision-command@1` with literal2 and artifact_kind=document.
-CLI `workflows revisions start/show/stage` matches these transports; stage requires
+The historical CLI matched these transports; staging required
 loopback session proof, without bearer fallback. Browser exposes owner/read only.
 Staged G bytes keep permanent NULL legacy result; only the new task's own full
 INTEGER callback and successful Boolean-quiescent terminal append the genuine
@@ -1353,8 +1339,7 @@ section supersedes historical C1-pending/fresh-H checkpoint descriptions below.
 
 **Current reviewer staging — Founder THR139seq493/475, ROOT TASK10693.**
 Removed in P1b (historical transport): POST `/api/v1/orgs/{slug}/workflows/reviews/stages?session_id=CURRENT` and
-removed CLI `happyranch workflows reviews stage --org ORG --session-id CURRENT
---from-file /absolute/command.json [--json]` formerly exposed the current
+the removed CLI formerly exposed the current
 non-recovery agent reviewer writer. Selected immutable request scope chooses
 `workflow-review-stage-command@1`, `@2` or revision2 `@3`; old families remain closed and byte-compatible.
 The five-field @1/@2/@3 acknowledgement (format, stage_event_id, request_digest,

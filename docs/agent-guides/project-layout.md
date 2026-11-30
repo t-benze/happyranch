@@ -31,29 +31,15 @@ run readers validate those normalized relationships on existing budgets. Session
 admission and run_step continuation remain S6a, cancellation S6b. No public @2
 mount or schema change is part of S5; historical @1 remains version-selected.
 
-## Older document-review transports removed — THR-336 msg157, P1a/P1b
+## Legacy document transports removed — THR-336 cleanup B
 
-P1b removes POST `/workflows/reviews/human-receipts`, POST
-`/workflows/reviews/stages` and the `happyranch workflows reviews sign` and
-`happyranch workflows reviews stage` CLI verbs. Their mutation-only route models,
-decoders, CLI helpers, service entry methods and reviewer instruction injection
-are removed. These transports no longer support replay; earlier descriptions
-below are historical. P2 removes the signing web mirror and its exclusive types;
-the selected-request GET client and reader types remain.
+Legacy template, activation, selected-review-request, handoff and revision
+HTTP routes, CLI verbs and browser mirrors are removed, including replay and
+history transports. The earlier rollout sections are historical. Current
+sequential workflows, ordinary callbacks and original native custody retain
+their own contracts. Dormant SQL bytes remain unchanged; cleanup grants no live
+migration, launch or settlement authority.
 
-P1a's `workflow_document_review_retired` (409) fences remain for fresh old-lane
-activation/return, author/revision staging, missing r1/r2 graphs and reviewer
-claim/launch, including queued Pause admission before native preparation.
-This covers product-design compiler@1, document compiler@2/@3 and artifact
-compiler@4 documents; the existing @4 code-unavailable refusal retains precedence.
-The selected-request GET and `workflows submissions request-show`, authorized
-history reads, exact retained immutable replay, authentic committed-evidence
-receipt/collection settlement and native callback/terminal/cancel ownership remain.
-Stage/human command models still validate stored history. All schema, startup,
-role/authority validators and stored status/event bytes remain unchanged, as does
-the native stage-deny tombstone. Any unfinished live old-lane data requires a
-separate disposition before rollout. Sequential document visits and Coding v1
-are unaffected.
 
 `runtime/platform/process_census.py` remains the census API. Its S1 `_LibProc`,
 exceptions and checked thread-local state are re-exported from the single
@@ -130,7 +116,7 @@ The new genuine task owns a new context/intent with admission_kind=revision,
 attempt/generation2 and unchanged activation1, owner/binding/authorization/root.
 POST `/workflows/revisions/{revision_operation_id}/submissions?session_id=CURRENT`
 stages `workflow-author-revision-command@1` with literal2 and artifact_kind=document.
-CLI `workflows revisions start/show/stage` matches these transports; stage requires
+The historical CLI matched these transports; staging required
 loopback session proof, without bearer fallback. Browser exposes owner/read only.
 Staged G bytes keep permanent NULL legacy result; only the new task's own full
 INTEGER callback and successful Boolean-quiescent terminal append the genuine
@@ -172,7 +158,7 @@ original-author H reservation, SAME-operation fulfillment, graph validation and
 completed-source discovery) and `review_dispatch.py` (actual F5 review ownership
 through the existing draft/native-host lifecycle). OrgState attaches them to the
 org Database and orchestrator. U3a(c) mounts workflow_submissions/workflow_reviews and provides the workflows CLI,
-workflowSubmissions/workflowReviews TS modules, OpenAPI and native denial mirrors.
+legacy document TS modules (removed), with historical OpenAPI and native denial evidence.
 
 HappyRanch is an org-agnostic runtime for operating a multi-agent organization supervised by a single human founder. The repo provides the system kernel: orchestrator, daemon and CLI, audit, KB, threads, revisit, and escalation primitives. The organization it runs is loaded per runtime from `<runtime>/orgs/<slug>/org/`.
 

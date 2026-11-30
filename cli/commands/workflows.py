@@ -1,4 +1,4 @@
-"""Workflow-template CLI family."""
+"""Current sequential transports and retained cutover CLI."""
 from __future__ import annotations
 
 import argparse
@@ -11,20 +11,6 @@ import httpx
 from cli import _shared
 from cli._shared import require_absolute_payload_path, resolve_org_slug
 from cli.client.client import DaemonNotRunning, DaemonStateInconsistent, OpcClient
-from runtime.runtime import port_file
-
-
-def _read_payload(path: str) -> dict:
-    absolute = require_absolute_payload_path(path, kind="workflow-template")
-    try:
-        value = json.loads(Path(absolute).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"error: cannot read workflow template payload: {exc}", file=sys.stderr)
-        raise SystemExit(1) from exc
-    if not isinstance(value, dict):
-        print("error: workflow template payload must be a JSON object", file=sys.stderr)
-        raise SystemExit(1)
-    return value
 
 
 def _print_error(response) -> None:
@@ -42,116 +28,12 @@ def _print_error(response) -> None:
     raise SystemExit(1)
 
 
-def _print_publish(result: dict, *, as_json: bool) -> None:
-    if as_json:
-        print(json.dumps(result, sort_keys=True))
-        return
-    print(
-        f"published {result['namespace']}/{result['template_name']} "
-        f"v{result['version']} digest={result['definition_digest']}"
-    )
-
-
 def _founder_client() -> OpcClient:
     try:
         return OpcClient.from_env()
     except (DaemonNotRunning, DaemonStateInconsistent) as exc:
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-
-
-def cmd_workflow_templates_publish(args: argparse.Namespace) -> None:
-    body = _read_payload(args.from_file)
-    definition = body.get("definition")
-    if isinstance(definition, dict) and definition.get("schema_version") == 4:
-        from runtime.workflows.artifacts import decode_artifact_json
-        try:
-            body = decode_artifact_json(Path(args.from_file).read_bytes())
-        except (ValueError, UnicodeError) as exc:
-            print("error: invalid artifact-review JSON", file=sys.stderr)
-            raise SystemExit(2) from exc
-        definition = body.get("definition")
-    if isinstance(definition, dict) and (definition.get("kind") in ("document-review", "artifact-review")
-            or definition.get("schema_version") in (2, 3, 4)):
-        from runtime.workflows.templates import WorkflowTemplateError, _validate_definition
-        try:
-            _validate_definition(definition)
-        except WorkflowTemplateError as exc:
-            print("error: invalid review template", file=sys.stderr)
-            raise SystemExit(2) from exc
-    if args.session_id:
-        slug = resolve_org_slug(args_org=args.org, available=[])
-        port_path = port_file()
-        if not port_path.exists():
-            print("error: daemon not running — start it with scripts/daemon.sh start", file=sys.stderr)
-            raise SystemExit(1)
-        client = httpx.Client(
-            base_url=f"http://127.0.0.1:{port_path.read_text().strip()}",
-            headers={"X-HappyRanch-Surface": "cli"},
-            timeout=30.0,
-        )
-        response = client.post(
-            f"/api/v1/orgs/{slug}/workflows/templates/publish",
-            json=body,
-            params={"session_id": args.session_id},
-        )
-    else:
-        client = _founder_client()
-        slug = resolve_org_slug(
-            args_org=args.org,
-            available=_shared._fetch_available_orgs(client),
-        )
-        response = client.post(
-            f"/api/v1/orgs/{slug}/workflows/templates/publish", json=body,
-        )
-    if response.status_code != 201:
-        _print_error(response)
-    _print_publish(response.json(), as_json=args.json)
-
-
-def cmd_workflow_templates_list(args: argparse.Namespace) -> None:
-    client = _founder_client()
-    slug = resolve_org_slug(
-        args_org=args.org,
-        available=_shared._fetch_available_orgs(client),
-    )
-    response = client.get(
-        f"/api/v1/orgs/{slug}/workflows/templates",
-        params={"team_slug": args.team},
-    )
-    if response.status_code != 200:
-        _print_error(response)
-    result = response.json()
-    if args.json:
-        print(json.dumps(result, sort_keys=True))
-        return
-    for item in result["templates"]:
-        print(
-            f"{item['namespace']}/{item['template_name']} v{item['version']} "
-            f"{item['definition_digest']}"
-        )
-
-
-def cmd_workflow_templates_show(args: argparse.Namespace) -> None:
-    client = _founder_client()
-    slug = resolve_org_slug(
-        args_org=args.org,
-        available=_shared._fetch_available_orgs(client),
-    )
-    response = client.get(
-        f"/api/v1/orgs/{slug}/workflows/templates/"
-        f"{args.team}/{args.template_name}/{args.version}"
-    )
-    if response.status_code != 200:
-        _print_error(response)
-    result = response.json()
-    if args.json:
-        print(json.dumps(result, sort_keys=True))
-        return
-    print(result["definition_json"])
-    print(f"digest: {result['definition_digest']}")
-    print(f"publisher: {json.dumps(result['publisher'], sort_keys=True)}")
-
 
 
 def cmd_workflow_cutover(args: argparse.Namespace) -> None:
@@ -194,203 +76,11 @@ def cmd_workflow_cutover(args: argparse.Namespace) -> None:
     if args.cutover_command == "downgrade-preflight" and not result["eligible"]:
         raise SystemExit(1)
 
-def _activation_payload(path: str) -> dict:
-    from runtime.workflows.activation import WorkflowActivationError, parse_request
-
-    try:
-        absolute = Path(path)
-        if not absolute.is_absolute():
-            raise ValueError("absolute path required")
-        with absolute.open("rb") as source:
-            raw = source.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
-            raise ValueError("payload too large")
-        body = json.loads(raw.decode("utf-8"))
-        if isinstance(body, dict) and body.get('format') == 'workflow-activation-request@4':
-            from runtime.workflows.artifacts import decode_artifact_json
-            body = decode_artifact_json(raw)
-        parse_request(body)
-    except (OSError, UnicodeError, ValueError, WorkflowActivationError) as exc:
-        print("error: activation requires an absolute --from-file path containing a valid closed JSON request", file=sys.stderr)
-        raise SystemExit(2) from exc
-    return body
-
-
-def cmd_workflow_activation(args: argparse.Namespace) -> None:
-    body = _activation_payload(args.from_file) if args.activation_command == "activate" else None
-    try:
-        client = _founder_client()
-        slug = resolve_org_slug(args_org=args.org, available=_shared._fetch_available_orgs(client))
-        base = f"/api/v1/orgs/{slug}/workflows/activations"
-        if args.activation_command == "activate":
-            response = client.post(base, json=body)
-            valid_statuses = {200, 201}
-        else:
-            from urllib.parse import quote
-            target = base if args.activation_command == "list" else base + "/" + quote(args.activation_id, safe="")
-            response = client.get(target)
-            valid_statuses = {200}
-    except httpx.HTTPError as exc:
-        print("error: workflow activation transport failed; retry activation with the same body/key", file=sys.stderr)
-        raise SystemExit(1) from exc
-    if response.status_code not in valid_statuses:
-        _print_error(response)
-    result = response.json()
-    if args.json:
-        print(json.dumps(result, sort_keys=True))
-        return
-    for receipt in result if isinstance(result, list) else [result]:
-        print(f"{receipt['activation_id']}: {receipt['state']} root={receipt['root_task_id']} "
-              f"execution_started={str(receipt['execution_started']).lower()} "
-              f"pending={str(receipt['pending']).lower()} "
-              f"reconciliation_required={str(receipt['reconciliation_required']).lower()}")
-        for blocker in receipt['current_eligibility']['blockers']:
-            print(f"{blocker}: responsible owner {receipt['responsible_owner']}")
-
-
-
-def _handoff_payload(path: str) -> dict:
-    from runtime.daemon.routes.workflow_submissions import decode_command
-    from fastapi import HTTPException
-    try:
-        absolute = Path(path)
-        if not absolute.is_absolute():
-            raise ValueError("absolute path required")
-        with absolute.open("rb") as source:
-            raw = source.read(2097153)
-        return decode_command(raw)
-    except (OSError, ValueError, HTTPException) as exc:
-        print("error: handoff requires an absolute --from-file path containing a closed JSON command", file=sys.stderr)
-        raise SystemExit(2) from exc
-
-
-def _workflow_token(value: str) -> str:
-    import re
-    if re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value) is None:
-        raise argparse.ArgumentTypeError("expected a workflow token of 1..128 characters")
-    return value
-
-
-def cmd_workflow_handoff(args: argparse.Namespace) -> None:
-    from urllib.parse import quote
-    stage = args.handoff_command == "stage"
-    body = _handoff_payload(args.from_file) if stage else None
-    session_id = args.session_id
-    if stage:
-        params = {"session_id": session_id}
-    elif args.handoff_command == "request-show":
-        params = {"session_id": session_id} if session_id else {"proof_kind": "human"}
-    elif session_id:
-        if bool(args.activation_id) == bool(args.request_id):
-            print("error: session proof requires exactly one --activation-id or --request-id", file=sys.stderr)
-            raise SystemExit(2)
-        params = {"session_id": session_id}
-        params.update({"activation_id": args.activation_id} if args.activation_id else {"request_id": args.request_id})
-    else:
-        if args.activation_id or args.request_id:
-            print("error: owner proof cannot include activation/request selectors", file=sys.stderr)
-            raise SystemExit(2)
-        params = {"proof_kind": "owner-human"}
-    slug = resolve_org_slug(args_org=args.org, available=[])
-    try:
-        if session_id:
-            # Reuse the existing header-free CLI session lane; no bearer custody.
-            port_path = port_file()
-            if not port_path.exists():
-                raise DaemonNotRunning("daemon not running")
-            client = httpx.Client(base_url=f"http://127.0.0.1:{port_path.read_text().strip()}",
-                                  headers={"X-HappyRanch-Surface": "cli"}, timeout=30.0)
-        else:
-            client = _founder_client()
-        base = f"/api/v1/orgs/{slug}/workflows"
-        if stage:
-            response = client.post(base + "/submissions/handoffs", params=params, json=body)
-        else:
-            target = ("/reviews/requests/" + quote(args.request_id, safe="")
-                      if args.handoff_command == "request-show" else "/submissions/handoffs/" + quote(args.handoff_id, safe=""))
-            response = client.get(base + target, params=params)
-    except (httpx.HTTPError, OSError, DaemonNotRunning) as exc:
-        print("error: workflow transport unavailable; retain the original operation key", file=sys.stderr)
-        raise SystemExit(1) from exc
-    finally:
-        if session_id and 'client' in locals():
-            client.close()
-    if response.status_code not in ({200, 201} if stage else {200}):
-        _print_error(response)
-    result = response.json()
-    if args.json:
-        print(json.dumps(result, sort_keys=True))
-    elif args.handoff_command == "request-show":
-        print(f"{result['request_id']}: {result['status']} signed={str(result['signed']).lower()} "
-              f"pending={str(result['pending']).lower()}")
-    else:
-        current = result['current']
-        print(f"{result['core']['handoff_id']}: {current['state']} {current['reason']} "
-              f"pending={str(current['pending']).lower()} reconciliation_required={str(current['reconciliation_required']).lower()}")
-
-
-def cmd_workflow_revision(args: argparse.Namespace) -> None:
-    from urllib.parse import quote
-    from fastapi import HTTPException
-    from pydantic import ValidationError
-    from runtime.daemon.routes.workflow_revisions import decode_revision_command
-    from runtime.workflows.revisions import DocumentRevisionReceipt
-    slug = resolve_org_slug(args_org=args.org, available=[])
-    action = args.revision_command
-    body = None
-    if action in ('start', 'stage'):
-        try:
-            absolute = Path(args.from_file)
-            if not absolute.is_absolute():
-                raise ValueError('absolute path required')
-            with absolute.open('rb') as source:
-                body = decode_revision_command(source.read(2097153), author=action == 'stage')
-            if action == 'stage' and body['revision_operation_id'] != args.revision_operation_id:
-                raise ValueError('path/body mismatch')
-        except (OSError, ValueError, HTTPException) as exc:
-            print('error: revision requires an absolute --from-file path containing a closed pinned command', file=sys.stderr)
-            raise SystemExit(2) from exc
-    base = f'/api/v1/orgs/{slug}/workflows'
-    params = {'session_id': args.session_id} if getattr(args, 'session_id', None) else {'proof_kind': 'owner-human'}
-    try:
-        if action == 'stage' or (action == 'show' and getattr(args, 'session_id', None)):
-            path = port_file()
-            if not path.exists():
-                raise DaemonNotRunning('daemon not running')
-            client = httpx.Client(base_url=f'http://127.0.0.1:{path.read_text().strip()}',
-                headers={'X-HappyRanch-Surface': 'cli'}, timeout=30.0)
-        else:
-            client = _founder_client()
-        with client:
-            if action == 'start':
-                response = client.post(base + '/instances/' + quote(body['instance_id'], safe='') + '/revisions', json=body)
-            elif action == 'stage':
-                response = client.post(base + '/revisions/' + quote(args.revision_operation_id, safe='') + '/submissions', params=params, json=body)
-            else:
-                response = client.get(base + '/revisions/' + quote(args.revision_operation_id, safe=''), params=params)
-    except (httpx.HTTPError, OSError, DaemonNotRunning) as exc:
-        print('error: revision transport unavailable; retain the original operation key/body', file=sys.stderr)
-        raise SystemExit(1) from exc
-    if response.status_code not in (200, 201):
-        _print_error(response)
-    try:
-        result = DocumentRevisionReceipt.model_validate(response.json()).model_dump()
-        if action == 'start' and result['core']['instance_id'] != body['instance_id']:
-            raise ValueError('receipt subject')
-        if action != 'start' and result['core']['revision_operation_id'] != args.revision_operation_id:
-            raise ValueError('receipt operation')
-    except (ValueError, ValidationError) as exc:
-        print('error: invalid revision receipt; retain the original operation key/body', file=sys.stderr)
-        raise SystemExit(1) from exc
-    if args.json:
-        print(json.dumps(result, sort_keys=True))
-    else:
-        print(f"{result['core']['revision_operation_id']}: {result['current']['state']} author_task={result['core']['author_task_id']} replayed={str(result['replayed']).lower()}")
 
 def register(sub: argparse._SubParsersAction) -> None:
     from cli.commands.workflow_sequential_cancel_close import register as register_cancel_close
     register_cancel_close(sub)
-    workflows = sub.add_parser("workflows", help="Publish templates and activate bounded workflow drafts")
+    workflows = sub.add_parser("workflows", help="Current sequential workflows and retained cutover state")
     workflow_sub = workflows.add_subparsers(dest="workflows_command", required=True)
     from cli.commands.workflow_sequential_transport import cmd_workflow_sequential
     sequential = workflow_sub.add_parser('sequential', help='Start@1 and read-only @2 composer; @2 admission unavailable; historical @1 engineering transports')
@@ -410,57 +100,6 @@ def register(sub: argparse._SubParsersAction) -> None:
     compose.add_argument('--from-file', required=True)
     compose.add_argument('--json', action='store_true', required=True)
     compose.set_defaults(func=cmd_workflow_sequential_start_compose)
-    revisions = workflow_sub.add_parser('revisions', help='Explicit owner return, safe receipt and new-author r2 staging')
-    revision_sub = revisions.add_subparsers(dest='revision_command', required=True)
-    for action in ('start', 'show', 'stage'):
-        command = revision_sub.add_parser(action)
-        command.add_argument('--org', required=True)
-        command.add_argument('--json', action='store_true')
-        if action != 'start':
-            command.add_argument('revision_operation_id', type=_workflow_token)
-        if action in ('start', 'stage'):
-            command.add_argument('--from-file', required=True)
-        if action == 'stage':
-            command.add_argument('--session-id', required=True, type=_workflow_token)
-        elif action == 'show':
-            proof = command.add_mutually_exclusive_group(required=True)
-            proof.add_argument('--session-id', type=_workflow_token)
-            proof.add_argument('--proof-kind', choices=['owner-human'])
-        command.set_defaults(func=cmd_workflow_revision)
-    submissions = workflow_sub.add_parser("submissions", help="Stage original-current output and read safe handoff receipts")
-    handoff_sub = submissions.add_subparsers(dest="handoff_command", required=True)
-    for form in ("stage", "show", "request-show"):
-        command = handoff_sub.add_parser(form)
-        command.add_argument("--org", required=True)
-        command.add_argument("--json", action="store_true")
-        if form == "stage":
-            command.add_argument("--from-file", required=True)
-            command.add_argument("--session-id", required=True, type=_workflow_token)
-        else:
-            command.add_argument("handoff_id" if form == "show" else "request_id", type=_workflow_token)
-            lane = command.add_mutually_exclusive_group(required=True)
-            lane.add_argument("--session-id", type=_workflow_token)
-            lane.add_argument("--proof-kind", choices=["owner-human" if form == "show" else "human"])
-            if form == "show":
-                selector = command.add_mutually_exclusive_group()
-                selector.add_argument("--activation-id", type=_workflow_token)
-                selector.add_argument("--request-id", type=_workflow_token)
-        command.set_defaults(func=cmd_workflow_handoff)
-
-    activation = workflow_sub.add_parser("activate", help="Founder activation of an exact template version")
-    activation.add_argument("--org", required=True)
-    activation.add_argument("--from-file", required=True)
-    activation.add_argument("--json", action="store_true")
-    activation.set_defaults(func=cmd_workflow_activation, activation_command="activate")
-    activations = workflow_sub.add_parser("activations", help="Read original activation receipts and current eligibility")
-    activation_sub = activations.add_subparsers(dest="activation_command", required=True)
-    for form in ("list", "show"):
-        command = activation_sub.add_parser(form)
-        command.add_argument("--org", required=True)
-        command.add_argument("--json", action="store_true")
-        if form == "show":
-            command.add_argument("activation_id")
-        command.set_defaults(func=cmd_workflow_activation)
     cutover = workflow_sub.add_parser("cutover", help="Request and inspect workflow cutover")
     cutover_sub = cutover.add_subparsers(dest="cutover_command", required=True)
     for form in ("show", "request", "downgrade-preflight"):
@@ -470,26 +109,3 @@ def register(sub: argparse._SubParsersAction) -> None:
         if form == "request":
             command.add_argument("--from-file", required=True)
         command.set_defaults(func=cmd_workflow_cutover)
-    templates = workflow_sub.add_parser("templates", help="Publish and read workflow templates")
-    template_sub = templates.add_subparsers(dest="templates_command", required=True)
-
-    publish = template_sub.add_parser("publish", help="Publish one immutable template version")
-    publish.add_argument("--from-file", required=True)
-    publish.add_argument("--session-id")
-    publish.add_argument("--org")
-    publish.add_argument("--json", action="store_true")
-    publish.set_defaults(func=cmd_workflow_templates_publish)
-
-    listing = template_sub.add_parser("list", help="List immutable template versions")
-    listing.add_argument("--team", required=True)
-    listing.add_argument("--org")
-    listing.add_argument("--json", action="store_true")
-    listing.set_defaults(func=cmd_workflow_templates_list)
-
-    show = template_sub.add_parser("show", help="Show one immutable template version")
-    show.add_argument("team")
-    show.add_argument("template_name")
-    show.add_argument("version", type=int)
-    show.add_argument("--org")
-    show.add_argument("--json", action="store_true")
-    show.set_defaults(func=cmd_workflow_templates_show)

@@ -9,54 +9,13 @@ control. Use the maintained specs linked there for current implementation.
 
 ## Retired document-review contracts
 
-For a workflow-owned task, follow its immutable document contract and only its
-recipient-filtered inputs. Do not use generic delegation, fanout, coding, approval
-or merge actions. Historical @1/@2 tasks retain their original drafting contract.
-A newly pinned @3 original author with explicit stage+submit authority receives
-its bound handoff supplement: preserve exact UTF8 output under one stable
-operation key before the genuine final completion callback. Staging reserves
-bytes only; the owned service fulfills that SAME operation after committed
-successful/quiescent terminal proof and current authority checks. The stage
-CLI is `happyranch workflows submissions stage --org ORG --session-id SID
---from-file /absolute/command.json`. Supply the closed bound command, keep its
-original key on transport loss, and stage before the final callback. If the
-compatible adapter is unavailable, report that dependency; never fabricate a
-result or substitute an unapproved direct-submit/reviewer-stage operation.
-
-For a newly pinned @4 artifact original author, the template singleton selects
-kind. B1 admits documents only; code activation refuses before allocation.
-Follow the actual bound supplement and use workflow-author-handoff-command@2
-with artifact_kind document, never the historical @1 command for @4. The
-repository_binding/resolution slots are null and grant no repository capability.
-The `happyranch workflows reviews stage` and `happyranch workflows reviews sign`
-CLI verbs and POST `/workflows/reviews/stages` and
-`/workflows/reviews/human-receipts` are removed in P1b; do not call them.
-The selected-request GET and `happyranch workflows submissions request-show`
-remain under their existing selected-recipient access checks. Stored stage,
-command, proof and receipt formats remain historical validation contracts.
-Authentic already-committed evidence may still settle through genuine native
-callback/terminal handling. Report unavailable dependencies and failure/BLOCK
-evidence honestly. No execution/merge authority follows.
-
-A genuine new revision author follows the bound return brief and all collected
-r1 feedback, with only originally author-addressed inputs. Stage literal r2 using
-`happyranch workflows revisions stage REVISION_OPERATION --org ORG
---session-id CURRENT --from-file /absolute/command.json --json`. Supply exactly
-workflow-author-revision-command@1, operation_key, revision_operation_id,
-expected_revision=2, artifact_kind=document, submission_bytes_base64 and
-submission_digest. Keep the same key/body after transport loss and stage before
-the actual final callback. Admission, staged bytes and transport success supply
-no result, signature or review graph. Only this new task's own full INTEGER
-callback and successful Boolean-quiescent terminal can fulfill under current
-authority. Never revive the old task or reuse old findings/receipts as r2 approval.
-A new reviewer selected by its current @3 request can read only its own bounded
-r1 prior_review, not another reviewer's private inputs or proof material.
-
-Configured review tasks independently assess their pinned document and filtered
-inputs, then report through their actual task/session callback. Requests and
-callbacks remain unsigned; do not claim a receipt, joined approval or another
-principal's signature. Report unavailable dependencies honestly. In every lane,
-retain this skill's FINAL report-completion action and current session binding.
+THR-336 cleanup B removes the legacy document template, activation, selected
+review request, handoff and revision transports, including replay and history
+commands. Stored old formats and immutable bytes remain historical evidence;
+they grant no current operation. Preserve original uncertainty and report an
+unavailable dependency without fabricating a result or issuing a replacement
+action. Current sequential document visits follow their actual bound supplement
+and the genuine FINAL completion callback described in the main skill.
 
 ## Coding rollout and original-pin contracts
 

@@ -40,12 +40,7 @@ from runtime.daemon.routes import (
     threads,
     tokens,
     usage,
-    workflow_templates,
     workflow_cutover,
-    workflow_activations,
-    workflow_submissions,
-    workflow_reviews,
-    workflow_revisions,
     work_hours,
     schedules,
 )
@@ -560,8 +555,6 @@ def create_app(state: DaemonState) -> FastAPI:
     app.include_router(tokens.router, prefix="/api/v1/orgs/{slug}")
     app.include_router(usage.router, prefix="/api/v1/orgs/{slug}", tags=["usage"])
     app.include_router(workflow_cutover.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-cutover"])
-    app.include_router(workflow_activations.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-activations"])
-    app.include_router(workflow_templates.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-templates"])
     from runtime.daemon.routes import workflow_sequential
     app.include_router(workflow_sequential.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-sequential"])
     from runtime.daemon.routes import workflow_setup
@@ -570,9 +563,6 @@ def create_app(state: DaemonState) -> FastAPI:
     app.include_router(workflow_sequential_tasks.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-sequential-tasks"])
     from runtime.daemon.routes import workflow_sequential_start
     app.include_router(workflow_sequential_start.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-sequential-start"])
-    app.include_router(workflow_submissions.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-submissions"])
-    app.include_router(workflow_revisions.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-revisions"])
-    app.include_router(workflow_reviews.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-reviews"])
     app.include_router(kb.router, prefix="/api/v1/orgs/{slug}")
     app.include_router(knowledge.router, prefix="/api/v1/orgs/{slug}", tags=["knowledge"])
     app.include_router(skills.router, prefix="/api/v1/orgs/{slug}", tags=["skills"])

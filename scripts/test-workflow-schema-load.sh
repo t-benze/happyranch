@@ -11973,38 +11973,36 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         return AdmissionIds(run_id,run['carrier_task_id'],visit['id'],visit['task_id'],run['last_event_id'],'unused')
 
     async def dr_retirement(f):
-        from runtime.workflows.templates import WorkflowTemplateStore, WorkflowTemplatePrincipal
         from cli.main import build_parser
-        definition=dict(kind='document-review',schema_version=2,description='Private old-lane refusal',
-            author=dict(role='author',kind='agent'),output=dict(primitive='immutable-document-revision',description='Private document'),
-            reviewers=[dict(role='reviewer',kind='agent')],outcomes=['approved'],
-            approval=dict(mode='all',revision='current',required_roles=['reviewer']),request_changes=None,
-            submission=dict(timing='on-completion'))
-        template=WorkflowTemplateStore(f.db).publish_version(org_slug='scratch',
-            principal=WorkflowTemplatePrincipal.agent(org_slug='scratch',agent_name='s3_manager',team_slug='engineering',
-                task_id=f.source.id,session_id=f.source.current_session_id,revalidate=lambda:None),
-            operation_key='draft-retired-template',namespace='org/scratch/team/engineering',template_name='draft-retired',
-            expected_current_version=0,definition=definition)
-        capture=f.org.workflow_authority.capture_admission()
-        body=dict(format='workflow-activation-request@2',operation_key='draft-retired-activation',instance_id='draft-retired-instance',
-            expected_activation_revision=0,template=dict(identity_id=template.identity_id,version=template.version,definition_digest=template.definition_digest),
-            authority=dict(namespace=capture.ready.namespace,generation=capture.ready.generation,snapshot_digest=capture.ready.snapshot_digest),
-            scope=dict(brief='Private old activation reaches retirement after current Founder/role/pin authorization'),
-            bindings=dict(author=dict(kind='agent',principal='s3_author',team='engineering'),reviewer=dict(kind='agent',principal='s3_review',team='engineering')),
-            eligible_replacements=dict(author=[],reviewer=[]),allowed_actions=['draft-document','submit-immutable-document','collect-review','approve-planning-input'],inputs=[])
         before=dr_inventory(f)
-        response=await f.client.post('/api/v1/orgs/scratch/workflows/activations',headers=f.auth,json=body)
-        assert response.status_code==409 and response.json()['detail']['code']=='workflow_document_review_retired',response.text
-        assert dr_inventory(f)==before
+        for method,path in (
+                ('POST','/workflows/templates/publish'),
+                ('GET','/workflows/templates'),
+                ('GET','/workflows/templates/team/name/1'),
+                ('POST','/workflows/activations'),
+                ('GET','/workflows/activations'),
+                ('GET','/workflows/activations/old-activation'),
+                ('POST','/workflows/submissions/handoffs'),
+                ('GET','/workflows/submissions/handoffs/old-handoff'),
+                ('GET','/workflows/reviews/requests/old-request'),
+                ('POST','/workflows/instances/old-instance/revisions'),
+                ('GET','/workflows/revisions/old-revision'),
+                ('POST','/workflows/revisions/old-revision/submissions'),
+                ('POST','/workflows/reviews/human-receipts'),
+                ('POST','/workflows/reviews/stages')):
+            response=await f.client.request(method,'/api/v1/orgs/scratch'+path,headers=f.auth)
+            assert response.status_code==404,(method,path,response.status_code,response.text)
+            assert dr_inventory(f)==before
         paths={getattr(r,'path','') for r in f.app.routes}
-        assert '/api/v1/orgs/{slug}/workflows/reviews/human-receipts' not in paths
-        assert '/api/v1/orgs/{slug}/workflows/reviews/stages' not in paths
-        for verb in ('sign','stage'):
+        assert not any('/workflows/'+name in path for path in paths
+            for name in ('templates','activations','submissions','reviews','revisions','instances'))
+        for verb in ('templates','activate','activations','submissions','revisions','reviews'):
             with redirect_stderr(io.StringIO()):
-                try: build_parser().parse_args(['workflows','reviews',verb])
+                try: build_parser().parse_args(['workflows',verb])
                 except SystemExit as exc: assert exc.code==2
-                else: raise AssertionError('removed review CLI verb restored: '+verb)
+                else: raise AssertionError('removed document CLI verb restored: '+verb)
         read_sequential_history(f.conn,expected_org_slug='scratch')
+
 
 
     async def dr_coding_retired():
