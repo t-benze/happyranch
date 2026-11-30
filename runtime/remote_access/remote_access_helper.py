@@ -344,6 +344,17 @@ class RemoteAccessHelper:
                         policy = _status_v2.PolicyObservation(_status_v2.PolicyState(state['policy']), 0)
                     except Exception:
                         pass  # Unavailable evidence remains unknown, never current.
+                address = None
+                address_at = time.monotonic()
+                remaining = deadline - address_at - .3
+                if remaining > .1 and not can_replace_failed:
+                    try:
+                        state = _helper_generation.HomeLifecycleClient('Enable', uid).address_status(min(.35, remaining))
+                        if state != 'unknown':
+                            address = _status_v2.AddressObservation(_status_v2.AddressState(state),
+                                min(_status_v2.MAX_AGE_SECONDS, max(0, int(time.monotonic() - address_at))))
+                    except Exception:
+                        pass  # Missing/late evidence stays unknown; retain other facts.
                 firewall = (_status_v2.FirewallObservation(_status_v2.FirewallState.UNVERIFIED, 0, ports)
                             if ports is not None else None)
                 try:
@@ -361,7 +372,7 @@ class RemoteAccessHelper:
                     pass  # No firewall evidence must not change setup or runtime.
                 raw = _status_v2.encode(_status_v2.build_status(now_utc_seconds=int(time.time()),
                     setup=setup, connector=connector, runtime=runtime, invite=invite, cleanup=cleanup, policy=policy,
-                    firewall=firewall, can_replace_failed=can_replace_failed))
+                    address=address, firewall=firewall, can_replace_failed=can_replace_failed))
             except Exception as error:
                 category = error.category if isinstance(error, (Refused, OwnerRefused)) else 'unavailable'
             settled(raw, category)

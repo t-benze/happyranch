@@ -208,6 +208,15 @@ class HomeLifecycleClient:
             raise GenerationUnavailable()
         return value
 
+    def address_status(self, remaining: float) -> str:
+        if self.method != 'Enable':
+            raise GenerationUnavailable()
+        value = self._call('address', None, remaining)
+        if (set(value) != {'address'} or type(value['address']) is not str
+                or value['address'] not in ('current', 'changed', 'failed', 'unknown')):
+            raise GenerationUnavailable()
+        return value['address']
+
     def firewall_status(self, remaining: float) -> str:
         if self.method != 'Enable':
             raise GenerationUnavailable()

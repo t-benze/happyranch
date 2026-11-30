@@ -4154,6 +4154,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "connection.host.hLeadUnknown": "这不等于已关闭。请重新检查以读取当前状态。",
   "connection.host.hLeadUnconfirmed": "上一个操作可能已更改远程访问，且无法检查主机。请重新检查以读取当前状态。",
   "connection.host.hStale": "此状态已过时，尚未确认当前状态。",
+  "connection.host.addressChanged": "家庭地址已更改，远程设备可能已无法连接到此主机。",
   "connection.host.hTurnOn": "开启远程访问",
   "connection.host.hTurnOff": "关闭远程访问",
   "connection.host.hAddDevice": "添加设备",

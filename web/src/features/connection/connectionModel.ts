@@ -487,6 +487,7 @@ export function outcomeView(
 // ---- Host management (v1 host snapshot) ----
 
 export interface HostView {
+  addressChanged: boolean;
   badge: MessageKey;
   tone: Tone;
   title: MessageKey;
@@ -567,6 +568,7 @@ export function hostView(snapshot: HostSnapshot, unconfirmed: boolean, partialAc
   if (phase === 'failed' && snapshot.canReplaceFailed !== true) hints.push('connection.host.hRepairUnavailable', 'connection.client.nativeRecoveryHint');
   if (phase === 'paused') hints.push('connection.host.hRenewUnavailable');
   return {
+    addressChanged: !unconfirmed && snapshot.observation === 'known' && snapshot.addressState === 'changed',
     badge,
     tone,
     title,

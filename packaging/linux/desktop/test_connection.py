@@ -222,6 +222,18 @@ class ConnectionBoundaryTests(unittest.TestCase):
             result = self.protocol.host_details(snapshot, json.dumps(detail | dict(can_replace_failed=eligible)))
             self.assertEqual(result, snapshot | dict(canReplaceFailed=eligible))
             self.protocol.validate(result, self.protocol.schema['$defs']['host'])
+        for state, age, expected in [('current', 0, 'current'), ('changed', 0, 'changed'),
+                ('failed', 0, 'failed'), ('unknown', None, None), ('stale', 31, 'stale'),
+                ('changed', 31, 'stale')]:
+            with self.subTest(address=state, age=age):
+                result = self.protocol.host_details(snapshot,
+                    json.dumps(detail | dict(address=dict(state=state, age_seconds=age))))
+                self.assertEqual(result, snapshot | (dict(addressState=expected) if expected else {}))
+                self.protocol.validate(result, self.protocol.schema['$defs']['host'])
+        for address in (dict(state='192.168.1.40', age_seconds=0), dict(state='changed', age_seconds=True),
+                        dict(state='unknown', age_seconds=0), dict(state='stale', age_seconds=0)):
+            with self.assertRaises(ValueError):
+                self.protocol.host_details(snapshot, json.dumps(detail | dict(address=address)))
         for invalid in (None, 0, 1, 'true', {}):
             with self.assertRaises(ValueError):
                 self.protocol.host_details(snapshot, json.dumps(detail | dict(can_replace_failed=invalid)))

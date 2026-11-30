@@ -165,7 +165,7 @@ F3 compatibility correction: native and v1 schema already export optional firewa
 | Capability | Current source / disposition |
 | --- | --- |
 | Recognized FAILED-SETUP replacement / interrupted recovery (H04/X02) | Existing ReplaceFailed helper/CLI plus Main-only v2 `host.replaceFailed` (THR-387 seq216). Offer only from fresh read-only StatusV2 `can_replace_failed=true` → `canReplaceFailed`; native Cancel-first loss-of-pairings confirmation, fresh polkit per action and post-action status read. 482000 ms action budget; 122000 ms admission timeout. Never derive recognition from stopped service. |
-| H20 address refresh | host.refreshHomeAddress / RefreshHomeAddress is absent and uncallable, B13-deferred. No app/helper/CLI implementation is implied. |
+| H20 address refresh | Read-only Linux detection fills StatusV2 address from the existing kernel LAN selector and validated publication. Main projects optional `addressState`; Connection shows an EN/zh-CN notice only for fresh `changed`. Other states stay quiet. No Refresh button yet: host.refreshHomeAddress / RefreshHomeAddress remains absent and uncallable; mutation is B13-deferred. |
 
 Cancel/Recover/renewal are built as Main v2 source above; the former blanket claim that CLI recovery placeholders were unavailable is superseded by the existing seven fixed CLI mappings. Mac hosting remains deferred; Mac Relaunch/keep-running are dropped.
 
