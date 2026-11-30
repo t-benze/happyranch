@@ -162,7 +162,7 @@ ordinary task/agent/SID/in-progress/noncancelled identity reaches the ordinary
 UPDATE, with another ownership check inside its writer transaction. A genuine
 coding attempt uses its original native PID journal or refuses when unavailable;
 all other selections refuse. The five indirect ordinary mutation guards use
-this same selected lookup, never `queued_storage` for an unrelated run. Ordinary
+this same selected lookup, never an old all-org Coding inventory for an unrelated run. Ordinary
 update/chain/fanout guard checks and writes share their native writer interval.
 
 Companion storage preserves frozen `_TASK_COLUMNS`, SELECT-* task captures,

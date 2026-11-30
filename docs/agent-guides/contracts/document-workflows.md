@@ -6,6 +6,12 @@ The caller-first library cleanup also removes the old Coding dispatcher class.
 Its native terminal observation encoder remains for current task and Pause
 consumers, with the original payload and validation.
 
+
+The caller-first K02 cleanup removes the old Coding start, progression and standalone
+cancellation library entry points after their runtime mounts retired. Shared
+native/history helpers stay while current or later retained readers consume them; this
+removal grants no document or Coding execution authority.
+
 ## Retired document transports — THR-336 cleanup B
 
 The legacy template publication, activation, selected review request, author

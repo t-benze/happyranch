@@ -472,7 +472,7 @@ The following tables are generated from the pinned source module inventory. Grou
 | `runtime/workflows/coding_authority_history.py` | Keep generic acquisition; keep Coding authority/history | Extract only actually shared bounded primitives; original authority/history stays available. |
 | `runtime/workflows/coding_bootstrap.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
 | `runtime/workflows/coding_builtin.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
-| `runtime/workflows/coding_cancellation.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
+| Former standalone Coding cancellation provider | Retired by THR-336 cleanup B | Current mixed cancellation and native ownership stay with their sequential owners; retained cancellation-history helpers remain separately. |
 | `runtime/workflows/coding_capability_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
 | `runtime/workflows/coding_dispatch.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |
 | `runtime/workflows/coding_mapping_history.py` | Keep for history | Legacy Coding producer is fresh-fenced; complete readers/replay/native settlement/cancellation remain. |

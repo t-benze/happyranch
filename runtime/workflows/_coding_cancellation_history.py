@@ -151,23 +151,6 @@ def replay(conn: Any, org: str, budget: Any, storage: Any, *, event: dict,
     return expected_run, expected_attempts, expected_tasks, record
 
 
-def ordinary_overlay(org: str, command: dict, audits: list, saved: Any, instances: set, budget: Any) -> dict:
-    """Distinct ordinary operation; never a second coding cancellation event."""
-    digest = _hash(_canonical(command))
-    anchors = []
-    for instance in sorted(instances):
-        budget.step()
-        entry = saved.runs[instance]
-        event = (_returned_event(entry, budget) if entry['run']['state'] == 'complete'
-                 else entry['native']['cancellation']['event'])
-        anchors.append(dict(instance_id=instance, event_id=event['id'], event_digest=event['event_digest']))
-    return dict(format='workflow-coding-ordinary-cancellation@' + command['format'][-1],
-        operation=dict(org_slug=org, principal='service:coding-cancellation:' + org,
-            key='coding-ordinary-cancel:' + digest, request_digest=digest),
-        command=command, audits=audits,
-        retained=anchors)
-
-
 def _ordinary_batches(conn: Any, org: str, budget: Any, storage: Any) -> list:
     """Independently authenticate all ordinary overlays, including orphan rows.
 

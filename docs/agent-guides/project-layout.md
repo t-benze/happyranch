@@ -14,6 +14,13 @@ Org startup retains the native census provider in `coding_builtin.py` for
 current sequential registration; the old v1 registration writer and startup
 call are removed. Resource capability readers await their last old consumers.
 
+
+The old Coding start/progression service definitions and standalone cancellation
+provider are retired. Shared Coding exceptions, pure history helpers, native terminal
+observations and current sequential owners remain in their existing providers. The
+central old Coding semantic reader is still pending its separately assigned P21/F01
+retirement.
+
 ## S9 shared-reader ownership
 
 Shared bounded acquisition remains in

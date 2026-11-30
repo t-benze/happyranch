@@ -17,12 +17,10 @@ import sqlite3
 from dataclasses import dataclass
 
 from runtime.workflows.coding_authority_history import (
-    CodingAuthorityHistoryError, SetupIssuanceHistory, _Budget,
-    _SetupHistoryReader, _capture_admission, _digest, _bounded_rows, _token,
+    SetupIssuanceHistory, _Budget, _SetupHistoryReader, _capture_admission,
+    _digest, _bounded_rows,
 )
-from runtime.workflows.coding_saved_records import (
-    CodingSavedRecordError, read_saved_capability,
-)
+from runtime.workflows.coding_saved_records import read_saved_capability
 
 _SOURCE_PIN = 'workflow-coding-capability@1'
 _ANCESTRY_LIMIT = 64
@@ -165,36 +163,3 @@ def _history(conn: sqlite3.Connection, org_slug: str,
         values = _native_capability(conn, org_slug, parent['id'], budget)
         _check(values[3] == parent_raw and values[4] == capture['grant_digest'])
         record = parent
-
-
-def read_capability_history(conn: sqlite3.Connection, *, expected_org_slug: str,
-                            authorization_id: str) -> CodingCapabilityHistory:
-    """Read one retained native capability and its complete native P/U closure.
-
-    Caller-owned coherent raw-value read snapshot and native/J structural
-    admission are prerequisites; no transaction control occurs here. Fixed
-    parameterized SELECTs only. One shared call budget:8192 accepted rows,
-    32768 traversal steps,16MiB accepted raw TEXT/BLOB bytes; setup inventory
-    cap1024 and selected capability ancestry64. Each variable native value is
-    capped at1MiB before fetch; original typeof/genuine nullable owner NULL
-    survive. One bounded overflow fetch refuses without partial history.
-    This does not bound total SQLite/process/decoded-copy memory.
-
-    The saved parser proves complete contained canonical P/U/Q and immutable
-    source, source-versus-own admission, radius/action/refinement/null-SID/effect
-    equalities. This reader additionally resolves each native P envelope/own
-    admission/publication and complete U issuance prefix. Necessary timestamp
-    comparisons prove no actual mint order or real source/task/session/result
-    claim. Current setup pointers, source-rule/policy, native/J closure and
-    acting service ownership remain separate, mandatory downstream readers.
-    No current permission, writer, source verifier, mount or repair is supplied.
-    """
-    try:
-        _check(type(conn) is sqlite3.Connection and conn.in_transaction)
-        _check(type(expected_org_slug) is str
-               and re.fullmatch(r'[a-z][a-z0-9-]{0,62}', expected_org_slug) is not None)
-        _token(authorization_id)
-        return _history(conn, expected_org_slug, authorization_id)
-    except (sqlite3.Error, CodingSavedRecordError, CodingAuthorityHistoryError,
-            ValueError, TypeError, KeyError, UnicodeError, RecursionError, OverflowError):
-        raise CodingCapabilityHistoryError(_REFUSAL) from None

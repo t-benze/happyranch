@@ -1428,8 +1428,8 @@ sole ROOT10693; no maker verdict/merge/operational action or trial renewal.
 
 Sole ROOT TASK10693 step56 / Founder THR139seq562/559/329 accepts capability
 encoding contract SHA25638d80c7a4cc7a3283fdea37dd6f21fb366df9c2eba5fc47415ebe2061051fc7f
-following independent DESIGN PASS11478. Unmounted
-`coding_capability_history.read_capability_history` adds the retained capability
+following independent DESIGN PASS11478.
+The former standalone capability entry (retired by THR-336 cleanup B) added the retained capability
 closure after the earlier K2a2b1/b2 checkpoints. Their historical descriptions
 of then-missing capability readers remain history; full K2a2 is still incomplete.
 
@@ -1742,7 +1742,7 @@ ROOT10693; K3 controls/recovery/K4–K6 and operational acceptance remain root-o
 
 ROOT12299 step28 / Founder THR320seq4/18/27 releases only the first
 revision1 development -> code_review edge and the selected reviewer's native
-lifetime. Readiness and require_ready remain unconditionally disabled. No
+lifetime. The former readiness gates remained unconditionally disabled at that checkpoint. No
 settings/cross-team binding@3, QA/final-manager allocation, merge effect,
 activation or runtime acceptance is supplied. Earlier one-development checkpoint
 statements describe their original source; this additive contract controls the
@@ -1807,7 +1807,7 @@ separate runtimeROOT12293, adverse receipts and draftPR1134 remain unchanged.
 
 ROOT12299 step29 / Founder THR320seq4/18/27 extends the disabled revision1
 engine through ONE independent qa attempt. This section extends the preceding
-first-edge checkpoint. Readiness/require_ready remain unconditionally disabled;
+first-edge checkpoint. The former readiness gates remained unconditionally disabled;
 final-manager allocation, finalization, settings/cross-team binding@3 and all
 merge/enablement effects remain unimplemented.
 
@@ -1877,8 +1877,8 @@ all adverse lineage remain preserved.
 ## Disabled live final-manager source
 
 ROOT12299 step32 F03/F04/F05 correction / Founder THR320seq4/18/27 extends the same-PR disabled
-engine through a fourth actual coding-owned attempt. Readiness/require_ready
-remain unconditionally disabled. This source adds no execution, repository
+engine through a fourth actual coding-owned attempt. The former readiness gates
+remained unconditionally disabled. This source adds no execution, repository
 access, credential, settings/@3, control/reassignment, merge or activation grant.
 The preceding first-edge/QA sections describe their source checkpoints; literal
 historical event@3 held reviews and event@4 held QA (including PASS) remain held.
@@ -2336,7 +2336,7 @@ persistence/authority, native behavior and two-org acceptance stay ROOT12568's.
 ## Disabled coding rejection and fresh revision gates — ROOT12568 C05/C07/C08
 
 Founder THR320seq4/18/27 and ROOT12568 step23 select this source continuation.
-Readiness/require_ready remain unconditionally false. This extends the earlier
+The former readiness gates remained unconditionally false. This extends the earlier
 revision1 source checkpoints; literal old held review/QA/final-manager families
 keep their original interpretation and cannot be promoted into automatic return.
 No document H/I, coding.v1.json release bytes, DDL, auth, permissions, grants or
@@ -2458,7 +2458,7 @@ current entitlements in its OWN live SID. Only that actor may perform its fresh
 expected-head non-admin action and independently observe remote MERGED/full
 actual commit/aware time BEFORE its own callback. Never reuse a predecessor
 intent, reservation, action or receipt. The daemon performs no PR I/O or effect
-recovery. Readiness/require_ready stay false; no allocation is executed here.
+recovery. The former readiness gates stayed false; no allocation is executed here.
 Source/static delivery is separate from installed/loaded/enabled acceptance.
 Native/SQL/workflow/CAS/replay/rollback proof is NOT RUN / PROOF NOT RUN without
 an entitled genuine venue. Python units RETIRED; integration INCLUDING callback/

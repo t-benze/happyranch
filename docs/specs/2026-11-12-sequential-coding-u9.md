@@ -113,7 +113,7 @@ the paired cutover. This is not full U9 delivery or an activated old-start fence
 
 Both mounted admission paths remain byte-identical: `check_venue_start` stays
 at sequential `precheck_start` (intake and committed-result consumption), and
-old Coding `require_start_ready` / inner writer retain their prior behavior.
+the former old Coding readiness fence / inner writer retained their prior behavior at that checkpoint.
 There is no interval exposing public new fresh start ahead of the old-start@2
 fence. **U9b must attach both together in one merge unit**, without an enable
 flag or historical fallback. No schema, endpoint, credential, permission,
@@ -303,9 +303,9 @@ no old-family parsing, callback, settlement, cancellation or LOCAL action.
 | Existing owner | Current caller / U9b requirement |
 | --- | --- |
 | `CodingStart`, `CodingSettingsStart`, `parse_start` / `parse_decision` | `NextStep`, completion validator and local the retired legacy Coding command parser. Preserve literal @1/@2 syntax/history; local composition alone never admits. |
-| `tasks.submit_completion` → `require_start_ready` | Legacy fresh callback branch before `admit_task_completion_callback`. Fence @2 here before native callback writes; retain earlier exact historical replay branches and 404 → ownership409 ordering. Literal @1 already fails fresh settings-family admission. |
-| `run_step` → `CodingStartStore.consume` → `_start` | Before ordinary v2 action spending. Future fresh refusal must not strand an exact already admitted original command/quartet. |
-| `CodingStartStore.start_in_writer` | Sole production caller `_start`; complete inventory and exact source/result/task/SID/key/body replay precede its fresh branch. Put the inner fresh fence after that authentication and before native/capacity/action/graph writes. |
+| Former old callback admission fence (retired) | Legacy fresh callback branch before `admit_task_completion_callback`. Fence @2 here before native callback writes; retain earlier exact historical replay branches and 404 → ownership409 ordering. Literal @1 already fails fresh settings-family admission. |
+| Former Coding start callback chain (retired) | Before ordinary v2 action spending. Future fresh refusal must not strand an exact already admitted original command/quartet. |
+| Former Coding start writer (retired) | Sole production caller `_start`; complete inventory and exact source/result/task/SID/key/body replay precede its fresh branch. Put the inner fresh fence after that authentication and before native/capacity/action/graph writes. |
 | `precheck_completion` → `precheck_start`, `consume_start` → `_consume` → sequential `start_in_writer` | Same genuine ordinary-manager/native ownership and atomic graph writer. Attach selector/public boundary coherently at intake and fresh inner admission, before writes/spend/allocation; retain original first-visit positive host/outer gate. |
 | `OrgState` / historical builtin registration | Preserve normal inert Coding initialization and profile/startup/native ownership ordering (PR1262). No sequential install or config conversion on startup. |
 | U7a/U7b/U7c, engine/history/dispatch, U6, old Coding families | No edits in U9a. Future attachment does not select current settings for admitted replay, mutate stored pins or enter legacy Coding progression. |
@@ -370,8 +370,8 @@ authentication contract change.
 
 | Seam | Current attachment and ordering |
 | --- | --- |
-| `tasks.submit_completion` -> `require_start_ready` | Existing full authenticated callback replay and ownership404/409 order stay first. Only the fresh old branch raises `coding_fresh_start_retired` before callback persistence. |
-| `CodingStartStore.consume`, `_start`, `start_in_writer` | Complete original storage and full report/command/key/INTEGER result/task/principal/SID replay return original instance first. Absent replay reaches the same unconditional fence before discovery/native/spend/allocation. |
+| Former old callback admission fence (retired) | Existing full authenticated callback replay and ownership404/409 order stay first. Only the fresh old branch raises `coding_fresh_start_retired` before callback persistence. |
+| Former Coding start consumption and writer entry points (retired) | Complete original storage and full report/command/key/INTEGER result/task/principal/SID replay return original instance first. Absent replay reaches the same unconditional fence before discovery/native/spend/allocation. |
 | `precheck_completion` -> `precheck_start` | Preserve genuine current ordinary-manager session binding. `_fresh_start` selects reviewed v2 for every Coding identity/version and checks actual mounted native attachments; current authority/bound agents, latest Allowed pins and ordinary source are independently checked. Other definitions retain the exact disposable venue fence before SQL. |
 | `consume_start`, `_consume` | Authenticate committed callback, then original admission replay before fresh observation/capture/policy. Replay retains original limits/IDs and existing active/event1 scope; later lifecycle scopes remain with their original owner. |
 | sequential `start_in_writer` | Authenticate callback and full original admission replay first. Fresh Coding requires the reviewed pin prepared outside SQL, mounted native runtime, `_selection` latest Allowed pins, bound agents and original native/current-authority checks before action/graph writes. |

@@ -279,7 +279,7 @@ ordinary ancestors and hidden fresh work under terminal dependencies refuse.
 | Owner / current caller | Composition / preservation boundary |
 | --- | --- |
 | `tasks.cancel_task` → `has_sequential_descendant` / `cancel_mixed` | Existing Founder route/cascade only; no U7 transport or new endpoint. |
-| `coding_cancellation.cancel_locked` / `write_uncommitted` | Standalone retains its original outer transaction; mixed reuses the inner command/events and exact original native subset without another BEGIN/COMMIT. Existing readers and literal @1/@2 families are unchanged. |
+| Former standalone Coding cancellation writers (retired) | Standalone retains its original outer transaction; mixed reuses the inner command/events and exact original native subset without another BEGIN/COMMIT. Existing readers and literal @1/@2 families are unchanged. |
 | Draft/review `cancel` / `_cancel_uncommitted` | Existing standalone owner unchanged in behavior; mixed supplies its already-selected intent and sole native overlay. Existing document events/readers remain owners. |
 | `CancelOwners.capture` / `attach` / `seal` | Bounded ephemeral handoff of actual original objects/journals and original transition captures; rolled-back attachment is removed. No invocation reconstruction, journal/tracker/reservation clearance or durable receipt. |
 | `task_pause.settle_live` → `observe_cancel_owners` | After original close/release AND existing family outer callbacks. Original exceptions remain primary. Every captured original sequential source/visit uses U6b2a, even after another owner has made the batch incomplete. |
