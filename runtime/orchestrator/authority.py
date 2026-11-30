@@ -1071,6 +1071,8 @@ CREATE TABLE custom_skills (
                 retired_at          TEXT,
                 retired_by          TEXT,
                 retired_reason      TEXT, purged_at TEXT, purge_id TEXT,
+                owner_team          TEXT,
+                maintainer_agent    TEXT,
                 FOREIGN KEY (current_version_id) REFERENCES custom_skill_versions(id)
             );
 CREATE TABLE dream_kb_candidates (

@@ -141,6 +141,7 @@
     "GET /api/v1/orgs/{slug}/custom-skills/catalog",
     "GET /api/v1/orgs/{slug}/custom-skills/{skill_id}",
     "PATCH /api/v1/orgs/{slug}/custom-skills/{skill_id}",
+    "PUT /api/v1/orgs/{slug}/custom-skills/{skill_id}/maintainer",
     "GET /api/v1/orgs/{slug}/custom-skills/{skill_id}/versions",
     "GET /api/v1/orgs/{slug}/custom-skills/{skill_id}/versions/{a}/diff/{b}",
     "POST /api/v1/orgs/{slug}/custom-skills/{skill_id}/versions",

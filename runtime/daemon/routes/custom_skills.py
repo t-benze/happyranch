@@ -14,9 +14,12 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Header, Query, Request, status
+from pydantic import BaseModel, ConfigDict
 from runtime.daemon.auth import _require_human, require_token
 from runtime.daemon.routes._org_dep import OrgDep
-from runtime.skills.custom import service
+from runtime.skills.custom import maintenance, service
+from runtime.orchestrator.teams import TeamsRegistry
+from runtime.orchestrator.canonical_roster import canonical_roster
 from runtime.skills.eligibility import EligibilityRecipient, EligibilityRule, SkillEligibilityState, resolve_custom_skill_eligibility
 from runtime.skills.skill_md import is_valid_logical_slug, parse_skill_frontmatter
 
@@ -71,6 +74,20 @@ def _purge_contract(conn) -> None:
 def _mutable(row) -> None:
     if row["purged_at"]:
         _error("skill_purged", 410)
+
+
+def _append_basis(org, row, agent: str) -> str:
+    basis = maintenance.authorization_basis(row, agent, TeamsRegistry.load(org.root))
+    if basis is None:
+        _error("not_skill_maintainer", 403)
+    return basis
+
+
+class MaintainerChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    maintainer_agent: str | None
+    expected_maintainer_agent: str | None
+
 
 def _remove_artifact_from_store(store, key: str) -> None:
     """Best-effort compensation: delete a newly-created artifact and any
@@ -134,6 +151,7 @@ def _persist_validated_version(
     event: str = "version_saved",
     requested_description: str | None = None,
     validator_version: str = "THR-262/1.0.0",
+    authorization_basis: str | None = None,
     writer,
 ) -> tuple[int, str, str, str, int | None]:
     """Append one validated version inside the caller's BEGIN IMMEDIATE block.
@@ -256,7 +274,8 @@ def _persist_validated_version(
                 "UPDATE custom_skills SET description=? WHERE id=?",
                 (projected_description, skill_id),
             )
-        service.append_event(conn, skill_id, event, actor, version, task_id=task_id, session_id=session_id)
+        service.append_event(conn, skill_id, event, actor, version, task_id=task_id, session_id=session_id,
+                             metadata={"authorization_basis": authorization_basis} if authorization_basis else None)
         service.append_event(conn, skill_id, "validated", actor, version, task_id=task_id, session_id=session_id)
         return version, content_hash, state, key, new_current
     except Exception:
@@ -353,7 +372,7 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
                 # immutable evidence, never silently discarded — but a protected-slug
                 # candidate is still hard-rejected above (policy gate, not evidence).
                 conn = getattr(org.db, "_conn", org.db); existing = conn.execute("SELECT * FROM custom_skills WHERE org_slug=? AND slug=?", (slug, skill_slug)).fetchone()
-                if existing and (existing["origin_kind"] != "agent" or existing["origin_agent"] != agent): _error("not_origin_owner", 403)
+                if existing: _append_basis(org, existing, agent)
                 if existing:
                     _mutable(existing)
                 task = org.db.get_task(task_id)
@@ -361,13 +380,14 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
                 brief = task.brief
                 if not brief or not brief.strip(): _error("task_brief_empty", 422)
                 digest = hashlib.sha256(brief.encode()).hexdigest()
-            with org.db._lock:  # Same connection fence as artifact readers/writers.
+            # Roster precedes DB ownership; keep leaf authority coherent through commit.
+            with canonical_roster(org.root), org.db._lock:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     with writer.validation():
                         # Re-read mutable package ownership at the native SQL leaf.
                         existing = conn.execute("SELECT * FROM custom_skills WHERE org_slug=? AND slug=?", (slug, skill_slug)).fetchone()
-                        if existing and (existing["origin_kind"] != "agent" or existing["origin_agent"] != agent): _error("not_origin_owner", 403)
+                        basis = _append_basis(org, existing, agent) if existing else None
                         if existing: _mutable(existing)
                     if existing:
                         skill_id = existing["id"]
@@ -377,9 +397,19 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
                             validation=validation_result, parent_id=existing["current_version_id"],
                             task_id=task_id, session_id=session_id, brief_digest=digest,
                             requested_description=requested_description,
+                            authorization_basis=basis,
                         )
                     else:
-                        skill_id = f"custom:{uuid.uuid4()}"; conn.execute("INSERT INTO custom_skills (id,org_slug,slug,name,description,origin_kind,origin_agent,created_at,created_by) VALUES (?,?,?,?,?,'agent',?,?,?)", (skill_id, slug, skill_slug, body["name"], requested_description if requested_description is not None else "", agent, service.now(), agent))
+                        skill_id = f"custom:{uuid.uuid4()}"
+                        owner_team = maintenance.owner_team_for_agent(TeamsRegistry.load(org.root), agent)
+                        conn.execute("INSERT INTO custom_skills (id,org_slug,slug,name,description,origin_kind,origin_agent,created_at,created_by,owner_team) VALUES (?,?,?,?,?,'agent',?,?,?,?)", (skill_id, slug, skill_slug, body["name"], requested_description if requested_description is not None else "", agent, service.now(), agent, owner_team))
+                        if owner_team is not None:
+                            maintenance.audit_change(
+                                org.db, {"id": skill_id, "org_slug": slug, "slug": skill_slug,
+                                         "owner_team": None, "maintainer_agent": None},
+                                actor=agent, reason="owner_team_create", owner_team=owner_team,
+                                maintainer_agent=None,
+                            )
                         version, digest_hash, validation, key, current = _persist_validated_version(
                             conn, writer=writer, org=org, slug=skill_slug, skill_id=skill_id,
                             skill_md=skill_md, actor_kind="agent", actor=agent,
@@ -537,6 +567,39 @@ def patch_metadata(skill_id: str, body: dict = Body(...), org: OrgDep = None, _:
                 conn.execute("UPDATE custom_skills SET " + ", ".join(f"{key}=?" for key in allowed) + " WHERE id=?", (*allowed.values(),skill_id)); service.append_event(conn,skill_id,"version_saved","founder",row["version_id"]); conn.commit()
             except Exception: conn.rollback(); raise
         return dict(service.current(org.db,skill_id))
+
+@router.put("/{skill_id}/maintainer")
+def set_maintainer(skill_id: str, body: MaintainerChange, org: OrgDep,
+                   _: None = Depends(_require_human)) -> dict:
+    """Founder-only compare-and-swap of an exact enrolled permanent agent ID."""
+    admit(org.root, body.model_dump())
+    with native_writer(org.db, publisher="custom_skill:set_maintainer") as writer:
+        with canonical_roster(org.root), org.db._lock:
+            conn = org.db._conn
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                with writer.validation():
+                    row = conn.execute("SELECT * FROM custom_skills WHERE id=?", (skill_id,)).fetchone()
+                    if row is None: _error("not_found", 404)
+                    _mutable(row)
+                    if row["maintainer_agent"] != body.expected_maintainer_agent:
+                        _error("stale_revision", 409)
+                    if (body.maintainer_agent is not None
+                            and TeamsRegistry.load(org.root).team_for_agent(body.maintainer_agent) is None):
+                        _error("unknown_agent", 422)
+                    if row["maintainer_agent"] != body.maintainer_agent:
+                        conn.execute("UPDATE custom_skills SET maintainer_agent=? WHERE id=?",
+                                     (body.maintainer_agent, skill_id))
+                        maintenance.audit_change(
+                            org.db, row, actor="founder", reason="founder_reassign",
+                            owner_team=row["owner_team"], maintainer_agent=body.maintainer_agent,
+                        )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+    return {"skill_id": skill_id, "maintainer_agent": body.maintainer_agent}
+
 
 @router.post("/{skill_id}/versions", status_code=201)
 def add_version(skill_id: str, body: dict = Body(...), org: OrgDep = None, _: None = Depends(_require_human)):

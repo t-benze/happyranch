@@ -515,6 +515,9 @@ class OrgState:
                 # add_org propagates so explicit founder actions fail loudly.
                 with _startup_span("org_teams_validation", org=slug):
                     validate_team_membership(paths, teams)
+                with _startup_span("org_custom_skill_owners", org=slug):
+                    from runtime.skills.custom.maintenance import backfill_owner_teams
+                    backfill_owner_teams(db, teams, org_slug=slug)
                 with _startup_span("org_orchestrator", org=slug):
                     orchestrator = Orchestrator(
                         db=db,

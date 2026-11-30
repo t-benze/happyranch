@@ -9,6 +9,8 @@ export interface CustomSkill {
   slug: string;
   name: string;
   description: string;
+  owner_team?: string | null;
+  maintainer_agent?: string | null;
   current_version_id: number;
   retired_at: string | null;
   retired_reason?: string | null;
@@ -51,6 +53,9 @@ export const getCustomSkill = (slug: string, skillId: string): Promise<CustomSki
 
 export const patchCustomSkill = (slug: string, skillId: string, body: Pick<CustomSkillInput, 'name' | 'description'>): Promise<CustomSkill> =>
   request(`/orgs/${slug}/custom-skills/${encodeURIComponent(skillId)}`, { method: 'PATCH', body });
+
+export const setCustomSkillMaintainer = (slug: string, skillId: string, body: { maintainer_agent: string | null; expected_maintainer_agent: string | null }): Promise<{ skill_id: string; maintainer_agent: string | null }> =>
+  request(`/orgs/${slug}/custom-skills/${encodeURIComponent(skillId)}/maintainer`, { method: 'PUT', body });
 
 export const listCustomSkillVersions = (slug: string, skillId: string): Promise<{ versions: CustomSkillVersion[] }> =>
   request(`/orgs/${slug}/custom-skills/${encodeURIComponent(skillId)}/versions`);

@@ -9,7 +9,7 @@
 | Date | 2026-08-05 |
 | Source Links | THR-055 seq. 187–190; PR #555 `2026-08-04-skills-governance-prd.md`; TASK-3380; TASK-3436 / PR #507; TASK-3509 / PR #511; THR-092 Skill Management web-module brief |
 | Commitment Boundary | Implementation contract — this is an authoritative product contract; implementation proceeds under THR-055 seq 187, 200, and 205 without requiring further Founder decisions. |
-| Founder Decisions | All required decisions for v1 are closed below (Section 12). Ruled: (a) humans who create, edit, validate, version, and retire custom skills and write eligibility are Founder-only via the pre-existing bearer-authenticated path; no named org/team administrators exist in v1; (b) agents create and update only their originated custom skills using verified active task/session identity; (c) default eligibility is hidden; (d) v1 is standard_operational only; (e) B2 retains its version, provenance, validation, and materialization evidence while legacy proposal UI, content, records, history, routes, adapters, and compatibility are deleted. No implementation is blocked on further Founder rulings. |
+| Founder Decisions | All required decisions for v1 are closed below (Section 12). Ruled: (a) humans who create, edit, validate, version, and retire custom skills and write eligibility are Founder-only via the pre-existing bearer-authenticated path; no named org/team administrators exist in v1; (b) agents create skills using verified active task/session identity; updates require an enrolled origin, current executable owner-team manager, or Founder-assigned maintainer (THR-203 seq33); (c) default eligibility is hidden; (d) v1 is standard_operational only; (e) B2 retains its version, provenance, validation, and materialization evidence while legacy proposal UI, content, records, history, routes, adapters, and compatibility are deleted. No implementation is blocked on further Founder rulings. |
 
 ## Implementation contract
 
@@ -50,7 +50,7 @@ An operator can answer four questions without reconstructing history manually:
 
 | User | Primary need | Allowed product action |
 | --- | --- | --- |
-| Agent author | Capture reusable guidance discovered in a task. | Create or update its own custom-skill content through `create-skill`; submit for validation; view its own result. |
+| Agent author | Capture reusable guidance discovered in a task. | Create custom-skill content or update as an authorized maintainer through `create-skill`; submit for validation; view its own result. |
 | Founder (human author/editor/eligibility administrator) | Create, edit, validate, inspect history, retire, and set eligibility for custom guidance. | Use the web editor via the pre-existing bearer-authenticated human path. No separate org-admin or team-admin roles exist in v1; all human custom-skill writes are Founder-only. |
 | Recipient agent | Use relevant guidance. | Receive only the version resolved for a new session; cannot alter the skill or its eligibility merely because it can see it. |
 | Engineering/support | Diagnose bad or missing materialization. | Read provenance, policy explanation, validation, version, and materialization evidence. |
@@ -167,7 +167,7 @@ This PRD does not prescribe endpoint names, but it requires separate server-auth
 - catalog/detail/effective-skills/materialization/audit read projections; and
 - B2 cutover confirmation that legacy proposal and direct-write routes are deleted.
 
-Engineering must validate the source-of-truth split before build: release-owned first-party catalog versus runtime-writable organization custom-skill content and eligibility configuration. The custom package store and eligibility store need atomic writes, rollback-safe history, and server-side scope checks. No new human identity/RBAC model, delegated administration, or expansion of agent mutation authority is authorized; the human path remains the existing bearer-authenticated Founder channel. Database schema changes and migration/cutover plans require normal Engineering design review.
+Engineering must validate the source-of-truth split before build: release-owned first-party catalog versus runtime-writable organization custom-skill content and eligibility configuration. The custom package store and eligibility store need atomic writes, rollback-safe history, and server-side scope checks. THR-203 seq33 authorizes only the scoped agent update rule in decision 2 below. No new human identity/RBAC model or delegated human administration is authorized; the human path remains the existing bearer-authenticated Founder channel. Database schema changes and migration/cutover plans require normal Engineering design review.
 
 ## Success signal
 
@@ -218,7 +218,7 @@ Initial measures:
 All Founder decisions for v1 are closed by THR-055 seq 187, 200, and 205:
 
 1. **Human authority model.** All human custom-skill writes (create, edit, validate, version, retire, restore) and eligibility writes (org/team/agent scope) are Founder-only via the pre-existing bearer-authenticated path. No named organization administrators, team administrators, or delegated human roles exist in v1. Server enforcement is mandatory via the existing bearer channel.
-2. **Agent update authority.** Agents may create and update only their own originated custom skills using verified active task/session identity. Agents cannot update skills originated by other agents or humans.
+2. **Agent update authority.** Agents create using verified active task/session identity. An existing agent-origin skill accepts an append from its still-enrolled origin, the current executable manager of its `owner_team`, or its Founder-assigned `maintainer_agent` (THR-203 seq33). Human-origin skills accept agent appends only from an explicitly assigned maintainer. Other agents receive `403 not_skill_maintainer`; first-time slug creation is unchanged. New agent skills record the origin's team (a manager's unambiguous managed team). Startup idempotently backfills resolvable legacy agent rows, leaving unresolved owners NULL with a warning. Owner/maintainer changes use atomic `audit_log` rows in the existing `config:skills` scope. Agent append provenance remains server-verified, with `authorization_basis` in the `version_saved` event metadata. Founder-only `PUT /custom-skills/{skill_id}/maintainer` takes `{maintainer_agent: <enrolled permanent ID or null>, expected_maintainer_agent: <current ID or null>}`; stale expectations return 409, unknown IDs 422, and purged skills 410. Assignment does not change eligibility or permissions. No CLI or UI is added.
 3. **Default eligibility.** Default hidden (no eligibility rules). The Founder must make an explicit policy change to expose a custom skill.
 4. **v1 content class.** `standard_operational` only. Custom high-impact doctrine requires a separate governance decision and is out of scope for v1.
 5. **B2 cutover disposition.** Keep B2 custom-skill version/provenance/validation/materialization evidence and default hidden eligibility; delete the legacy proposal workflow and direct mutation routes without compatibility behavior.
