@@ -268,8 +268,8 @@ def fixture(base: Path, name: str, *, historical: bool = True, pause: bool = Tru
     from runtime.infrastructure.workflow_schema import _install_foundation, _execute_ddl, _install_owner_indexes, validate_workflow_schema
     from runtime.infrastructure.workflow_coding_schema import CANONICAL_WORKFLOW_CODING_DDL
     from runtime.infrastructure.task_pause_controls import install_pause_schema
-    root = base / name
-    root.mkdir()
+    root = base / name / 'orgs' / SLUG
+    root.mkdir(parents=True)
     teams = canonical(root)
     seed = root / 'seed.db'
     literals = json.loads((ASSETS / 'release_literals.json').read_text())
@@ -450,7 +450,10 @@ def reopen(org: object, name: str) -> object:
     from runtime.config import Settings
     from runtime.daemon.org_state import OrgState
     old = observe(org)
-    org.db.close()
+    if isinstance(org, OrgState):
+        org.close()
+    else:
+        org.db.close()
     loaded = OrgState.load(slug=SLUG, root=org.root, settings=Settings())
     after = observe(loaded)
     save(name + '-S3', after)
@@ -572,16 +575,16 @@ def case02(base: Path) -> None:
     assert before == observe(org)
     org = reopen(org, 'fresh-f-first')
     org = reopen(org, 'fresh-f-repeat')
-    org.db.close()
-    root = base / 'fresh-i'
-    root.mkdir()
+    org.close()
+    root = base / 'fresh-i' / 'orgs' / SLUG
+    root.mkdir(parents=True)
     teams = canonical(root)
     db = Database(root / 'happyranch.db')
     initialize_complete_org_schema(db, expected_org_slug=SLUG, layout='I')
     org = SimpleNamespace(root=root, slug=SLUG, teams=teams, db=db)
     org = reopen(org, 'fresh-i-first')
     org = reopen(org, 'fresh-i-repeat')
-    org.db.close()
+    org.close()
     from runtime.daemon.org_state import OrgState
     from runtime.config import Settings
     org = fixture(base, 'absent-public')
@@ -590,7 +593,7 @@ def case02(base: Path) -> None:
     org = OrgState.load(slug=SLUG,root=org.root,settings=Settings())
     assert org.naming_readiness == 'unavailable'
     asyncio.run(absent_public(org))
-    org.db.close()
+    org.close()
     org = fixture(base, 'chosen-history')
     independent_names(org)
     initial = observe(org)
@@ -598,7 +601,7 @@ def case02(base: Path) -> None:
     assert initial == observe(org)
     org = reopen(org, 'chosen-history-reopen1')
     org = reopen(org, 'chosen-history-reopen2')
-    org.db.close()
+    org.close()
     record('fresh-complete-attach', actual='F/I/two reopens and chosen history preserved')
 
 
@@ -910,7 +913,7 @@ def case08(base: Path) -> None:
     asyncio.run(public(org, rename=False))
     assert before == observe(org)
     assert_eight_after_open(org.db._conn, reference_columns)
-    org.db.close()
+    org.close()
 
 
 async def public(org: object, *, rename: bool) -> None:
@@ -1007,7 +1010,9 @@ def main() -> None:
         assert parent != Path('/'), 'contained scratch required'
         path.mkdir(mode=0o700)
     EVIDENCE = args.evidence
-    os.environ['HAPPYRANCH_DAEMON_HOME'] = str(args.scratch / 'daemon-home')
+    daemon_home = args.scratch / 'daemon-home'
+    daemon_home.mkdir(mode=0o700)
+    os.environ['HAPPYRANCH_DAEMON_HOME'] = str(daemon_home)
     sys.path.insert(0, str(SOURCE))
     signal.alarm(120)
     save('provenance', {'python': sys.executable, 'version': sys.version, 'source': str(SOURCE),
