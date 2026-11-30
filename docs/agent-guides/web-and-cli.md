@@ -2085,8 +2085,9 @@ observations are complete (`naming_diagnostic` explicitly null and every agent
 row `naming_status: ready`); unavailable or missing naming metadata keeps the
 result unknown. On success the surface closes, navigation uses returned
 `canonical_id`, and the detail shows a completion panel for what was actually
-created (a manager from either action → Team created → Create agent in that
-team; a worker → Agent created); the readback retires in-flight agents/
+created from the one Create agent entry point, where the chosen role decides
+whether a team is created (Manager → Team created → Create agent in that team;
+Worker → Agent created); the readback retires in-flight agents/
 enrollments/teams/identities reads before refetching, and a failed roster or
 team-list readback says the creation is confirmed, names the failed read and
 offers Refresh (GET of the roster and team list; never a Create). Submitted
