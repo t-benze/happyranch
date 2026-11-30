@@ -57,10 +57,11 @@ injected only for TASK sessions with repo access.
   and `references` (the text-file records below). Nonempty `assets` are refused.
   The agent route ignores `version` and `policy_class`. Validation uses
   fixed version `"1"` and policy class `standard_operational`.
-- The server deterministically validates the package: it checks metadata
-  completeness, protected-slug collision, `standard_operational` policy class
-  only, and rejects executable/credential/permission/sandbox/allow-rule/
-  executor/eligibility-bearing content.
+- The server checks frontmatter/metadata, protected-slug collisions, package
+  assembly, path/type/UTF-8/size/count structure, and stored org-secret matches.
+  The agent route fixes the policy class to `standard_operational`. It does not
+  semantically screen instruction prose. Authors must never write tool or
+  permission grants; that is an authoring rule, not server content enforcement.
 - The server derives your org, task, agent, and active session identity from
   its verified SessionTracker context — never from body, CLI flags, or
   request-path claims.
@@ -123,10 +124,10 @@ session. The server also rejects its trusted identity keys before persistence.
 
 - `slug` — unique within the org; must not collide with any system-contract
   slug in [system_contracts.py](../../system_contracts.py) or release-managed
-  slug loaded by the [release registry](../../registry.py). Current shipped
-  bare slugs are `start-task`, `jobs`, `org-secrets`, `make-worktree`, `thread`, `dream`,
-  `todos`, `workspace-cleanup`, `create-skill`, `manage-agent`, `manage-repo`
-  and `reflection`.
+  slug loaded by the [release registry](../../registry.py). Those registries
+  are authoritative. The current shipped bare slugs are `start-task`, `jobs`,
+  `org-secrets`, `make-worktree`, `thread`, `workflows`, `dream`, `todos`,
+  `workspace-cleanup`, `create-skill`, `manage-agent`, `manage-repo` and `reflection`.
 - `name` — human-readable catalog label.
 - `skill_md` — the SKILL.md document as a string. It MUST start with a
   column-zero `---` YAML frontmatter fence, contain a YAML mapping with the
@@ -252,8 +253,9 @@ validation, so a brief emptied during validation is also refused.
 - Protected slug collision → HTTP 409 `protected_slug`.
 - Byte-identical content replay (a version with this exact body already
   exists for this skill, current or historical) → HTTP 409
-  `version_content_exists` with zero residue: no artifact write or rewrite,
-  no new version row, no new event/audit row, no current-version change.
+  `version_content_exists`: content, versions, current pointer, artifacts and
+  custom-skill lifecycle events stay unchanged. Current and historical replays
+  still append native-writer `active` and `settled` audit rows.
 - Missing/empty required metadata (`slug`, `name`, `skill_md`) → HTTP 422 with structured error codes.
 - Non-conforming logical `slug` (non-ASCII, lookalike, fullwidth, non-ASCII
   digit, uppercase ASCII, over-length, leading/trailing/consecutive hyphen, or
