@@ -14,7 +14,7 @@ Public `/health` shape, redaction and access remain unchanged.
 The legacy gauge fields `tasks.pending_and_in_flight`, `jobs_in_flight`,
 `executor_sessions_active`, and `run_step_queue_depth` are nullable when their
 source is unavailable at that observation; see each source's freshness block.
-The Health stat cards display null as an em dash and preserve numeric formatting.
+The Health page renders null as “Unknown” (never zero) and preserves numeric formatting.
 
 Health's additive `tasks.states` partitions exactly the nonterminal
 `pending`/`in_progress`/`escalated` population: `internal_carrier`, `executing`,
@@ -210,8 +210,8 @@ means the preceding 24 elapsed hours. Aware ISO offsets are normalized to UTC;
 naive/reversed bounds return 422. Bounds and every bucket are **[since,until)**,
 including across DST. `limit` applies only to `mode=raw`, the old inclusive,
 newest-first `{snapshots:[{id,captured_at,snapshot_json}]}` contract (1..5000).
-The existing web history adapter explicitly requests raw until its frontend
-replacement. That opt-in compatibility response is outside the bucketed byte
+The Health page reads `mode=bucketed` (THR-408 W1); the raw web adapter
+remains exported but unused. That opt-in compatibility response is outside the bucketed byte
 budget and can still be large; the default API never returns raw receipt rows.
 
 Bucketed JSON contains `definition_version`, normalized bounds, `bucket_seconds`,

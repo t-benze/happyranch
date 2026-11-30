@@ -1938,7 +1938,7 @@ sources retain their last successful observation time, if any.
 The legacy fields `tasks.pending_and_in_flight`, `jobs_in_flight`,
 `executor_sessions_active`, and `run_step_queue_depth` are therefore nullable
 when their source is unavailable at that observation; consult the corresponding
-`sources` freshness block. Health stat cards render these nulls as an em dash;
+`sources` freshness block. The Health page renders these nulls as “Unknown”;
 numeric values, including measured zero, retain their existing formatting.
 
 HTTP uses its last latency recording; loops use their latest recorded tick,

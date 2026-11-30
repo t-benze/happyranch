@@ -6792,3 +6792,34 @@ for coordinator truth and read-only detector limits. Existing browser evidence
 en/zh-CN at 390x844/1440x900, original action/focus/selection preservation, no locale
 HTTP between polls and the separate existing poll cadence. Synthetic API fixtures
 establish presentation only; real coordinator/composer assertions own API truth.
+
+## Health reliability W1 (THR-408)
+
+`features/health/HealthPage.tsx` with `HealthPanels.tsx` follows handoff v1.1
+(`docs/product/prds/2026-11-28-health-metrics-claude-design-handoff.md`) items
+1–3. `hooks/metrics.ts` reads `/metrics` every 15s and bucketed
+`/metrics/history` every 60s (1h/24h/7d → 60/288/336 buckets), both with an
+immediate refetch on tab return. History is keyed by window token only, so each
+refetch advances `[now−W, now)` and a late response for an older selection
+cannot overwrite the newer one; there is no placeholder data. Source age is
+`(as_of − observed_at)` plus browser time since that response, re-derived every
+second: current sources are stale above 45s, collection persistence and the
+latest stored sample above 180s, equality fresh. Browser fetch success never
+renews evidence; an older daemon that omits a field shows Unknown.
+
+The context band states scope (“Daemon · all loaded organizations”), window
+bounds, timezone, browser transport, live-source tally/details, persistence
+time/failure counter, history slot coverage and restart markers; warnings
+precede content. Investigation (first in DOM order, side by side with Work now
+at desktop, one column on phone) shows separate known failed launches before
+start, failures after starting, pre-start refusals (no daemon count: “Not
+counted”), unresolved attempts, cleanup obstruction and recording coverage.
+Launch counts are labelled as all retained audit since recording began, not
+the history window. Only failed-before-start and refusal tiles link, to the
+current org's real audit filter (`action=…&since=all`), labelled as that org
+only. Work now shows leases/cap, admission queue/original oldest wait/head
+reason, exclusive task states and retained vs observed-live vs unknown jobs
+with the cached observation time. No rate, percentage or HTTP p95 history chart
+exists; loop and HTTP tables are unchanged apart from labelled focusable
+scroll regions. Interim Sparklines read bucket maxima until the W2 time-axis
+chart. Evidence fixture: `web/scripts/w4a-browser-evidence.mjs` health row.
