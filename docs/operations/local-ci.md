@@ -1062,6 +1062,29 @@ backend fields, pre-import clock placement and Bash's portable clock fallback.
 It starts no serving daemon or worker, adds no CI trigger/check, and does not
 restore the retired Python unit selection or execute general integration/E2E.
 
+### Current metrics freshness and cost observation
+
+The same `bash scripts/test-daemon-startup-timing.sh` disposable venue extends
+the real metrics route/store cases with named `source_clocks`, `loop_boundaries`,
+`boot_epochs`, `host_sources`, and `persistence_outcomes` observations. It drives
+refresh without renewing HTTP/loop/cached-probe evidence; failed global reads;
+duration-aware equality/strict lateness; missing loop timestamps; same-process
+and separate-process epochs; public-health shape; stopped persistence with a
+working live route; append/prune failure containment and recovery. Fixed clocks
+are test-side only. Native probes and serving listeners are not executed.
+
+Its `METRICS COST` JSON records uncompressed Starlette JSONResponse bytes and
+wall collection milliseconds around the actual route/composer (serialization
+excluded from collection time). The fixture uses six private SQLite org DBs,
+8,000 nonterminal tasks, 4,134 running jobs plus non-running jobs, all registered
+route-template/method labels plus standard-method error/unmatched labels, full
+1,024-sample HTTP rings, 64 retained receipts and the real supervisor with an
+inert cached passthrough capability report. Five warm-ups precede 100
+measurements; p95 uses linear interpolation at index `0.95*(100-1)` of sorted
+durations. Each target reports PASS or MISS independently (≤131072 bytes and
+≤100ms); measurements are workload-specific, never an SLA or native-platform
+acceptance. This remains outside required CI and adds no E2E trigger.
+
 The same schema-load venue accepts `--trace-custody` on Python3.12/3.14 for
 A0b-2's composed native trace ownership, registration order, repeated cached and
 cursor/script delivery, equal callbacks, BaseException/failed-native-cleanup

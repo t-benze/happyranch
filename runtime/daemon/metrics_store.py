@@ -20,6 +20,7 @@ from threading import RLock
 from typing import TYPE_CHECKING, Any
 
 from runtime.daemon.host_session_store import compose_host_sessions_block
+from runtime.daemon.metrics import monotonic_observed_at, source_freshness
 
 if TYPE_CHECKING:
     from runtime.daemon.state import DaemonState
@@ -371,23 +372,61 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
     aggregates/recent window from the daemon's HostSessionStore and the
     live supervisor admission/backpressure/capability view.
     """
-    snap = state.metrics_registry.snapshot()
+    now = datetime.now(timezone.utc)
+    registry = state.metrics_registry
+    snap = registry.snapshot()
+    sources = snap["sources"] = {}
+    # Each global gauge succeeds only when every loaded org was observed.
+    # Keep unrelated sources usable on failure; never present a partial sum
+    # or a source-read exception as a measured zero.
+    readers = {
+        "tasks": lambda org: len(org.db.get_nonterminal_task_ids()),
+        "jobs": lambda org: org.db.count_jobs_db(status="running"),
+        "executor_sessions": lambda org: org.sessions.count_active(),
+    }
+    values = dict.fromkeys(readers)
+    try:
+        with state.capture_orgs() as orgs:
+            for name, read in readers.items():
+                try:
+                    values[name] = sum(read(org) for org in orgs.values())
+                except Exception:
+                    sources[name] = registry.observe_source(name, None, now, available=False)
+                else:
+                    observed = datetime.now(timezone.utc).isoformat()
+                    sources[name] = registry.observe_source(name, observed, now)
+    except Exception:
+        for name in readers:
+            values[name] = None
+            sources[name] = registry.observe_source(name, None, now, available=False)
 
-    task_count = 0
-    job_count = 0
-    session_count = 0
-    with state.capture_orgs() as orgs:
-        for org in orgs.values():
-            task_count += len(org.db.get_nonterminal_task_ids())
-            job_count += org.db.count_jobs_db(status="running")
-            session_count += org.sessions.count_active()
-
-    snap["tasks"] = {"pending_and_in_flight": task_count}
-    snap["jobs_in_flight"] = job_count
-    snap["executor_sessions_active"] = session_count
-    snap["run_step_queue_depth"] = state.queue._queue.qsize()
-    snap["host_sessions"] = compose_host_sessions_block(state)
+    snap["tasks"] = {"pending_and_in_flight": values["tasks"]}
+    snap["jobs_in_flight"] = values["jobs"]
+    snap["executor_sessions_active"] = values["executor_sessions"]
+    try:
+        snap["run_step_queue_depth"] = state.queue._queue.qsize()
+    except Exception:
+        snap["run_step_queue_depth"] = None
+        sources["run_step_queue"] = registry.observe_source("run_step_queue", None, now, available=False)
+    else:
+        sources["run_step_queue"] = registry.observe_source(
+            "run_step_queue", datetime.now(timezone.utc).isoformat(), now,
+        )
+    sources["http"] = source_freshness(registry._http_observed_at, now)
+    latest_tick = max((tick["last_tick_iso"] for tick in snap["loops"].values()), default=None)
+    sources["loops"] = source_freshness(latest_tick, now)
+    host = snap["host_sessions"] = compose_host_sessions_block(state)
+    observations = host.pop("source_observations")
+    for name in ("host_receipts", "host_admission", "host_residue", "backend_probe"):
+        observed = observations.get(name)
+        if name == "backend_probe":
+            observed = monotonic_observed_at(observed or 0)
+        available = name in observations and (name != "backend_probe" or observed is not None)
+        sources[name] = registry.observe_source(name, observed, now, available=available)
+    snap["loop_health"] = registry.loop_health(now)
+    snap["persistence"] = registry.persistence_status(now, available=state.metrics_store is not None)
     snap[_SNAPSHOT_FORMAT_FIELD] = _SNAPSHOT_FORMAT_VERSION
+    snap["as_of"] = datetime.now(timezone.utc).isoformat()
 
     return snap
 
@@ -472,11 +511,17 @@ def maybe_persist_metrics_snapshot(
         snapshot = compose_metrics_snapshot(state)
         state.metrics_store.append_snapshot(now.isoformat(), snapshot)
         state._last_metrics_snapshot_at = _time.monotonic()
+        # Stamp success only after the durable append returns. Reads never
+        # renew this clock, even if persistence has stopped or pruning fails.
+        state.metrics_registry.last_persist_success_at = datetime.now(timezone.utc).isoformat()
+        state.metrics_registry.persist_failed = False
 
         # Prune rows older than retention window
         cutoff = (now - timedelta(days=_RETENTION_DAYS)).isoformat()
         prune_count = state.metrics_store.prune(cutoff)
     except Exception:
+        state.metrics_registry.persist_failures_total += 1
+        state.metrics_registry.persist_failed = True
         logger.exception("Failed to persist metrics snapshot")
         return
 
