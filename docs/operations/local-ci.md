@@ -5336,3 +5336,30 @@ This adds no Vitest, E2E or CI gate. Missing browser capability is NOT RUN and l
 UI acceptance open. Final convergence remains the full standalone module,
 `scripts/local_ci.sh all`, OpenAPI `--check`, normal hooks and exact-head hosted
 lint; durable jobs and real receipts follow the assigned session contract.
+
+
+## Focused custom-skill reference packages (THR-203)
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_custom_skill_references -v
+node --experimental-transform-types --test web/scripts/skill-package-hash.test.mjs
+```
+
+Uses the existing no-launch synthetic ASGI/SQLite fixture and native Node script
+venue. Covers human/agent/maintainer append, package path/text/budget refusals,
+org-secret admission, immutable replay/hash/detail, both provider roots after a
+disposable DB/artifact relocation, recovery integrity, and CLI transport. No
+retired Python units, general integration, live org, provider or lifespan runs.
+Full portability export/import is NOT RUN: those operations are unimplemented.
+
+The existing ordinary-SPA browser evidence runner supports the focused reference
+view, both locales and both sizes:
+
+```bash
+cd web
+npm run build:local -- --outDir "$TMPDIR/skill-reference-dist"
+node scripts/w4a-browser-evidence.mjs --slice skill-references --dist "$TMPDIR/skill-reference-dist" --out /absolute/task-output/browser --head SOURCE_SHA
+```
+
+Build/full local CI and any verification expected to exceed one minute use the
+durable jobs contract. This adds no CI trigger or ad hoc Product E2E execution.
