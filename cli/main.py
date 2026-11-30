@@ -42,6 +42,7 @@ from cli.commands import (
     learning,
     runtime,
     schedules,
+    secrets,
     skills,
     tasks,
     teams,
@@ -188,11 +189,15 @@ def build_parser() -> argparse.ArgumentParser:
     threads.register(sub)
     guests.register(sub)
     workflows.register(sub)
+    secrets.register(sub)
 
     return parser
 
 
 def main() -> None:
+    if sys.argv[1:2] == ['secrets']:
+        secrets.main(sys.argv[2:])
+        return
     if sys.argv[1:2] == ['--cleanup-helper']:
         from runtime.daemon.cleanup_helpers import main as helper_main
         sys.exit(helper_main(sys.argv[2:]))

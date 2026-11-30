@@ -317,6 +317,25 @@ class SessionTracker:
         with self._lock:
             return self._context_by_session.get(session_id)
 
+    def secret_read_context(self, session_id: str, *, timeout: float) -> tuple[
+        tuple[str, str, str] | None, tuple[tuple[str, str, Lock], ...]
+    ]:
+        """Bounded snapshot of the existing context and exact binding leases.
+
+        Secret reads must not wait indefinitely behind a Pause/thread-release
+        COMMIT holding this registry mutex. The caller acquires these SAME
+        generation leases, then renews the snapshot under its DB/move interval.
+        No registration, mutation or alternate identity authority is added.
+        """
+        if not self._lock.acquire(timeout=timeout):
+            raise TimeoutError('session_registry_busy')
+        try:
+            return self._context_by_session.get(session_id), tuple(
+                (task, agent, self._binding_leases[(task, agent)])
+                for (task, agent), sid in self._active.items() if sid == session_id)
+        finally:
+            self._lock.release()
+
     def set_pid(self, task_id: str, agent: str, session_id: str, pid: int) -> None:
         """Register the OS pid for an already-set-active session.
 

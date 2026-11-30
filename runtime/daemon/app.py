@@ -544,6 +544,8 @@ def create_app(state: DaemonState) -> FastAPI:
     app.include_router(orgs.router, prefix="/api/v1")
     from runtime.daemon.routes import secrets
     app.include_router(secrets.router, prefix="/api/v1/orgs/{slug}", tags=["org-secrets"])
+    from runtime.daemon.routes import secret_reads
+    app.include_router(secret_reads.router, prefix="/api/v1", tags=["agent-secrets"])
     app.include_router(tasks.router, prefix="/api/v1/orgs/{slug}")
     app.include_router(task_attributes.router, prefix="/api/v1/orgs/{slug}", tags=["task-attributes"])
     app.include_router(agents.router, prefix="/api/v1/orgs/{slug}")

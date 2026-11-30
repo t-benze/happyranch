@@ -71,7 +71,7 @@ def seed_future(org: OrgState, name: str = "worker") -> None:
 @asynccontextmanager
 async def fixture(scratch: Path, *, workers: tuple[str, ...] = ("worker",), pending: bool = False,
                   default: str = "default", task_default: str = "engineering",
-                  legacy: bool = False) -> AsyncIterator[tuple[OrgState, httpx.AsyncClient]]:
+                  legacy: bool = False, slug: str = 'alpha') -> AsyncIterator[tuple[OrgState, httpx.AsyncClient]]:
     scratch.mkdir()
     home = scratch / "home"
     home.mkdir()
@@ -79,7 +79,7 @@ async def fixture(scratch: Path, *, workers: tuple[str, ...] = ("worker",), pend
         daemon_paths.ensure_daemon_home()
         daemon_paths.token_file().write_text("synthetic-founder-token")
         runtime = RuntimeDir.init(scratch / "runtime")
-        root = runtime.orgs_dir / "alpha"
+        root = runtime.orgs_dir / slug
         agents = root / "org" / "agents"
         agents.mkdir(parents=True)
         (root / "org" / "teams.yaml").write_text(yaml.safe_dump({
@@ -109,11 +109,11 @@ async def fixture(scratch: Path, *, workers: tuple[str, ...] = ("worker",), pend
             (workspace / "notes.md").write_text("Synthetic retained notes.\n")
         # Startup validates existing storage; this private fixture owns creation.
         if not (root / "happyranch.db").exists():
-            database = initialize_fresh_org_database(root / "happyranch.db", expected_org_slug="alpha")
+            database = initialize_fresh_org_database(root / "happyranch.db", expected_org_slug=slug)
             database.close()
         state = DaemonState.from_runtime(runtime, Settings())
         try:
-            org = state.orgs["alpha"]
+            org = state.orgs[slug]
             org.workflow_authority.verify_admission_ready()
             # ASGI transport does not run lifespan: no background queues or executors.
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state)),

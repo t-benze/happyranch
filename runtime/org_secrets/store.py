@@ -28,23 +28,51 @@ _MAX_STORE_BYTES = 2 * 1024 * 1024
 _RECEIPTS = 256
 
 
-def store_for(org_root: Path) -> OrgSecrets:
+@contextmanager
+def _store_lease(lock, deadline: float | None):
+    if deadline is None:
+        lock.acquire()
+    else:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not lock.acquire(timeout=remaining):
+            raise SecretError('store_unavailable', 503)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def store_for(org_root: Path, *, deadline: float | None = None) -> OrgSecrets:
     root = org_root.resolve()
-    with _STORES_LOCK:
+    with _store_lease(_STORES_LOCK, deadline):
         if root not in _STORES:
+            # Bounded reads never start a potentially interactive keyring
+            # probe. Loaded orgs initialize their cached store at startup.
+            if deadline is not None:
+                raise SecretError('store_unavailable', 503)
             _STORES[root] = OrgSecrets(root)
         return _STORES[root]
 
 
 class OrgSecrets:
-    def __init__(self, org_root: Path) -> None:
+    def __init__(self, org_root: Path, *, probe: bool = True) -> None:
         self.root = org_root.resolve()
         self.directory = self.root / 'secrets'
         self.keyring = OSKeyring(self.root)
         self._key: bytes | None = None
         self._keyring_available = False
         self._mutex = threading.RLock()
-        self.probe()  # startup read only; never allocates a key or store
+        if probe:
+            self.probe()  # startup read only; never allocates a key or store
+
+    def names(self) -> list[str]:
+        """Validated current names without keyring access or decryption.
+
+        Agent discovery constructs a noncached, unprobed reader so a cold
+        daemon does not open the keyring merely to project public metadata.
+        """
+        with self._locked() as directory:
+            return sorted(self._read(directory)['records'])
 
     def _publish_output(self, doc: dict | None = None, *, availability: str = 'available') -> Snapshot:
         from runtime.org_secrets.output import publish_snapshot
@@ -62,9 +90,9 @@ class OrgSecrets:
         return snapshot
 
     @contextmanager
-    def _locked(self):
+    def _locked(self, *, deadline: float | None = None):
         """No-follow fixed lock inode, shared by independent writers/restarts."""
-        with self._mutex:
+        with _store_lease(self._mutex, deadline):
             try:
                 self.directory.mkdir(mode=0o700, exist_ok=True)
                 directory = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -76,13 +104,15 @@ class OrgSecrets:
                         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                             raise SecretError('store_unavailable', 503)
                         os.fchmod(fd, 0o600)
-                        deadline = time.monotonic() + 2
+                        lock_deadline = time.monotonic() + 2
+                        if deadline is not None:
+                            lock_deadline = min(lock_deadline, deadline)
                         while True:
                             try:
                                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                                 break
                             except BlockingIOError:
-                                if time.monotonic() >= deadline:
+                                if time.monotonic() >= lock_deadline:
                                     raise SecretError('store_unavailable', 503) from None
                                 time.sleep(0.01)
                         yield directory
@@ -214,9 +244,9 @@ class OrgSecrets:
                 {key: record[key] for key in ('name', 'updated_at', 'revision')}
                 for _, record in sorted(doc['records'].items())]}
 
-    def current_values(self) -> dict[str, str]:
+    def current_values(self, *, deadline: float | None = None) -> dict[str, str]:
         """Slice B hook: coherent current values in memory; never a route."""
-        with self._locked() as directory:
+        with self._locked(deadline=deadline) as directory:
             doc = self._read(directory)
             values = self._values(doc)
             self._publish_output(doc)

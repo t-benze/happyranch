@@ -20,6 +20,88 @@ system contract for every agent in task, thread, wake, dream, schedule and
 bootstrap contexts, including workspaces without repositories; no opt-in is
 required.
 
+## On-demand agent access (THR-400 seq65)
+
+Use `$NAME` inside the consuming command when present. Some executors such as
+dsh scrub names containing KEY/TOKEN/SECRET/PASSWORD. For absent variables,
+`happyranch secrets list` prints current names only, sorted, one per line;
+an empty store prints zero bytes. It does not read the keyring, decrypt values
+or create a fetch audit. Readable metadata can therefore be listed while locked.
+
+Fetch a value inside the authorized consumer, with tracing and verbose
+credential output off:
+
+```sh
+curl -H "Authorization: Bearer $(happyranch secrets get SERVICE_TOKEN)" https://api.example.com/resource
+```
+
+Never run `secrets get` standalone into a tool result/transcript. Check failures
+before the consumer proceeds with an empty credential. Shell substitution strips
+trailing LF bytes. For exact byte capture in a Python consumer:
+
+```python
+import subprocess
+credential = subprocess.check_output(["happyranch", "secrets", "get", "SERVICE_TOKEN"])
+# Supply credential directly to the SDK/consumer without printing or saving it.
+```
+
+If a name is unknown, ask the founder to add it in **Settings → Secrets**;
+never request its value in a thread. Each fetch reads the current store, so
+New/Replace/Delete affect the next fetch in the same live session. Already
+inherited process/descendant copies remain independent. A retained usable daemon
+key permits fetch after the backing keyring locks; a cold/unreadable key refuses.
+Jobs cannot fetch: neither standalone nor task-owned job records establish a
+live agent binding. Existing job environment inheritance is unchanged.
+
+The CLI uses the existing file-based daemon bearer and
+`HAPPYRANCH_RUNTIME_SESSION_ID`, which survive dsh's filter along with
+`HAPPYRANCH_DAEMON_HOME` and `HAPPYRANCH_ORG_SLUG`. The daemon resolves exactly
+one current task session or live thread admission across loaded attachments.
+Stale/terminal/cancelled, ambiguous or replaced bindings refuse; pending thread
+rows alone do not authorize a read. `--session-id` is authoritative over the
+ambient SID even when empty/stale; it never falls back. Optional
+`--invocation-token` must match the same live thread owner. `--org` is only an
+assertion against the resolved org (mismatch exits 2). Ambient org/agent hints
+confer no identity or tenant authority. The shared OS-user boundary remains:
+copying valid live agent proof is not malicious-job isolation.
+
+Fetches release binding/move/database leases before reading the current store,
+then revalidate the same live binding and protect it through audit commit and
+return. Revocation or thread end during the store read therefore refuses bytes.
+Cache, store-mutex and file-lock acquisition share a two-second store budget;
+contention returns the existing unavailable-store result (exit 4), audited when
+the binding remains live and the audit sink works. Bounded fetches use the
+loaded org's initialized store and never start a cold keyring probe themselves.
+
+CLI-only POST `/api/v1/secrets/get` and `/api/v1/secrets/list` carry proof in
+their bounded body, never the URL. Get returns exact UTF-8 value bytes as
+`application/octet-stream`, without an added LF; list returns only `{names:[...]}`.
+Both use existing bearer and remote default-deny policy and no-store responses.
+The CLI buffers/validates the response before any stdout. It never retries a
+transport failure. Exit codes are 0 success; 2 invalid/reserved name, binding,
+bearer/policy or org assertion refusal; 3 unknown name; 4 locked/unavailable store
+or failed audit; 5 unavailable daemon/discovery/transport or malformed protocol.
+Every failure has empty stdout; stderr uses fixed text plus at most the validated
+variable name, with no org, actor, SID, exception or response body.
+
+Every authenticated, policy-admitted get reaching the handler commits
+`org_secret_fetch` before release, including refusals where the audit sink works.
+Outcomes are `read_authorized`, `invalid_request`, `invalid_name`, `reserved_name`,
+`binding_refused`, `org_mismatch`, `unknown_name`, `key_locked`, `store_unavailable`.
+Payload keys are `name`, `outcome`, `org_slug`, `agent_id`, `session_id`, `task_id`,
+`thread_id`, `invocation_id`, `binding_reason`; values and their digests are absent.
+Bound requests use their actual org DB and TASK/THR scope. Unverified requests use
+`runtime-audit.db`, empty generic scope, actor `unknown` and null identity fields.
+Audit failure returns no value; a committed read event proves authorization/read,
+not delivery or consumption. Local CLI and pre-handler refusals cannot promise
+an audit. List requires no audit.
+
+Existing content refusal and saved-output masking remain unchanged. Masking knows
+current-store and launch-delivered values; a value first fetched after launch,
+then replaced/deleted, may remain unmasked in later diagnostics. Do not print it
+or rely on masking to prevent disclosure. Automatic fetch records contain no
+values regardless of that limitation.
+
 ## Storage and key custody
 
 `<runtime>/orgs/<slug>/secrets/` is 0700; the fixed lock, encrypted JSON and
@@ -89,7 +171,7 @@ remain in the notice inventory; these checks never access a real keyring.
 
 All paths below have prefix `/api/v1/orgs/{slug}` and retain the existing master
 bearer requirement. All responses, including errors, carry `Cache-Control:
-no-store`. Values are never returned. Secrets is local-only: the existing
+no-store`. These Settings routes never return values. Secrets is local-only: the existing
 connector default-deny refuses every route below with HTTP 403 `unclassified_denied`,
 including list, key-status and operation outcomes. The native config-write
 policy and connector allowlist are unchanged. On a remote target the later
@@ -400,5 +482,5 @@ cadence. Re-probe is not synchronous proof that an agent has launched.
 
 `store_for(org_root).current_values()` is the single in-memory current-values
 hook for Slice B. It raises a closed error if values cannot be decrypted. It has
-no API/CLI retrieval endpoint. Tests and real-platform qualification are separate;
+the audited agent CLI retrieval described above. Tests and real-platform qualification are separate;
 see the task cases/evidence ledger and the [bounded formal model](../specs/formal/org-secrets/README.md).
