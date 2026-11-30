@@ -661,7 +661,7 @@ def storage_snapshot(conn):
         cursor.close()
 
 @contextmanager
-def sequential_fixture(*, trace=True):
+def sequential_fixture(*, trace=True, fresh_connection=False):
     with tempfile.TemporaryDirectory(prefix='sequential-load-reuse-') as scratch:
         root = Path(scratch) / 'orgs' / 'scratch'
         (root / 'org/agents').mkdir(parents=True)
@@ -669,6 +669,11 @@ def sequential_fixture(*, trace=True):
         try:
             install_pause_schema(db, org_slug='scratch')
             db.insert_task(TaskRecord(id='TASK-seq-load', brief='synthetic ordinary owner'))
+            if fresh_connection:
+                # Initial native denials must prepare SQL under the lowered
+                # limits, without statements cached by fresh-v2 creation.
+                db.close()
+                db = Database(OrgPaths(root).db_path)
             sql = []
             with (db.observe_trace(sql.append) if trace else ExitStack()):
                 yield db, root, sql
@@ -17877,7 +17882,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                 print('PASS A0b sequential metadata denial:', phase, pragma)
 
         for limit, value in ((sqlite3.SQLITE_LIMIT_SQL_LENGTH, 16), (sqlite3.SQLITE_LIMIT_COLUMN, 1)):
-            with sequential_fault_case('initial native limit denial ' + str(limit)), sequential_fixture() as (db, root, sql):
+            with sequential_fault_case('initial native limit denial ' + str(limit)), sequential_fixture(fresh_connection=True) as (db, root, sql):
                 previous = db._conn.setlimit(limit, value)
                 db._conn.set_authorizer(lambda *_: sqlite3.SQLITE_OK)
                 try:

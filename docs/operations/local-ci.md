@@ -1080,6 +1080,9 @@ main/TEMP DDL, configuration changes, public/policy/execution/lifetime exclusion
 observer failure, deadline/BaseException cleanup and replaced-file refusal.
 Assertions compare real native whole-FK statements, original counters and
 public-reader refusal categories. No success-stub validator or fabricated epoch.
+The initial native-limit cases reopen the private fresh-v2 database before
+lowering limits, so setup's cached statements cannot affect SQL preparation.
+Exact refusal comparisons, zero hits, no certificate and snapshot cleanup remain required.
 These focused cases do not replace the entire v3 corruption/fault matrix or
 current-data writable sizing. Run full schema-load3.12/3.14 plus local_ci all as
 an exact-clean-head durable job; required hosted checks remain lint/static only.
