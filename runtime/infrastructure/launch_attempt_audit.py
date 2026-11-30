@@ -54,6 +54,7 @@ class BoundedAuditWriter:
         self._queue: deque[_Write] = deque()
         self._pending: set[_Write] = set()
         self._not_measured = 0
+        self._not_measured_observed_at = datetime.now(timezone.utc).isoformat()
         self._available = False
         try:
             threading.Thread(target=self._run, daemon=True, name='launch-audit-writer').start()
@@ -69,6 +70,7 @@ class BoundedAuditWriter:
         with self._condition:
             if not self._available or len(self._pending) >= MAX_PENDING:
                 self._not_measured += 1
+                self._not_measured_observed_at = datetime.now(timezone.utc).isoformat()
                 return
             item = _Write(sink, action, payload)
             self._pending.add(item)
@@ -79,11 +81,18 @@ class BoundedAuditWriter:
         if not item.counted:
             item.counted = True
             self._not_measured += 1
+            self._not_measured_observed_at = datetime.now(timezone.utc).isoformat()
 
     @property
     def not_measured(self) -> int:
         with self._condition:
             return self._not_measured
+
+    @property
+    def counter_observation(self) -> tuple[int, str]:
+        """Initial zero observation or latest loss; reads never renew it."""
+        with self._condition:
+            return self._not_measured, self._not_measured_observed_at
 
     def _expire(self) -> None:
         while True:
@@ -150,6 +159,7 @@ class LaunchAttempt:
         except BaseException:
             with WRITER._condition:
                 WRITER._not_measured += 1
+                WRITER._not_measured_observed_at = datetime.now(timezone.utc).isoformat()
 
     def before_prepare(self) -> None:
         self.eligible = True

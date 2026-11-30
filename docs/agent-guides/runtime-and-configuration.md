@@ -1804,7 +1804,7 @@ The list/dict-shaped keys (`executor_ceiling_overrides`, `executor_rate_limit_ba
 
 ## Metrics Persistence (THR-066)
 
-The daemon persists runtime metrics as a time-series of full snapshots in a
+The daemon persists runtime metrics as a time-series of aggregate snapshots in a
 **daemon-global** SQLite store at `<runtime_root>/metrics.db` — a sibling of
 `orgs/`. This is NOT a per-org store; the metrics aggregate spans all orgs
 (uptime, loop ticks, HTTP latency histograms, task/job/session/queue counts).
@@ -1814,6 +1814,7 @@ The daemon persists runtime metrics as a time-series of full snapshots in a
 | Store file | `<runtime_root>/metrics.db` |
 | Table | `metrics_snapshots (id INTEGER PK, captured_at TEXT NOT NULL, snapshot_json TEXT NOT NULL)` |
 | Index | `idx_metrics_snapshots_captured ON metrics_snapshots(captured_at)` |
+| History projection | Additive `metrics_history_samples` scalar/UTC epoch table and epoch index; lazy legacy conversion, no startup backfill |
 | Cadence | ~60s (piggybacks work-hours/schedule scheduler loops; throttled to one write per ~55s) |
 | Retention | 30 days (pruned on each write; module constant `_RETENTION_DAYS`) |
 | Pattern | Append-only — same durable pattern as `audit_log`, but a separate store (no `audit_log` overload) |
@@ -1826,13 +1827,37 @@ and pruning rules. Neither readiness nor the live metrics route depends on a
 persisted row; the history route already supports an empty store. This is no
 serving-latency claim and moves no recovery after serving.
 
-The snapshot payload is the same dict returned by `GET /api/v1/metrics`:
+The live snapshot returned by `GET /api/v1/metrics` starts with:
 `MetricsRegistry.snapshot()` plus live pull-gauges (`tasks`, `jobs_in_flight`,
 `executor_sessions_active`, `run_step_queue_depth`). Both the route and the
 periodic writer call the shared `compose_metrics_snapshot(state)` helper in
-`runtime/daemon/metrics_store.py` so both consumers use the same payload schema.
+`runtime/daemon/metrics_store.py`. Persistence then uses format 3 aggregate JSON:
+at most 16 KiB, no repeated receipt/evidence lists, no survivor identities or
+backend evidence text, and only the aggregate HTTP sample statistics.
 Separate compositions have their own timestamps and observations; a stored row
 describes the state before that row's successful append.
+
+`GET /api/v1/metrics/history` defaults to UTC, half-open, server-bucketed series
+with at most 400 buckets per series, maxima and means, null gaps, explicit
+restart/unknown epochs and sample-slot/legacy conversion coverage. Startup adds
+only an empty scalar projection; requests lazily convert at most 256 matching
+old rows each without rewriting their JSON. Incomplete conversion is partial,
+never measured full history. Existing consumers can request `mode=raw` for the
+old inclusive/newest-first shape; the current web adapter does so explicitly.
+
+Current `launch_attempts` exposes cached read-only recorded counts and the
+process-lifetime `not_measured` counter, with partial coverage and a separate
+`not_measured_observed_at` clock (initial zero observation or last increment).
+Original audit event time remains the source clock when present; a successfully
+read zero-event org uses the counter clock, and unavailable sources stay unknown.
+Failed task-session evidence is separate from attempt outcomes;
+unresolved remains unresolved. Evidence endpoints `/metrics/launch-attempts`
+(required source org and kind, optional since/cursor) and `/metrics/receipts`
+return at most 50 items with `more_results_available`/`next_cursor`, no exact
+list total. Both endpoints return HTTP 409 when a pinned source window is
+evicted. Receipt publication, audit event and writer counter clocks are not
+renewed by refresh. No launch-failure rate is computed. See the complete
+[Health API and migration contract](contracts/observability.md#bounded-health-history-and-evidence-thr-408-p5).
 
 `jobs_in_flight` is the exact count of jobs with `status=running` across all
 loaded orgs, without the job list's pagination limit.
@@ -1973,7 +1998,8 @@ restart is a no-op.
 
 **Compatibility:** v0 (DB-backed enrollments) and v1 (flat single-org) runtimes
 both get the store on startup — the store is created on demand regardless of
-runtime shape and touches no existing DB.
+runtime shape and touches no existing org DB. P5 adds only the empty scalar
+projection/index to the separate metrics store at startup, without a backfill.
 
 ### HTTP route labels (route-template bucketing)
 
@@ -1996,12 +2022,12 @@ Two bounded, stable fallbacks exist and can never contain a raw ID/path:
 ### Snapshot format marker and legacy-read compatibility
 
 The shared composer (`compose_metrics_snapshot`) adds an explicit
-`format_version` marker to every snapshot: `2` means route-template labels.
-Both the live `GET /api/v1/metrics` response and each persisted row carry it
-through the same composer, preserving the live/persisted byte-identical
-invariant. A stored row **without** the marker is legacy raw-URL-path format;
-it remains queryable and readable via `/metrics/history` and is never
-rewritten in place.
+`format_version` marker: `2` means the live route-template label schema;
+`3` marks aggregate-only persisted JSON. The aggregate projection preserves
+route-label cardinality in `http_route_label_count` without repeating labels.
+Persistence is not byte-identical to live diagnostic detail. A stored row
+**without** the marker is legacy raw-URL-path format; it remains readable
+through `/metrics/history?mode=raw` and is never rewritten in place.
 
 ### Storage telemetry (non-sensitive)
 
@@ -2073,22 +2099,25 @@ production database while the daemon serves.
 
 ### GET /api/v1/metrics/history — persisted snapshot history
 
-Returns persisted metrics snapshot rows from the `metrics_snapshots` table,
-newest-first. Requires bearer auth (inherited from the `metrics` router).
+Returns bounded bucketed series by default. Requires bearer auth (inherited
+from the `metrics` router). Full series/coverage/restart, launch and receipt
+definitions are in the [Health API contract](contracts/observability.md#bounded-health-history-and-evidence-thr-408-p5).
 
 **Request:**
 
 ```
-GET /api/v1/metrics/history?since=<ISO>&until=<ISO>&limit=<int>
+GET /api/v1/metrics/history?since=<ISO>&until=<ISO>&buckets=400
 ```
 
 | Param | Type | Default | Description |
 | --- | --- | --- | --- |
-| `since` | ISO-8601 string | none | Lower bound on `captured_at` (inclusive) |
-| `until` | ISO-8601 string | none | Upper bound on `captured_at` (inclusive) |
-| `limit` | int | 500 | Max rows to return (capped at 5000, min 1) |
+| `mode` | bucketed/raw | bucketed | Explicit raw compatibility retains the old response |
+| `since` | aware ISO-8601 | until−24 elapsed hours | Lower bound inclusive; raw default has no bound |
+| `until` | aware ISO-8601 | UTC server now | Upper bound exclusive; raw is inclusive with no default bound |
+| `buckets` | int | 400 | Bucketed series cap, 1..400 |
+| `limit` | int | 500 | Raw mode only: max rows, 1..5000 |
 
-**Response** `200 OK`:
+**Raw compatibility response**, `mode=raw`, `200 OK`:
 
 ```json
 {
@@ -2102,9 +2131,10 @@ GET /api/v1/metrics/history?since=<ISO>&until=<ISO>&limit=<int>
 }
 ```
 
-When `since` and `until` are both omitted, returns the `limit` most recent rows.
-When the daemon state is idle (`metrics_store` is `None`), returns
-`{"snapshots": []}` gracefully (never 500).
+In raw mode, omitting bounds returns the `limit` most recent rows, and an
+unavailable store returns `{"snapshots": []}` for compatibility. Bucketed mode
+returns 503 for an unavailable store; a measured empty store returns null-gap
+buckets and empty coverage. Naive/reversed bucketed bounds return 422.
 
 ## Retired System Assistant
 

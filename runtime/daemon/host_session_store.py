@@ -94,6 +94,7 @@ class HostSessionStore:
         self._lock = threading.Lock()
         self._receipts: deque[Receipt] = deque(maxlen=max_receipts)
         self._published_total = 0
+        self._observed_at: str | None = None
 
     # ── write path ────────────────────────────────────────────────
 
@@ -106,6 +107,7 @@ class HostSessionStore:
         with self._lock:
             self._receipts.append(receipt)
             self._published_total += 1
+            self._observed_at = datetime.now(timezone.utc).isoformat()
 
     # ── snapshot ─────────────────────────────────────────────────
 
@@ -119,6 +121,7 @@ class HostSessionStore:
         with self._lock:
             receipts = list(self._receipts)
             published_total = self._published_total
+            observed_at = self._observed_at
         by_terminal = Counter(r.terminal_reason for r in receipts)
         by_cleanup = Counter(r.cleanup_status.value for r in receipts)
         # Attribution aggregate: keyed by the FIXED canonical invocation-kind
@@ -129,6 +132,7 @@ class HostSessionStore:
         durations = [r.cleanup_duration_seconds for r in receipts]
         return {
             "published_total": published_total,
+            "observed_at": observed_at,
             "window_size": len(receipts),
             "by_terminal_reason": dict(by_terminal),
             "by_cleanup_status": dict(by_cleanup),
@@ -235,7 +239,7 @@ def compose_host_sessions_block(state: "DaemonState", *, public: bool = False) -
     if store is not None:
         try:
             receipts_block = store.snapshot()
-            observations["host_receipts"] = datetime.now(timezone.utc).isoformat()
+            observations["host_receipts"] = receipts_block['observed_at']
         except Exception as exc:  # noqa: BLE001 — observation must not crash
             logger.warning("host_session_store snapshot failed: %s", exc)
             receipts_block = _empty_receipts_block()
@@ -279,6 +283,7 @@ def compose_host_sessions_block(state: "DaemonState", *, public: bool = False) -
         # exception text on a failed probe) no.
         block["residue"].pop("survivors", None)
         block["receipts"].pop("recent", None)
+        block['receipts'].pop('observed_at', None)
         block["backend"].pop("evidence", None)
     else:
         # Source-read outcomes accompany legacy fallback shapes. The metrics
