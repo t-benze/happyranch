@@ -6533,9 +6533,9 @@ at desktop, one column on phone) shows separate known failed launches before
 start, failures after starting, pre-start refusals (no daemon count: “Not
 counted”), unresolved attempts, cleanup obstruction and recording coverage.
 Launch counts are labelled as all retained audit since recording began, not
-the history window. Only failed-before-start and refusal tiles link, to the
-current org's real audit filter (`action=…&since=all`), labelled as that org
-only. Work now shows leases/cap, admission queue/original oldest wait/head
+the history window. The refusal tile links to the current org's real audit
+filter (`action=task_native_launch_boundary&since=all`), labelled as that org
+only; the failed-before-start link was replaced by W3's evidence drawer. Work now shows leases/cap, admission queue/original oldest wait/head
 reason, exclusive task states and retained vs observed-live vs unknown jobs
 with the cached observation time. Supervisor-derived leases, admission queue
 and cleanup obstruction show Unknown unless `sources.host_admission` /
@@ -6601,3 +6601,48 @@ locale check is not weakened.
 Health route with synthetic bucketed history and checks the line joins above
 (4/5 + 4/5 split, one vs two empty minutes) and the restart inspector wording,
 in en/zh-CN, light/dark, 1440x900 and 390x844.
+
+## Health reliability W3 (THR-408)
+
+Handoff v1.1 hierarchy item 2 evidence details and the back/close paragraph
+(S02/S03/S09/S11/S15/S16; AC-H11/H13/H14). `features/health/HealthEvidence.tsx`
+adds one Drawer opened by an explicit “View evidence” button on the
+failed-before-start, failures-after-start, unresolved and recording-coverage
+tiles (kinds `failed_before_start`, `post_start_failure_evidence`, `unresolved`,
+`recent_attempts`) and “View receipts” on the receipts card.
+`hooks/metrics.ts` `useLaunchEvidencePage` reads `/metrics/launch-attempts`
+for ONE source org (default the current org; a select lists loaded orgs); tile
+counts stay daemon-global and the drawer says so. Scope is all retained audit
+(matching the counts) or since the selected history window's start; `since` is
+computed once when a list starts and, with org and kind, never changes across
+its cursors. 50 per page; “More results available” loads the next cursor, the
+last page says “End of the retained results”, and a null flag says it is
+unknown. No exact total or “of N” exists. Pages have no polling or focus
+refetch; “Restart from first page” starts a new read generation, so an older
+page's evidence is never renewed. `useReceiptEvidencePage` pages
+`/metrics/receipts` the same way.
+
+Read errors are distinct limit states that keep the known daemon-wide count and
+its last observed time: 401 Health read denied, 403 organization evidence
+denied, 404 organization missing (not loaded), 409 results changed/expired
+(restart from the first page; never shown as empty), `source_available:false`
+or transport failure unavailable. Empty first pages are distinct: no stored
+observations (`observed_at` null), no known records within coverage, and —
+for the two failure kinds — unresolved attempts remain (a first-page
+`unresolved` read for the same org/since has items; failures cannot be ruled
+out). Each item shows scope, attempt ID, producer (agent/session/retry), first
+observed, started, outcome time (only a correlated failed task result has one;
+otherwise “Not reported by the source”), stage confidence, verbatim recorded
+reason, primary outcome and a separate cleanup result, source coverage (audit /
+task-result row), receipt (none before start; otherwise not linked: receipts
+carry no attempt identity) and the route's own links. A link is rendered only
+when it starts with `/orgs/<the list's org>/`; attempt-only evidence says it
+has no owner page. “What these fields mean” explains every field.
+
+Return state (S15): the open list's kind/org/scope live in the Health URL
+(`evidence`, `evidenceOrg`, `evidenceScope`, replace). Clicking any drawer link
+or the refusal audit link first writes a one-shot `sessionStorage`
+`hr-health-return` record (URL, list cursors/page, read generation, inspector
+time, page and list scroll, focused element). Back to the same URL restores
+the page, inspector selection (now page-owned `selectedAt`), scroll and focus;
+the window is already persisted. Escape/Close returns focus to the tile button.

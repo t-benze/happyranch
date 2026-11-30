@@ -14,6 +14,7 @@
  */
 import { CURRENT_STALE_AFTER_S, deriveFreshness, type LoopHealthEntry, type MetricsSnapshot } from '@/hooks/metrics';
 import { useTranslation } from '@/hooks/i18n';
+import { Button } from '@/design-system/primitives/Button';
 import { formatCount } from '@/lib/format';
 import type { MessageKey } from '@/lib/i18n';
 import { FreshnessTag, Observed, PANEL, Row, fmtAge, fmtTime, liveAge, sourceRead, type LiveClock } from './HealthPanels';
@@ -215,7 +216,14 @@ function Breakdown({ label, counts }: { label: string; counts: Record<string, nu
   );
 }
 
-export function ReceiptsCard({ snapshot, loading, clock, duration }: { snapshot: MetricsSnapshot | undefined; loading: boolean; clock: LiveClock; duration: Duration }): JSX.Element {
+export function ReceiptsCard({ snapshot, loading, clock, duration, onOpen }: {
+  snapshot: MetricsSnapshot | undefined;
+  loading: boolean;
+  clock: LiveClock;
+  duration: Duration;
+  /** W3: opens the paged receipt list (50/page over the retained window). */
+  onOpen: (triggerId: string) => void;
+}): JSX.Element {
   const { t, locale } = useTranslation();
   const host = snapshot?.host_sessions;
   const receipts = host?.wired && sourceRead(snapshot, 'host_receipts') ? host.receipts : undefined;
@@ -252,6 +260,18 @@ export function ReceiptsCard({ snapshot, loading, clock, duration }: { snapshot:
             </Row>
           </dl>
           {receipts.more_results_available && <p className="text-text-muted text-caption mt-2">{t('health.diag.receipts.more')}</p>}
+          <p className="mt-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              aria-haspopup="dialog"
+              data-return-id="health-ev-trigger-receipts"
+              onClick={() => onOpen('health-ev-trigger-receipts')}
+            >
+              {t('health.ev.openReceipts')}
+            </Button>
+          </p>
         </>
       )}
     </section>
