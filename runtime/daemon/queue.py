@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import Future
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 import logging
@@ -42,6 +43,7 @@ class _Dispatcher(Protocol):
 
 
 _QueueItem = tuple[str, str, dict | None]
+_native_publication_puts: ContextVar[list[Future] | None] = ContextVar("task_queue_native_puts", default=None)
 
 
 @dataclass(eq=False)
@@ -186,6 +188,7 @@ class TaskQueue:
         )
         self._worker_tasks: list[asyncio.Task] = []
         self._stopping = False
+        self._publication_loop: asyncio.AbstractEventLoop | None = None
         self._native_work: set[_NativeWork] = set()
         self._stop_task: asyncio.Task | None = None
         self._metrics_registry: MetricsRegistry | None = None  # set by daemon wiring
@@ -198,7 +201,36 @@ class TaskQueue:
         else:
             self._pending_counts[key] = count - 1
 
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Bind raw publication; DB-aware native publishers keep their own work."""
+        if (self._publication_loop is not None and self._publication_loop is not loop
+                and not self._publication_loop.is_closed()):
+            raise RuntimeError("task_queue_publication_loop_changed")
+        self._publication_loop = loop
+
     def enqueue(self, slug: str, task_id: str, *, metadata: dict | None = None) -> None:
+        loop = self._publication_loop
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if loop is not None and current is not loop:
+            # No DB work or queue mutex in this callback. Wait for the actual
+            # insertion outcome before the native publisher acknowledges it.
+            done: Future = Future()
+            puts = _native_publication_puts.get()
+            if puts is not None:
+                puts.append(done)  # retain BEFORE thread-safe submission
+            def put() -> None:
+                try:
+                    self.enqueue(slug, task_id, metadata=metadata)
+                except BaseException as exc:
+                    done.set_exception(exc)
+                else:
+                    done.set_result(None)
+            loop.call_soon_threadsafe(put)
+            done.result()
+            return
         with self._admission_lock:
             if self._stopping:
                 logger.warning(
@@ -241,6 +273,8 @@ class TaskQueue:
         if not self._reserve_bounded_enqueue(slug, task_id):
             return False
         key = slug, task_id
+        native_puts: list[Future] = []
+        token = _native_publication_puts.set(native_puts)
         try:
             if publisher is None:
                 self.enqueue(slug, task_id, metadata=metadata)
@@ -253,7 +287,9 @@ class TaskQueue:
             # Its return therefore cannot retire an uncertain loop submission.
             # Observe the SAME per-call outcomes even on that caught-error path;
             # cancellation is never callback retirement. No late retry/clearance.
-            if _put_outcomes is None or all(done.done() and not done.cancelled() for done in _put_outcomes()):
+            _native_publication_puts.reset(token)
+            outcomes = (*native_puts, *(_put_outcomes() if _put_outcomes is not None else ()))
+            if all(done.done() and not done.cancelled() for done in outcomes):
                 self._release_bounded_enqueue(key)
 
     def _reserve_bounded_enqueue(self, slug: str, task_id: str, *, track_put: bool = False) -> bool:

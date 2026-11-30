@@ -5,6 +5,7 @@ launch evidence survives a crash; absence of a PID is never a no-launch proof.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -1238,6 +1239,18 @@ def restore_pause_preparations(orch: Any) -> None:
 
 
 async def discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: int) -> bool:
+    with org._runner_lifetime() as admitted:
+        if not admitted:
+            return False
+        from runtime.infrastructure.async_work import joined_thread
+        loop = asyncio.get_running_loop()
+        if queue is not None and hasattr(queue, "bind_loop"):
+            queue.bind_loop(loop)
+        return await joined_thread(_discover_root_pause_work, org, queue, root_id, generation, loop)
+
+
+def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: int,
+                             loop: asyncio.AbstractEventLoop) -> bool:
     """Rediscover one root; acknowledge release only after a complete inspection."""
     store = getattr(org.db, "_task_pause_store", None)
     if store is None or queue is None:
@@ -1365,8 +1378,12 @@ async def discover_root_pause_work(org: Any, queue: Any, root_id: str, generatio
                 job = org.db.get_job(job_id)
                 if job is not None and job.status.value == "pending" and not job.review_required:
                     try:
-                        publication = await _run_job_core(org, job_id=job_id, cwd_override=None, timeout_override=None,
-                            trigger="agent", trigger_actor=entry["agent"], submit_session_id=entry["session_id"])
+                        # This point is outside every DB context. The async job
+                        # owner stays on the daemon loop; only this worker waits.
+                        publication = asyncio.run_coroutine_threadsafe(
+                            _run_job_core(org, job_id=job_id, cwd_override=None, timeout_override=None,
+                                trigger="agent", trigger_actor=entry["agent"], submit_session_id=entry["session_id"]),
+                            loop).result()
                         if publication.get("deferred") or publication.get("status") != "running":
                             release_failed = True
                     except Exception:
@@ -1383,12 +1400,26 @@ async def discover_root_pause_work(org: Any, queue: Any, root_id: str, generatio
 
 async def discover_pause_work(org: Any, queue: Any) -> None:
     """Bounded durable rediscovery through the existing owner publishers."""
-    store = getattr(org.db, "_task_pause_store", None)
-    if store is None or queue is None:
-        return
-    # One bounded page per sweep, retaining cursor only as a traversal aid.
-    # Historical ended roots need traversal only while release is pending.
-    cursor = getattr(store, "_discovery_cursor", "")
+    with org._runner_lifetime() as admitted:
+        if not admitted:
+            return
+        store = getattr(org.db, "_task_pause_store", None)
+        if store is None or queue is None:
+            return
+        # One bounded page per sweep, retaining cursor only as a traversal aid.
+        # Historical ended roots need traversal only while release is pending.
+        cursor = getattr(store, "_discovery_cursor", "")
+        from runtime.infrastructure.async_work import joined_thread
+        roots = await joined_thread(_pause_discovery_page, org, cursor)
+        if not roots:
+            store._discovery_cursor = ""
+            return
+        for root_id, generation in roots:
+            if await discover_root_pause_work(org, queue, root_id, generation):
+                store._discovery_cursor = root_id
+
+
+def _pause_discovery_page(org: Any, cursor: str) -> list:
     with org.db._lock:
         roots = org.db._conn.execute(
             "SELECT p.root_task_id,p.generation FROM task_pause_controls p "
@@ -1397,12 +1428,7 @@ async def discover_pause_work(org: Any, queue: Any) -> None:
             "OR p.release_pending_generation IS NOT NULL) ORDER BY p.root_task_id LIMIT 32",
             (cursor,),
         ).fetchall()
-    if not roots:
-        store._discovery_cursor = ""
-        return
-    for root_id, generation in roots:
-        if await discover_root_pause_work(org, queue, root_id, generation):
-            store._discovery_cursor = root_id
+    return roots
 
 
 def prepared_cancel_controls(db: Any, task_id: str) -> list[tuple[str, Callable[[], None]]]:

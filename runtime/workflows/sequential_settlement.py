@@ -5,6 +5,7 @@ history owners can authorize a transition. Diagnostics have no mutation port.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -12,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _require, _sql_budget
 
 
@@ -131,6 +133,28 @@ def _require_no_obligation(conn: Any, task_id: str) -> None:
             current = parent[0]
 
 
+def _settle_candidate(org: Any, row: dict, capture: Any) -> str | None:
+    dispatcher = org.workflow_sequential_dispatch
+    if _live_owner(org, row):
+        return None
+    with org.workflow_authority.admission_writer(capture) as conn:
+        run, visit, compiled = dispatcher._entry(conn, row['task_id'])
+        _require((run['id'], visit['id']) == (row['run_id'], row['visit_id']),
+            'settlement_selection_changed')
+        if run['state'] != 'running' or run['active_visit_id'] != visit['id'] or visit['selected'] != 1:
+            return None
+        _require_no_obligation(conn, visit['task_id'])
+        if run['progress'] == 'cancelling':
+            from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
+            finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug,
+                run=run, compiled=compiled, authority=org.workflow_authority, capture=capture)
+            new_task = None
+        else:
+            new_task = dispatcher._accept_generic_uncommitted(conn,
+                run_id=run['id'], visit_id=visit['id'], capture=capture)
+    return new_task
+
+
 async def settle_closed_visits(org: Any, queue: Any) -> None:
     """One page; one admission transaction/allowance per candidate, no launch.
 
@@ -138,7 +162,7 @@ async def settle_closed_visits(org: Any, queue: Any) -> None:
     its observation. The caller separately owns publication and the alarm.
     """
     state = _state(org)
-    rows, more = _page(org, state.settlement_cursor)
+    rows, more = await joined_thread(_page, org, state.settlement_cursor)
     state.settlement_cursor = rows[-1]['run_id'] if rows and more else ''
     if more:
         logger.warning('observation_incomplete org=%s reason=settlement_partial_page', org.slug)
@@ -151,29 +175,13 @@ async def settle_closed_visits(org: Any, queue: Any) -> None:
         if not row['task_id'] or not (terminal or receipt_backed):
             continue
         try:
-            if _live_owner(org, row):
+            if await joined_thread(_live_owner, org, row):
                 continue
-            capture = org.workflow_authority.capture_admission()
+            capture = await joined_thread(org.workflow_authority.capture_admission)
             async with org.workflow_authority._async_writer_lock, org.teams_lock, org.db_lock:
-                if _live_owner(org, row):
-                    continue
-                with org.workflow_authority.admission_writer(capture) as conn:
-                    run, visit, compiled = dispatcher._entry(conn, row['task_id'])
-                    _require((run['id'], visit['id']) == (row['run_id'], row['visit_id']),
-                        'settlement_selection_changed')
-                    if run['state'] != 'running' or run['active_visit_id'] != visit['id'] or visit['selected'] != 1:
-                        continue
-                    _require_no_obligation(conn, visit['task_id'])
-                    if run['progress'] == 'cancelling':
-                        from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
-                        finish_cancel_and_wake_uncommitted(conn, org.db, org_slug=org.slug,
-                            run=run, compiled=compiled, authority=org.workflow_authority, capture=capture)
-                        new_task = None
-                    else:
-                        new_task = dispatcher._accept_generic_uncommitted(conn,
-                            run_id=run['id'], visit_id=visit['id'], capture=capture)
+                new_task = await joined_thread(_settle_candidate, org, row, capture)
             if new_task is not None:
-                dispatcher.notify_queued(new_task, queue)
+                await joined_thread(dispatcher.notify_queued, new_task, queue)
         except Exception as exc:
             # Exception text can include arbitrary callback/authority content.
             logger.warning('sweep_failed org=%s run=%s visit=%s task=%s reason=%s',
@@ -233,16 +241,24 @@ def observe_stalls(org: Any) -> None:
 
 async def sweep_sequential(org: Any, queue: Any, *, publish: bool = True) -> None:
     """Shared startup/periodic hook; each failure domain remains independent."""
+    with org._runner_lifetime() as admitted:
+        if admitted:
+            await _sweep_sequential(org, queue, publish=publish)
+
+
+async def _sweep_sequential(org: Any, queue: Any, *, publish: bool) -> None:
+    if queue is not None and hasattr(queue, "bind_loop"):
+        queue.bind_loop(asyncio.get_running_loop())
     try:
         await settle_closed_visits(org, queue)
     except Exception as exc:
         logger.warning('sweep_failed org=%s reason=%s', org.slug, type(exc).__name__)
     if publish:
         try:
-            org.orchestrator._workflow_continuation.rediscover(queue=queue)
+            await joined_thread(org.orchestrator._workflow_continuation.rediscover, queue=queue)
         except Exception as exc:
             logger.warning('publication_failed org=%s reason=%s', org.slug, type(exc).__name__)
     try:
-        observe_stalls(org)
+        await joined_thread(observe_stalls, org)
     except Exception as exc:
         logger.warning('observation_incomplete org=%s reason=%s', org.slug, type(exc).__name__)

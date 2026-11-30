@@ -432,7 +432,7 @@ async def _lifespan(app: FastAPI):
         runner_tasks = set(
             thread_worker_tasks + dream_worker_tasks + wake_worker_tasks + schedule_worker_tasks
             + [thread_breaker_scheduler_task, dream_scheduler_task,
-               work_hours_scheduler_task, schedule_scheduler_task]
+               work_hours_scheduler_task, schedule_scheduler_task, zombie_reaper_task]
         )
         for org in state.orgs_snapshot().values():
             runner_tasks.update(org._runner_tasks)
@@ -455,7 +455,6 @@ async def _lifespan(app: FastAPI):
         disk_sweeper_task.cancel()
         await integrity_monitor.close()
         await asyncio.gather(disk_sweeper_task, return_exceptions=True)
-        zombie_reaper_task.cancel()
         direct_connect_projection_sweep_task.cancel()
         workspace_cleanup_scheduler_task.cancel()
         shared_artifacts_scheduler_task.cancel()

@@ -1143,7 +1143,7 @@ def _job_terminal_writer(org, task_id, registration):
                 raise
 
 
-async def _run_job_core_impl(
+def _prepare_job_run(
     org, *, job_id: str,
     cwd_override: str | None, timeout_override: int | None,
     trigger: str = "founder",
@@ -1151,7 +1151,7 @@ async def _run_job_core_impl(
     submit_session_id: str | None = None,
     _move_owner=None,
     _move_disposition=None,
-) -> dict:
+) -> tuple | dict:
     """Automatic admission core used by submit and authenticated Pause rediscovery.
 
     ``trigger`` picks the audit action and the ``reviewed_by`` value:
@@ -1224,94 +1224,93 @@ async def _run_job_core_impl(
     store = getattr(job_db, "_task_pause_store", None)
     audit = AuditLogger(job_db)
     if store is not None:
-        async with org.db_lock:
-            lease = org.sessions.binding_lease(record.task_id, record.agent_name) if trigger == "agent" else nullcontext()
-            with lease:
-                with store.writer(record.task_id) as (root, control):
-                    require_attachment()
-                    current = job_db.get_job(job_id)
+        lease = org.sessions.binding_lease(record.task_id, record.agent_name) if trigger == "agent" else nullcontext()
+        with lease:
+            with store.writer(record.task_id) as (root, control):
+                require_attachment()
+                current = job_db.get_job(job_id)
+                if current is None or current.status != JobStatus.PENDING:
+                    raise HTTPException(status_code=409, detail={"code": "not_pending"})
+                if trigger != "agent":
+                    try:
+                        store.held_uncommitted(record.task_id)
+                    except PauseControlError as exc:
+                        raise HTTPException(status_code=409, detail=exc.detail) from exc
+                entries = [] if control is None else control["journal"]["entries"]
+                job_entry = next((e for e in entries if e["owner"] == "job"
+                                  and e["owner_identity"].get("job_id") == job_id), None)
+                task = job_db.get_task(record.task_id)
+                effective = bool(control and control["held"] and root["status"] not in {"completed", "failed", "cancelled", "superseded"})
+                if trigger == "agent":
+                    sid = submit_session_id if submit_session_id is not None else (job_entry["session_id"] if job_entry else None)
+                    exact = bool(_authenticated_pending_submission(org, current, job_entry)
+                                 and sid == job_entry["session_id"] and trigger_actor == record.agent_name
+                                 and task is not None and task.cancelled_at is None
+                                 and task.status.value in {"pending", "in_progress"}
+                                 and task.assigned_agent == record.agent_name)
+                    exception = exact and effective and task.current_session_id == sid and any(
+                        e["phase"] == "running" and normal_session_entry(job_db._conn, e)
+                        and e["task_id"] == record.task_id and e["agent"] == record.agent_name and e["session_id"] == sid
+                        and e["captured_generation"] == control["generation"]
+                        for e in entries) and org.sessions.get_active(record.task_id, record.agent_name) == sid \
+                        and not org.sessions.is_recovery_session(record.task_id, record.agent_name, sid)
+                    if not exact or (effective and not exception):
+                        return {"id": job_id, "status": "pending", "deferred": True, "code": "root_paused" if effective else "job_owner_unavailable"}
+                if preflight_error is not None:
+                    # Only authenticated, never-launched automatic work may fail here.
+                    # Retain unknown/possible launch evidence and every race winner.
+                    owned_entries = [e for e in entries if e["owner"] == "job"
+                                     and e["owner_identity"].get("job_id") == job_id]
+                    if (trigger != "agent" or len(owned_entries) != 1
+                            or preflight_error.detail.get("code") not in {"cwd_missing", "interpreter_unavailable"}
+                            or job_entry["started_at"] is not None
+                            or job_entry["captured_generation"] is not None):
+                        raise preflight_error
+                    diagnostic = _json.dumps(preflight_error.detail, ensure_ascii=False)[:4096]
+                    if not job_db._fail_unlaunched_job_uncommitted(
+                            job_id, task_id=current.task_id, agent=current.agent_name,
+                            finished_at=_now_iso(), diagnostic=diagnostic):
+                        winner = job_db.get_job(job_id)
+                        raise HTTPException(status_code=409, detail={
+                            "code": "not_pending", "job_id": job_id,
+                            "status": winner.status.value if winner else None,
+                        })
+                    control["journal"]["entries"].remove(job_entry)
+                    store.save_journal_uncommitted(control)
+                    job_db.insert_audit_log_uncommitted(current.task_id, current.agent_name,
+                        "job_run_failed", {"script_request_id": job_id, "exit_code": None,
+                            "duration_ms": 0, "reason": "spawn_failed"})
+                else:
+                    if job_entry is None:
+                        if task is None:
+                            raise HTTPException(status_code=409, detail={"code": "pause_control_unavailable"})
+                        control = control or store.ensure_uncommitted(root["id"])
+                        job_entry = {"id": f"job:{job_id}", "org": org.slug, "root_task_id": root["id"],
+                            "task_id": record.task_id, "agent": record.agent_name,
+                            "session_id": None, "owner": "job", "owner_identity": {"job_id": job_id},
+                            "fingerprint": fingerprint(task), "generation": control["generation"],
+                            "phase": "pending_job", "retry": {}, "context": {},
+                            "started_at": None, "captured_generation": None}
+                        control["journal"]["entries"].append(job_entry)
                     if current is None or current.status != JobStatus.PENDING:
                         raise HTTPException(status_code=409, detail={"code": "not_pending"})
-                    if trigger != "agent":
-                        try:
-                            store.held_uncommitted(record.task_id)
-                        except PauseControlError as exc:
-                            raise HTTPException(status_code=409, detail=exc.detail) from exc
-                    entries = [] if control is None else control["journal"]["entries"]
-                    job_entry = next((e for e in entries if e["owner"] == "job"
-                                      and e["owner_identity"].get("job_id") == job_id), None)
-                    task = job_db.get_task(record.task_id)
-                    effective = bool(control and control["held"] and root["status"] not in {"completed", "failed", "cancelled", "superseded"})
-                    if trigger == "agent":
-                        sid = submit_session_id if submit_session_id is not None else (job_entry["session_id"] if job_entry else None)
-                        exact = bool(_authenticated_pending_submission(org, current, job_entry)
-                                     and sid == job_entry["session_id"] and trigger_actor == record.agent_name
-                                     and task is not None and task.cancelled_at is None
-                                     and task.status.value in {"pending", "in_progress"}
-                                     and task.assigned_agent == record.agent_name)
-                        exception = exact and effective and task.current_session_id == sid and any(
-                            e["phase"] == "running" and normal_session_entry(job_db._conn, e)
-                            and e["task_id"] == record.task_id and e["agent"] == record.agent_name and e["session_id"] == sid
-                            and e["captured_generation"] == control["generation"]
-                            for e in entries) and org.sessions.get_active(record.task_id, record.agent_name) == sid \
-                            and not org.sessions.is_recovery_session(record.task_id, record.agent_name, sid)
-                        if not exact or (effective and not exception):
-                            return {"id": job_id, "status": "pending", "deferred": True, "code": "root_paused" if effective else "job_owner_unavailable"}
-                    if preflight_error is not None:
-                        # Only authenticated, never-launched automatic work may fail here.
-                        # Retain unknown/possible launch evidence and every race winner.
-                        owned_entries = [e for e in entries if e["owner"] == "job"
-                                         and e["owner_identity"].get("job_id") == job_id]
-                        if (trigger != "agent" or len(owned_entries) != 1
-                                or preflight_error.detail.get("code") not in {"cwd_missing", "interpreter_unavailable"}
-                                or job_entry["started_at"] is not None
-                                or job_entry["captured_generation"] is not None):
-                            raise preflight_error
-                        diagnostic = _json.dumps(preflight_error.detail, ensure_ascii=False)[:4096]
-                        if not job_db._fail_unlaunched_job_uncommitted(
-                                job_id, task_id=current.task_id, agent=current.agent_name,
-                                finished_at=_now_iso(), diagnostic=diagnostic):
-                            winner = job_db.get_job(job_id)
-                            raise HTTPException(status_code=409, detail={
-                                "code": "not_pending", "job_id": job_id,
-                                "status": winner.status.value if winner else None,
-                            })
-                        control["journal"]["entries"].remove(job_entry)
+                    if not job_db._transition_job_to_running_uncommitted(
+                            job_id, reviewer=reviewer, reviewed_at=now, started_at=now,
+                            cwd_resolved=str(cwd_resolved), max_runtime_seconds=timeout,
+                            stdout_path=str(stdout_path), stderr_path=str(stderr_path)):
+                        raise HTTPException(status_code=409, detail={"code": "not_pending"})
+                    if job_entry is not None:
+                        job_entry["phase"] = "possible_launch"
+                        job_entry["captured_generation"] = control["generation"] if effective else None
                         store.save_journal_uncommitted(control)
-                        job_db.insert_audit_log_uncommitted(current.task_id, current.agent_name,
-                            "job_run_failed", {"script_request_id": job_id, "exit_code": None,
-                                "duration_ms": 0, "reason": "spawn_failed"})
+                    payload = dict(script_request_id=job_id, cwd_resolved=str(cwd_resolved),
+                                   timeout_seconds=timeout, interpreter=record.interpreter.value)
+                    if trigger == "agent":
+                        payload.update(agent=reviewer, persistent=record.persistent)
                     else:
-                        if job_entry is None:
-                            if task is None:
-                                raise HTTPException(status_code=409, detail={"code": "pause_control_unavailable"})
-                            control = control or store.ensure_uncommitted(root["id"])
-                            job_entry = {"id": f"job:{job_id}", "org": org.slug, "root_task_id": root["id"],
-                                "task_id": record.task_id, "agent": record.agent_name,
-                                "session_id": None, "owner": "job", "owner_identity": {"job_id": job_id},
-                                "fingerprint": fingerprint(task), "generation": control["generation"],
-                                "phase": "pending_job", "retry": {}, "context": {},
-                                "started_at": None, "captured_generation": None}
-                            control["journal"]["entries"].append(job_entry)
-                        if current is None or current.status != JobStatus.PENDING:
-                            raise HTTPException(status_code=409, detail={"code": "not_pending"})
-                        if not job_db._transition_job_to_running_uncommitted(
-                                job_id, reviewer=reviewer, reviewed_at=now, started_at=now,
-                                cwd_resolved=str(cwd_resolved), max_runtime_seconds=timeout,
-                                stdout_path=str(stdout_path), stderr_path=str(stderr_path)):
-                            raise HTTPException(status_code=409, detail={"code": "not_pending"})
-                        if job_entry is not None:
-                            job_entry["phase"] = "possible_launch"
-                            job_entry["captured_generation"] = control["generation"] if effective else None
-                            store.save_journal_uncommitted(control)
-                        payload = dict(script_request_id=job_id, cwd_resolved=str(cwd_resolved),
-                                       timeout_seconds=timeout, interpreter=record.interpreter.value)
-                        if trigger == "agent":
-                            payload.update(agent=reviewer, persistent=record.persistent)
-                        else:
-                            payload.update(reviewer=reviewer)
-                        job_db.insert_audit_log_uncommitted(record.task_id, reviewer,
-                            "job_auto_started" if trigger == "agent" else "job_run_started", payload)
+                        payload.update(reviewer=reviewer)
+                    job_db.insert_audit_log_uncommitted(record.task_id, reviewer,
+                        "job_auto_started" if trigger == "agent" else "job_run_started", payload)
         if preflight_error is not None:
             # Writer committed the failed row, audit and proven-no-launch settlement.
             fire_resume_check_for_job(org, job_id)
@@ -1361,8 +1360,30 @@ async def _run_job_core_impl(
             )
 
 
+    return (record, timeout, reviewer, cwd_resolved, jobs_dir, stdout_path,
+            stderr_path, now, job_db, job_slug, workspace_root, require_attachment)
+
+
+async def _run_job_core_impl(
+    org, *, job_id: str, cwd_override: str | None, timeout_override: int | None,
+    trigger: str = "founder", trigger_actor: str | None = None,
+    submit_session_id: str | None = None, _move_owner=None, _move_disposition=None,
+) -> dict:
+    from runtime.infrastructure.async_work import joined_thread
+    # Coroutine gates remain on the daemon loop. Every synchronous ownership
+    # scope (including the session lease and writer) finishes on one worker.
+    async with org.db_lock:
+        prepared = await joined_thread(_prepare_job_run, org, job_id=job_id,
+            cwd_override=cwd_override, timeout_override=timeout_override,
+            trigger=trigger, trigger_actor=trigger_actor, submit_session_id=submit_session_id,
+            _move_owner=_move_owner, _move_disposition=_move_disposition)
+    if isinstance(prepared, dict):
+        return prepared
+    (record, timeout, reviewer, cwd_resolved, jobs_dir, stdout_path,
+        stderr_path, now, job_db, job_slug, workspace_root, require_attachment) = prepared
+
     # Registration spans preparation, launch and the committed ownership tail.
-    from runtime.daemon.jobs_runner import (register_runner_task, _capture_registration,
+    from runtime.daemon.jobs_runner import (start_registered_job, _capture_registration,
         _validate_registration, _validate_output_registration, _release_registration, JobRunResult)
     from runtime.orchestrator.producer_move import _stage_job_terminal_uncommitted, _release_job_terminal, _DeferredJob
 
@@ -1404,7 +1425,11 @@ async def _run_job_core_impl(
 
         failed_tail = False
         require_attachment()
-        _validate_registration(registration, running_task=True)
+        with org._runner_lifetime() as admitted:
+            if not admitted:
+                raise DeferredTeamMove('job_registration_unavailable')
+            await joined_thread(_validate_registration, registration,
+                running_task=True, current_task=asyncio.current_task())
         try:
             jobs_dir.mkdir(parents=True, exist_ok=True)
             stdout_path.write_bytes(b'')
@@ -1414,7 +1439,7 @@ async def _run_job_core_impl(
                 cwd=str(cwd_resolved), stdout_path=str(stdout_path), stderr_path=str(stderr_path),
                 max_runtime_seconds=timeout, max_output_bytes=record.max_output_bytes,
                 publish=publish_output, task_id=record.task_id,
-                workspace_root=str(workspace_root), move_owner=registration.owner)
+                workspace_root=str(workspace_root), move_owner=registration.owner, attachment=org)
         except DeferredTeamMove:
             defer_owned_job(registration)
             return None
@@ -1481,15 +1506,18 @@ async def _run_job_core_impl(
         return current
 
     async def owned_run(owner):
-        registration = _capture_registration(job_db, job_id, owner)
+        # Capture loop identity here; native validation checks that exact task.
+        with org._runner_lifetime() as admitted:
+            if not admitted:
+                raise DeferredTeamMove('job_registration_unavailable')
+            registration = await joined_thread(_capture_registration, job_db, job_id, owner,
+                current_task=asyncio.current_task())
         # Only the execution boundary above classifies a real deferral. A
         # finalization/release failure stays unknown, never a second append.
         return await _run_and_persist(registration)
 
-    task = asyncio.create_task(owned_run(_move_owner))
-    if _move_owner is not None:
-        _move_owner.detached = True  # a registration refusal retains this original owner
-    register_runner_task(job_id, task, db=job_db, org_slug=job_slug, move_owner=_move_owner)
+    await start_registered_job(job_id, owned_run, db=job_db, org_slug=job_slug,
+        move_owner=_move_owner)
 
     return {
         "id": job_id,
@@ -1605,15 +1633,35 @@ async def job_events_stream(slug: str, job_id: str, org: OrgStreamDep, request: 
 async def _run_job_core(org, *, job_id: str, cwd_override: str | None,
     timeout_override: int | None, trigger: str = 'founder',
     trigger_actor: str | None = None, submit_session_id: str | None = None) -> dict:
-    admission = owner_for(org.db)
+    with org._runner_lifetime() as admitted:
+        if not admitted:
+            raise DeferredTeamMove('job_registration_unavailable')
+        queue = org.orchestrator._queue
+        if queue is not None and hasattr(queue, 'bind_loop'):
+            queue.bind_loop(asyncio.get_running_loop())
+        return await _run_job_core_owned(org, job_id=job_id, cwd_override=cwd_override,
+            timeout_override=timeout_override, trigger=trigger, trigger_actor=trigger_actor,
+            submit_session_id=submit_session_id)
+
+
+async def _run_job_core_owned(org, *, job_id: str, cwd_override: str | None,
+    timeout_override: int | None, trigger: str = 'founder',
+    trigger_actor: str | None = None, submit_session_id: str | None = None) -> dict:
+    from runtime.infrastructure.async_work import joined_thread
+    admission = await joined_thread(owner_for, org.db)
     owner = None
     from runtime.orchestrator.producer_move import NativeWriterDisposition
     disposition = NativeWriterDisposition()
     deferred = failed = False
     primary = None
+    def reserve() -> None:
+        nonlocal owner
+        # Retain the actual native result even if joined_thread re-raises
+        # cancellation after reserve commits but before its await returns.
+        owner = admission.reserve('job', job_id)
     try:
         if admission is not None:
-            owner = admission.reserve('job', job_id)
+            await joined_thread(reserve)
         result = await _run_job_core_impl(org, job_id=job_id, cwd_override=cwd_override,
             timeout_override=timeout_override, trigger=trigger, trigger_actor=trigger_actor,
             submit_session_id=submit_session_id, _move_owner=owner,
@@ -1630,7 +1678,7 @@ async def _run_job_core(org, *, job_id: str, cwd_override: str | None,
     finally:
         if owner is not None and not getattr(owner, 'detached', False):
             try:
-                owner.finish(deferred=deferred, failed=failed)
+                await joined_thread(owner.finish, deferred=deferred, failed=failed)
             except BaseException as settlement:
                 if primary is None:
                     raise

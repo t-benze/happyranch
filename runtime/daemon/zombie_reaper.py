@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from runtime.daemon.queue import HEARTBEAT_INTERVAL_SECONDS
 from runtime.infrastructure.audit_logger import AuditLogger
+from runtime.infrastructure.async_work import joined_thread
 from runtime.models import TaskStatus
 
 if TYPE_CHECKING:
@@ -119,8 +120,8 @@ def _sweep_org_zombies(
 ) -> None:
     """Sweep one org for zombie tasks.
 
-    The periodic caller keeps lifecycle and queue publication on its event
-    loop, deferring only the existing child hooks and captured root cleanup.
+    The periodic caller runs DB/lifecycle work natively. TaskQueue marshals raw
+    puts to its loop; child hooks and captured root cleanup remain deferred.
     Synchronous callers retain the original inline hook behavior.
     """
     # Warm-up grace: don't trust staleness until daemon has been up >= 1
@@ -403,41 +404,44 @@ async def zombie_reaper_loop(
         uptime = t0 - boot_time
 
         for org in list(state.orgs_snapshot().values()):
-            # Independent business settlement/publication/alarm boundaries run
-            # even when ordinary reaping or another workflow owner fails.
-            from runtime.workflows.sequential_settlement import sweep_sequential
-            await sweep_sequential(org, state.queue)
-            try:
-                from runtime.orchestrator.task_pause import discover_pause_work
-                await discover_pause_work(org, state.queue)
-                from runtime.orchestrator.run_step import (
-                    _defer_root_worktree_batches, _RootWorktreeTransitions,
-                    _await_root_worktree_batch, _await_terminal_task_worktree,
-                )
-                root_transitions = _RootWorktreeTransitions()
-                child_worktrees = []
-                root_tail_failed = False
+            with org._runner_lifetime() as admitted:
+                if not admitted:
+                    continue
+                # Independent business settlement/publication/alarm boundaries run
+                # even when ordinary reaping or another workflow owner fails.
+                from runtime.workflows.sequential_settlement import sweep_sequential
+                await sweep_sequential(org, state.queue)
                 try:
-                    with _defer_root_worktree_batches(org.orchestrator, root_transitions) as delivery:
-                        _sweep_org_zombies(
-                            org.db, now=now, uptime=uptime,
-                            warm_up_seconds=warm_up_seconds,
-                            orchestrator=org.orchestrator, queue=state.queue,
-                            deferred_child_worktrees=child_worktrees,
-                        )
-                    for task in child_worktrees:
-                        await _await_terminal_task_worktree(org.orchestrator, task.id)
-                except BaseException:
-                    root_tail_failed = True
-                    raise
-                finally:
-                    if root_transitions:
-                        await _await_root_worktree_batch(org.orchestrator, root_transitions,
-                            teardown_incomplete=root_tail_failed or delivery['teardown_incomplete'])
-            except Exception:
-                logger.exception(
-                    "zombie reaper sweep failed for org %s", org.slug,
-                )
+                    from runtime.orchestrator.task_pause import discover_pause_work
+                    await discover_pause_work(org, state.queue)
+                    from runtime.orchestrator.run_step import (
+                        _defer_root_worktree_batches, _RootWorktreeTransitions,
+                        _await_root_worktree_batch, _await_terminal_task_worktree,
+                    )
+                    root_transitions = _RootWorktreeTransitions()
+                    child_worktrees = []
+                    root_tail_failed = False
+                    try:
+                        with _defer_root_worktree_batches(org.orchestrator, root_transitions) as delivery:
+                            await joined_thread(_sweep_org_zombies,
+                                org.db, now=now, uptime=uptime,
+                                warm_up_seconds=warm_up_seconds,
+                                orchestrator=org.orchestrator, queue=state.queue,
+                                deferred_child_worktrees=child_worktrees,
+                            )
+                        for task in child_worktrees:
+                            await _await_terminal_task_worktree(org.orchestrator, task.id)
+                    except BaseException:
+                        root_tail_failed = True
+                        raise
+                    finally:
+                        if root_transitions:
+                            await _await_root_worktree_batch(org.orchestrator, root_transitions,
+                                teardown_incomplete=root_tail_failed or delivery['teardown_incomplete'])
+                except Exception:
+                    logger.exception(
+                        "zombie reaper sweep failed for org %s", org.slug,
+                    )
 
         if first_sweep:
             from runtime.daemon.__main__ import _startup_log
