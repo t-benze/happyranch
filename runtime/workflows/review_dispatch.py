@@ -10,10 +10,8 @@ from typing import Any, Literal
 from pydantic import Field, StrictInt, ValidationError
 
 from runtime.infrastructure.workflow_schema import _records, _stored_json
-from runtime.workflows.activation import ClosedRecord, SHA256, Token, WorkflowActivationError
-from runtime.workflows.draft_dispatch import canonical_bytes, digest
+from runtime.workflows.activation import ClosedRecord, SHA256, Token
 from runtime.workflows.artifacts import review_family
-from runtime.workflows.submissions import _record
 
 
 _OUTBOX_MUTABLE = {'state', 'claim_token', 'claim_owner', 'host_launch_started',
@@ -31,64 +29,6 @@ class ReviewStageCommand(ClosedRecord):
     outcome: Literal['approved', 'changes_requested']
     findings_bytes_base64: str = Field(min_length=4, max_length=1398104)
     findings_digest: SHA256
-
-
-class ArtifactReviewStageCommand(ReviewStageCommand):
-    format: Literal['workflow-review-stage-command@2']
-
-
-class RevisionReviewStageCommand(ReviewStageCommand):
-    format: Literal['workflow-review-stage-command@3']
-    expected_revision: StrictInt = Field(ge=2, le=2)
-
-
-def parse_stage(command: dict) -> dict:
-    try:
-        model = ({'workflow-review-stage-command@1': ReviewStageCommand,
-                  'workflow-review-stage-command@2': ArtifactReviewStageCommand,
-                  'workflow-review-stage-command@3': RevisionReviewStageCommand}.get(command.get('format'), ReviewStageCommand)
-                 if isinstance(command, dict) else ReviewStageCommand)
-        parsed = model.model_validate(command).model_dump()
-        raw = base64.b64decode(parsed['findings_bytes_base64'], validate=True)
-        raw.decode('utf8')
-        if (not 1 <= len(raw) <= 1048576 or digest(raw) != parsed['findings_digest']
-                or base64.b64encode(raw).decode('ascii') != parsed['findings_bytes_base64']):
-            raise ValueError('findings')
-        return parsed
-    except (ValidationError, ValueError, UnicodeError) as exc:
-        raise WorkflowActivationError('workflow_review_stage_invalid_request') from exc
-
-
-def validate_stage(conn: sqlite3.Connection, body: dict, *, outbox: dict, bridge: dict) -> dict:
-    """Closed pure-data stage; the exact retained request selects the reviewer kind."""
-    code = 'workflow_review_storage_corrupt'
-    stage = body['stage']
-    if type(stage) is not dict or set(stage) != {'command', 'request_digest', 'scope', 'outbox_id', 'session_id'}:
-        raise ValueError(code)
-    command = parse_stage(stage['command'])
-    request = _record(conn, 'workflow_review_requests', bridge['request_id'])
-    scope = _stored_json(request['request_scope_bytes'], request['request_scope_digest'], code=code)
-    before = body['before']
-    if (command['format'] != f'workflow-review-stage-command@{review_family(scope)}'
-            or not _same_value(stage['scope'], scope) or scope['kind'] != 'agent'
-            or command['outcome'] not in scope['outcomes']
-            or command['request_id'] != request['id'] or command['expected_revision'] != scope['revision']
-            or command['request_scope_digest'] != request['request_scope_digest']
-            or stage['request_digest'] != digest(canonical_bytes(command))
-            or stage['outbox_id'] != outbox['id'] or stage['session_id'] != before['bridge']['session_id']
-            or scope['principal'] != bridge['assigned_principal']
-            or not _same_value(scope['assignment_generation'], bridge['assignment_generation'])
-            or not stage['session_id'] or before['bridge']['result_id'] is not None
-            or before['outbox']['host_launch_started'] != 1
-            or before['outbox']['state'] not in ('claimed', 'running')
-            or not _same_value(before, body['after'])
-            or body['result'] is not None or body['terminal_evidence'] is not None):
-        raise ValueError(code)
-    matches = _stages_for_key(conn, org_slug=body['org_slug'], principal=scope['principal'],
-                              operation_key=command['operation_key'])
-    if len(matches) != 1 or matches[0]['operation_id'] != bridge['operation_id']:
-        raise ValueError(code)
-    return stage
 
 
 def _stages_for_key(conn: sqlite3.Connection, *, org_slug: str, principal: str, operation_key: str) -> list[dict]:
@@ -129,13 +69,6 @@ def _validate_projection(projection: dict, *, outbox: dict, bridge: dict) -> Non
             or any(projected_bridge[k] is not None and type(projected_bridge[k]) is not str
                    for k in ('session_id', 'result_id'))):
         raise ValueError(code)
-
-
-def validate_review_dispatch_storage(conn: sqlite3.Connection, *, request_id: str) -> None:
-    try:
-        _validate_review_dispatch_storage(conn, request_id=request_id)
-    except (KeyError, TypeError, AttributeError, ValueError, sqlite3.DatabaseError) as exc:
-        raise ValueError('workflow_review_storage_corrupt') from exc
 
 
 def _validate_transition(body: dict, *, cancelled: bool) -> None:
@@ -203,106 +136,4 @@ def _validate_transition(body: dict, *, cancelled: bool) -> None:
         raise ValueError(code)
     if kind in ('cancelled', 'failed') and not _same_value(body['terminal_evidence'],
             {'host_quiescent': True} if old['host_launch_started'] else None):
-        raise ValueError(code)
-
-
-def _validate_review_dispatch_storage(conn: sqlite3.Connection, *, request_id: str) -> None:
-    """Authenticate the entire sequenced F5 owner, full callbacks and terminal evidence."""
-    code = 'workflow_review_storage_corrupt'
-    bridges = _records(conn, 'SELECT * FROM workflow_request_task_bridges WHERE request_id=?', (request_id,))
-    operations = _records(conn, 'SELECT * FROM workflow_dispatch_operations WHERE request_id=?', (request_id,))
-    outboxes = _records(conn, 'SELECT * FROM workflow_dispatch_outbox WHERE request_id=?', (request_id,))
-    if len(bridges) != 1 or len(operations) != 1 or len(outboxes) != 1:
-        raise ValueError(code)
-    bridge, operation, outbox = bridges[0], operations[0], outboxes[0]
-    retained = {'outbox': outbox, 'bridge': bridge}
-    _validate_projection(retained, outbox=outbox, bridge=bridge)
-    initial = dict(outbox=dict(outbox, state='queued', claim_token=None, claim_owner=None,
-                              host_launch_started=0, host_execution_id=None, last_error=None,
-                              updated_at=outbox['created_at']),
-                   bridge=dict(bridge, state='queued', session_id=None, result_id=None))
-    events = _records(conn, 'SELECT * FROM workflow_dispatch_events WHERE operation_id=? ORDER BY event_seq', (operation['id'],))
-    previous = None
-    accepted = None
-    cancelled = False
-    staged = False
-    for seq, event in enumerate(events, start=1):
-        body = _stored_json(event['event_bytes'], event['event_digest'], code=code)
-        _validate_projection(body['before'], outbox=outbox, bridge=bridge)
-        _validate_projection(body['after'], outbox=outbox, bridge=bridge)
-        is_stage = body['event_kind'] == 'review_staged'
-        keys = {'format', 'org_slug', 'operation_id', 'request_id', 'task_id', 'event_seq', 'event_kind',
-                'previous_digest', 'before', 'after', 'terminal_evidence', 'result'}
-        if (set(body) != keys | ({'stage'} if is_stage else set())
-                or body['format'] != ('workflow-review-stage@1' if is_stage else 'workflow-review-dispatch-event@1')
-                or body['org_slug'] != operation['org_slug']
-                or body['operation_id'] != operation['id'] or body['request_id'] != request_id
-                or body['task_id'] != bridge['task_id'] or body['event_kind'] != event['event_kind']
-                or body['event_seq'] != seq or type(body['event_seq']) is not int or event['event_seq'] != seq
-                or event['id'] != f"{operation['id']}:{seq}"
-                or body['before']['outbox']['state'] != event['state_before']
-                or body['after']['outbox']['state'] != event['state_after']
-                or body['previous_digest'] != (None if previous is None else previous[0]['event_digest'])
-                or not _same_value(body['before'], initial if previous is None else previous[1]['after'])):
-            raise ValueError(code)
-        if is_stage:
-            if cancelled or staged:
-                raise ValueError(code)
-            validate_stage(conn, body, outbox=outbox, bridge=bridge)
-            staged = True
-        else:
-            _validate_transition(body, cancelled=cancelled)
-        cancelled = cancelled or body['event_kind'] == 'cancel_requested'
-        if body['event_kind'] == 'callback_recorded':
-            if (accepted is not None or not isinstance(body['result'], dict)
-                    or set(body['result']) != {'id', 'record', 'digest', 'accepted', 'disposition'}
-                    or type(body['result']['id']) is not int
-                    or type(body['result']['accepted']) is not int or body['result']['accepted'] != 1):
-                raise ValueError(code)
-            accepted = body['result']
-            result = _record(conn, 'task_results', accepted['id'])
-            if (not _same_value(accepted['record'], result)
-                    or accepted['digest'] != digest(canonical_bytes(result))
-                    or result['task_id'] != bridge['task_id'] or result['agent'] != bridge['assigned_principal']
-                    or result['session_id'] != body['after']['bridge']['session_id']
-                    or body['after']['bridge']['result_id'] != str(result['id'])):
-                raise ValueError(code)
-            if accepted['disposition'] != ('accepted' if body['before']['outbox']['state'] == 'running'
-                                            else 'pending_host_acknowledgment'):
-                raise ValueError(code)
-        if body['event_kind'] == 'completed' and (
-                accepted is None or accepted['record']['status'] != 'completed'
-                or not _same_value(body['terminal_evidence'], {'host_quiescent': True})
-                or not _same_value(body['result'], accepted)
-                or not body['after']['outbox']['host_execution_id']):
-            raise ValueError(code)
-        previous = event, body
-    if previous is None:
-        if not _same_value(retained, initial):
-            raise ValueError(code)
-    elif not _same_value(previous[1]['after'], retained):
-        raise ValueError(code)
-    callbacks = _records(conn, 'SELECT * FROM workflow_dispatch_callbacks WHERE outbox_id=?', (outbox['id'],))
-    if len(callbacks) != int(accepted is not None):
-        raise ValueError(code)
-    if callbacks:
-        callback = callbacks[0]
-        if (callback['task_id'] != bridge['task_id'] or callback['session_id'] != bridge['session_id']
-                or callback['result_id'] != bridge['result_id'] or callback['result_digest'] != accepted['digest']
-                or type(callback['accepted']) is not int or callback['accepted'] != 1
-                or type(callback['observed_revision']) is not int or callback['observed_revision'] != outbox['artifact_revision']
-                or callback['disposition'] != accepted['disposition']
-                or callback['id'] != f"{operation['id']}:callback:{accepted['id']}"):
-            raise ValueError(code)
-    effects = _records(conn, 'SELECT * FROM workflow_dispatch_effects WHERE outbox_id=?', (outbox['id'],))
-    if len(effects) != int(outbox['host_execution_id'] is not None):
-        raise ValueError(code)
-    if effects and (effects[0]['host_execution_id'] != outbox['host_execution_id']
-                    or effects[0]['task_id'] != bridge['task_id'] or effects[0]['session_id'] != bridge['session_id']
-                    or effects[0]['id'] != f"{operation['id']}:host"
-                    or effects[0]['effect_key'] != outbox['effect_key']
-                    or effects[0]['effect_kind'] != 'host_launch_observed'):
-        raise ValueError(code)
-    expected_state = 'cancelled' if cancelled else 'completed' if outbox['state'] == 'completed' else 'admitted'
-    if outbox['state'] != bridge['state'] or operation['state'] != expected_state:
         raise ValueError(code)

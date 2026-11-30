@@ -36,11 +36,5 @@ class ClosedRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class AuthorityPin(ClosedRecord):
-    namespace: str = Field(min_length=1, max_length=256)
-    generation: StrictInt = Field(gt=0)
-    snapshot_digest: SHA256
-
-
 def _id(kind: str, *parts: object) -> str:
     return f"{kind}:{digest(canonical_bytes(list(parts)))}"
