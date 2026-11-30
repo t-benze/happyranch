@@ -1383,7 +1383,6 @@ export interface Resolution {
 }
 export interface ResolveResponse { resolutions: Resolution[] }
 
-export type WorkflowReviewRequestScope = LegacyWorkflowReviewRequestScope | ArtifactWorkflowReviewRequestScope | RevisionWorkflowReviewRequestScope;
 
 
 /** Closed THR299 v1 / THR291 v2 authority is server-bound to its literal ordinary operator. */
