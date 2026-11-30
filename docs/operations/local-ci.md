@@ -489,6 +489,14 @@ and independent job rows. Production-shaped history adds 16,384 unrelated starts
 eventual exact retirement. Transient page and initial watermark failures retry
 without rebinding; an empty spool cannot clear the watermark-capture fence.
 Post-boundary starts and duplicate exact owners beyond a page remain blocked.
+The host first-launch regression drives `HostSessionSupervisor.run`, production
+retry initialization, commitment, native arm/bind and positive-PID recording
+before interruption/reconstruction. Complete native absence then retires exactly
+one record, writes one closure, fails the task and wakes its parent, preserving
+retry/history/budgets and independent job rows. A production-writer consumed
+ordinal-1 retry remains blocked despite complete native absence. A journal table
+additionally checks preparation, retry time/boundary, fingerprint, provenance and
+phase refusals. These cases leave ordinary Pause-unknown selection unchanged.
 It starts no live daemon, provider or general integration.
 
 ```bash

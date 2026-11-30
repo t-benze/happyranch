@@ -132,6 +132,17 @@ live controls, held/workflow/v2/recovery ownership and unsupported states refuse
 Every remembered identity must have an identity-safe terminal/absent check;
 missing coverage remains UNKNOWN. Fact history is capped at 128 rows/2 MiB.
 
+The cleanup path also accepts the normal host-initialized first-launch retry
+metadata on exactly one matching ordinary unknown journal preparation: host
+boundary, ordinal 0, and enqueue/not-before times no later than the exact launch
+audit. Its configured schedule and budget remain unchanged. Consumed ordinal >0,
+provider retries, scheduled future retries, different preparations and ambiguous
+journals retain the block. A read-only projection checks every existing ordinary
+identity, fingerprint, purpose and authority exclusion; ordinary Pause-unknown
+recovery itself still rejects nonempty retry metadata. The cleanup writer
+revalidates the original journal snapshot under root/DB ownership, and only adds
+the existing execution-unknown/producer-settled flags after terminal commit.
+
 The publisher reuses startup's existing dead-session FAILED/audit/parent-wake
 path, with the closure as exact native death proof and an owner recheck at the
 writer. It preserves history and spent budgets and never revives a task. Running

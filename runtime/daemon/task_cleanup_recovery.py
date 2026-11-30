@@ -6,12 +6,15 @@ can supply that ID; unit names, native telemetry and absent PIDs cannot.
 from __future__ import annotations
 
 from collections import OrderedDict
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
 import time
-from typing import Annotated, Any, Callable, Literal
+from typing import Annotated, Any, Callable, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -99,6 +102,84 @@ def _decode(raw: Any, model: type[BaseModel]) -> Any:
 
 def _digest(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+@dataclass
+class _CleanupUnknownOwner:
+    """Exact journal custody for this cleanup path, never Pause recovery authority."""
+    store: Any
+    task: Any
+    owner: CleanupOwner
+    boundary_id: int
+    entries: list[dict]
+
+    def current_entries(self, task: Any, row: dict | None) -> list[dict]:
+        from runtime.orchestrator.task_pause import _ordinary_unknown_entries
+        if row is None:
+            return []
+        entries = [e for e in row["journal"]["entries"]
+            if e["task_id"] == task.id and not e["context"].get("producer_settled")]
+        if len(entries) != 1 or entries[0]["id"] != self.owner.preparation_id:
+            return []
+        retry = entries[0]["retry"]
+        if retry:
+            # The host initializes this BEFORE its first launch. Ordinal >0,
+            # provider retry and a scheduled future retry remain ineligible.
+            if retry["boundary"] != "host" or retry["ordinal"] != 0:
+                return []
+            launch = self.store.db._conn.execute("SELECT timestamp FROM audit_log WHERE id=?",
+                (self.boundary_id,)).fetchone()
+            try:
+                if launch is None or not (datetime.fromisoformat(retry["enqueued_at"])
+                        <= datetime.fromisoformat(retry["not_before"])
+                        <= datetime.fromisoformat(launch["timestamp"])):
+                    return []
+            except (TypeError, ValueError, OverflowError):
+                return []
+        # Validate every existing ordinary-owner guard using a read-only copy.
+        # Only the already-qualified first-launch retry is projected out; the
+        # persisted row and the snapshot used by writer/settle retain all bytes.
+        projected = deepcopy(row)
+        for entry in projected["journal"]["entries"]:
+            if entry["id"] == self.owner.preparation_id:
+                entry["retry"] = {}
+        return deepcopy(entries) if _ordinary_unknown_entries(self.store, task, projected) else []
+
+    @contextmanager
+    def writer(self, *, require_dead: bool = True) -> Iterator[bool]:
+        with self.store.writer(self.task.id) as (_, row):
+            current = self.store.db.get_task(self.task.id)
+            # Only fail_dead_session's supplied exact native proof may replace
+            # the ordinary PID probe. This owner grants no standalone death proof.
+            yield (not require_dead and current == self.task
+                and self.current_entries(current, row) == self.entries
+                and self.store.db.get_latest_task_result(current.id,
+                    current.assigned_agent, current.current_session_id) is None)
+
+    def settle(self) -> None:
+        with self.store.writer(self.task.id) as (_, row):
+            current = self.store.db.get_task(self.task.id)
+            if (current is None or current.status not in TERMINAL
+                    or current.assigned_agent != self.task.assigned_agent
+                    or current.current_session_id != self.task.current_session_id
+                    or self.current_entries(current, row) != self.entries):
+                return
+            for entry in row["journal"]["entries"]:
+                if entry in self.entries:
+                    entry["context"].update(execution_unknown=True, producer_settled=True)
+            self.store.save_journal_uncommitted(row)
+
+
+def _cleanup_unknown_owner(db: Any, task: Any, owner: CleanupOwner, boundary_id: int) -> Any:
+    store = getattr(db, "_task_pause_store", None)
+    if (store is None or task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
+            or task.cancelled_at is not None):
+        return None
+    with db._lock:
+        root = store.root_uncommitted(task.id)
+        result = _CleanupUnknownOwner(store, task, owner, boundary_id, [])
+        result.entries = result.current_entries(task, store.row_uncommitted(root["id"]))
+        return result if result.entries else None
 
 
 def fail_dead_session(db: Any, orchestrator: Any, task: Any, reason: str,
@@ -235,7 +316,7 @@ class TaskCleanupPublisher:
         if store is not None and any(v.task.id == task_id for v in store._live.values()):
             return None
         from runtime.workflows.recovery import classify_task
-        from runtime.orchestrator.task_pause import ordinary_unknown_owner, pause_deferred_owner
+        from runtime.orchestrator.task_pause import pause_deferred_owner
         if classify_task(self.db, task_id, org_slug=self.org.slug).kind != "legacy":
             return None
         if task.status not in TERMINAL:
@@ -256,7 +337,7 @@ class TaskCleanupPublisher:
             if (task.status != TaskStatus.IN_PROGRESS or task.block_kind is not None
                     or self.db.get_latest_task_result(task_id, o.agent_id, o.session_id) is not None
                     or pause_deferred_owner(self.db, task_id)
-                    and ordinary_unknown_owner(self.db, task) is None):
+                    and _cleanup_unknown_owner(self.db, task, o, boundary_id) is None):
                 return None
         return task
 
@@ -305,14 +386,13 @@ class TaskCleanupPublisher:
             if [v for v in self._facts(task_id) if v.key == fact.key] != [fact]:
                 return False
         if task.status not in TERMINAL:
-            from runtime.orchestrator.task_pause import ordinary_unknown_owner
             from runtime.orchestrator.run_step import _RootWorktreeTransitions, _root_worktree_batch
             transitions = _RootWorktreeTransitions()
             failed = True
             try:
                 if not fail_dead_session(self.db, self.org.orchestrator, task,
                         "session died on daemon restart -- exact host cleanup proof",
-                        ordinary_unknown_owner(self.db, task), transitions,
+                        _cleanup_unknown_owner(self.db, task, o, boundary_id), transitions,
                         proof=lambda: self._current(task_id, record, boundary_id, boundary_digest) == task):
                     return False
                 failed = False

@@ -27,6 +27,14 @@ abstracts bounded identity coverage into `readable`; escaped-identity coverage,
 byte limits, uncertain SQLite COMMIT and job-row preservation remain executable
 contracts, not claims made by TLC.
 
+The #1993 round-3 first-launch fix does not change model assumptions or
+transitions. The eligible matching task owner already abstracted by `TaskClose`
+includes host-initialized ordinal-0 metadata, which spends no retry. Consumed,
+provider, future-scheduled and foreign journal states remain outside readiness;
+no retry budget or scheduling transition is added. Exact journal writer checks
+and preservation are executable host-regression contracts. Model/config bytes
+and their retained TLC evidence remain unchanged; TLC was not rerun for this fix.
+
 The #1993 round-2 history fix does not change model assumptions or transitions.
 Production freezes one pre-admission audit high-water ID, then resolves only
 outstanding exact owners through resumable bounded pages with no lifetime-history

@@ -491,6 +491,14 @@ projects the live recovery owner as described below; queued-drain closure follow
 
 ### Prior-boot task host-cleanup closure (#1993)
 
+Normal host retry initialization (host boundary, ordinal 0, enqueue/not-before
+at or before the exact launch audit) does not mean a retry was consumed. The
+cleanup-only journal reader accepts that single exact ordinary preparation
+under all existing identity/fingerprint/session-purpose/authority guards.
+Consumed ordinal >0, provider or scheduled future retry metadata remains blocked.
+Retry bytes, budgets and history are preserved; only the existing post-FAILED
+producer settlement flags change. Ordinary Pause-unknown recovery is unchanged.
+
 Initial orgs retain genuine `LockProof.proven is True` custody and freeze one
 `audit_log` high-water ID before current-boot admission. A dedicated daemon-wide
 capture cause stays closed until every initial org has that boundary. An
