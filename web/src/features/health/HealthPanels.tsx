@@ -23,7 +23,9 @@ import {
   type MetricsSourceName,
   type TaskStateName,
 } from '@/hooks/metrics';
+import type { LaunchAttemptKind } from '@/hooks/metrics';
 import { useTranslation } from '@/hooks/i18n';
+import { Button } from '@/design-system/primitives/Button';
 import { formatCount } from '@/lib/format';
 import { formatDateShapeFor } from '@/lib/i18n/format';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
@@ -361,19 +363,44 @@ interface TileProps {
   title: string;
   value: string;
   detail: ReactNode;
-  link?: { to: string; label: string } | null;
+  link?: { to: string; label: string; returnId: string } | null;
+  /** W3: opens the evidence drawer for this tile (explicit, keyboard reachable). */
+  evidence?: { kind: LaunchAttemptKind; onOpen: (kind: LaunchAttemptKind, triggerId: string) => void } | null;
+  onLeave?: (focusId: string) => void;
 }
 
-function Tile({ title, value, detail, link }: TileProps): JSX.Element {
+function Tile({ title, value, detail, link, evidence, onLeave }: TileProps): JSX.Element {
   const { t } = useTranslation();
+  const triggerId = evidence ? `health-ev-trigger-${evidence.kind}` : null;
   return (
     <li className="border-border-default min-w-0 rounded-md border p-3">
       <p className="text-text-secondary text-label">{title}</p>
       <p className="font-display text-text-primary text-h2 mt-1 tabular-nums">{value}</p>
       <div className="text-text-muted text-caption mt-1 space-y-0.5 break-words">{detail}</div>
+      {evidence && triggerId && (
+        <p className="mt-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            aria-haspopup="dialog"
+            data-return-id={triggerId}
+            onClick={() => evidence.onOpen(evidence.kind, triggerId)}
+          >
+            {t('health.ev.open')}
+          </Button>
+        </p>
+      )}
       {link === undefined ? null : link ? (
         <p className="text-caption mt-2">
-          <Link to={link.to} className="text-accent-text underline-offset-2 hover:underline focus-visible:underline">{link.label}</Link>
+          <Link
+            to={link.to}
+            data-return-id={link.returnId}
+            onClick={() => onLeave?.(link.returnId)}
+            className="text-accent-text underline-offset-2 hover:underline focus-visible:underline"
+          >
+            {link.label}
+          </Link>
           <span className="text-text-muted block">{t('health.inv.auditScope')}</span>
         </p>
       ) : (
@@ -383,15 +410,23 @@ function Tile({ title, value, detail, link }: TileProps): JSX.Element {
   );
 }
 
-export function InvestigationPanel({ snapshot, loading, clock, org }: { snapshot: MetricsSnapshot | undefined; loading: boolean; clock: LiveClock; org: string | null }): JSX.Element {
+export function InvestigationPanel({ snapshot, loading, clock, org, onOpenEvidence, onLeave }: {
+  snapshot: MetricsSnapshot | undefined;
+  loading: boolean;
+  clock: LiveClock;
+  org: string | null;
+  onOpenEvidence: (kind: LaunchAttemptKind, triggerId: string) => void;
+  onLeave: (focusId: string) => void;
+}): JSX.Element {
   const { t, locale } = useTranslation();
   const la = snapshot?.launch_attempts;
   const counts = la?.source_available ? la.counts : null;
   const launchAge = liveAge(snapshot?.sources?.launch_attempts?.observed_at ?? la?.observed_at, clock);
   const launchFreshness = deriveFreshness(snapshot?.sources?.launch_attempts?.status ?? (la ? (la.source_available ? 'fresh' : 'unavailable') : null), launchAge, CURRENT_STALE_AFTER_S);
   const value = (n: number | undefined | null): string => (loading || !snapshot ? t('health.inv.loading') : n == null ? t('health.inv.unknown') : fmtInt(n));
-  const audit = (action: string): { to: string; label: string } | null =>
-    org ? { to: `/orgs/${encodeURIComponent(org)}/audit?action=${action}&since=all`, label: t('health.inv.audit', { org }) } : null;
+  const audit = (action: string): { to: string; label: string; returnId: string } | null =>
+    org ? { to: `/orgs/${encodeURIComponent(org)}/audit?action=${action}&since=all`, label: t('health.inv.audit', { org }), returnId: `health-audit-${action}` } : null;
+  const evidence = (kind: LaunchAttemptKind): TileProps['evidence'] => (org ? { kind, onOpen: onOpenEvidence } : null);
 
   const residue = snapshot?.host_sessions?.residue;
   const recovery = residue?.cleanup_recovery;
@@ -416,25 +451,26 @@ export function InvestigationPanel({ snapshot, loading, clock, org }: { snapshot
           title={t('health.inv.failedBeforeStart')}
           value={value(counts?.failed_before_start)}
           detail={t('health.inv.failedBeforeStartDetail')}
-          link={audit('native_launch_attempt_failed_before_start')}
+          evidence={evidence('failed_before_start')}
         />
         <Tile
           title={t('health.inv.failureAfterStart')}
           value={value(counts?.failure_after_start)}
           detail={t('health.inv.failureAfterStartDetail')}
-          link={null}
+          evidence={evidence('post_start_failure_evidence')}
         />
         <Tile
           title={t('health.inv.refusals')}
           value={loading || !snapshot ? t('health.inv.loading') : t('health.inv.notCounted')}
           detail={t('health.inv.refusalsDetail')}
           link={audit('task_native_launch_boundary')}
+          onLeave={onLeave}
         />
         <Tile
           title={t('health.inv.unresolved')}
           value={value(counts?.unresolved)}
           detail={t('health.inv.unresolvedDetail')}
-          link={null}
+          evidence={evidence('unresolved')}
         />
         <Tile
           title={t('health.inv.cleanup')}
@@ -463,6 +499,7 @@ export function InvestigationPanel({ snapshot, loading, clock, org }: { snapshot
               {counts && <span className="block">{t('health.inv.recorded', { eligible: fmtInt(counts.eligible), started: fmtInt(counts.started) })}</span>}
             </>
           }
+          evidence={evidence('recent_attempts')}
         />
       </ul>
     </section>

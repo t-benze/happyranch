@@ -7,7 +7,9 @@
  *
  * THR-408 hierarchy: context band → warnings → investigation (first in
  * reading order) beside work now (W1) → time-axis trends with inspector →
- * supporting diagnostics (W2: HealthTrends.tsx, HealthDiagnostics.tsx).
+ * supporting diagnostics (W2: HealthTrends.tsx, HealthDiagnostics.tsx); W3
+ * evidence drawers, destination limits and back/close return state live in
+ * HealthEvidence.tsx.
  * No launch-failure rate or percentage widget exists (Founder design5).
  *
  * Honesty fence: every value below is a field the routes actually return
@@ -16,9 +18,11 @@
  * are rendered as humanized durations (ms below 1 s, else seconds; THR-376 r2
  * H3) with the exact ms kept in a title. Pasture tokens only — zero raw hex.
  */
-import { useMemo, useState, useCallback } from 'react';
+import { useMemo, useState, useCallback, useEffect, useRef } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   CURRENT_REFRESH_MS,
+  HISTORY_WINDOWS,
   useMetrics,
   useMetricsHistory,
   useNow,
@@ -39,6 +43,17 @@ import { formatDateShapeFor } from '@/lib/i18n/format';
 import { ContextBand, HealthWarnings, InvestigationPanel, WorkNowPanel, type LiveClock } from './HealthPanels';
 import { TrendsSection } from './HealthTrends';
 import { HTTP_RING_SIZE, LateLoopsCard, ReceiptsCard, RunStepBackendCard } from './HealthDiagnostics';
+import {
+  EvidenceDrawer,
+  focusReturnTarget,
+  isEvidenceKind,
+  saveReturn,
+  startView,
+  readReturn,
+  clearReturn,
+  type EvidenceKind,
+  type EvidenceView,
+} from './HealthEvidence';
 
 /** Mirrors `useMetrics()` refetchInterval in src/hooks/metrics.ts. */
 const METRICS_POLL_SECONDS = CURRENT_REFRESH_MS / 1000;
@@ -296,11 +311,42 @@ function WindowToggle({
 /*  Main page                                                          */
 /* ------------------------------------------------------------------ */
 
+/** URL keys for the open evidence list (S15 back restores them). */
+const EV_PARAM = 'evidence';
+const EV_ORG_PARAM = 'evidenceOrg';
+const EV_SCOPE_PARAM = 'evidenceScope';
+
 export function HealthPage(): JSX.Element {
   const { t, locale } = useTranslation();
   const org = useOrgSlugOptional();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [winIdx, setWinIdx] = useState<number>(loadWindowIdx);
   const win = WINDOWS[winIdx]!;
+  const windowMs = HISTORY_WINDOWS[win.token].ms;
+
+  // W3 (S15): a one-shot snapshot written just before a canonical link left
+  // Health. Back to the same URL restores list page/cursors, inspector time,
+  // scroll and focus; any other entry starts from the URL state alone.
+  const [initial] = useState(() => {
+    const restored = readReturn(location.pathname + location.search);
+    if (restored) return restored;
+    const kind = searchParams.get(EV_PARAM);
+    if (!isEvidenceKind(kind)) return null;
+    const scope = searchParams.get(EV_SCOPE_PARAM) === 'window' ? 'window' : 'all';
+    return { view: startView(kind, searchParams.get(EV_ORG_PARAM) ?? org, scope, windowMs), selectedAt: null, pageScroll: null, listScroll: 0, focus: null };
+  });
+  const [view, setView] = useState<EvidenceView | null>(initial?.view && (initial.view.kind === 'receipts' || initial.view.org) ? initial.view : null);
+  const [selectedAt, setSelectedAt] = useState<number | null>(initial?.selectedAt ?? null);
+  const [listRestore, setListRestore] = useState(view && initial && 'href' in initial ? { listScroll: initial.listScroll, focus: initial.focus } : null);
+  const pageRestore = useRef(initial && 'href' in initial ? { scroll: initial.pageScroll, focus: view ? null : initial.focus } : null);
+  // Close returns to the control that originally opened the drawer; a direct
+  // URL entry (no snapshot) has no opener, so it uses the kind's tile button.
+  const [returnFocusId, setReturnFocusId] = useState<string | null>(
+    !view ? null : initial && 'href' in initial && initial.opener ? initial.opener : `health-ev-trigger-${view.kind}`,
+  );
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => clearReturn(), []);
 
   const liveQ = useMetrics();
   const historyQ = useMetricsHistory(win.token);
@@ -313,12 +359,57 @@ export function HealthPage(): JSX.Element {
 
   const snapshot = liveQ.data;
   const loading = liveQ.isLoading;
+
+  // Keep the open list's kind/org/scope in the URL (replace, no new entry) so
+  // the history entry a canonical link leaves from carries it.
+  useEffect(() => {
+    const next = new URLSearchParams(searchParams);
+    next.delete(EV_PARAM); next.delete(EV_ORG_PARAM); next.delete(EV_SCOPE_PARAM);
+    if (view) {
+      next.set(EV_PARAM, view.kind);
+      if (view.org) next.set(EV_ORG_PARAM, view.org);
+      if (view.scope === 'window') next.set(EV_SCOPE_PARAM, 'window');
+    }
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+  }, [view, searchParams, setSearchParams]);
+
+  // Page scroll/focus restore once the cached data has rendered again.
+  useEffect(() => {
+    const pending = pageRestore.current;
+    if (!pending || !snapshot || !historyQ.data) return;
+    pageRestore.current = null;
+    const frame = requestAnimationFrame(() => {
+      if (scrollerRef.current && pending.scroll !== null) scrollerRef.current.scrollTop = pending.scroll;
+      if (scrollerRef.current) focusReturnTarget(scrollerRef.current, pending.focus);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [snapshot, historyQ.data]);
+
+  const openEvidence = useCallback((kind: EvidenceKind, triggerId: string) => {
+    if (kind !== 'receipts' && !org) return;
+    setReturnFocusId(triggerId);
+    setListRestore(null);
+    setView(startView(kind, org, 'all', windowMs));
+  }, [org, windowMs]);
+
+  const leave = useCallback((focusId: string, listScroll = 0) => {
+    saveReturn({
+      href: location.pathname + location.search,
+      view,
+      selectedAt,
+      pageScroll: scrollerRef.current?.scrollTop ?? 0,
+      listScroll,
+      focus: focusId,
+      opener: view ? returnFocusId : null,
+    });
+  }, [location.pathname, location.search, view, selectedAt, returnFocusId]);
+  const onRestored = useCallback(() => setListRestore(null), []);
   const clock: LiveClock = { asOf: snapshot?.as_of, receivedAt: liveQ.dataUpdatedAt, now };
   const windowLabel = t(win.label);
   const duration = (seconds: number | null | undefined): string => fmtMs(seconds, t, locale);
 
   return (
-    <div className="bg-surface-canvas h-full overflow-y-auto">
+    <div ref={scrollerRef} className="bg-surface-canvas h-full overflow-y-auto">
       {/* THR-376 r2 A2: AppBar page-status chip. Shown only while the live
           snapshot is loaded and not failing. It describes browser polling
           only; source evidence freshness lives in the context band. */}
@@ -354,7 +445,14 @@ export function HealthPage(): JSX.Element {
         {/* 2. Investigation first in reading order; 3. work now beside it at
             desktop, one column on phone (Founder THR-408 design8). */}
         <div className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <InvestigationPanel snapshot={snapshot} loading={loading} clock={clock} org={org} />
+          <InvestigationPanel
+            snapshot={snapshot}
+            loading={loading}
+            clock={clock}
+            org={org}
+            onOpenEvidence={openEvidence}
+            onLeave={leave}
+          />
           <WorkNowPanel snapshot={snapshot} loading={loading} clock={clock} />
         </div>
 
@@ -365,6 +463,8 @@ export function HealthPage(): JSX.Element {
           error={historyQ.isError}
           range={win.token}
           windowLabel={windowLabel}
+          selectedAt={selectedAt}
+          onSelectedAtChange={setSelectedAt}
         />
 
         <h2 className="text-text-secondary text-body-sm mb-1 font-semibold">{t('health.diagnostics.title')}</h2>
@@ -372,10 +472,23 @@ export function HealthPage(): JSX.Element {
         <div className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <LateLoopsCard snapshot={snapshot} loading={loading} clock={clock} duration={duration} />
           <RunStepBackendCard snapshot={snapshot} loading={loading} clock={clock} duration={duration} />
-          <ReceiptsCard snapshot={snapshot} loading={loading} clock={clock} duration={duration} />
+          <ReceiptsCard snapshot={snapshot} loading={loading} clock={clock} duration={duration} onOpen={(id) => openEvidence('receipts', id)} />
           <HttpCard http={snapshot?.http} loading={loading} />
         </div>
       </div>
+      <EvidenceDrawer
+        view={view}
+        snapshot={snapshot}
+        windowLabel={windowLabel}
+        windowMs={windowMs}
+        onChange={setView}
+        onClose={() => { setView(null); setListRestore(null); }}
+        onLeave={leave}
+        restore={listRestore}
+        onRestored={onRestored}
+        returnFocusId={returnFocusId}
+        duration={duration}
+      />
     </div>
   );
 }

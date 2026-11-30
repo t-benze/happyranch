@@ -646,15 +646,17 @@ export interface TrendsSectionProps {
   error: boolean;
   range: HistoryWindow;
   windowLabel: string;
+  /** Inspected time, owned by the page so back/close can restore it (W3). */
+  selectedAt: number | null;
+  onSelectedAtChange: (at: number | null) => void;
 }
 
-export function TrendsSection({ history, loading, error, range, windowLabel }: TrendsSectionProps): JSX.Element {
+export function TrendsSection({ history, loading, error, range, windowLabel, selectedAt, onSelectedAtChange: setSelectedAt }: TrendsSectionProps): JSX.Element {
   const { t, locale } = useTranslation();
   const views = useMemo(() => (history ? classifyBuckets(history) : []), [history]);
   // Selection is a TIME, not an index: each 60s refresh rolls the window and
   // re-buckets, and a window change re-buckets entirely. Resolving the time
   // against the current buckets keeps the inspected moment stable.
-  const [selectedAt, setSelectedAt] = useState<number | null>(null);
   const [announce, setAnnounce] = useState('');
 
   const selected = useMemo(() => {
@@ -672,7 +674,7 @@ export function TrendsSection({ history, loading, error, range, windowLabel }: T
     setSelectedAt((v.since + v.until) / 2);
     // Announce only user-driven moves; refreshes never announce numbers.
     if (origin !== 'pointer') setAnnounce(intervalLabel(v, locale));
-  }, [views, locale]);
+  }, [views, locale, setSelectedAt]);
 
   const sampleCount = history?.coverage.samples ?? 0;
   const since = history ? Date.parse(history.since) : null;

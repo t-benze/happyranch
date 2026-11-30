@@ -344,6 +344,14 @@ export interface HealthEvidencePage<T> {
   next_cursor: string | null;
   observed_at: string | null;
   source_available: boolean;
+  /** Launch pages echo their fixed org/kind/normalized since. */
+  org?: string;
+  kind?: LaunchAttemptKind;
+  since?: string | null;
+  recording?: 'forward_only_partial';
+  unavailable_reason?: string;
+  /** Receipt pages: 'retained receipt window only'. */
+  coverage?: string;
 }
 
 export interface LaunchAttemptEvidence {
