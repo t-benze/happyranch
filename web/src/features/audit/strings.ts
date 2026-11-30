@@ -1,14 +1,14 @@
 /**
  * Audit copy helpers (THR-118 W4b).
  *
- * All Audit product copy lives in the typed catalog under `audit.*`. The
+ * Audit product copy uses `audit.*` and the typed bilingual launch catalog below. The
  * timeline load error uses the same diagnostic boundary as the Jobs
  * `classifyJobError` (W3b-2) / Dreams `classifyDreamError` (W4a-1): the error
  * is classified into a locale-neutral `AuditErrorView` and rendered through
  * `t` on every render, so mapped copy re-translates in place on a locale
  * switch while daemon diagnostics stay byte-for-byte verbatim.
  */
-import type { MessageKey, MessageParams } from '@/lib/i18n';
+import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
 
 const AUDIT_ERROR_KEYS: Record<string, MessageKey> = {
   // Emitted by the per-org route dependency that guards GET /orgs/{slug}/audit.
@@ -58,4 +58,27 @@ export function renderAuditLoadError(
   if (view.kind === 'message' && view.key === 'audit.error.load') return t('audit.error.load');
   const detail = view.kind === 'raw' ? view.text : t(view.key);
   return t('audit.error.loadDetail', { detail });
+}
+
+/** Local bilingual catalog for the three native launch observations. */
+type NativeLaunchAction =
+  | 'native_launch_attempt_eligible'
+  | 'native_launch_attempt_started'
+  | 'native_launch_attempt_failed_before_start';
+const NATIVE_LAUNCH_COPY: Record<Locale, Record<NativeLaunchAction, string>> = {
+  en: {
+    native_launch_attempt_eligible: ' became eligible for a native launch',
+    native_launch_attempt_started: ' started a native process',
+    native_launch_attempt_failed_before_start: ' failed before a native process started',
+  },
+  'zh-CN': {
+    native_launch_attempt_eligible: '已具备原生启动条件',
+    native_launch_attempt_started: '已启动原生进程',
+    native_launch_attempt_failed_before_start: '在原生进程启动前失败',
+  },
+};
+
+export function nativeLaunchCopy(action: string, locale: Locale): string | undefined {
+  return Object.prototype.hasOwnProperty.call(NATIVE_LAUNCH_COPY[locale], action)
+    ? NATIVE_LAUNCH_COPY[locale][action as NativeLaunchAction] : undefined;
 }

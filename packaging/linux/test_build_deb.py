@@ -520,6 +520,8 @@ class DebPackageTests(unittest.TestCase):
             path.write_text(text)
             path.chmod(0o755 if name.startswith('bin/') or (name.startswith('libexec/') and not name.endswith('.py')) or name in (
                 'python/lib/libpython3.12.so.1.0', 'licenses/nested/NOTICE') else 0o644)
+        (payload / 'share/happyranch/desktop/native-connection-bridge.v2.json').write_bytes(
+            (BUILDER.parents[2] / 'protocol/native-connection-bridge.v2.json').read_bytes())
         for name in ('python/bin/python3.12', 'python/lib/libpython3.12.so.1.0'):
             (payload / name).write_bytes(self.elf(arch))
         # Static Go binary has no GNU_STACK: Python-only ELF checks must leave
@@ -961,7 +963,8 @@ class DebPackageTests(unittest.TestCase):
                                          'libexec/remote-access/helper_lifecycle.py',
                                          'libexec/remote-access/helper_invite.py',
                                          'bin/happyranch-remote-access-policy-renew',
-                                         'share/happyranch/desktop/host_bridge.py')):
+                                         'share/happyranch/desktop/host_bridge.py',
+                                         'share/happyranch/desktop/native-connection-bridge.v2.json')):
             with self.subTest(missing=missing):
                 archive = self.payload(version=f'0.3.{index}')
                 root = self.work / f'happyranch-0.3.{index}-linux-x86_64'

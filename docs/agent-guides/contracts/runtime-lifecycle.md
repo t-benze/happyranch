@@ -1852,3 +1852,75 @@ one deferral append. Open repository preparations, failed prepare/abandon,
 missing/stale certificates, current owners and terminal followups retain their
 blocks. No token/range/source/retry or founder-aborted terminality is reset.
 See the [host closure contract](../../specs/2026-08-24-host-resource-concurrency.md) for the complete ordering and limits.
+
+## Forward-only native launch attempt audit
+
+`HostSessionSupervisor` mints a fresh `attempt_id` for each granted attempt,
+including supervisor 429 retries. Immediately before `backend.prepare`, after
+pre-launch validation, it submits `native_launch_attempt_eligible`. A positive
+PID observed after backend binding (or at the generic/custom passthrough
+executor's actual Popen) submits `native_launch_attempt_started` once. PID zero
+is not a start. All five producers bind the org DB sink and their actual runtime
+session identity: task, thread, dream, wake and schedule. A legacy producer with
+no session identity records NULL honestly. Repository preparation and jobs are
+excluded, including their native/helper launches. Queue and validation refusals
+before this seam are not eligible attempts.
+The audit retry ordinal comes from the supervisor's actual outcome attempt,
+including initialized retained task/thread/producer retry state, rather than
+the non-task producer request's default ordinal. Retry budgets are unchanged.
+
+After eligible, an authentic frozen terminal reason without an observed positive
+PID submits `native_launch_attempt_failed_before_start`: prepare/spawn failure,
+cancellation, shutdown, final-validation refusal and cleanup-arming failure.
+An escaping exception without a frozen reason leaves the attempt unresolved.
+A positive PID remains a start even if subsequent cleanup binding fails. These
+observations do not modify terminal authority, retry policy, cancel controls,
+freeze/abandon order, containment, cleanup/receipt publication or lease release.
+No existing lifecycle/boundary payload is extended.
+
+When task-scoped observations reach human failed-leaf completion recovery,
+`Database.human_failed_recovery_context` treats exactly these three actions as
+informational. Original and recovery-session observations remain persisted with
+their native payloads and do not select or consume the accepted result. Unknown
+actions still produce `ambiguous_history` before failure/review/marker/job/parent
+effects, and selected owner/session/result and other causal-history checks remain
+unchanged; see the [recovery-history contract](task-orchestration.md).
+
+The bounded writer in `runtime/infrastructure/launch_attempt_audit.py` enqueues
+without calling the sink on the launch thread. One daemon sink worker and one
+expiry observer share at most 256 pending writes per process. Failed worker
+startup disables measurement. A stalled sink consumes the single worker; no
+replacement threads or unbounded queue are created. Queue overflow, sink errors,
+invalid oversized identity and writes exceeding the 100ms submission deadline
+increment `not_measured` once per write. Expired queued writes are skipped;
+a late active write can still persist and stays conservatively counted. There
+is no flush/join in launch, terminal or shutdown paths. Process loss can lose
+pending writes and resets the process-lifetime counter, so it is not a durable
+coverage total or proof that all first writes were recorded.
+
+The audit sink delegates through `AuditLogger` to the existing synchronized
+`Database.insert_audit_log`, on the single off-launch worker. There is no second
+SQLite writer connection. Each call holds `Database._lock` for exactly one
+row's INSERT+commit; no batching or waits between rows occur under that lock.
+The shared lock keeps the audit write outside native lifecycle/boundary
+transactions. The launch/supervisor thread only submits observations; no sink
+write is inserted between its call-ordered freeze/abandon/cleanup/publication/lease
+steps. The sink refuses
+an already-open transaction without changing its owner's work, and rolls back
+its own failed audit SQL while still holding the same lock. Queue admission
+never waits for capacity or sink completion; a full queue drops and counts.
+
+Accepted residual: shared-DB single-row contention, including a storage-stalled
+INSERT+commit, can delay native admission/start/terminal persistence and keep a
+launch/lease pending while those paths need the same DB. This is the same
+coupling as any existing concurrent audit row. The 100ms measurement deadline
+does not cancel an active write or end its lock custody. Raises, timeouts and
+drops increment `not_measured` and never replace the native outcome or its
+original ordering. `observed_at` retains occurrence time while the shared audit
+timestamp records insertion time; the separate reader uses occurrence time.
+
+Payloads contain only bounded attempt/kind/logical id,
+agent/session, retry ordinal, occurrence timestamp and (for pre-start failure)
+the frozen terminal reason enum. They contain no briefs, argv, environment,
+process output or exception text. See the [audit evidence contract](observability.md#native-launch-attempt-evidence)
+for scope keys, read behavior and limitations.

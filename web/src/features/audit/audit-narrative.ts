@@ -13,7 +13,8 @@
  * surfaced verbatim.
  *
  * The per-action mapping mirrors runtime/infrastructure/audit_logger.py —
- * the single writer of audit rows — so payload keys here match what is stored.
+ * the audit facade — so payload keys here match what is stored. Native
+ * launch observations use its bounded worker and shared single-row DB writer.
  * (The GH-688 Phase 1 ``thread_reply_wake_*`` actions are emitted directly by
  * the runtime/infrastructure/database.py reply-delivery store transitions
  * with the same payload shapes; see the Slice C comment there.)
@@ -21,10 +22,12 @@
  * Kept free of React so it is unit-testable in isolation; AuditTimeline maps
  * the returned segments to <Link>s (entity refs) and styled text.
  *
- * THR-118 W4b: every sentence and detail label is a catalog template
+ * THR-118 W4b: sentences and detail labels use catalog templates
  * (`audit.n.*` / `audit.detail.*`) rendered in an explicit locale; agent
  * names, ids, action names and payload values stay verbatim in the slots.
+ * Native launch copy uses the typed local bilingual catalog in strings.ts.
  */
+import { nativeLaunchCopy } from './strings';
 import type { AuditEntry } from '@/lib/api/types';
 import {
   formatTokensFor,
@@ -320,7 +323,14 @@ export function describeAuditEntry(e: AuditEntry, locale: Locale): AuditNarrativ
   let segs: NarrativeSegment[];
   let detail: string | null = null;
 
-  if (has(SCOPED, e.action)) {
+  const launchCopy = nativeLaunchCopy(e.action, locale);
+  if (launchCopy !== undefined) {
+    const logicalId = str(p, 'logical_id');
+    const launchTarget = str(p, 'invocation_kind') === 'thread' && logicalId
+      ? threadRef(logicalId) : scope;
+    segs = [agent, tx(launchCopy), ...(launchTarget ? [tx(' · '), rf(launchTarget)] : [])];
+    detail = detailOf(str(p, 'attempt_id'), str(p, 'invocation_kind'), str(p, 'terminal_reason'));
+  } else if (has(SCOPED, e.action)) {
     const [key, generic] = SCOPED[e.action];
     segs = say(key, { target: scope ? rf(scope) : noun(generic) });
   } else if (has(OPTIONAL_SCOPE, e.action)) {
