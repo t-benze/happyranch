@@ -21,6 +21,7 @@ from runtime.daemon.metrics import source_freshness
 from runtime.daemon.metrics_store import MetricsStore
 from runtime.daemon.routes.metrics import router
 from runtime.daemon.state import DaemonState
+from runtime.infrastructure import launch_attempt_audit
 from runtime.platform.session_backend import CleanupStatus, Receipt
 
 
@@ -217,6 +218,10 @@ async def test_metrics_routes_pinned_pagination_raw_and_validation(store, audit_
             first = (await client.get('/api/v1/metrics/launch-attempts', params=query)).json()
             assert len(first['items']) == 50 and first['more_results_available'] is True
             assert first['observed_at'] == '2026-01-01T00:00:00+00:00'
+            # New events above the pinned watermark do not evict that window.
+            with sqlite3.connect(audit_db) as connection:
+                connection.execute('INSERT INTO audit_log(task_id,agent,action,payload) '
+                    'SELECT task_id,agent,action,payload FROM audit_log WHERE id=1')
             second = (await client.get('/api/v1/metrics/launch-attempts', params={**query, 'cursor': first['next_cursor']})).json()
             assert len(second['items']) == 2 and second['more_results_available'] is False
             assert not ({item['attempt_id'] for item in first['items']} & {item['attempt_id'] for item in second['items']})
@@ -230,11 +235,83 @@ async def test_metrics_routes_pinned_pagination_raw_and_validation(store, audit_
             assert current['launch_attempts']['counts']['eligible'] == 53
             assert current['sources']['launch_attempts']['status'] == 'stale'
             assert current['launch_attempts']['observed_at'] == first['observed_at']
+            # Evict part of the pinned source, then the whole retained window.
+            # Neither loss may masquerade as a complete empty/later page.
+            for deletion in ('DELETE FROM audit_log WHERE id=(SELECT MIN(id) FROM audit_log)',
+                             'DELETE FROM audit_log'):
+                with sqlite3.connect(audit_db) as connection:
+                    connection.execute(deletion)
+                expired = await client.get('/api/v1/metrics/launch-attempts',
+                    params={**query, 'cursor': first['next_cursor']})
+                assert expired.status_code == 409
             state.metrics_store = None
             assert (await client.get('/api/v1/metrics/history')).status_code == 503
     finally:
         state.orgs.clear()
         original_store.close()
+        state.direct_connect_authority_store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('event_clock', ['empty', 'dated', 'unknown'])
+async def test_launch_writer_counter_source_time(audit_db, monkeypatch, event_clock):
+    monkeypatch.setattr('runtime.daemon.paths.read_token', lambda: 'synthetic-health-token')
+    if event_clock == 'empty':
+        with sqlite3.connect(audit_db) as connection:
+            connection.execute('DELETE FROM audit_log')
+    elif event_clock == 'unknown':
+        with sqlite3.connect(audit_db) as connection:
+            connection.execute("UPDATE audit_log SET payload=json_remove(payload,'$.observed_at')")
+    state = DaemonState.idle(Settings())
+    state.orgs['synthetic'] = SimpleNamespace(slug='synthetic', db=SimpleNamespace(db_path=audit_db))
+    app = FastAPI()
+    app.state.daemon = state
+    app.include_router(router, prefix='/api/v1')
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic',
+                headers={'Authorization': 'Bearer synthetic-health-token'}) as client:
+            await client.get('/api/v1/metrics')
+            state.metrics_registry.launch_attempts._worker.join(2)
+            initial = (await client.get('/api/v1/metrics')).json()
+            assert initial['launch_attempts']['source_available'] is True
+            assert (initial['sources']['launch_attempts']['status'] == 'missing') == (event_clock == 'unknown')
+            before = launch_attempt_audit.WRITER.not_measured
+            started = datetime.now(timezone.utc)
+            def failing_sink(action, payload):
+                raise RuntimeError('synthetic audit sink failure')
+            launch_attempt_audit.WRITER.submit(failing_sink, 'native_launch_attempt_eligible',
+                                               {'attempt_id': '0' * 32})
+            deadline = time.monotonic() + 2
+            while launch_attempt_audit.WRITER.not_measured == before:
+                assert time.monotonic() < deadline
+                time.sleep(.005)
+            body = (await client.get('/api/v1/metrics')).json()
+            launch = body['launch_attempts']
+            assert launch['not_measured'] == before + 1
+            stamp = launch['not_measured_observed_at']
+            assert started <= datetime.fromisoformat(stamp) <= datetime.now(timezone.utc)
+            if event_clock == 'dated':
+                assert launch['observed_at'] == '2026-01-01T00:00:00+00:00'
+                assert body['sources']['launch_attempts']['status'] == 'stale'
+            elif event_clock == 'empty':
+                assert launch['counts'] == dict.fromkeys(launch['counts'], 0)
+                assert launch['observed_at'] == stamp
+                assert body['sources']['launch_attempts']['status'] == 'fresh'
+            else:
+                assert launch['counts']['eligible'] == 53
+                assert launch['observed_at'] is None
+                assert body['sources']['launch_attempts']['status'] == 'missing'
+            # Repeating the request and refreshing the audit cache cannot
+            # renew either the writer's counter evidence or old event clocks.
+            state.metrics_registry.launch_attempts._last_attempt = float('-inf')
+            await client.get('/api/v1/metrics')
+            state.metrics_registry.launch_attempts._worker.join(2)
+            again = (await client.get('/api/v1/metrics')).json()['launch_attempts']
+            assert again['observed_at'] == launch['observed_at']
+            assert again['not_measured_observed_at'] == stamp
+    finally:
+        state.orgs.clear()
+        state.metrics_store.close()
         state.direct_connect_authority_store.close()
 
 

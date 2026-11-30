@@ -58,7 +58,8 @@ def metrics_history(
     return {"snapshots": rows}
 
 
-@router.get('/metrics/launch-attempts', responses={404: {'description': 'Organization not loaded'}})
+@router.get('/metrics/launch-attempts', responses={404: {'description': 'Organization not loaded'},
+                                                409: {'description': 'Launch cursor expired'}})
 def metrics_launch_attempts(
     request: Request, org: str,
     kind: Literal['recent_attempts', 'unresolved', 'failed_before_start',
@@ -76,16 +77,24 @@ def metrics_launch_attempts(
         raise HTTPException(422, 'cursor does not match org, kind and since')
     if pinned and (type(pinned.get('cutoff')) is not int or type(pinned.get('before')) is not int):
         raise HTTPException(422, 'invalid launch cursor')
+    if pinned and (not isinstance(pinned.get('source_window'), list) or
+                   len(pinned['source_window']) != 2 or
+                   any(type(value) is not int for value in pinned['source_window'])):
+        raise HTTPException(422, 'invalid launch source window')
     with state.capture_orgs() as orgs:
         current = orgs.get(org)
         if current is None:
             raise HTTPException(404, 'organization is not loaded')
         result = read_launch_attempts(current.db.db_path, org, since=since, views=(kind,),
             cutoff_id=pinned.get('cutoff'), cursors={kind: pinned['before']} if pinned else None)
+    source_window = result.pop('source_window', None)
+    if pinned and result['source_available'] and pinned['source_window'] != source_window:
+        raise HTTPException(409, 'launch cursor expired; restart the retained window')
     page = result.pop(kind)
     if result['source_available'] and page['more_results_available']:
         page['next_cursor'] = encode_cursor({'org': org, 'kind': kind, 'since': since,
-            'cutoff': result['cutoff_id'], 'before': page['next_before_id']})
+            'cutoff': result['cutoff_id'], 'before': page['next_before_id'],
+            'source_window': source_window})
     else:
         page['next_cursor'] = None
     page.pop('next_before_id')

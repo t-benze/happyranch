@@ -1846,13 +1846,17 @@ never measured full history. Existing consumers can request `mode=raw` for the
 old inclusive/newest-first shape; the current web adapter does so explicitly.
 
 Current `launch_attempts` exposes cached read-only recorded counts and the
-process-lifetime `not_measured` counter, with original source time and partial
-coverage. Failed task-session evidence is separate from attempt outcomes;
+process-lifetime `not_measured` counter, with partial coverage and a separate
+`not_measured_observed_at` clock (initial zero observation or last increment).
+Original audit event time remains the source clock when present; a successfully
+read zero-event org uses the counter clock, and unavailable sources stay unknown.
+Failed task-session evidence is separate from attempt outcomes;
 unresolved remains unresolved. Evidence endpoints `/metrics/launch-attempts`
 (required source org and kind, optional since/cursor) and `/metrics/receipts`
 return at most 50 items with `more_results_available`/`next_cursor`, no exact
-list total. Receipt publication clocks and audit event clocks are not renewed
-by refresh. No launch-failure rate is computed. See the complete
+list total. Both endpoints return HTTP 409 when a pinned source window is
+evicted. Receipt publication, audit event and writer counter clocks are not
+renewed by refresh. No launch-failure rate is computed. See the complete
 [Health API and migration contract](contracts/observability.md#bounded-health-history-and-evidence-thr-408-p5).
 
 `jobs_in_flight` is the exact count of jobs with `status=running` across all

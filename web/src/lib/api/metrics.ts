@@ -253,6 +253,7 @@ export interface LaunchAttemptCounts {
   source_available: boolean;
   observed_at: string | null;
   not_measured: number;
+  not_measured_observed_at: string | null;
   counter_scope: 'process_lifetime';
   recording: 'forward_only_partial';
   scope: 'daemon_all_loaded_orgs_retained_audit';

@@ -266,9 +266,15 @@ writer's single process-lifetime counter, never summed once per org. The cache
 refreshes on demand every 30s on one nonblocking worker; each org read retains
 the helper's read-only/zero-busy-timeout/250ms SQL budget. Attachment/DB identity
 changes invalidate it, and old workers cannot publish across invalidation.
-`observed_at` and `sources.launch_attempts` use original event time, not request
-or refresh time; no new events means an old source remains old. Source failure
-does not become a measured zero. No launch-failure rate is exposed.
+`not_measured_observed_at` records the writer's initial zero observation or
+latest counter increment, independently of audit event time. Reads and cache
+refreshes never renew this clock. `observed_at` and `sources.launch_attempts`
+retain original event time when events exist, so a recent counter increment
+cannot renew old event evidence. A successfully read zero-event loaded org is
+supported: its counts are zero and its source clock falls back to the writer's
+counter observation, rather than reporting missing evidence. Unknown clocks
+remain null; failed/cold audit reads remain unavailable/null, even when the
+process counter is known. No launch-failure rate is exposed.
 
 **Evidence:** bearer-authenticated `/metrics/launch-attempts?org=...&kind=...`
 requires a loaded source org, with optional aware `since` and opaque `cursor`.
@@ -277,7 +283,11 @@ Kinds are `recent_attempts`, `unresolved`, `failed_before_start`, and
 `more_results_available` (null on unavailable), `next_cursor`, source time,
 source availability, org/kind and recording/counter metadata, without an exact
 list total. Keep org/kind/since unchanged when returning the cursor. It pins
-the audit watermark and keyset position; task-result evidence remains a separate
+the audit watermark, keyset position and retained audit-source window. A
+subsequent read compares the pinned oldest row and source-row count under that
+watermark in the same SQLite snapshot; partial or complete source eviction
+returns HTTP 409 and requires restarting the retained window. Later audit
+appends do not invalidate the cursor. Task-result evidence remains a separate
 current read snapshot. Returned investigation links preserve the actual org.
 
 `/metrics/receipts?cursor=...` pages the retained 64-receipt window at 50/page.

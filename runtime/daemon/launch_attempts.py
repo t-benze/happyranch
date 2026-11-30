@@ -66,8 +66,11 @@ def read_launch_attempts(
     Callers keep cutoff_id/since and pass each page's next_before_id back.
     Counter scope is the current process lifetime, not an org/window total.
     """
+    not_measured, counter_at = getattr(launch_attempt_audit.WRITER, 'counter_observation',
+                                       (launch_attempt_audit.WRITER.not_measured, None))
     result: dict = {
-        'not_measured': launch_attempt_audit.WRITER.not_measured,
+        'not_measured': not_measured,
+        'not_measured_observed_at': counter_at,
         'counter_scope': 'process_lifetime',
         'recording': 'forward_only_partial',
         'since': since,
@@ -86,8 +89,10 @@ def read_launch_attempts(
         if type(cutoff_id) is not int or cutoff_id < 0:
             raise ValueError('invalid cutoff')
         result['cutoff_id'] = cutoff_id
-        result['observed_at'] = connection.execute(_CTE + 'SELECT MAX(timestamp) FROM events',
-            (*ACTIONS, cutoff_id, since, since)).fetchone()[0]
+        source = connection.execute(_CTE + 'SELECT MAX(timestamp), MIN(id), COUNT(*) FROM events',
+            (*ACTIONS, cutoff_id, since, since)).fetchone()
+        result['observed_at'] = source[0]
+        result['source_window'] = [source[1], source[2]]
         if include_counts:
             row = connection.execute(_CTE + '''
                 SELECT COALESCE(SUM(a.eligible),0) AS eligible,
@@ -192,12 +197,16 @@ class LaunchAttemptCache:
                 except RuntimeError:
                     self._result = None
             result = dict(self._result or {})
+            has_events = result.pop('has_events', False)
             available = key is not None and (not key or bool(result.get('source_available')))
+            not_measured, counter_at = getattr(launch_attempt_audit.WRITER, 'counter_observation',
+                                               (launch_attempt_audit.WRITER.not_measured, None))
             result.update(source_available=available,
                           counts=(dict.fromkeys(COUNT_NAMES, 0) if key == () else
                                   result.get('counts') if available else None),
-                          observed_at=result.get('observed_at'),
-                          not_measured=launch_attempt_audit.WRITER.not_measured,
+                          observed_at=(result.get('observed_at') or (counter_at if not has_events else None))
+                                      if available else None,
+                          not_measured=not_measured, not_measured_observed_at=counter_at,
                           counter_scope='process_lifetime', recording='forward_only_partial',
                           scope='daemon_all_loaded_orgs_retained_audit', refresh_seconds=30,
                           failure_after_start_basis='session-level task_results evidence; not attempt outcomes')
@@ -206,6 +215,7 @@ class LaunchAttemptCache:
     def _refresh(self, key: tuple, generation: int) -> None:
         counts = dict.fromkeys(COUNT_NAMES, 0)
         stamps = []
+        has_events = False
         available = True
         # A single worker bounds concurrent scans. Each org query has the
         # helper's 250ms VM budget; failures never turn into measured zeroes.
@@ -213,6 +223,7 @@ class LaunchAttemptCache:
             result = read_launch_attempts(Path(path), slug, views=(), include_counts=True)
             available &= result['source_available']
             if result['source_available']:
+                has_events |= bool(result['source_window'][1])
                 for name in counts:
                     counts[name] += result['counts'][name]
                 if result['observed_at']:
@@ -220,4 +231,4 @@ class LaunchAttemptCache:
         with self._lock:
             if self._key == key and self._generation == generation:
                 self._result = {'source_available': available, 'counts': counts if available else None,
-                                'observed_at': min(stamps) if stamps else None}
+                                'observed_at': min(stamps) if stamps else None, 'has_events': has_events}

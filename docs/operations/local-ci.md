@@ -1077,8 +1077,10 @@ The first command checks DST fall-back and half-open boundaries, sampled maxima,
 null gaps and minute-slot coverage, mixed/adjacent restart epochs, atomic <=16KiB
 aggregate persistence, idempotent/no-boot-backfill migration, bounded conversion,
 invalid legacy JSON without rewriting it, authenticated history compatibility,
-50-item pinned launch/receipt pages, eviction, unavailable/cold counts and source
-timestamps which refresh never renews. The neighboring native-launch cases
+50-item pinned launch/receipt pages, partial/complete launch-source eviction,
+unavailable/cold counts, zero-event loaded sources, real writer failure counter
+timestamps separate from old events, and clocks which refresh never renews.
+The neighboring native-launch cases
 remain the writer/start/seam keepers; no retired `tests/` units are imported.
 
 The second command creates **40,000** oversized **48,825-byte** legacy JSON
