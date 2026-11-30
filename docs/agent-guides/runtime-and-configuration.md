@@ -420,7 +420,7 @@ The new closed manager decision is exactly `{action:workflow_start,workflow:COMM
 are the existing exact pins. Work is exactly `brief,repository_id,object_format,base,paths`:
 nonempty brief at most16384 UTF8 bytes, full lowercase SHA1/SHA256 base, and1..64
 validated relative selectors. There is no developer head before genuine output.
-`happyranch workflows coding run-start --from-file ABS --emit-decision` validates
+the retired legacy Coding command validates
 and prints only this decision for the initiating manager's own final callback.
 It contacts no daemon and allocates nothing. No fresh HTTP allocation route exists.
 
@@ -484,8 +484,8 @@ control/terminal writers remain later root-owned work. The initial selected move
 projection is historical; PR-3b removes the unused move-only closure reader.
 Current coding ownership and strict saved history remain unchanged.
 
-GET `/api/v1/orgs/{slug}/workflows/coding/runs/{instance_id}?session_id=CURRENT`
-and `workflows coding run-show INSTANCE --org ORG --session-id CURRENT --json`
+GET the retired legacy Coding HTTP transport
+and the retired legacy Coding command
 reuse current executable-manager loopback/session admission. Only the original
 source-manager principal may select metadata, before private run decoding;
 current mapping/effective-role authority is checked again. Closed
@@ -563,11 +563,11 @@ remain required. No new reader-only publication or replacement authority framewo
 ## Agent-read role defaults and pinned selection (seq640)
 
 K2c adds current executable-manager CLI POST/GET
-`/api/v1/orgs/{slug}/workflows/coding/mappings?session_id=CURRENT` and
-nonallocating POST `/api/v1/orgs/{slug}/workflows/coding/role-selections?session_id=CURRENT`.
+the retired legacy Coding HTTP transport and
+nonallocating POST the retired legacy Coding HTTP transport.
 These reuse existing native task-session/Pause/publication admission, with
 no bearer fallback, browser or remote connector reachability. CLI forms are
-`workflows coding mapping-publish --org ORG --session-id CURRENT --from-file ABS --json`,
+the retired legacy Coding command,
 `mapping-show --org ORG --session-id CURRENT --json`, and
 `role-select --org ORG --session-id CURRENT --from-file ABS --json`.
 Keep the original file/key on transport loss; no automatic retry.
@@ -666,8 +666,7 @@ No live migration/grant/assignment/deployment/restart/cutover/trial renewal foll
 Agent-only loopback POST `/workflows/coding/sources?session_id=CURRENT` and
 GET `/workflows/coding/sources/{authorization_id}?session_id=CURRENT` use the
 existing current manager transport, without bearer fallback or browser/remote
-reachability. CLI `workflows coding source-mint --org ORG --session-id CURRENT
---from-file ABS --json` and `source-show AUTHORIZATION --org ORG --session-id
+reachability. CLI the retired legacy Coding command and `source-show AUTHORIZATION --org ORG --session-id
 CURRENT --json` preserve one original file/key, with no automatic retry.
 Canonical bounded64KiB `workflow-coding-source-command@1` is exactly
 `{format,operation_key,parent_id,mapping:{id,generation,digest},action,work}`;
@@ -726,7 +725,7 @@ UNEXECUTED/FOUNDER-WAIVED139429/430. No live setup/adoption/grant/assignment fol
 
 SAME incomplete OPEN DRAFT PR1083 now includes the explicit nonallocating
 mapping writer and every own saved/native/current/cold/public/CLI consumer.
-POST `/api/v1/orgs/{slug}/workflows/coding/mappings?session_id=CURRENT`
+POST the retired legacy Coding HTTP transport
 accepts canonical `workflow-coding-mapping-command@1` with only
 `format,operation_key,expected_generation,mapping`; mapping has exactly
 `release,roles,eligible_replacements,repository_selectors,authority`. Each of
@@ -738,8 +737,7 @@ current setup/role/store eligibility. Both return the closed six-field
 `workflow-coding-mapping-receipt@1 {format,id,generation,mapping_digest,mapping,replayed}`.
 POST is201/new or200/exact replay, GET200; missing selection404, malformed422,
 revoked manager/scope403 and unavailable/stale/conflicting admission409.
-CLI `workflows coding mapping-publish --org ORG --session-id CURRENT
---from-file ABS --json` and `mapping-show --org ORG --session-id CURRENT --json`
+CLI the retired legacy Coding command and `mapping-show --org ORG --session-id CURRENT --json`
 use actual loopback session transport, without bearer fallback or automatic
 retry. Preserve the original key/file after transport loss. Both routes remain
 browser-excluded and native remote-denied on raw and normalized candidates
@@ -840,7 +838,7 @@ remains DRAFT/unmerged until mapping/adoption/current K1 and source attenuation
 with actual nonallocating task/SID/invocation/Pause/ancestor capture producers and
 all their own readers are complete. First coding-run writer is K3, not this unit.
 
-POST `/api/v1/orgs/{slug}/workflows/release-templates/coding/1/import` uses the
+POST the retired legacy Coding HTTP transport uses the
 existing Founder human predicate and current native authority admission. It takes
 only canonical UTF8 `workflow-coding-release-import-command@1` with exactly
 `format,operation_key,expected_current_version`; the selector is INTEGER 0..1 (only0 can create the fixed version1) and
@@ -855,7 +853,7 @@ grant. Manager import remains unavailable until genuine source attenuation and
 nonallocating admission producers ship on SAME K2b; identity/setup alone is not
 machine authority. Existing org/team publication grammar remains unchanged.
 
-CLI `happyranch workflows coding release-import --org ORG --from-file ABS --json`
+CLI the retired legacy Coding command
 sends the complete original file once with existing human transport; keep its
 original key/file after transport loss. `release-import-show --org ORG --json`
 uses GET on the SAME path. Both return a closed
@@ -933,7 +931,7 @@ issue; its new immutable issuance is an inactive tombstone. No body identity,
 agent session, bearer forwarding, query parameters or automatic retry is allowed.
 Existing `_require_human` derives the Founder principal on the server.
 
-CLI `happyranch workflows coding capability-set --org ORG --from-file ABS --json`
+CLI the retired legacy Coding command
 uses existing human transport and preserves the full original canonical command.
 GET `/api/v1/orgs/{slug}/workflows/coding/capabilities/{setup_key}` returns only
 the selected closed `workflow-coding-capability-setup-receipt@1`: original

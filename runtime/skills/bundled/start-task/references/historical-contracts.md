@@ -161,41 +161,20 @@ host and positive outer settlement remain separate; settled QA output stays held
 even PASS, pending final-manager implementation. Readiness remains disabled.
 
 
-A workflow-coding-final-manager@2 supplement belongs only to its actual assigned
-coding-owned agent_manager invocation. SQL manager_closeout is translated explicitly;
-never classify it as legacy or reuse source/upstream/recovery SIDs. Preserve exact
-scope/release/mapping/revision/subject and all three original task/SID/INTEGER
-result/outcome/digest pins. Supply the closed finalize-command@1 from the supplement
-with your existing absolute authorized repository_path, saved stable operation_key
-and current SID to `happyranch workflows coding finalize --org ORG --session-id CURRENT
---from-file ABS --json`. Actual entitlement for that local command is separately
-required; descriptors grant no access. Preserve the selected authenticated repository
-reference and original native OrgPaths workspace capture. Only its repo_key checkout/
-authorized task worktrees and exact raw-origin digest/opaque ID may identify the
-GitHub target; navigation alone cannot. ONE captured workspace task/attempt
-reservation applies across cwd/key/path variants. Full selected/native/output/
-history identity must agree; missing, foreign or aliased roots refuse. Preserve
-existing/partial reservations even after failed recording; never choose a new cwd
-or key to repeat an uncertain action. It selects only your own current run evidence,
-observes exact successful checks once, saves task-local intent, immediately revalidates
-and calls the reviewed expected-head/no-admin guard. Preserve partial intent/action
-receipts and never rerun after uncertainty. Pending checks produce held output, no
-coding job/decision or automatic later manager allocation. Save exact canonical
-final-output@2 as your callback summary JSON STRING, stage=agent_manager, null verdict,
-no decisions/job waits; own findings and original causes only. Actual remote merge
-commit/aware time must be observed in THIS live session before claiming merged.
-Failed command remains failed/uncertain despite separate later effect observation.
-Callback through actual task/agent/SID is FINAL. Only genuine successful host and
-positive outer settlement can record performed work; daemon never performs PR I/O.
-Historical event@4 held QA PASS stays held; repaired event@6 accepts eligible settled QA
-PASS. Readiness remains disabled and source presence grants no execution/merge.
+The old workflow-coding-final-manager@2 transport and its local Coding Final
+command are retired under THR-336 cleanup B. Historical scope/release/mapping,
+subject and original task/SID/INTEGER result pins remain stored evidence only.
+Preserve partial intent/action/receipts and original uncertainty; there is no
+replacement action, retry, job or manager allocation for this retired lane.
+Current sequential Final keeps its own selected live transport and shared local
+safeguards under the maintained current contract. No daemon performs PR I/O.
 
 The native-manager command/event@3 uncertainty records retain actual original
 preparation identity before binding, or original workspace/claim with missing
 current close after binding. Both remain held; no selected output, cleanup or
 successful settlement follows. Literal native-manager@1/@2 remain unchanged.
-The final-manager GET remains own-current-original CLI-only, browser-excluded and
-native-remote-denied. Source/static evidence supplies no runtime or authoring PASS.
+The old final-manager HTTP read is retired. Stored records grant no action or
+credential entitlement. Source/static evidence supplies no runtime or authoring PASS.
 
 
 For historical admitted settings-pinned replay only, preserve the bound start@2 command with its

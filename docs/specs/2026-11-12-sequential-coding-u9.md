@@ -294,7 +294,7 @@ no old-family parsing, callback, settlement, cancellation or LOCAL action.
 
 | Existing owner | Current caller / U9b requirement |
 | --- | --- |
-| `CodingStart`, `CodingSettingsStart`, `parse_start` / `parse_decision` | `NextStep`, completion validator and local `workflows coding run-start` parser. Preserve literal @1/@2 syntax/history; local composition alone never admits. |
+| `CodingStart`, `CodingSettingsStart`, `parse_start` / `parse_decision` | `NextStep`, completion validator and local the retired legacy Coding command parser. Preserve literal @1/@2 syntax/history; local composition alone never admits. |
 | `tasks.submit_completion` → `require_start_ready` | Legacy fresh callback branch before `admit_task_completion_callback`. Fence @2 here before native callback writes; retain earlier exact historical replay branches and 404 → ownership409 ordering. Literal @1 already fails fresh settings-family admission. |
 | `run_step` → `CodingStartStore.consume` → `_start` | Before ordinary v2 action spending. Future fresh refusal must not strand an exact already admitted original command/quartet. |
 | `CodingStartStore.start_in_writer` | Sole production caller `_start`; complete inventory and exact source/result/task/SID/key/body replay precede its fresh branch. Put the inner fresh fence after that authentication and before native/capacity/action/graph writes. |

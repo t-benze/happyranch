@@ -84,7 +84,7 @@ REQUEST_CHANGES/REVISE/BLOCK callbacks retain their ordinary no-output path.
 
 **U5b2 split:** TASK-15240 implements U5b2a unmounted live-owner selection
 and local journal records/readers (details below). U5b2b still owes the common
-local CLI finalization core; adapt historical `cli/commands/workflow_coding_finalize.py` without changing
+local CLI finalization core; preserve the shared historical safeguards without changing
 its admitted families; use `runtime/daemon/pr_ci_merge.guarded_merge` only as the
 existing locally called guard requires; selected-head lint observation and owned
 intent/action/remote-observation validation. `guarded-repository-merge@1` success
@@ -102,7 +102,6 @@ cancellation boundary.
 | `sequential_coding_output`: declaration, `coding_binding_context`, `_assessment_declaration`, `_settled_input`, `_assessment_inputs`, `build_coding_witness`, `authorize_coding_input`, `coding_assessment_supplement`; `sequential_repository_subject.read_repository_subject` | U5b1 extends the existing output/disclosure owner. Reuse exact declared change syntax, fixed bindings/current eligibility, original committed subject and U5a settled proofs. Do not adopt historical Coding repository capability or reobserve Git. |
 | `WorkflowAuthorityCoordinator._validate_admission_uncommitted` | Existing sole captured-authority validator. Caller captures outside locks, owns the original authority transaction/locks; U5a validates before and after derivation without file/network reads. Missing/stale authority is unverified; proved inactive/ineligible binding is denied. |
 | `SequentialDispatcher._compose`, `_advance`, `node_instruction`, `outer_settled` | U5b1 extends supported output types, context/proof preparation, verdict matching and trusted assessment supplements. Existing rollback-then-Held owner and native/outer COMMIT order remain unchanged; no callback/hold writer is added. |
-| `cli/commands/workflow_coding_finalize.py` (`_selected`, `_execute`, `_checks`, `_local_subject`) | Historical local Final adapter, no sequential consumer today. U5b2 extracts/reuses a common local core while keeping immutable historical command/selection/output interpretation. |
 | `pr_ci_waiter.wait_for_ci`, `pr_ci_merge.guarded_merge`, `_gh_perform_merge`, remote confirmation | Called only by the selected Final manager's local CLI in U5b2. Their module location grants no daemon effect authority. No new job/recovery executor. |
 | Engine/reducer/cancellation/native Pause and ownership | Preserve allocation/CAS, invalidation, output caps, cancellation, native tail/outer proof and independent merge-observation versus execution-settlement owners. U6 still owns mixed-history closure; U7 public transport; U9 fresh-start cutover. |
 
@@ -390,8 +389,7 @@ subject before the sole locally called expected-head non-admin guarded merge;
 retain original command failure and independent remote observation; validate the
 genuine callback observation through compatible complete/selected history readers
 and the existing rollback-then-business-Held/cancellation owners. No producer may
-mount ahead of that reader/authority/cancellation boundary. Existing historical
-`workflow_coding_finalize.py` and `pr_ci_merge` are byte-unchanged in U5b2a; only
+mount ahead of that reader/authority/cancellation boundary. At the historical U5b2a checkpoint the old adapter and `pr_ci_merge` were unchanged; only
 the local journal imports their existing exclusive-write/directory helpers.
 
 **Final success remains Held.** U5b2a deliberately supplies no action producer,
@@ -442,8 +440,7 @@ registration is added. Native Pause, original admission generation, cancellation
 current-authority and U4 clone-metadata owners are unchanged.
 
 `workflow_final_local` extracts the historical helper/check/PR readers verbatim
-and owns the historical guarded action/receipt/separate-read sequence. Historical
-`workflow_coding_finalize` consumes it while retaining its own selection,
+and owns the historical guarded action/receipt/separate-read sequence. The historical Coding adapter (now retired) consumed it while retaining its own selection,
 repository validation, command parsing, result families and outcome reduction.
 The shared core calls the existing `pr_ci_merge.guarded_merge` locally, with the
 full expected head, ordinary merge method and no admin flag. It retains original
@@ -492,7 +489,6 @@ must wire that adapter/validation before any command/producer mount.
 | Owner / changed symbols | Actual callers and boundary |
 | --- | --- |
 | `workflow_final_local`: extracted `_now`, `_write`, `_run`, `_remote_json`, `_api`, `_literal_directory`, `_pr`, `_checks`; `run_guarded_action` | Historical `_execute` consumes shared guard; unmounted sequential adapter consumes raw observations/action; journal imports file helpers directly. No daemon consumer. |
-| Historical `workflow_coding_finalize._execute` | Same registered historical CLI only. `_selected`, `_local_subject`, command handler and historical record owners retain interpretation. |
 | `workflow_sequential_finalize`: `LocalFinalObservation`, `_local_subject`, `_pr`, `observe_lints`, `execute_selected_final` | No production importer/registration. Concrete U5b2a service + journal + compatible local record readers only; U5b2b2 must supply reader/authority/cancellation/callback boundary before mount. |
 | `workflow_sequential_final_journal` helper import | Local-only helpers move to shared core; reservation/intent algorithms unchanged. |
 
