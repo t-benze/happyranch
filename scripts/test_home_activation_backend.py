@@ -4088,16 +4088,280 @@ def test_refresh_rollback_waits_for_owned_job(refresh_composition: Any,
             assert not thread.is_alive(), 'refresh test worker did not settle'
 
 
+@pytest.mark.parametrize('stage,member,cut', [
+    (stage, member, cut)
+    for stage, member in [('initial-close', 'marker')] + [
+        (stage, 'record') for stage in ('initial-close', 'final-close', 'committed-open',
+                                       'rollback-close', 'rolled-back-open')]
+    for cut in ('create', 'chown', 'partial-write', 'before-file-fsync', 'file-fsync',
+                'before-rename', 'after-rename', 'before-directory-fsync', 'directory-fsync')
+] + [('initial-close', 'directory', cut) for cut in ('mkdir', 'chown', 'file-fsync', 'directory-fsync')])
+def test_refresh_fence_cut_recovers_terminal_generation(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, stage: str, member: str, cut: str) -> None:
+    """D1/D9/U: concrete fence publication never chooses the recovery target.
+
+    Boundary: fresh-reader admission, loaded old/new configs, protected complete
+    generation, durable terminal decision and irreversible old-invite refusal.
+    Regression: omit terminal reopen or refuse a retained partial fence write.
+    Method-level failures and journal/member cuts do not interrupt these files.
+    Only existing test-side filesystem/native seams; no production seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh, home_refresh_fence as fence
+    from runtime.remote_access.home_activation import HomeActivationStore
+    from runtime.remote_access.invite_v2 import decode
+    from copy import deepcopy
+    v = refresh_composition
+    old_invite = v.invites.dispatch('IssueInvite', os.getuid(), 'issue', v.invites.capture(os.getuid()),
+        deadline=time.monotonic() + 60, before_commit=lambda: None)
+    assert old_invite['result'] == 'complete'
+    details = decode(old_invite['invite'], now=int(v.invite_clock().timestamp()))
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    devices, windows = deepcopy(v.trust.load().devices), deepcopy(v.invite_records.windows)
+    directory = v.root / fence.DIRECTORY
+    leaf = fence.MARKER if member == 'marker' else fence.RECORD
+    pending = (directory.parent if member == 'marker' else directory) / ('.' + leaf + '.pending')
+    publish, verify = refresh.HomeAddressRefresh._fence, refresh.HomeAddressRefresh._verify
+    opened, fdopen, chown, sync, rename, mkdir = os.open, os.fdopen, os.fchown, os.fsync, os.replace, os.mkdir
+    active, reached, renamed, descriptors = [], [], [], set()
+    directory_identity = []
+
+    def fail() -> None:
+        reached.append(True)
+        raise Crash()
+
+    def identity(fd: int) -> tuple[int, int]:
+        info = os.fstat(fd)
+        return info.st_dev, info.st_ino
+
+    def publishing(self: Any, *, opening: bool, receipt: Any) -> None:
+        phase = self.record['phase']
+        selected = ((stage == 'initial-close' and not opening and phase == 'owned') or
+            (stage in ('final-close', 'rollback-close') and not opening and phase == 'verifying') or
+            (stage == 'committed-open' and opening and phase == 'committed') or
+            (stage == 'rolled-back-open' and opening and phase == 'rolled_back'))
+        if selected and not reached:
+            active.append(True)
+            try:
+                publish(self, opening=opening, receipt=receipt)
+            finally:
+                active.pop()
+        else:
+            publish(self, opening=opening, receipt=receipt)
+
+    def opening(path: Any, flags: int, *args: Any, **kw: Any) -> int:
+        fd = opened(path, flags, *args, **kw)
+        if active and member != 'directory' and str(path) == pending.name and flags & os.O_CREAT:
+            descriptors.add(fd)
+            if cut == 'create':
+                os.close(fd)
+                fail()
+        return fd
+
+    def making(path: Any, *args: Any, **kw: Any) -> None:
+        mkdir(path, *args, **kw)
+        if active and member == 'directory' and path == 'home-refresh':
+            info = os.stat(path, dir_fd=kw['dir_fd'], follow_symlinks=False)
+            directory_identity.append((info.st_dev, info.st_ino))
+            if cut == 'mkdir': fail()
+
+    def chowning(fd: int, uid: int, gid: int) -> None:
+        chown(fd, uid, gid)
+        if active and cut == 'chown' and (fd in descriptors or identity(fd) in directory_identity):
+            fail()
+
+    class PartialWrite:
+        def __init__(self, stream: Any) -> None: self.stream = stream
+        def __enter__(self) -> Any: return self
+        def __exit__(self, *args: Any) -> None: self.stream.close()
+        def write(self, data: bytes) -> None:
+            self.stream.write(data[:max(1, len(data) // 2)])
+            self.stream.flush()
+            fail()
+
+    def opening_stream(fd: int, *args: Any, **kw: Any) -> Any:
+        stream = fdopen(fd, *args, **kw)
+        return PartialWrite(stream) if active and fd in descriptors and cut == 'partial-write' else stream
+
+    def syncing(fd: int) -> None:
+        info = os.fstat(fd)
+        file = stat.S_ISREG(info.st_mode) and fd in descriptors
+        parent = stat.S_ISDIR(info.st_mode) and renamed
+        if member == 'directory':
+            file = identity(fd) in directory_identity
+            parent = bool(directory_identity) and stat.S_ISDIR(info.st_mode) and not file
+        if active and (cut == 'before-file-fsync' and file or cut == 'before-directory-fsync' and parent):
+            fail()
+        sync(fd)
+        if active and (cut == 'file-fsync' and file or cut == 'directory-fsync' and parent):
+            fail()
+
+    def renaming(source: Any, destination: Any, **kw: Any) -> None:
+        selected = active and member != 'directory' and source == pending.name and destination == leaf
+        if selected and cut == 'before-rename': fail()
+        rename(source, destination, **kw)
+        if selected:
+            renamed.append(True)
+            if cut == 'after-rename': fail()
+
+    def verifying(self: Any, receipt: Any, *, old: bool) -> None:
+        if stage in ('rollback-close', 'rolled-back-open') and not old:
+            raise OSError('synthetic forward recheck refusal')
+        verify(self, receipt, old=old)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(refresh.HomeAddressRefresh, '_fence', publishing)
+        fault.setattr(refresh.HomeAddressRefresh, '_verify', verifying)
+        for name, replacement in (('open', opening), ('mkdir', making), ('fchown', chowning),
+                ('fdopen', opening_stream), ('fsync', syncing), ('replace', renaming)):
+            fault.setattr(os, name, replacement)
+        with pytest.raises(Crash): v.refresh_call()
+    assert reached, 'fence IO cut was not reached'
+    record = refresh.read_record(v.io)
+    terminal_open = stage in ('committed-open', 'rolled-back-open') and bool(renamed)
+    fresh_reader = lambda: fence.CeremonyFence(root=v.root, root_owner=v.io.root_owner)
+    if terminal_open:
+        fresh_reader().require_open()
+    else:
+        with pytest.raises(fence.FenceRefused): fresh_reader().require_open()
+    expected = 'complete' if record['phase'] == 'committed' else 'rolled_back'
+    calls, renewals = list(v.calls), list(v.renewals)
+    v.receipts = HomeActivationStore(root=v.root, root_owner=v.io.root_owner)
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    assert v.refresh_call() == {'outcome': expected}, v.refresh_errors
+    final = refresh.read_record(v.io)
+    assert final['operation_id'] == record['operation_id']
+    assert final['phase'] == ('committed' if expected == 'complete' else 'rolled_back')
+    if record['phase'] in ('committed', 'rolled_back'):
+        assert not [c for c in v.calls[len(calls):] if c[0] in ('start', 'stop')]
+        assert v.renewals == renewals
+    if expected == 'rolled_back':
+        assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+        assert v.receipts.current() == v.initial
+    else:
+        assert v.receipts.current().activation_generation == v.initial.activation_generation + 1
+        assert v.receipts.current().home_endpoint == v.initial.home_endpoint
+        assert v.receipts.current().ca_der_sha256 == v.initial.ca_der_sha256
+    address = '192.168.1.41' if expected == 'complete' else '192.168.1.40'
+    assert v.loaded['headscale']['listen_addr'] == address + ':28443'
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == address
+    assert fresh_reader().read() == dict(format='home-refresh-admission@1', operation_id=record['operation_id'],
+        generation=v.receipts.current().activation_generation, state='open')
+    assert not pending.exists()
+    assert not (directory.parent / ('.' + fence.MARKER + '.pending')).exists()
+    assert not (directory / ('.' + fence.RECORD + '.pending')).exists()
+    assert v.trust.load().devices == devices and v.invite_records.windows == windows
+    assert v.trust.load().invite_record is None
+    assert v.manager.redeem(details.pair_secret, 'old-node', v.initial.control_plane_id, v.invite_clock()) is None
+
+
+@pytest.mark.parametrize('member', ['marker', 'record'])
+@pytest.mark.parametrize('cut', ['before-retire', 'after-retire', 'before-fsync', 'after-fsync'])
+def test_refresh_fence_pending_second_failure_stays_closed(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, member: str, cut: str) -> None:
+    """U: interrupted cleanup cannot turn expected admission into legacy absence.
+
+    Boundary: a newly constructed service reader denies after both interruptions;
+    same-method recovery cancels the old invite and restores the loaded prior
+    generation. Regression: unlink the sole expectation before replacing it.
+    The publication-cut table interrupts the first write, not its cleanup retry.
+    No production seam or test-side compensation.
+    """
+    from runtime.remote_access import home_address_refresh as refresh, home_refresh_fence as fence
+    from runtime.remote_access.home_activation import HomeActivationStore
+    from runtime.remote_access.invite_v2 import decode
+    v = refresh_composition
+    issued = v.invites.dispatch('IssueInvite', os.getuid(), 'issue', v.invites.capture(os.getuid()),
+        deadline=time.monotonic() + 60, before_commit=lambda: None)
+    assert issued['result'] == 'complete'
+    old = decode(issued['invite'], now=int(v.invite_clock().timestamp()))
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    directory = v.root / fence.DIRECTORY
+    leaf = fence.MARKER if member == 'marker' else fence.RECORD
+    parent = directory.parent if member == 'marker' else directory
+    pending = parent / ('.' + leaf + '.pending')
+    rename, unlink, sync = os.replace, os.unlink, os.fsync
+    first, second, removed = [], [], []
+
+    def first_cut(source: Any, target: Any, **kw: Any) -> None:
+        if source == pending.name and target == leaf and not first:
+            first.append(True)
+            raise Crash()
+        rename(source, target, **kw)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, 'replace', first_cut)
+        with pytest.raises(Crash): v.refresh_call()
+    assert first and pending.exists()
+    original = refresh.read_record(v.io)
+    pending_bytes = pending.read_bytes()
+
+    def fail() -> None:
+        second.append(True)
+        raise Crash()
+
+    def unlinking(path: Any, *args: Any, **kw: Any) -> None:
+        selected = str(path) == pending.name
+        if selected and cut == 'before-retire': fail()
+        unlink(path, *args, **kw)
+        if selected:
+            removed.append(True)
+            if cut == 'after-retire': fail()
+
+    def replacing(source: Any, target: Any, **kw: Any) -> None:
+        selected = source == pending.name and target == leaf
+        if selected and cut == 'before-retire': fail()
+        rename(source, target, **kw)
+        if selected:
+            removed.append(True)
+            if cut == 'after-retire': fail()
+
+    def syncing(fd: int) -> None:
+        info, expected = os.fstat(fd), parent.stat()
+        selected = removed and (info.st_dev, info.st_ino) == (expected.st_dev, expected.st_ino)
+        if selected and cut == 'before-fsync': fail()
+        sync(fd)
+        if selected and cut == 'after-fsync': fail()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, 'unlink', unlinking)
+        fault.setattr(os, 'replace', replacing)
+        fault.setattr(os, 'fsync', syncing)
+        with pytest.raises(Crash): v.refresh_call()
+    assert second, 'pending cleanup second failure was not reached'
+    with pytest.raises(fence.FenceRefused):
+        fence.CeremonyFence(root=v.root, root_owner=v.io.root_owner).require_open()
+    retained = refresh.read_record(v.io)
+    assert retained['operation_id'] == original['operation_id'] and retained['phase'] not in ('committed', 'rolled_back')
+    assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+    if not removed: assert pending.read_bytes() == pending_bytes
+    v.receipts = HomeActivationStore(root=v.root, root_owner=v.io.root_owner)
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    assert v.refresh_call() == {'outcome': 'rolled_back'}
+    assert refresh.read_record(v.io)['operation_id'] == original['operation_id']
+    assert refresh.read_record(v.io)['phase'] == 'rolled_back'
+    assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+    assert v.receipts.current() == v.initial
+    assert v.loaded['headscale']['listen_addr'] == '192.168.1.40:28443'
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == '192.168.1.40'
+    fence.CeremonyFence(root=v.root, root_owner=v.io.root_owner).require_open()
+    assert not pending.exists() and v.trust.load().invite_record is None
+    assert v.manager.redeem(old.pair_secret, 'old-node', v.initial.control_plane_id, v.invite_clock()) is None
+
+
 @pytest.mark.parametrize('case', ['legacy', 'open', 'closed', 'missing-record', 'missing-directory',
     'corrupt-record', 'record-mode', 'record-link', 'pending-record', 'missing-marker',
-    'corrupt-marker', 'marker-mode', 'pending-marker'])
+    'corrupt-marker', 'marker-mode', 'pending-marker', 'directory-mode', 'directory-symlink',
+    'record-symlink', 'marker-symlink', 'marker-link', 'record-oversized', 'marker-oversized',
+    'record-unreadable', 'record-duplicate', 'record-extra', 'record-boolean-generation'])
 def test_refresh_fence_survives_reader_restart(composition: Any, case: str) -> None:
     """R6/R7: new service reader fails closed from durable expectation/custody.
 
     Observable: ceremony admission after reconstructing the reader. Regression:
     directory-only expectation forgets a missing directory across restart, or
-    missing/corrupt/unsafe records are interpreted as open. Existing pairing
-    cases do not own service-readable filesystem custody. No production seam.
+    missing/corrupt/unsafe records are interpreted as open. Negative inputs
+    start otherwise open so the closed-state check cannot mask lost custody
+    validation. Existing pairing cases do not own service-readable filesystem
+    custody. No production seam.
     """
     from runtime.remote_access import home_refresh_fence as fence
     v = composition
@@ -4108,7 +4372,7 @@ def test_refresh_fence_survives_reader_restart(composition: Any, case: str) -> N
         reader().require_open()
         assert reader().read() is None
         return
-    fence.publish(v.io, operation_id='a' * 32, generation=7, state='open' if case == 'open' else 'closed')
+    fence.publish(v.io, operation_id='a' * 32, generation=7, state='closed' if case == 'closed' else 'open')
     directory = v.root / fence.DIRECTORY
     record, marker = directory / fence.RECORD, directory.parent / fence.MARKER
     assert marker.stat().st_mode & 0o777 == 0o644
@@ -4122,6 +4386,26 @@ def test_refresh_fence_survives_reader_restart(composition: Any, case: str) -> N
     if case == 'corrupt-marker': marker.write_bytes(b'not-required')
     if case == 'marker-mode': marker.chmod(0o666)
     if case == 'pending-marker': put(marker.parent / ('.' + fence.MARKER + '.pending'), b'partial', 0o644)
+    if case == 'directory-mode': directory.chmod(0o775)
+    if case == 'directory-symlink':
+        directory.rename(v.root / 'retained-refresh-directory')
+        directory.symlink_to(v.root / 'retained-refresh-directory', target_is_directory=True)
+    if case in ('record-symlink', 'marker-symlink'):
+        path = record if case == 'record-symlink' else marker
+        retained = path.with_name('retained-' + path.name)
+        path.rename(retained)
+        path.symlink_to(retained)
+    if case == 'marker-link': os.link(marker, marker.parent / 'foreign-marker-link')
+    if case == 'record-oversized': record.write_bytes(record.read_bytes() + b' ' * 1025)
+    if case == 'marker-oversized': marker.write_bytes(marker.read_bytes() + b' ' * 1025)
+    if case == 'record-unreadable': record.chmod(0o000)
+    if case == 'record-duplicate':
+        record.write_bytes(record.read_bytes().replace(b'"state":"open"', b'"state":"closed","state":"open"'))
+    if case in ('record-extra', 'record-boolean-generation'):
+        value = json.loads(record.read_bytes())
+        if case == 'record-extra': value['extra'] = 'unrecognized'
+        else: value['generation'] = True
+        record.write_text(json.dumps(value))
     if case == 'open':
         reader().require_open()
         assert reader().read() == dict(format='home-refresh-admission@1', operation_id='a' * 32,

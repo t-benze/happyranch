@@ -4357,6 +4357,18 @@ loss refuses ceremonies, including after reconstructing the service. A durable
 open record replaces closed; refresh never unlinks the expectation to reopen.
 No existing file/directory mode changes.
 
+Recovery accepts an interrupted empty or partial pending file only through the
+same strict root-owner, 0644, single-link, no-follow, bounded stable-file checks
+used by the fence reader. A pending expectation marker must be an exact prefix
+of its constant. The helper rewrites that same pinned inode, retaining the deny
+marker until the complete constant is file-fsynced, renamed and parent-fsynced.
+It never unlinks the sole pending expectation into a legacy-absent gap. A
+redundant pending marker can be retired only after verifying the final required
+marker; admission-record temp cleanup retains that durable expectation. Pending
+bytes never select a terminal outcome or grant admission. Concrete owner tests
+interrupt marker/directory/record publication and pending-name retirement,
+including a second interruption during recovery.
+
 Private `refresh-close@1` / `refresh-reopen@1` control operations use only
 the existing root-peer private control channel and authentication. They add no
 caller, socket, D-Bus method, polkit permission or daemon route. Reopen preparation

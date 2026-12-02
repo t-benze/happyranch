@@ -46,6 +46,15 @@ The six Job values represent the fixed owned unit set, not arbitrary host jobs.
 The separate refresh journal's `_write_record` is abstracted as an atomic durable
 decision at Capture/Commit/RollbackCommit; faults before/after choose the retained
 decision. Its own pending-byte and rename/fsync cuts require concrete tests.
+The fence's marker, directory and admission-record publication are likewise
+abstracted. `test_refresh_fence_cut_recovers_terminal_generation` cuts their
+concrete writes; `test_refresh_fence_pending_second_failure_stays_closed` cuts
+pending-name retirement again during recovery. The sole pending expectation
+must survive until its durable replacement, including across a service-reader
+restart; empty owned temps do not authorize admission. These tests do not imply
+that the model distinguishes a lost rollback reply from a deliberate new call
+after rollback and reopening. That terminal retry distinction needs an explicit
+contract; finite-model results cannot resolve it.
 `authority`, `rate`, approved-device access and foreign rules are frozen inputs;
 their preservation is a specification constraint, not proof of real trust/HTTP,
 rate-window or UFW implementation. Concrete tests must verify those boundaries.
