@@ -1144,8 +1144,9 @@ the measured venue (~20s); use a durable job if expected runtime exceeds one
 minute on another machine. Required CI remains lint/static only.
 
 The existing startup driver below also measures format 3 persisted bytes. Its
-323-label reference excludes the three later routes; its current inventory
-includes the maintainer and two Health evidence endpoints (326 labels).
+reference excludes the maintainer and two Health evidence routes. The exact
+reference/current counts are now 302/305: P14/P15/P17/P18 removed 23 labels and
+PR1990 added two secret-read labels. The pre-cleanup counts were 323/326.
 
 ### Current metrics freshness and cost observation
 
@@ -1177,8 +1178,8 @@ ancestry, conflicting sessions, 73-job live/unknown reconciliation, cold cache,
 45s equality and stale refresh, failed/unsupported/over-limit probes and
 in-flight invalidation. Only the existing native fence-observer seam is
 synthetic; no live machine census or new production test hook is used.
-The original 323-route-label D3 reference is measured first; a second measurement
-includes the custom-skill maintainer route added on main since P1 (324 labels).
+The 302-route-label reference is measured first; a second measurement includes
+the custom-skill maintainer and two Health evidence routes (305 labels).
 Both retain the same six-org/task/job/ring/receipt fixture and target definitions.
 
 The same schema-load venue accepts `--trace-custody` on Python3.12/3.14 for
