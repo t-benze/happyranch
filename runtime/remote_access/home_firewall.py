@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import secrets
+from pathlib import Path
 import time
 from dataclasses import replace
 from ipaddress import ip_interface
@@ -136,23 +137,14 @@ finally:
 # Parent death requests cleanup; it must NOT kill the custody holder outright.
 # The worker and the stock CLI's children stay in one private process group.
 _SUPERVISOR = r'''
-import ctypes, json, os, signal, subprocess, sys, time
-cancelled = False
-def cancel(signum, frame):
-    global cancelled
-    cancelled = True
-signal.signal(signal.SIGTERM, cancel)
-libc = ctypes.CDLL(None, use_errno=True)
-if libc.prctl(1, signal.SIGTERM, 0, 0, 0) != 0 or libc.prctl(36, 1, 0, 0, 0) != 0:
-    raise RuntimeError('firewall custody')
-if os.getppid() != int(sys.argv[2]):
-    raise SystemExit(1)
+import json, os, runpy, subprocess, sys, time
+custody = runpy.run_path(sys.argv[4])['Custody'](int(sys.argv[2]))
 request = json.load(sys.stdin)
 deadline = request['deadline']
-limit = int(sys.argv[3]) if len(sys.argv) == 4 else 1024
+limit = int(sys.argv[3])
 if limit not in (1024, 100000):
     raise RuntimeError('native output limit')
-if cancelled or time.monotonic() >= deadline:
+if custody.cancelled or time.monotonic() >= deadline:
     raise SystemExit(1)
 worker = subprocess.Popen(('/usr/bin/python3', '-I', '-c', sys.argv[1]),
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -164,7 +156,7 @@ try:
     output = b''
     while True:
         remaining = deadline - time.monotonic()
-        if cancelled or remaining <= 0:
+        if custody.cancelled or remaining <= 0:
             raise TimeoutError('firewall')
         try:
             chunk = os.read(worker.stdout.fileno(), min(4096, limit + 1))
@@ -189,20 +181,8 @@ try:
 finally:
     # Even a successful CLI may have left descendants. Do not acknowledge any
     # result or release custody before killing and reaping the entire group.
-    try:
-        os.killpg(worker.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    worker.wait()
-    while True:
-        try:
-            os.waitpid(-1, 0)
-        except InterruptedError:
-            continue
-        except ChildProcessError:
-            break
-    # All descendants were adopted by this subreaper and have now been reaped.
-if cancelled or worker.returncode != 0 or len(output) > limit or time.monotonic() >= deadline:
+    worker.returncode = custody.reap_group(worker.pid)
+if custody.cancelled or worker.returncode != 0 or len(output) > limit or time.monotonic() >= deadline:
     raise SystemExit(1)
 sys.stdout.buffer.write(output)
 '''
@@ -240,8 +220,10 @@ def _ufw(action: str, subnet: str, dial_ip: str, index: int, *, timeout: float =
     deadline = min(time.monotonic() + timeout, deadline) if deadline is not None else time.monotonic() + timeout
     if deadline <= time.monotonic() or (action != 'inspect' and custody_fd is None):
         raise HomeActivationError('firewall')
-    process = subprocess.Popen(('/usr/bin/python3', '-I', '-c', _SUPERVISOR, _WORKER, str(os.getpid())),
+    process = subprocess.Popen(('/usr/bin/python3', '-I', '-c', _SUPERVISOR, _WORKER, str(os.getpid()),
+        '1024', str(Path(__file__).with_name('helper_custody.py'))),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        start_new_session=True,
         pass_fds=() if custody_fd is None else (custody_fd,),
         env={'LC_ALL': 'C', 'LANG': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'},
         cwd='/')

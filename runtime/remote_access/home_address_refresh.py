@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 import secrets
+import select
+import sys
 import socket
 import ssl
 import stat
@@ -24,7 +26,9 @@ from typing import Callable, Iterator
 
 from runtime.remote_access import headscale_service as headscale, home_refresh_fence
 from runtime.remote_access.home_activation import ACTIVATION_PATH, HomeActivationReceipt, _signature
-from runtime.remote_access.home_activation_txn import TRANSACTION_PATH, Effect, HomeActivationTransaction
+from runtime.remote_access.home_activation_txn import (
+    TRANSACTION_PATH, Effect, HomeActivationTransaction, HomeActivationTransactionStore,
+)
 from runtime.remote_access.home_firewall_record import FirewallRecord
 from runtime.remote_access.home_headscale import select_lan_dial_ip
 from runtime.remote_access.installer import HOME_ISSUER, ManagedInstaller
@@ -96,8 +100,10 @@ def run_native(argv: list[str], *, timeout: float, deadline: float, custody_fd: 
             or (input_bytes is not None and len(input_bytes) > 65536)):
         raise RefreshRefused()
     process = subprocess.Popen(('/usr/bin/python3', '-I', '-c', _SUPERVISOR,
-        _NATIVE_WORKER, str(os.getpid()), '100000'), stdin=subprocess.PIPE,
+        _NATIVE_WORKER, str(os.getpid()), '100000',
+        str(Path(__file__).with_name('helper_custody.py'))), stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(custody_fd,),
+        start_new_session=True,
         env={'LC_ALL': 'C', 'LANG': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}, cwd='/')
     try:
         output, _ = process.communicate(_json(dict(argv=argv, deadline=until,
@@ -195,6 +201,116 @@ def refuse_unsettled(io: ManagedInstaller) -> None:
         raise RefreshRefused()
 
 
+def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], int]) -> int:
+    """Own the fixed child's flock independently of its forked producer.
+
+    Only live-check frames cross before settlement. The producer inherits the
+    original stdin for commit acknowledgements; its terminal frame is withheld
+    until all descendants are reaped and recorded owned-unit work is settled.
+    Cancellation/death of the public helper requests cleanup, not holder death.
+    """
+    from runtime.remote_access.helper_custody import Custody
+    custody = Custody(os.getppid())
+    with HomeActivationTransactionStore(root=io.root, root_owner=io.root_owner).locked() as directory:
+        io._home_refresh_outer_fd = io._home_refresh_custody_fd = directory
+        reader, writer = os.pipe2(os.O_CLOEXEC)
+        ready_reader, ready_writer = os.pipe2(os.O_CLOEXEC)
+        parent = os.getpid()
+        # Flush pre-fork Python buffers; no prior result may be duplicated.
+        sys.stdout.flush()
+        try:
+            pid = os.fork()
+        except BaseException:
+            for fd in (reader, writer, ready_reader, ready_writer):
+                os.close(fd)
+            raise
+        if pid == 0:
+            code = 1
+            try:
+                os.close(reader)
+                os.close(ready_reader)
+                Custody.child(parent)
+                os.dup2(writer, sys.stdout.fileno())
+                os.close(writer)
+                os.write(ready_writer, b'1')
+                os.close(ready_writer)
+                code = dispatch()
+                sys.stdout.flush()
+            except BaseException:
+                pass  # No private exception or certificate material is logged.
+            os._exit(code)
+        os.close(writer)
+        os.close(ready_writer)
+        result, buffered, terminal = None, bytearray(), False
+        try:
+            # setsid precedes readiness: cancellation never signals an unowned
+            # process group, including the fork/startup race.
+            if os.read(ready_reader, 1) != b'1':
+                custody.cancelled = True
+            os.set_blocking(reader, False)
+            while not custody.cancelled and time.monotonic() < deadline:
+                if select.select([reader], [], [], min(.05, max(0, deadline - time.monotonic())))[0]:
+                    chunk = os.read(reader, 4097)
+                    buffered.extend(chunk)
+                    if len(buffered) > 4096:
+                        raise RefreshRefused()
+                    while b'\n' in buffered:
+                        line, _, rest = buffered.partition(b'\n')
+                        buffered = bytearray(rest)
+                        value = io._json(bytes(line))
+                        if value == {'result': 'ready'} and not terminal:
+                            try:
+                                print('{"result":"ready"}', flush=True)
+                            except BrokenPipeError:
+                                custody.cancelled = True
+                        elif (not terminal and set(value) == {'outcome'}
+                              and value['outcome'] in ('complete', 'rolled_back', 'uncertain')):
+                            result, terminal = value, True
+                        else:
+                            raise RefreshRefused()
+                    if not chunk:
+                        break
+                # Keep the leader unreaped until reap_group has signalled its
+                # private group. A returned frame is not descendant settlement.
+                if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                    # A final write can race the observation; drain the pipe on
+                    # the next iteration before treating EOF as completion.
+                    if not select.select([reader], [], [], 0)[0]:
+                        break
+        except Exception:
+            custody.cancelled = True
+        finally:
+            os.close(reader)
+            os.close(ready_reader)
+            code = custody.reap_group(pid)
+        # The deadline continues to forbid all writes/compensation. Only the
+        # fixed read-only runner below may outlive it to prove PID-1 settlement.
+        io._home_refresh_read_only = True
+        observer = HomeAddressRefresh(io, deadline=deadline, before_commit=lambda: None)
+        while True:
+            try:
+                record = read_record(io)
+                if record is None or all(observer._unit_settled(name, observer._unit_properties(name))
+                        for name in _UNITS if record['units'][name] != 'absent'):
+                    break
+            except Exception:
+                pass  # Unknown custody/Job/process observations retain the lock.
+            time.sleep(.05)
+        outcome = (result['outcome'] if result is not None and not buffered and code == 0
+                   and not custody.cancelled and time.monotonic() < deadline else 'uncertain')
+        try:
+            print(json.dumps(dict(result='settled', outcome=outcome), separators=(',', ':')), flush=True)
+        except BrokenPipeError:
+            # Python's shutdown flush would otherwise fail again (exit 120).
+            # No parent can receive a result; positive native settlement stands.
+            null = os.open(os.devnull, os.O_WRONLY | os.O_CLOEXEC)
+            try:
+                os.dup2(null, sys.stdout.fileno())
+            finally:
+                os.close(null)
+        return 0
+
+
 class HomeAddressRefresh:
     def __init__(self, io: ManagedInstaller, *, deadline: float,
                  before_commit: Callable[[], None]) -> None:
@@ -206,6 +322,24 @@ class HomeAddressRefresh:
 
     @contextmanager
     def _custody(self) -> Iterator[int]:
+        outer = getattr(self.io, '_home_refresh_outer_fd', None)
+        if outer is not None:
+            # Only the root fixed holder supplies this inherited descriptor.
+            # Validate the SAME protected directory before borrowing its lock;
+            # do not reacquire a different open-file description or unlock it.
+            with self.backend._transactions._parent(TRANSACTION_PATH) as (parent, check):
+                if _signature(os.fstat(parent)) != _signature(os.fstat(outer)):
+                    raise RefreshRefused()
+                check()
+                self.backend._transactions._directory = outer
+                self.backend._transactions._depth = 1
+                try:
+                    with self.backend._transactions.locked() as directory:
+                        yield directory
+                finally:
+                    self.backend._transactions._directory = None
+                    self.backend._transactions._depth = 0
+            return
         with self.backend._transactions.locked() as directory:
             self.io._home_refresh_custody_fd = directory
             try:

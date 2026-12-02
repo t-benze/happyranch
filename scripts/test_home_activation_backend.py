@@ -2903,6 +2903,88 @@ def test_refresh_member_pending_refuses_foreign_custody(refresh_composition: Any
     assert not pending.exists() and v.fence.read()['state'] == 'open'
 
 
+@pytest.mark.parametrize('command', ['show', 'start', 'foreign', 'input', 'other-tool'])
+def test_refresh_settlement_runner_stays_read_only(monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path, command: str) -> None:
+    """Only fixed owned-unit reads can outlive the original effect budget.
+
+    Observable: the fixed entry's actual runner admits show and refuses writes,
+    foreign units/tools and input before any native invocation. Regression: drop
+    the read-only argv guard. Holder tests substitute systemd observations and
+    cannot detect an effect-capable post-deadline runner. No production seam:
+    existing holder/native boundaries alone are substituted, no real host call.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    from runtime.remote_access import home_activation_backend as h
+    import io
+    now, calls = time.monotonic(), []
+    descriptor = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    def native(argv: list[str], **kw: Any) -> tuple[int, str]:
+        calls.append((argv, kw))
+        return 0, 'Job=\n'
+    def holder(installer: Any, deadline: float, dispatch: Any) -> int:
+        installer._home_refresh_read_only = True
+        installer._home_refresh_custody_fd = descriptor
+        monkeypatch.setattr(h.time, 'monotonic', lambda: now+2)
+        name = 'happyranch-connector.service'
+        argv = ['systemctl', 'show', name, '--property=Job']
+        kwargs = {}
+        if command == 'start': argv = ['systemctl', 'start', name]
+        if command == 'foreign': argv[2] = 'foreign.service'
+        if command == 'input': kwargs['input_bytes'] = b'synthetic'
+        if command == 'other-tool': argv = ['synthetic-tool', 'show', name]
+        if command == 'show':
+            assert installer._run(argv, **kwargs) == (0, 'Job=\n')
+            assert len(calls) == 1 and calls[0][1]['custody_fd'] == descriptor
+            assert calls[0][1]['deadline'] == now+7
+        else:
+            with pytest.raises(h.ActivationRefused): installer._run(argv, **kwargs)
+            assert not calls
+        return 0
+    monkeypatch.setattr(refresh, 'hold_refresh', holder)
+    monkeypatch.setattr(refresh, 'run_native', native)
+    monkeypatch.setattr(h.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(sys, 'argv', ['home_activation_backend.py'])
+    request = dict(method='RefreshHomeAddress', uid=1000, step='refresh', expected='synthetic', deadline=now+1)
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode())))
+    try: assert h.helper_main() == 0
+    finally: os.close(descriptor)
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+def test_refresh_borrows_outer_lock(refresh_composition: Any, monkeypatch: pytest.MonkeyPatch,
+                                  rollback: bool) -> None:
+    """The producer borrows the holder's flock through forward and compensation.
+
+    Observable: a distinct owner cannot lock until the holder closes, including
+    after terminal return. Regression: reacquire another description or explicitly
+    unlock the borrowed descriptor. Existing complete/rollback cases own member
+    content and serving state but acquire their own flock. No production seam:
+    supply the descriptor exactly as the fixed holder does in production.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    verify = refresh.HomeAddressRefresh._verify
+    def fail(self: Any, receipt: Any, *, old: bool) -> None:
+        if not old: raise OSError('synthetic forward recheck failure')
+        verify(self, receipt, old=old)
+    if rollback: monkeypatch.setattr(refresh.HomeAddressRefresh, '_verify', fail)
+    probe = os.open(v.path('/var/lib/happyranch-remote-access'), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with v.transactions.locked() as directory:
+            v.io._home_refresh_outer_fd = v.io._home_refresh_custody_fd = directory
+            try:
+                assert v.refresh_call() == dict(outcome='rolled_back' if rollback else 'complete')
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                v.io._home_refresh_outer_fd = v.io._home_refresh_custody_fd = None
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert v.fence.read()['state'] == 'open'
+    finally:
+        os.close(probe)
+
+
 @pytest.mark.parametrize('pending_property', ['Job', 'MainPID', 'ControlPID', 'ControlGroup'])
 def test_refresh_rollback_waits_for_owned_job(refresh_composition: Any,
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pending_property: str) -> None:

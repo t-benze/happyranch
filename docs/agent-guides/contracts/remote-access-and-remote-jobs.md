@@ -4335,6 +4335,24 @@ ControlPID/ControlGroup and service MainPID observations must positively settle;
 `systemctl` exit alone is insufficient. Pending/unknown settlement keeps admission
 closed and recoverable; it cannot authorize compensation, reopening or slot release.
 
+The fixed refresh child is also an independent outer holder: it acquires the
+same protected directory flock before forking its backend producer. The producer
+borrows that inherited open-file description through forward work and undo;
+it neither reacquires nor unlocks a separate description. The holder relays
+ready/commit live checks and withholds the terminal frame until the producer
+and all adopted descendants have been positively reaped. Native holders run in
+separate sessions so killing the outer producer group cannot kill their cleanup
+owner. The shared stdlib `helper_custody.py` supplies the existing UFW subreaper
+and group-reaping mechanism to both holders.
+
+After native reaping, only exact fixed owned-unit `systemctl show` property reads
+may outlive the original deadline. They cannot stop/start a unit, publish/undo a
+member, change a rule or reopen admission. Pending Job/control-process/cgroup
+observations retain the outer lock and public slot. A private settled frame
+followed by a clean holder exit permits slot release; direct-child exit, EOF,
+missing/corrupt frame or a killed holder does not. Lost parent output never
+substitutes for the holder's positive native and unit settlement.
+
 **B14 — Fixed-policy renewal timer.**
 `happyranch-remote-access-policy-renew.service` is root, oneshot, with no
 inputs/environment/URL; its `.timer` has `OnUnitActiveSec=1800s`, `OnBootSec=60s`,

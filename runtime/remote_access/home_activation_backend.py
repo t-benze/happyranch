@@ -939,6 +939,16 @@ def helper_main() -> int:
         # Existing command runner; every root/systemd step gets the ORIGINAL remainder.
         from runtime.remote_access.service_manager import SystemdServiceManager, _default_run
         def run(argv: list[str], timeout: float = 10.0, **kwargs: object) -> tuple[int, str]:
+            if getattr(io, '_home_refresh_read_only', False):
+                # Post-deadline custody has no effect authority. Only exact
+                # owned-unit property reads can prove a PID-1 job settled.
+                from runtime.remote_access.home_address_refresh import run_native, _UNITS
+                if (len(argv) < 3 or argv[:2] != ['systemctl', 'show']
+                        or argv[2] not in _UNITS or kwargs
+                        or any(not arg.startswith('--property=') for arg in argv[3:])):
+                    raise ActivationRefused()
+                return run_native(argv, timeout=min(timeout, 5.0), deadline=time.monotonic() + 5.0,
+                    custody_fd=io._home_refresh_custody_fd)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ActivationRefused()
@@ -953,12 +963,23 @@ def helper_main() -> int:
             return _default_run(argv, timeout=min(timeout, remaining), **kwargs)
         manager = SystemdServiceManager(system=True, run=run)
         io = ManagedInstaller(layout='deb', manager=manager, run=run)
+        if request['method'] == 'RefreshHomeAddress' and request['step'] == 'refresh':
+            from runtime.remote_access.home_address_refresh import hold_refresh
+            from runtime.remote_access.helper_invite import confirm
+            def refresh() -> int:
+                result = HelperLifecycleBackend(io).dispatch(**request, deadline=deadline,
+                    before_commit=lambda: confirm(deadline))
+                if time.monotonic() >= deadline:
+                    raise ActivationRefused()
+                print(json.dumps(result, sort_keys=True, separators=(',', ':')), flush=True)
+                return 0
+            return hold_refresh(io, deadline, refresh)
         if request['method'] in ('IssueInvite', 'CancelInvite', 'RecoverInvite'):
             from runtime.remote_access.helper_invite import confirm
             from runtime.remote_access.helper_invite_backend import HelperInviteBackend
             result = HelperInviteBackend(io).dispatch(**request, deadline=deadline,
                                                       before_commit=lambda: confirm(deadline))
-        elif request['method'] in ('RetryPolicyRenewal', 'RefreshHomeAddress'):
+        elif request['method'] == 'RetryPolicyRenewal':
             from runtime.remote_access.helper_invite import confirm
             result = HelperLifecycleBackend(io).dispatch(**request, deadline=deadline,
                 before_commit=lambda: confirm(deadline))

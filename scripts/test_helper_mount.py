@@ -28,7 +28,7 @@ from runtime.remote_access import home_activation_backend as backend
 from scripts.test_home_activation import store, put_pair, put, encoded, receipt_record, RECEIPT  # noqa: F401
 from scripts.test_headscale_custody import fixture as custody, b6_setup, b6_minters  # noqa: F401
 from scripts.test_installer_token_custody import fixture as renewal_fixture, renewal_intent, renewal_setup  # noqa: F401
-from scripts.test_home_activation_backend import composition, corrupt_composition, ufw_rules  # noqa: F401
+from scripts.test_home_activation_backend import composition, corrupt_composition, ufw_rules, refresh_composition  # noqa: F401
 from scripts.test_installer_token_custody import staged_inventory
 
 REAL_THREAD = threading.Thread
@@ -3120,3 +3120,198 @@ def test_replace_failed_status_survives_unrecognized_path(
     m.helper.authority.call.assert_not_called()
     assert staged_inventory(v.fixture) == before and v.calls == calls
     assert not m.helper.audit.path.exists()
+
+
+@pytest.mark.parametrize('cut,pending_property', [
+    ('backend-kill', 'Job'), ('deadline', 'ControlPID'),
+    ('caller-refusal', 'MainPID'), ('successful-reply', 'ControlGroup'),
+    ('parent-kill', 'Job')])
+def test_refresh_public_holder_custody(refresh_composition: Any, mount: Any,
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str, pending_property: str) -> None:
+    """R7-W/D10: mounted slot and flock outlive real producers and PID-1 work.
+
+    Observable: a pending exact-unit job retains the public slot and directory
+    flock after native reaping; neither rollback marker nor late native write
+    appears, and final release follows positive external job wait. Credible
+    regressions: direct-child kill/slot release, omit holder unit settlement,
+    or reap only the native direct child. Existing worker_lifetime observes the
+    native flock only, not this public transport/slot or owned-unit jobs. The
+    backend job table separately owns compensation ordering. No production
+    seam: temporary root, fixed executable/native observations are test-side.
+    """
+    import signal
+    import ctypes
+    from runtime.remote_access import home_address_refresh as refresh
+    v, host = mount, refresh_composition
+    # Produce a real retained operation and complete config via the real owner.
+    assert host.refresh_call() == {'outcome': 'complete'}
+    gate, pids, effect, worker_pid, observed, settled, job_effect, holder_pid, parent_pid = (
+        tmp_path / name for name in ('gate', 'pids', 'effect', 'worker-pid',
+                                    'observed', 'settled', 'job-effect', 'holder-pid', 'parent-pid'))
+    descendant = ("import fcntl,os,pathlib; "
+        f"pathlib.Path({str(pids)!r}).write_text(str(os.getpid())); "
+        f"g=open({str(gate)!r},'w'); fcntl.lockf(g,fcntl.LOCK_EX); "
+        f"pathlib.Path({str(effect)!r}).write_text('late native write')")
+    command = ("import pathlib,subprocess,sys,time; "
+        f"child=subprocess.Popen([sys.executable,'-I','-c',{descendant!r}]); "
+        f"p=pathlib.Path({str(pids)!r}); "
+        "\nwhile not p.exists(): time.sleep(.005)\n"
+        + ("child.wait(); " if cut in ('backend-kill', 'deadline', 'parent-kill') else '')
+        + "print('native finished',flush=True)")
+    # The holder/worker/group implementation remains production code. Only the
+    # native executable and authoritative systemd observation are substituted.
+    diagnostic = tmp_path / 'holder-diagnostic'
+    script = f"""
+import json,os,pathlib,sys,time
+os.dup2(os.open({str(diagnostic)!r},os.O_WRONLY|os.O_CREAT,0o600),2)
+from types import SimpleNamespace
+sys.path.insert(0,{str(Path(__file__).resolve().parents[1])!r})
+from runtime.remote_access.installer import ManagedInstaller
+from runtime.remote_access.home_address_refresh import hold_refresh,run_native
+from runtime.remote_access.helper_invite import confirm
+request=json.loads(sys.stdin.buffer.readline())
+root=pathlib.Path({str(host.root)!r})
+def properties(name,keys):
+    values=dict(LoadState='loaded',FragmentPath=str(root/'etc/systemd/system'/name),
+        DropInPaths='',NeedDaemonReload='no',ActiveState='inactive',SubState='dead',
+        Job='',MainPID='0',ControlPID='0',ControlGroup='')
+    if name=='happyranch-connector.service' and not pathlib.Path({str(settled)!r}).exists():
+        values[{pending_property!r}]={{'Job':'73 /org/freedesktop/systemd1/job/73',
+            'MainPID':'12345','ControlPID':'12346',
+            'ControlGroup':'/system.slice/happyranch-connector.service'}}[{pending_property!r}]
+        pathlib.Path({str(observed)!r}).write_text('pending exact owned unit')
+    return {{k:values[k] for k in keys}}
+io=ManagedInstaller(root=root,root_owner={(os.getuid(),os.getgid())!r},layout='deb',
+    manager=SimpleNamespace(show_properties=properties),run=lambda *a,**kw:(1,'unavailable'))
+pathlib.Path({str(holder_pid)!r}).write_text(str(os.getpid()))
+def dispatch():
+    pathlib.Path({str(worker_pid)!r}).write_text(str(os.getpid()))
+    confirm(request['deadline'])
+    code,out=run_native([sys.executable,'-I','-c',{command!r}],timeout=5,
+        deadline=request['deadline'],custody_fd=io._home_refresh_custody_fd)
+    assert code==0
+    confirm(request['deadline'])
+    print('{{"outcome":"complete"}}',flush=True)
+    return 0
+raise SystemExit(hold_refresh(io,request['deadline'],dispatch))
+"""
+    if cut == 'parent-kill':
+        # This intermediate public transport is the holder's real parent. The
+        # mounted helper above it must retain its slot when that parent dies.
+        script = f"""
+import json,os,pathlib,sys
+sys.path.insert(0,{str(Path(__file__).resolve().parents[1])!r})
+from runtime.remote_access.helper_invite import effect,confirm
+r=json.loads(sys.stdin.buffer.readline())
+pathlib.Path({str(parent_pid)!r}).write_text(str(os.getpid()))
+value=effect((sys.executable,'-I','-c',{script!r}),r,lambda:confirm(r['deadline']))
+print(json.dumps(dict(result='settled',outcome=value['outcome'])),flush=True)
+"""
+    libc, previous = ctypes.CDLL(None, use_errno=True), ctypes.c_int()
+    if cut == 'parent-kill':
+        assert libc.prctl(37, ctypes.byref(previous), 0, 0, 0) == 0
+        assert libc.prctl(36, 1, 0, 0, 0) == 0
+    process = subprocess.Popen([sys.executable, '-I', '-c',
+        'import pathlib,time; time.sleep(.15); '
+        f'pathlib.Path({str(job_effect)!r}).write_text("owned job finished")'],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    v.message.get_member = lambda: 'RefreshHomeAddress'
+    calls, errors = [], []
+    def transport(expected: str, deadline: float, commit: Any) -> dict:
+        def live() -> None:
+            calls.append(True)
+            commit()
+            if cut == 'caller-refusal' and len(calls) == 2:
+                v.helper.cancelled = True
+                raise ValueError('caller gone')
+        return v.h._helper_invite.effect((sys.executable, '-I', '-c', script),
+            dict(method='RefreshHomeAddress', deadline=time.monotonic() + (.8 if cut == 'deadline' else 5)), live)
+    v.reader.refresh_address = Mock(side_effect=transport)
+    def invoke() -> None:
+        try: v.admit()
+        except BaseException as error: errors.append(repr(error))
+    thread = REAL_THREAD(target=invoke)
+    directory = os.open(host.path('/var/lib/happyranch-remote-access'), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with gate.open('w') as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX)
+            thread.start()
+            until = time.monotonic() + 5
+            while not pids.exists():
+                assert time.monotonic() < until and thread.is_alive(), (
+                    errors, v.helper.lifecycle_result, v.reader.refresh_address.mock_calls,
+                    diagnostic.read_text() if diagnostic.exists() else 'no holder diagnostic')
+                time.sleep(.005)
+            if cut == 'backend-kill':
+                os.kill(int(worker_pid.read_text()), signal.SIGKILL)
+            if cut == 'parent-kill':
+                os.kill(int(parent_pid.read_text()), signal.SIGKILL)
+            while not observed.exists():
+                assert time.monotonic() < until and (thread.is_alive() or cut == 'parent-kill'), errors
+                time.sleep(.005)
+            # The ordinary operation deadline has expired in the deadline row;
+            # the holder performs read-only settlement, retaining both owners.
+            assert v.helper.inflight is not None
+            if cut != 'parent-kill': assert v.helper.lifecycle_result is None
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert not effect.exists()
+            assert process.wait(timeout=2) == 0 and job_effect.read_text() == 'owned job finished'
+            settled.write_text('positively waited owned job')
+            thread.join(5)
+            assert not thread.is_alive() and not errors
+            assert (v.helper.inflight is None) == (cut != 'parent-kill')
+            assert v.helper.lifecycle_result == dict(outcome='complete' if cut == 'successful-reply' else 'uncertain')
+            if cut == 'parent-kill':
+                # Positively reap this exact adopted holder; a PID's absence
+                # would not establish either custody settlement or cleanup.
+                until = time.monotonic() + 2
+                while True:
+                    waited, status = os.waitpid(int(holder_pid.read_text()), os.WNOHANG)
+                    if waited:
+                        assert os.waitstatus_to_exitcode(status) == 0
+                        break
+                    assert time.monotonic() < until, 'orphaned holder did not settle'
+                    time.sleep(.005)
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(lock, fcntl.LOCK_UN)
+        time.sleep(.05)
+        assert not effect.exists(), 'native descendant wrote after settlement/slot release'
+    finally:
+        settled.write_text('test cleanup: settled')
+        if process.poll() is None: process.kill()
+        process.wait()
+        if thread.ident is not None:
+            thread.join(6)
+            assert not thread.is_alive(), 'public refresh holder did not settle during test cleanup'
+        if cut == 'parent-kill':
+            # On an assertion failure, first unblock and positively wait the
+            # known holder; restore only this test's subreaper setting.
+            if holder_pid.exists():
+                try: os.waitpid(int(holder_pid.read_text()), 0)
+                except ChildProcessError: pass
+            assert libc.prctl(36, previous.value, 0, 0, 0) == 0
+        os.close(directory)
+
+
+@pytest.mark.parametrize('failure', ['missing-frame', 'corrupt-frame', 'child-exit'])
+def test_refresh_missing_settlement_keeps_public_slot(mount: Any, failure: str) -> None:
+    """D10 uncertainty retains the slot; a dead direct child is no tree proof.
+
+    Regression: unconditionally release in _run_address_refresh. Nearest native
+    custody test has a genuine acknowledgement; this covers lost/invalid proof.
+    No production seam: the fixed child transport alone is a harmless executable.
+    """
+    v = mount
+    v.message.get_member = lambda: 'RefreshHomeAddress'
+    output = {'missing-frame': '', 'corrupt-frame': '{"outcome":"complete"}',
+              'child-exit': '{"result":"settled","outcome":"complete"}'}[failure]
+    script = f'import sys; sys.stdin.buffer.readline(); print({output!r},flush=True); raise SystemExit({1 if failure == "child-exit" else 0})'
+    v.reader.refresh_address = Mock(side_effect=lambda expected, deadline, commit:
+        v.h._helper_invite.effect((sys.executable, '-I', '-c', script),
+            dict(method='RefreshHomeAddress', deadline=time.monotonic()+2), commit))
+    v.admit()
+    assert v.helper.lifecycle_result == dict(outcome='uncertain')
+    assert v.helper.inflight is not None and v.helper.exit_requested
+    with pytest.raises(v.h.Refused, match='busy'):
+        v.helper._start_lifecycle(v.message)

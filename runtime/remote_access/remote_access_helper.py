@@ -948,7 +948,7 @@ class RemoteAccessHelper:
     def _run_address_refresh(self, operation: object) -> None:
         capture = operation.capture
         result = {'outcome': 'refused'}
-        intent, dispatched = None, False
+        intent, dispatched, settled = None, False, False
         try:
             with self.effect_guard(capture):
                 operation._revalidate()
@@ -968,6 +968,7 @@ class RemoteAccessHelper:
                 if (type(result) is not dict or set(result) != {'outcome'}
                         or result['outcome'] not in ('complete', 'rolled_back', 'uncertain')):
                     raise Refused('unavailable')
+                settled = True  # Private transport requires the holder's proof.
                 if result['outcome'] == 'uncertain':
                     self.audit.uncertain(intent)
                 else:
@@ -990,7 +991,12 @@ class RemoteAccessHelper:
             except Exception:
                 pass
             finally:
-                self.release(capture)
+                if not dispatched or settled:
+                    self.release(capture)
+                else:
+                    # Unknown holder/producers/PID-1 work cannot release this
+                    # namespace merely because the direct child disappeared.
+                    self.exit_requested = True
 
     def _run_policy_renewal(self, operation: object) -> None:
         capture = operation.capture

@@ -61,6 +61,8 @@ def confirm(deadline: float) -> None:
 
 def effect(command: tuple[str, ...], request: dict,
            before_commit: Callable[[], None]) -> dict:
+    if request.get('method') == 'RefreshHomeAddress':
+        return _refresh_effect(command, request, before_commit)
     deadline = request['deadline']
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, env={}, cwd='/')
@@ -93,6 +95,74 @@ def effect(command: tuple[str, ...], request: dict,
         if process.poll() is None:
             process.kill()
         process.wait()
+        process.stdout.close()
+        if not process.stdin.closed:
+            process.stdin.close()
+
+
+class RefreshUnsettled(ValueError):
+    """No positive holder acknowledgement; the public slot must stay closed."""
+
+
+def _refresh_effect(command: tuple[str, ...], request: dict,
+                    before_commit: Callable[[], None]) -> dict:
+    """Refresh-only transport: TERM requests custody cleanup, never bare KILL.
+
+    After cancellation, frame draining/reaping can outlive the effect deadline.
+    This grants no commit acknowledgement or new effect/compensation budget.
+    EOF or a direct child's exit cannot substitute for a settlement frame.
+    """
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, env={}, cwd='/')
+    settled, outcome = False, 'uncertain'
+    try:
+        try:
+            process.stdin.write(json.dumps(request).encode() + b'\n')
+            process.stdin.flush()
+            for _ in range(2048):
+                value = read_frame(process.stdout.fileno(), request['deadline'])
+                if value == {'result': 'ready'}:
+                    before_commit()
+                    if time.monotonic() >= request['deadline']:
+                        raise TimeoutError('expired')
+                    process.stdin.write(b'{"commit":true}\n')
+                    process.stdin.flush()
+                    continue
+                if (set(value) == {'result', 'outcome'} and value['result'] == 'settled'
+                        and value['outcome'] in ('complete', 'rolled_back', 'uncertain')):
+                    settled, outcome = True, value['outcome']
+                    break
+                raise ValueError('unavailable')
+            else:
+                raise ValueError('unavailable')
+        except Exception:
+            if process.poll() is None:
+                process.terminate()
+            process.stdin.close()
+            # The holder consumes no further live acknowledgements. Its final
+            # frame follows positive native reaping and owned-unit settlement.
+            # Use bounded frames/bytes; no new effect deadline is manufactured.
+            for _ in range(2048):
+                raw = process.stdout.readline(4097)
+                if not raw:
+                    break
+                if len(raw) > 4096 or not raw.endswith(b'\n'):
+                    break
+                value = json.loads(raw, object_pairs_hook=_pairs)
+                if (type(value) is dict and set(value) == {'result', 'outcome'}
+                        and value['result'] == 'settled'
+                        and value['outcome'] in ('complete', 'rolled_back', 'uncertain')):
+                    settled = True
+                    break
+        if process.wait() != 0 or not settled:
+            raise RefreshUnsettled('home_refresh_unsettled')
+        return dict(outcome=outcome)
+    except Exception:
+        raise RefreshUnsettled('home_refresh_unsettled') from None
+    finally:
+        if process.poll() is None:
+            process.terminate()
+        process.wait()  # Holder retains custody beyond the public deadline.
         process.stdout.close()
         if not process.stdin.closed:
             process.stdin.close()
