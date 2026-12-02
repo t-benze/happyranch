@@ -1892,6 +1892,8 @@ def invite_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     v.helper.clock = time.monotonic
     token = dict(uid=1000, generation=7, operation='b' * 32, configuration='c' * 64, ca='d' * 64)
     (tmp_path / 'etc/happyranch').mkdir(parents=True, exist_ok=True)
+    for parent in (tmp_path / 'etc', tmp_path / 'etc/happyranch'):
+        parent.chmod(0o755)
     child = b.HelperInviteBackend(backend.ManagedInstaller(root=tmp_path, root_owner=(os.getuid(), os.getgid())))
     monkeypatch.setattr(child, '_config', lambda uid: (token, issuer._config))
     control.status = Mock(side_effect=lambda: SimpleNamespace(owned=True, release_uid=1000,
@@ -2207,6 +2209,8 @@ def issue_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(b.home_admin, '_locked', lock)
     token = dict(uid=1000, generation=7, operation='b' * 32, configuration='c' * 64, ca='d' * 64)
     (tmp_path / 'etc/happyranch').mkdir(parents=True, exist_ok=True)
+    for parent in (tmp_path / 'etc', tmp_path / 'etc/happyranch'):
+        parent.chmod(0o755)
     child = b.HelperInviteBackend(backend.ManagedInstaller(root=tmp_path, root_owner=(os.getuid(), os.getgid())))
     monkeypatch.setattr(child, '_config', lambda uid: (token, issuer._config))
     control = SimpleNamespace(status=Mock(side_effect=lambda: SimpleNamespace(

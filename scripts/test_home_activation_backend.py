@@ -2547,20 +2547,20 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch) -> It
     v.fence = CeremonyFence(root=v.root, root_owner=v.io.root_owner)
     v.manager = PinnedPairingManager(state_store=v.trust, identity=identity, registry=StreamRegistry(),
                                      ceremony_admission=v.fence.require_open)
-    serving = InviteControl(v.manager)
     facade = _HelperOperations(SimpleNamespace(_home_ceremony_fence=v.fence))
     class Operations:
         def mutation_lock(self) -> Any: return v.manager.mutation_lock()
         def status(self) -> Any:
             return helper_control.Snapshot(v.trust.snapshot()[1], os.getuid(), True, 'ready', True, None, ())
-        def reserve_invite(self, *a: Any, **kw: Any) -> int: return serving.reserve_invite(*a, **kw)
-        def invalidate_invite(self, *a: Any, **kw: Any) -> int: return serving.invalidate_invite(*a, **kw)
-        def revoke_all(self, *a: Any, **kw: Any) -> int: return serving.revoke_all(*a, **kw)
+        def reserve_invite(self, *a: Any, **kw: Any) -> int: return InviteControl(v.manager).reserve_invite(*a, **kw)
+        def invalidate_invite(self, *a: Any, **kw: Any) -> int: return InviteControl(v.manager).invalidate_invite(*a, **kw)
+        def revoke_all(self, *a: Any, **kw: Any) -> int: return InviteControl(v.manager).revoke_all(*a, **kw)
         refresh_fence = facade.refresh_fence
     with __import__('tempfile').TemporaryDirectory(prefix='hr-refresh-', dir='/tmp') as directory:
         control_path = str(Path(directory) / 'control.sock')
         monkeypatch.setattr(helper_control, 'CONTROL_SOCKET', control_path)
         listener = helper_control.ControlListener(Operations())
+        v.refresh_listener = listener
         handle = listener.handler.handle
         monkeypatch.setattr(listener.handler, 'handle', lambda connection: handle(Peer(connection, [])))
         client = helper_control.ControlClient(control_path)
@@ -2574,6 +2574,7 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch) -> It
         monkeypatch.setattr(helper_invite_backend.home_admin, '_locked', lock)
         v.invites = helper_invite_backend.HelperInviteBackend(v.io)
         v.invite_clock, v.invite_events, v.invite_admin = clock, events, admin
+        v.invite_records = records
         v.refresh_call = lambda: v.lifecycle.dispatch('RefreshHomeAddress', os.getuid(), 'refresh',
             v.lifecycle.capture('RefreshHomeAddress', os.getuid()), deadline=time.monotonic() + 480,
             before_commit=lambda: None)
@@ -2582,6 +2583,231 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch) -> It
             yield v
         finally:
             listener.close()
+
+
+@pytest.mark.parametrize('phase', ['issued', 'pending', 'delivery'])
+@pytest.mark.parametrize('failure', ['none', 'recheck', 'lost-cancel-reply'])
+def test_refresh_cancels_ceremony_without_changing_grants(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, phase: str, failure: str) -> None:
+    """B10 cancellation survives address commit/undo; grants and rate fences do.
+
+    Regression: skip cancellation. B11's phase table has no address publication;
+    the generation table below starts with no invite. No production test seam.
+    """
+    from copy import deepcopy
+    from datetime import timedelta
+    from runtime.remote_access import helper_control, home_address_refresh as refresh
+    from runtime.remote_access.invite_v2 import decode
+    from runtime.remote_access.pairing import PairingError
+    from runtime.remote_access.authorization import PendingPairing
+    from runtime.remote_access.streams import StreamRegistry
+    from scripts.test_invite_control import Peer
+    v = refresh_composition
+    rollback = failure != 'none'
+    now = v.invite_clock()
+    control = v.initial.control_plane_id
+    v.manager.issue_invite_record(hashlib.sha256(b'synthetic-approved').hexdigest(), now + timedelta(seconds=240))
+    approved = v.manager.redeem('synthetic-approved', 'approved-node', control, now)
+    assert approved is not None
+    device = v.manager.approve_pending(approved.generation, (control, 'approved-node'))
+    credential = v.manager.complete(approved.completion_handle, 'approved-node', control, now)
+    assert device is not None and credential is not None
+    with v.trust.transaction() as tx:
+        for consumed in (False, True):
+            tx.state.pending_pairings['unrelated-' + str(consumed)] = PendingPairing(
+                hashlib.sha256(('synthetic-unrelated-' + str(consumed)).encode()).hexdigest(),
+                now + timedelta(seconds=240), consumed)
+    def issue() -> dict:
+        return v.invites.dispatch('IssueInvite', os.getuid(), 'issue', v.invites.capture(os.getuid()),
+            deadline=time.monotonic() + 60, before_commit=lambda: None)
+    old = issue()
+    assert old['result'] == 'complete'
+    parsed = decode(old['invite'], now=int(now.timestamp()))
+    assert parsed.dial_ip == '192.168.1.40'
+    pending = None
+    if phase != 'issued':
+        pending = v.manager.redeem(parsed.pair_secret, 'old-node', control, now)
+        assert pending is not None
+    if phase == 'delivery':
+        assert v.manager.approve_pending(pending.generation, (control, 'old-node')) is not None
+        assert v.trust.load().delivery is not None
+    journal = v.path('/var/lib/happyranch-remote-access/home-issuer/invite-issuer.json')
+    before = json.loads(journal.read_bytes())
+    trust = deepcopy(v.trust.load())
+    consumed = v.path('/var/lib/happyranch-tsnet-sidecar/credential.consumed').read_bytes()
+    creation_windows = deepcopy(v.invite_records.windows)
+    quiesce, verify = refresh.HomeAddressRefresh._quiesce, refresh.HomeAddressRefresh._verify
+    closed = []
+    def denied() -> None:
+        assert v.manager.redeem(parsed.pair_secret, 'old-node', control, now) is None
+        if pending is not None:
+            assert v.manager.approve_pending(pending.generation, (control, 'old-node')) is None
+            assert v.manager.complete(pending.completion_handle, 'old-node', control, now) is None
+        assert v.manager.admit(credential, 'approved-node', control, now).ok
+    def while_closed(self: Any) -> None:
+        assert v.fence.read()['state'] == 'closed'
+        assert json.loads(journal.read_bytes()) == before | {'outcome': 'recovered'}
+        denied()
+        assert issue() == {'result': 'refused'}
+        with pytest.raises(PairingError):
+            v.manager.issue_invite_record('f' * 64, now + timedelta(seconds=240))
+        closed.append(True)
+        quiesce(self)
+    def recheck(self: Any, receipt: Any, *, old: bool) -> None:
+        verify(self, receipt, old=old)
+        if rollback and not old:
+            raise OSError('synthetic recheck after invite cancellation')
+    monkeypatch.setattr(refresh.HomeAddressRefresh, '_quiesce', while_closed)
+    monkeypatch.setattr(refresh.HomeAddressRefresh, '_verify', recheck)
+    if failure == 'lost-cancel-reply':
+        lost = []
+        class LostReply(Peer):
+            def sendall(self, raw: bytes) -> None:
+                if (not lost and b'"result":"ok"' in raw and self.frames
+                        and json.loads(self.frames[0])['method'] == 'invite-invalidate@1'):
+                    self.frames.append(raw)
+                    lost.append(True)
+                    raise OSError('synthetic dropped B10 cancellation reply')
+                super().sendall(raw)
+        monkeypatch.setattr(v.refresh_listener.handler, 'handle', lambda connection:
+            helper_control.ControlHandler.handle(v.refresh_listener.handler, LostReply(connection, [])))
+        baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+        assert v.refresh_call() == {'outcome': 'uncertain'}
+        assert lost and not closed and v.fence.read()['state'] == 'closed'
+        assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+        assert json.loads(journal.read_bytes()) == before | {'outcome': 'uncertain'}
+        denied()
+        recovered = v.invites.dispatch('RecoverInvite', os.getuid(), 'recover', v.invites.capture(os.getuid()),
+            deadline=time.monotonic() + 60, before_commit=lambda: None)
+        assert recovered == dict(outcome='complete', invite='recovered', cleanup='complete')
+    result = v.refresh_call()
+    assert json.loads(journal.read_bytes()) == before | {'outcome': 'recovered'}
+    assert result == {'outcome': 'rolled_back' if rollback else 'complete'}, v.refresh_errors
+    assert closed and v.fence.read()['state'] == 'open'
+    after = v.trust.load()
+    expected_devices = dict(trust.devices)
+    if phase == 'delivery':
+        expected_devices[trust.delivery.device_id] = replace(expected_devices[trust.delivery.device_id],
+            revoked=True)
+    assert after.devices == expected_devices
+    assert after.revocation_epoch == (trust.pairing_epoch + 1 if phase == 'delivery' else trust.revocation_epoch)
+    for field in ('connector_identity', 'pairing_epoch', 'current_device_id', 'pending_pairings'):
+        assert getattr(after, field) == getattr(trust, field)
+    assert after.invite_record is after.pending_approval is after.delivery is None
+    assert v.path('/var/lib/happyranch-tsnet-sidecar/credential.consumed').read_bytes() == consumed
+    assert v.invite_records.windows == creation_windows
+    denied()
+    v.invite_clock.now = datetime.fromtimestamp(before['not_before'], timezone.utc) - timedelta(microseconds=1)
+    assert issue() == {'result': 'rate_limited'}
+    assert json.loads(journal.read_bytes()) == before | {'outcome': 'recovered'}
+    # Recreate the serving owner with a real protected-store reload. Advance
+    # only existing fixture clocks, keeping the private protocol's wall clock
+    # and the pairing owner's five-minute bound consistent without sleeping.
+    v.invite_clock.now = datetime.fromtimestamp(before['not_before'], timezone.utc)
+    wall = time.time
+    elapsed = (v.invite_clock() - now).total_seconds()
+    monkeypatch.setattr(helper_control.time, 'time', lambda: wall() + elapsed)
+    from runtime.remote_access.state_store import AtomicFileTrustStateStore
+    v.trust = AtomicFileTrustStateStore(v.trust._path, after)
+    v.manager = type(v.manager)(state_store=v.trust, identity=trust.connector_identity,
+        registry=StreamRegistry(), ceremony_admission=v.fence.require_open, now_fn=v.invite_clock)
+    v.invites = type(v.invites)(v.io)
+    denied()
+    new = issue()
+    assert new['result'] == 'complete'
+    details = decode(new['invite'], now=int(v.invite_clock().timestamp()))
+    assert details.dial_ip == ('192.168.1.40' if rollback else '192.168.1.41')
+    assert details.home_endpoint == v.initial.home_endpoint
+    assert (details.home_id, details.control_plane_id, details.connector_id) == (
+        parsed.home_id, parsed.control_plane_id, parsed.connector_id)
+    assert details.ca_der == parsed.ca_der and details.pair_secret != parsed.pair_secret
+    assert v.manager.redeem(details.pair_secret, 'new-node', control, v.invite_clock()) is not None
+    assert v.trust.load().devices == expected_devices
+
+
+@pytest.mark.parametrize('boundary', ['before-reserve', 'after-reserve', 'before-delivery'])
+def test_refresh_serializes_inflight_issuer_and_fences_delivery(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, boundary: str) -> None:
+    """R6d: refuse unfinished mints; fence issued text before private delivery.
+
+    Removing _begin's minting guard or _issue's final live check violates these
+    boundaries. The phase table above starts after issuer custody releases.
+    No production test seam; native/process simulations match the existing venue.
+    """
+    from runtime.remote_access import helper_control, home_address_refresh as refresh
+    from runtime.remote_access.invite_issuer import HomeInviteIssuer
+    from runtime.remote_access.invite_v2 import decode
+    v = refresh_composition
+    reached, release = threading.Event(), threading.Event()
+    client_type = type(helper_control.ControlClient())
+    reserve, write = client_type.reserve_invite, HomeInviteIssuer._write
+    def pause() -> None:
+        reached.set()
+        assert release.wait(5), 'test-owned issuer pause was not released'
+    def reserved(self: Any, *args: Any, **kwargs: Any) -> int:
+        if not reached.is_set() and boundary == 'before-reserve':
+            pause()
+        result = reserve(self, *args, **kwargs)
+        if not reached.is_set() and boundary == 'after-reserve':
+            pause()
+        return result
+    def written(self: Any, parent: int, record: dict) -> None:
+        write(self, parent, record)
+        if boundary == 'before-delivery' and record['outcome'] == 'issued' and not reached.is_set():
+            pause()
+    monkeypatch.setattr(client_type, 'reserve_invite', reserved)
+    monkeypatch.setattr(HomeInviteIssuer, '_write', written)
+    results, errors = [], []
+    def issue() -> None:
+        try:
+            results.append(v.invites.dispatch('IssueInvite', os.getuid(), 'issue', v.invites.capture(os.getuid()),
+                deadline=time.monotonic() + 60, before_commit=lambda: None))
+        except BaseException as error:
+            errors.append(type(error).__name__)
+    worker = threading.Thread(target=issue)
+    protected = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    calls, mints = list(v.calls), list(v.mints)
+    worker.start()
+    try:
+        assert reached.wait(3), 'real issuer did not reach the selected boundary'
+        journal = v.path('/var/lib/happyranch-remote-access/home-issuer/invite-issuer.json')
+        selected = json.loads(journal.read_bytes())
+        assert selected['outcome'] == ('issued' if boundary == 'before-delivery' else 'minting')
+        if boundary == 'before-delivery':
+            assert v.refresh_call() == {'outcome': 'uncertain'}
+            assert v.path(refresh.PATH).exists() and v.fence.read()['state'] == 'closed'
+        else:
+            with pytest.raises(refresh.RefreshRefused):
+                v.refresh_call()
+            assert not v.path(refresh.PATH).exists() and v.fence.read() is None
+        assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == protected
+        assert v.calls == calls and v.mints == mints
+        assert json.loads(journal.read_bytes()) == selected
+    finally:
+        release.set()
+        worker.join(5)
+        assert not worker.is_alive(), 'test-owned issuer did not settle'
+    assert not errors and len(results) == 1
+    issued = json.loads(journal.read_bytes())
+    assert issued['operation_id'] == selected['operation_id']
+    if boundary == 'before-delivery':
+        assert results[0]['result'] == 'uncertain', 'closed admission delivered an old-address invite'
+        assert set(results[0]) == {'result'}
+        assert issued == selected and v.fence.read()['state'] == 'closed'
+        recovered = v.invites.dispatch('RecoverInvite', os.getuid(), 'recover', v.invites.capture(os.getuid()),
+            deadline=time.monotonic() + 60, before_commit=lambda: None)
+        assert recovered == dict(outcome='complete', invite='recovered', cleanup='complete')
+        assert v.refresh_call() == {'outcome': 'rolled_back'}, v.refresh_errors
+        assert v.trust.load().invite_record is v.trust.load().pending_approval is v.trust.load().delivery is None
+        assert json.loads(journal.read_bytes()) == issued | {'outcome': 'recovered'}
+        assert v.receipts.current() == v.initial and v.fence.read()['state'] == 'open'
+        return
+    assert results[0]['result'] == 'complete'
+    old = decode(results[0]['invite'], now=int(v.invite_clock().timestamp()))
+    assert v.refresh_call() == {'outcome': 'complete'}, v.refresh_errors
+    assert json.loads(journal.read_bytes()) == issued | {'outcome': 'recovered'}
+    assert v.manager.redeem(old.pair_secret, 'racing-node', v.initial.control_plane_id, v.invite_clock()) is None
+    assert v.receipts.current().dial_ip == '192.168.1.41' and v.fence.read()['state'] == 'open'
 
 
 @pytest.mark.parametrize('firewall,failure', [('absent', 'none'), ('absent', 'recheck')] + [
