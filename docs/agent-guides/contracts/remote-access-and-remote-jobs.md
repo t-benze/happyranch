@@ -2319,7 +2319,7 @@ I5b delivers the Linux host CLI's seven zero-input lifecycle mappings:
 `cancel-invite` → CancelInvite, `replace-failed` → ReplaceFailed,
 `recover-invite` → RecoverInvite and `retry-policy-renewal` → RetryPolicyRenewal.
 `issue-invite` remains the polkit action name, with no second CLI alias.
-RefreshHomeAddress remains absent; `refresh-home-address` refuses without dispatch.
+The CLI has no RefreshHomeAddress consumer; `refresh-home-address` refuses without dispatch.
 The CLI retains the desktop-available gate and fresh per-call polkit authorization,
 without credential intake/caching or automatic retry. Its transport allows 482/302/122
 seconds for 480/300/120-second helper operations, respectively. The shared transport's
@@ -2347,12 +2347,12 @@ inferred from it. This is CLI source delivery, not live acceptance.
 
 `remote_access_helper.py` exports `ai.happyranch.RemoteAccess1` at
 `/ai/happyranch/RemoteAccess1` with zero-input Status, StatusV2, NextDevice,
-ApprovePending, RejectPending and RevokeSelected, plus I5a's seven public
+ApprovePending, RejectPending and RevokeSelected, plus eight public
 lifecycle/invite methods: Enable, ReplaceFailed, Disable, IssueInvite, CancelInvite,
-RecoverInvite and RetryPolicyRenewal. The three device mutations and all seven
+RecoverInvite, RetryPolicyRenewal and RefreshHomeAddress. The three device mutations and all eight
 lifecycle/invite methods request fresh interactive polkit authorization; admission
 is unchanged. Linux CLI consumers are delivered in I5b; bridge Enable/Disable/IssueInvite consumers are delivered in I5c (source only; I6 pending).
-RefreshHomeAddress remains absent and B13-deferred. B8's `helper_owner.py` now
+B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred. B8's `helper_owner.py` now
 derives the release owner from the bus credential UID, passwd and validated
 protected release record when present; the optional trusted constructor UID remains a compatibility
 pin. The root-only `serve()` connects Gio to the fixed system-bus socket
@@ -2362,8 +2362,7 @@ service without running Enable. I3a mounts Enable/ReplaceFailed/Disable
 through B9 and the fixed bundled-Python child; I5a exposes all seven lifecycle/invite
 methods in public dispatch and introspection. Linux CLI consumer wiring is
 delivered in I5b; bridge Enable/Disable/IssueInvite consumers are delivered in
-I5c (source only; I6 native/live acceptance pending). RefreshHomeAddress has no
-helper method and is deferred to B13. Run the fixed packaged entry with system
+I5c (source only; I6 native/live acceptance pending). B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred. Run the fixed packaged entry with system
 Python `-I`, without user settings or argv overrides.
 
 The helper captures caller/UID, target, ownership and snapshot generation before
@@ -2381,7 +2380,7 @@ uses a fixed build-configured server (see [Outside-home access (fixed operator s
 I5a exposes the seven lifecycle/invite methods through the public helper with
 unchanged admission, including issuance's one-per-minute rate limit and bounded
 policy-renewal installation. Linux CLI consumers are I5b and bridge consumers are
-I5c; RefreshHomeAddress remains absent and B13-deferred.
+I5c; B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred.
 
 `helper_control.OperationAPI` defines status, approve_pending, reject_pending,
 and revoke_device plus the shared trust mutation lock. The new root-only Unix
@@ -3771,7 +3770,7 @@ extend the helper's protected release-binding policy.
 The packaged entry exposes Status/StatusV2/NextDevice/ApprovePending/RejectPending/
 RevokeSelected plus I5a's seven public lifecycle/invite methods, with unchanged
 admission. Linux CLI consumers are I5b and bridge consumers are I5c;
-RefreshHomeAddress remains absent and B13-deferred. I3a supplies the stdlib-only
+B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred. I3a supplies the stdlib-only
 `helper_lifecycle.py` sibling and lifecycle mount; I3b adds the stdlib-only
 `helper_invite.py` pipe adapter and CancelInvite/RecoverInvite mounting; I4a adds
 zero-input IssueInvite with the exact issue-invite auth_admin/no-keep action.
@@ -3909,7 +3908,7 @@ The native 120-second auth and approximately 122-second transport are unchanged.
 I5a exports all seven lifecycle/invite methods on the public helper, retaining
 I3a's native polkit CheckAuthorization callback with the captured unique bus sender
 and exact action. Linux CLI consumers are I5b and bridge consumers are I5c;
-RefreshHomeAddress remains absent and B13-deferred. Admission is unchanged;
+B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred. Admission is unchanged;
 the terminal/cancellation rules retain the same slot through the entire worker.
 The slot is captured before authorization; its callback constructs the worker
 under the helper lock, then starts it only after leaving that lock. The slot stays
@@ -3937,7 +3936,7 @@ The child revalidates protected activation G/O and release UID before each effec
 B6 rechecks operation inside its existing lock. Native uncertainty seals the slot
 until terminal reply/cancellation acknowledgement. I5a public calls select this
 existing mount with unchanged admission; Linux CLI consumers are I5b and bridge
-consumers are I5c. RefreshHomeAddress remains absent and B13-deferred.
+consumers are I5c. B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred.
 
 **I5c Linux window consumer (source delivery; I6 native/live NOT RUN):** only
 `host.enable`, `host.turnOff` and `host.createInvite` join the existing v1 mapping
@@ -3989,7 +3988,7 @@ dispatch. At I5c delivery those four methods were CLI-only and StatusV2 was
 deferred. Current Main v2 adds CancelInvite/RecoverInvite/RetryPolicyRenewal/ReplaceFailed
 with existing StatusV2 setup/invite observations and optional firewall data;
 ReplaceFailed requires fresh read-only eligibility, native confirmation with Cancel
-as the default and a post-action status re-read; RefreshHomeAddress B13-deferred and Mac
+as the default and a post-action status re-read; RefreshHomeAddress app wiring remains deferred and Mac
 host closed. See the current Main v2 paragraph above; I5c facts remain historical.
 No schema, helper, polkit, run-as, sandbox, IPC, daemon route, dependency or
 packaging-list change is part of I5c. Source and synthetic/native-widget evidence
@@ -4167,8 +4166,7 @@ or invitation/key material.
 
 I3b mounts the two zero-input methods; I5a exposes them with the other five
 lifecycle/invite methods on the public helper with unchanged admission. Linux CLI
-consumers are I5b and bridge consumers are I5c; RefreshHomeAddress remains absent
-and B13-deferred. They share I3a's native fresh CheckAuthorization capture, B8
+consumers are I5b and bridge consumers are I5c; B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred. They share I3a's native fresh CheckAuthorization capture, B8
 binding and single helper mutation slot through worker settlement. The original
 monotonic deadline is passed unchanged to the fixed child and B11; auth consumes that same 120-second
 budget. `helper_invite_backend.HelperInviteBackend` derives B1 config and public
@@ -4253,15 +4251,68 @@ product denial/stream closure never waits for network cleanup success.
 Why no founder: bounded removal of approved abandoned/removed-node authority.
 
 **B13 — Live address refresh.**
-`RefreshHomeAddress()` uses `home-refresh-txn@1`: close admission → invalidate
-current invite through B10 → same-CA leaf renewal when SAN changes or due →
-publish config/DERP map/control_tls/issuer binding/receipt as one digest-bound
-set under a new generation → restart owned units → fresh B2 observation →
-reopen. Settle any uncertain issuer journal with B11 first; refresh refuses
-while unsettled and never rewrites that journal. Preserve rate-limit state,
-home/control-plane/connector/node identities and consumed marker. Rollback
-never restores an old invite; fixed DNS-SAN/trust rules remain.
-Why no founder: the approved address-change flow and identities are unchanged.
+`RefreshHomeAddress()` has no input and one new polkit action,
+`ai.happyranch.remote-access.refresh-home-address`, with fresh `auth_admin`
+authorization on every call, never `_keep`. It shares B9's original 480-second
+budget, live caller revalidation, mutation slot and activation-directory flock.
+The kernel LAN selector used for address detection derives the new address;
+unchanged, missing, ambiguous or unsettled state refuses. No caller address,
+bridge command, CLI command or web button is added by this helper slice.
+
+The root-only `home-refresh-txn@1` record lives at
+`/var/lib/happyranch-remote-access/home-refresh-txn.json`, 0600 under the existing
+0700 parent. It retains protected old/new complete member sets and the terminal
+commit/rollback decision. No issuer, trust, approval, consumed-marker, rate/window,
+CA or node database snapshot belongs in undo. B10 cancellation is irreversible;
+pre-existing uncertain issuer work must first be settled by B11. Host/control-
+plane/connector/node identities, approvals and `home_endpoint` stay unchanged.
+The same-CA leaf has a DNS SAN only. Renew it only when already due under the
+existing materializer rules; an expired/invalid prior pair refuses before closure
+because it cannot supply a usable rollback base. Never generate a new CA.
+
+Flow: close ceremonies → acknowledge the private closure → B10 cancel → prove
+owned units quiescent → renew only if due → migrate exact owned UFW tuples →
+publish Headscale listen/DERP config, derp.yaml, sidecar control_tls.dial_ip and
+home_binding generation, issuer config and digest-bound publication/activation
+records as one new generation → restart owned units → fresh file/rule/service/
+node/TLS and kernel selection observations → durable terminal → reopen.
+Pre-commit failure compensates the complete prior set and freshly verifies it;
+post-commit reply loss reconciles the committed set without another generation.
+Failed compensation retains undo and closed admission for the same freshly
+authorized method to recover; it never restores an old invite.
+
+Ceremony admission uses two NEW root:root 0644 nonsecret files: the constant
+`/etc/happyranch/home-refresh.required` expectation marker and
+`/etc/happyranch/home-refresh/admission.json` under a NEW root:root 0755 directory.
+The marker is file/parent-fsynced before that directory is created. Its pending
+publication also closes admission. The record contains only format, operation
+ID, generation and open/closed state. Services have no writer and need not read
+the protected activation parent. Genuine legacy absence of both marker and
+record directory permits ceremonies. Once expected, absent directory/record,
+pending publication, corruption, unreadability, unsafe owner/mode/link or marker
+loss refuses ceremonies, including after reconstructing the service. A durable
+open record replaces closed; refresh never unlinks the expectation to reopen.
+No existing file/directory mode changes.
+
+Private `refresh-close@1` / `refresh-reopen@1` control operations use only
+the existing root-peer private control channel and authentication. They add no
+caller, socket, D-Bus method, polkit permission or daemon route. Reopen preparation
+acknowledges the matching still-closed operation/generation; only the helper's
+durable terminal publication makes admission effectively open. Reserve, issue,
+redeem, approve and complete check the deny-only fence under existing mutation
+serialization. Approved-device access is independent of it.
+
+Refresh's materializer/native command worker reuses the UFW scoped supervisor.
+That independent holder inherits the same activation-directory flock, binds
+parent death to cleanup, and subreaps the worker group and every descendant
+before acknowledging or dropping custody. Neither killing the direct child nor
+an absent PID proves settlement. Effects use the earlier of their existing cap
+and the original operation deadline; expiry starts no new forward effect, while
+cleanup retains custody through positive reaping. Other lifecycle native runners
+are unchanged. Before restore/start, exact owned-unit Job, ActiveState/SubState,
+ControlPID/ControlGroup and service MainPID observations must positively settle;
+`systemctl` exit alone is insufficient. Pending/unknown settlement keeps admission
+closed and recoverable; it cannot authorize compensation, reopening or slot release.
 
 **B14 — Fixed-policy renewal timer.**
 `happyranch-remote-access-policy-renew.service` is root, oneshot, with no
@@ -4574,7 +4625,7 @@ the succeeded outcome and consumed issuer journal remain; append uncertain
 before the sole uncertain error, without delivering invite text.
 B16 adds no audit-specific public method. I5a exposes the seven lifecycle/invite
 methods with unchanged admission; Linux CLI consumers are I5b and bridge consumers
-are I5c. RefreshHomeAddress remains absent and B13-deferred.
+are I5c. B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred.
 The closed event spellings are
 `activation`, `invite_issued`, `invite_cancelled`, `invite_recovered`,
 `invite_expired`, `device_approved`, `device_rejected`, `device_revoked`, `refresh`,

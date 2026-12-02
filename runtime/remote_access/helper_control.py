@@ -27,6 +27,7 @@ MAX_DEVICES = 32
 MUTATIONS = {'ApprovePending': 'approve-pending', 'RejectPending': 'reject-pending',
              'RevokeSelected': 'revoke-selected'}
 INVITE_MUTATIONS = frozenset({'invite-reserve@1', 'invite-invalidate@1', 'revoke-all@1'})
+REFRESH_OPERATIONS = frozenset({'refresh-close@1', 'refresh-reopen@1'})
 FAILURES = frozenset({'invalid-request', 'unknown-method', 'wrong-uid', 'unavailable',
                       'busy', 'denied', 'expired', 'changed', 'disconnected', 'host-state-unrecognized',
                       *('host-state-unrecognized-' + category for category in (
@@ -89,6 +90,24 @@ class InviteOperationAPI(Protocol):
     def reserve_invite(self, generation: int, digest: str, expires_at: int, *, deadline: float) -> int: ...
     def invalidate_invite(self, generation: int, *, deadline: float) -> int: ...
     def revoke_all(self, generation: int, *, deadline: float) -> int: ...
+
+
+@runtime_checkable
+class RefreshOperationAPI(Protocol):
+    def refresh_fence(self, operation_id: str, generation: int, *, reopening: bool, deadline: float) -> None: ...
+
+
+def _refresh_request(request: dict) -> tuple[str, int, float]:
+    if request.keys() != {'method', 'operation_id', 'generation', 'deadline'}:
+        raise Refused('invalid-request')
+    operation, generation, deadline = (request[k] for k in ('operation_id', 'generation', 'deadline'))
+    if (type(operation) is not str or len(operation) != 32
+            or any(c not in '0123456789abcdef' for c in operation)
+            or type(generation) is not int or generation < 0
+            or type(deadline) not in (int, float) or not math.isfinite(deadline)
+            or not time.monotonic() < deadline <= time.monotonic() + 120):
+        raise Refused('invalid-request')
+    return operation, generation, deadline
 
 
 def _invite_request(request: dict) -> tuple[int, float]:
@@ -242,6 +261,20 @@ class ControlHandler:
                         raise Refused('expired')
                     operation(record, captured.generation)
                     response = {'result': 'ok'}
+                elif isinstance(method, str) and method in REFRESH_OPERATIONS:
+                    operation, generation, deadline = _refresh_request(request)
+                    if not current.owned or not isinstance(self.operations, RefreshOperationAPI):
+                        raise Refused('unavailable')
+                    _send(connection, {'result': 'ready'})
+                    commit = _receive(connection)
+                    if commit != {'commit': True} or type(commit.get('commit')) is not bool:
+                        raise Refused('invalid-request')
+                    _refresh_request(request)
+                    if self.operations.status() != current:
+                        raise Refused('changed')
+                    self.operations.refresh_fence(operation, generation,
+                        reopening=method == 'refresh-reopen@1', deadline=deadline)
+                    response = {'result': 'ok'}
                 elif isinstance(method, str) and method in INVITE_MUTATIONS:
                     generation, deadline = _invite_request(request)
                     if not isinstance(self.operations, InviteOperationAPI):
@@ -349,6 +382,14 @@ class ControlClient:
     def revoke_all(self, generation: int, deadline: float, before_commit: Callable[[], None]) -> int:
         return self._invite_mutate({'method': 'revoke-all@1', 'expected_generation': generation,
                                     'deadline': deadline}, before_commit)
+
+    def refresh_fence(self, operation_id: str, generation: int, *, reopening: bool,
+                      deadline: float, before_commit: Callable[[], None]) -> None:
+        request = dict(method='refresh-reopen@1' if reopening else 'refresh-close@1',
+                       operation_id=operation_id, generation=generation, deadline=deadline)
+        _refresh_request(request)
+        if self._call(request, before_commit, unavailable_on_loss=True) != {'result': 'ok'}:
+            raise Refused('unavailable')
 
 
 class ControlListener:

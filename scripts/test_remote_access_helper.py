@@ -272,9 +272,9 @@ def venue(tmp_path: Any, request: Any, monkeypatch: Any) -> Any:
     ('ApprovePending', INTERFACE, GLib.Variant('(s)', ('secret-option',)), False, 'invalid-request'),
     ('ApprovePending', INTERFACE, None, True, 'invalid-request'),
     *[(method, INTERFACE, GLib.Variant('(s)', ('extra',)), False, 'invalid-request') for method in
-      ('Enable', 'Disable', 'ReplaceFailed', 'IssueInvite', 'CancelInvite', 'RecoverInvite', 'RetryPolicyRenewal')],
+      ('Enable', 'Disable', 'ReplaceFailed', 'IssueInvite', 'CancelInvite', 'RecoverInvite', 'RetryPolicyRenewal', 'RefreshHomeAddress')],
     *[(method, INTERFACE, None, False, 'unknown-method') for method in
-      ('EnableOwnServer', 'IssueOwnServerInvite', 'RefreshHomeAddress', 'Bogus')],
+      ('EnableOwnServer', 'IssueOwnServerInvite', 'RefreshHomeAddressWithAddress', 'Bogus')],
     ('ApprovePending', 'untrusted.Override', None, False, 'unknown-method'),
     ('ApprovePending', INTERFACE, GLib.Variant('(a{ss})', ({'env': 'SECRET'},)), False, 'invalid-request'),
 ])

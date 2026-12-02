@@ -127,7 +127,7 @@ class HomeLifecycleClient:
     """Fixed child transport; IssueInvite alone carries a private terminal secret."""
 
     def __init__(self, method: str, uid: int) -> None:
-        if method not in ('Enable', 'ReplaceFailed', 'Disable', 'IssueInvite', 'CancelInvite', 'RecoverInvite', 'RetryPolicyRenewal') or type(uid) is not int or uid < 1000:
+        if method not in ('Enable', 'ReplaceFailed', 'Disable', 'IssueInvite', 'CancelInvite', 'RecoverInvite', 'RetryPolicyRenewal', 'RefreshHomeAddress') or type(uid) is not int or uid < 1000:
             raise GenerationUnavailable()
         self.method, self.uid = method, uid
 
@@ -191,6 +191,16 @@ class HomeLifecycleClient:
             import happyranch_fixed_helper_invite as helper_invite
         return helper_invite.effect(LIFECYCLE_COMMAND, dict(method=self.method, uid=self.uid,
             step='renew', expected=expected, deadline=deadline), before_commit)
+
+    def refresh_address(self, expected: str, deadline: float, before_commit: Callable[[], None]) -> dict:
+        if self.method != 'RefreshHomeAddress' or not time.monotonic() < deadline <= time.monotonic() + 480:
+            raise GenerationUnavailable()
+        if __package__:
+            from . import helper_invite
+        else:
+            import happyranch_fixed_helper_invite as helper_invite
+        return helper_invite.effect(LIFECYCLE_COMMAND, dict(method=self.method, uid=self.uid,
+            step='refresh', expected=expected, deadline=deadline), before_commit)
 
     def replacement_status(self, remaining: float) -> bool:
         if self.method != 'ReplaceFailed':

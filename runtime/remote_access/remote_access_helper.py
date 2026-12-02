@@ -57,10 +57,11 @@ INTERFACE = BUS_NAME
 ACTION_PREFIX = 'ai.happyranch.remote-access.'
 AUTH_DEADLINE = _helper_lifecycle.AUTH_DEADLINE
 LIFECYCLE_ACTIONS = {'Enable': 'enable', 'ReplaceFailed': 'replace-failed', 'Disable': 'disable',
+                     'RefreshHomeAddress': 'refresh-home-address',
                      'RetryPolicyRenewal': 'retry-policy-renewal',
                      **_helper_invite.METHODS}
 TERMINAL_METHODS = frozenset({'Enable', 'Disable', 'ReplaceFailed', 'CancelInvite',
-                             'RecoverInvite', 'RetryPolicyRenewal'})
+                             'RecoverInvite', 'RetryPolicyRenewal', 'RefreshHomeAddress'})
 IDLE_SECONDS = 60.0
 SERVICE_PATHS = tuple('/' + parent + '/happyranch-' + service
     for parent in ('var/lib', 'run') for service in ('headscale', 'connector', 'tsnet-sidecar'))
@@ -642,6 +643,7 @@ class RemoteAccessHelper:
             verb = {'Enable': 'Enable home remote access', 'ReplaceFailed':
                     'Replace failed remote access; existing pairings will be lost',
                     'Disable': 'Turn off home remote access and revoke all devices',
+                    'RefreshHomeAddress': 'Refresh the home remote access address',
                     'CancelInvite': 'Cancel the current home remote access invite',
                     'RecoverInvite': 'Recover the current home remote access invite',
                     'RetryPolicyRenewal': 'Retry the fixed home remote access policy renewal',
@@ -774,6 +776,9 @@ class RemoteAccessHelper:
             context.pop_thread_default()
 
     def _run_lifecycle(self, operation: object) -> None:
+        if operation.capture.method == 'RefreshHomeAddress':
+            self._run_address_refresh(operation)
+            return
         if operation.capture.method == 'RetryPolicyRenewal':
             self._run_policy_renewal(operation)
             return
@@ -939,6 +944,53 @@ class RemoteAccessHelper:
                     if firewall is not None:
                         self.lifecycle_result['firewallWarning'] = firewall
                     self.release(capture)
+
+    def _run_address_refresh(self, operation: object) -> None:
+        capture = operation.capture
+        result = {'outcome': 'refused'}
+        intent, dispatched = None, False
+        try:
+            with self.effect_guard(capture):
+                operation._revalidate()
+                label = '-'.join(str(byte) for byte in os.urandom(12))
+                intent = self.audit.intent(_home_audit.Event.REFRESH,
+                    intent_id='intent-' + label, operation_id='op-' + label)
+
+                def before_commit() -> None:
+                    if self.cancelled or self.inflight is not capture:
+                        raise Refused('disconnected')
+                    operation._revalidate()
+
+                before_commit()
+                dispatched = True
+                result = operation.generations.refresh_address(capture.generation,
+                    operation.budget.deadline, before_commit)
+                if (type(result) is not dict or set(result) != {'outcome'}
+                        or result['outcome'] not in ('complete', 'rolled_back', 'uncertain')):
+                    raise Refused('unavailable')
+                if result['outcome'] == 'uncertain':
+                    self.audit.uncertain(intent)
+                else:
+                    self.audit.outcome(intent, _home_audit.Outcome.SUCCEEDED if result['outcome'] == 'complete'
+                                       else _home_audit.Outcome.FAILED)
+                before_commit()
+                operation.budget.remaining()
+        except Exception:
+            result = {'outcome': 'uncertain' if dispatched else 'refused'}
+            if intent is not None:
+                try:
+                    self.audit.uncertain(intent) if dispatched else self.audit.outcome(intent, _home_audit.Outcome.REFUSED)
+                except Exception:
+                    pass
+        finally:
+            self.lifecycle_result = result
+            try:
+                self._emit_enable_terminal(operation, result['outcome'],
+                    None if result['outcome'] == 'complete' else result['outcome'])
+            except Exception:
+                pass
+            finally:
+                self.release(capture)
 
     def _run_policy_renewal(self, operation: object) -> None:
         capture = operation.capture

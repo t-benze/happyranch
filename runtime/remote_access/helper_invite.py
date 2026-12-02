@@ -69,7 +69,8 @@ def effect(command: tuple[str, ...], request: dict,
         process.stdin.flush()
         # Issuance may expire the minter's existing <=128 usable keys, with
         # before/after live checks for each. B11 keeps its original bound.
-        frames = 272 if request.get('method') == 'IssueInvite' else 16
+        frames = (2048 if request.get('method') == 'RefreshHomeAddress' else
+                  272 if request.get('method') == 'IssueInvite' else 16)
         for _ in range(frames):  # Finite boundaries on the SAME deadline, never a retry.
             value = (read_frame(process.stdout.fileno(), deadline, limit=6144)
                      if request.get('method') == 'IssueInvite' else

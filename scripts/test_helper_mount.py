@@ -743,6 +743,7 @@ class Variant:
 
 PUBLIC_LIFECYCLE = {
     'Enable': 'enable', 'ReplaceFailed': 'replace-failed', 'Disable': 'disable',
+    'RefreshHomeAddress': 'refresh-home-address',
     'RetryPolicyRenewal': 'retry-policy-renewal', 'IssueInvite': 'issue-invite',
     'CancelInvite': 'cancel-invite', 'RecoverInvite': 'recover-invite',
 }
@@ -883,7 +884,7 @@ def test_public_lifecycle_refusal_has_no_effect_or_audit(
     if case == 'input': v.message.get_signature = lambda: 's'
     if case == 'fd': v.message.get_unix_fd_list = lambda: SimpleNamespace(get_length=lambda: 1)
     if case == 'interface': v.message.get_interface = lambda: 'untrusted.Interface'
-    if case == 'unknown': v.message.get_member = lambda: 'RefreshHomeAddress'
+    if case == 'unknown': v.message.get_member = lambda: 'RefreshHomeAddressWithAddress'
     if case == 'sender': v.message.get_sender = lambda: 'caller.selected'
     if case == 'uid':
         # Native credential lookup succeeds, but the B8 release-owner pin differs.
@@ -1869,7 +1870,8 @@ def invite_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(b.home_admin, '_locked', lock)
     v.helper.clock = time.monotonic
     token = dict(uid=1000, generation=7, operation='b' * 32, configuration='c' * 64, ca='d' * 64)
-    child = b.HelperInviteBackend(SimpleNamespace(root=tmp_path, root_owner=(os.getuid(), os.getgid())))
+    (tmp_path / 'etc/happyranch').mkdir(parents=True, exist_ok=True)
+    child = b.HelperInviteBackend(backend.ManagedInstaller(root=tmp_path, root_owner=(os.getuid(), os.getgid())))
     monkeypatch.setattr(child, '_config', lambda uid: (token, issuer._config))
     control.status = Mock(side_effect=lambda: SimpleNamespace(owned=True, release_uid=1000,
                                                             generation=trust.snapshot()[1]))
@@ -2181,7 +2183,8 @@ def issue_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
             held.pop()
     monkeypatch.setattr(b.home_admin, '_locked', lock)
     token = dict(uid=1000, generation=7, operation='b' * 32, configuration='c' * 64, ca='d' * 64)
-    child = b.HelperInviteBackend(SimpleNamespace(root=tmp_path, root_owner=(os.getuid(), os.getgid())))
+    (tmp_path / 'etc/happyranch').mkdir(parents=True, exist_ok=True)
+    child = b.HelperInviteBackend(backend.ManagedInstaller(root=tmp_path, root_owner=(os.getuid(), os.getgid())))
     monkeypatch.setattr(child, '_config', lambda uid: (token, issuer._config))
     control = SimpleNamespace(status=Mock(side_effect=lambda: SimpleNamespace(
         owned=True, release_uid=1000, generation=trust.snapshot()[1])))

@@ -296,6 +296,18 @@ class _HelperOperations:
     def revoke_all(self, generation: int, *, deadline: float) -> int:
         return self._invites().revoke_all(generation, deadline=deadline)
 
+    def refresh_fence(self, operation_id: str, generation: int, *, reopening: bool, deadline: float) -> None:
+        # The existing ControlHandler already owns this manager's mutation
+        # lock and root-peer handshake. Acknowledgement never writes or opens
+        # admission; the root terminal publication is its only clearing path.
+        fence = self.supervisor._home_ceremony_fence
+        if fence is None or time.monotonic() >= deadline:
+            raise helper_control.Refused('unavailable')
+        value = fence.read()
+        if (value is None or value['operation_id'] != operation_id
+                or value['generation'] != generation or value['state'] != 'closed'):
+            raise helper_control.Refused('changed')
+
     def _state(self) -> tuple[TrustState, int]:
         store = self.supervisor.state_store
         if not isinstance(store, AtomicFileTrustStateStore):
@@ -491,6 +503,8 @@ class ConnectorSupervisor:
         self._registry: StreamRegistry | None = None
         self._pairing_manager: PairingManager | None = None
         self._pinned_pairing_manager: PinnedPairingManager | None = None
+        self._home_ceremony_admission: Callable[[], None] | None = None
+        self._home_ceremony_fence = None
         self._control_listener: helper_control.ControlListener | None = None
         self._control_incomplete = False
         # The revocation epoch the run loop has already reconciled (streams
@@ -771,6 +785,7 @@ class ConnectorSupervisor:
                 self._pinned_pairing_manager = PinnedPairingManager(
                     state_store=self.state_store, identity=self._configured_identity(),
                     registry=self.registry, now_fn=self._now_fn,
+                    ceremony_admission=self._home_ceremony_admission,
                 )
             pairing = self._pinned_pairing_manager
             ctx_factory = make_pinned_context_factory(
@@ -1214,6 +1229,9 @@ class ConnectorSupervisor:
                 admission = HomeProfileAdmission(ManagedInstaller())
                 if foreground:
                     admission.foreground(self.config)
+                    from runtime.remote_access.home_refresh_fence import CeremonyFence
+                    self._home_ceremony_fence = CeremonyFence()
+                    self._home_ceremony_admission = self._home_ceremony_fence.require_open
                 else:
                     admitted = admission.require()
                     raw = admission.io._json(admitted.files["connector.json"])

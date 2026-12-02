@@ -92,13 +92,14 @@ class HomeActivationBackend:
     def _firewall(self) -> HomeLANFirewall:
         return HomeLANFirewall(self._transactions, deadline=self._deadline)
 
-    def _compose(self, receipt: HomeActivationReceipt, *, defer_policy_expiry: bool = False) -> tuple[
+    def _compose(self, receipt: HomeActivationReceipt, *, defer_policy_expiry: bool = False,
+                 allow_due_leaf: bool = False) -> tuple[
             HomeActivationCoordinator, HomeActivationRecovery, HomeObserver]:
         binding = dict(expected_generation=receipt.activation_generation,
                        expected_operation_id=receipt.operation_id)
         config = HomeLiveConfigOwner(io=self._io, **binding)
         owner = HomeActivationOwner(io=self._io, config_owner=config,
-                                    defer_policy_expiry=defer_policy_expiry, **binding)
+                                    defer_policy_expiry=defer_policy_expiry, allow_due_leaf=allow_due_leaf, **binding)
         coordinator = HomeActivationCoordinator(owner=owner, root=self._io.root,
                                                 root_owner=self._io.root_owner)
         recovery = HomeActivationRecovery(owner=owner, admin=owner._admin,
@@ -400,14 +401,22 @@ class HelperLifecycleBackend:
             and (candidate.journal_generation or candidate.inventory_generation) is not None)}
 
     def capture(self, method: str, uid: int) -> str:
+        if method == 'RefreshHomeAddress':
+            from runtime.remote_access.home_address_refresh import HomeAddressRefresh
+            return HomeAddressRefresh.capture(self.io, uid)
         if method in ('IssueInvite', 'CancelInvite', 'RecoverInvite'):
             if self.store.current() is None:
                 # Absence alone is not a clean/off proof. Reuse strict
                 # retained staging recognition before refusing any invite.
                 self.capture('Enable', uid)
                 raise GenerationUnavailable('not_applicable')
+            if method == 'IssueInvite':
+                from runtime.remote_access.home_refresh_fence import CeremonyFence
+                CeremonyFence(root=self.io.root, root_owner=self.io.root_owner).require_open()
             from runtime.remote_access.helper_invite_backend import HelperInviteBackend
             return HelperInviteBackend(self.io).capture(uid)
+        from runtime.remote_access.home_address_refresh import refuse_unsettled
+        refuse_unsettled(self.io)
         receipt = self.store.current()
         activation = None
         generation = None
@@ -570,7 +579,7 @@ class HelperLifecycleBackend:
     def dispatch(self, method: str, uid: int, step: str, expected: str | None, *,
                  revoke_succeeded: bool = False, deadline: float | None = None,
                  before_commit: Callable[[], None] | None = None) -> dict:
-        if method not in ('Enable', 'ReplaceFailed', 'Disable', 'RetryPolicyRenewal') or type(uid) is not int or uid < 1000:
+        if method not in ('Enable', 'ReplaceFailed', 'Disable', 'RetryPolicyRenewal', 'RefreshHomeAddress') or type(uid) is not int or uid < 1000:
             raise ActivationRefused()
         if type(revoke_succeeded) is not bool or (revoke_succeeded and (method, step) != ('Disable', 'cleanup')):
             raise ActivationRefused()
@@ -601,6 +610,11 @@ class HelperLifecycleBackend:
             return self._recorded_firewall(uid, self.setup_status(uid))
         if type(expected) is not str or self.capture(method, uid) != expected:
             raise ActivationRefused()
+        if method == 'RefreshHomeAddress' and step == 'refresh':
+            if deadline is None or before_commit is None:
+                raise ActivationRefused()
+            from runtime.remote_access.home_address_refresh import HomeAddressRefresh
+            return HomeAddressRefresh(self.io, deadline=deadline, before_commit=before_commit).run(uid, expected)
         if method == 'RetryPolicyRenewal' and step == 'renew':
             if deadline is None or before_commit is None or time.monotonic() >= deadline:
                 raise ActivationRefused()
@@ -932,6 +946,10 @@ def helper_main() -> int:
             # executable search omits /usr/sbin on Debian/Ubuntu.
             if argv[0] in ('useradd', 'userdel', 'groupdel'):
                 argv = ['/usr/sbin/' + argv[0], *argv[1:]]
+            if request.get('method') == 'RefreshHomeAddress' and request.get('step') == 'refresh':
+                from runtime.remote_access.home_address_refresh import run_native
+                return run_native(argv, timeout=min(timeout, remaining), deadline=deadline,
+                    custody_fd=getattr(io, '_home_refresh_custody_fd', None), **kwargs)
             return _default_run(argv, timeout=min(timeout, remaining), **kwargs)
         manager = SystemdServiceManager(system=True, run=run)
         io = ManagedInstaller(layout='deb', manager=manager, run=run)
@@ -940,7 +958,7 @@ def helper_main() -> int:
             from runtime.remote_access.helper_invite_backend import HelperInviteBackend
             result = HelperInviteBackend(io).dispatch(**request, deadline=deadline,
                                                       before_commit=lambda: confirm(deadline))
-        elif request['method'] == 'RetryPolicyRenewal':
+        elif request['method'] in ('RetryPolicyRenewal', 'RefreshHomeAddress'):
             from runtime.remote_access.helper_invite import confirm
             result = HelperLifecycleBackend(io).dispatch(**request, deadline=deadline,
                 before_commit=lambda: confirm(deadline))
@@ -956,7 +974,7 @@ def helper_main() -> int:
             log_lifecycle_failure(error, action='disable' if request['method'] == 'Disable' else 'replace-failed',
                                   step=request['step'])
         if (type(request) is dict and request.get('method') in (
-                'Enable', 'Disable', 'ReplaceFailed', 'IssueInvite', 'CancelInvite', 'RecoverInvite')
+                'Enable', 'Disable', 'ReplaceFailed', 'IssueInvite', 'CancelInvite', 'RecoverInvite', 'RefreshHomeAddress')
                 and request.get('step') == 'capture'):
             if request['method'] == 'Enable':
                 log_enable_refusal(error, child=True)

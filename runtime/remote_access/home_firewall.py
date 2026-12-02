@@ -149,6 +149,9 @@ if os.getppid() != int(sys.argv[2]):
     raise SystemExit(1)
 request = json.load(sys.stdin)
 deadline = request['deadline']
+limit = int(sys.argv[3]) if len(sys.argv) == 4 else 1024
+if limit not in (1024, 100000):
+    raise RuntimeError('native output limit')
 if cancelled or time.monotonic() >= deadline:
     raise SystemExit(1)
 worker = subprocess.Popen(('/usr/bin/python3', '-I', '-c', sys.argv[1]),
@@ -164,19 +167,23 @@ try:
         if cancelled or remaining <= 0:
             raise TimeoutError('firewall')
         try:
-            chunk = os.read(worker.stdout.fileno(), 1025)
+            chunk = os.read(worker.stdout.fileno(), min(4096, limit + 1))
         except BlockingIOError:
             chunk = b''
         output += chunk
-        if len(output) > 1024:
+        if len(output) > limit:
             raise RuntimeError('firewall output')
         # Keep the group leader unreaped until killpg: its PID/PGID cannot be
         # recycled into an unrelated process group while we signal descendants.
         if os.waitid(os.P_PID, worker.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
-            try:
-                output += os.read(worker.stdout.fileno(), 1025)
-            except BlockingIOError:
-                pass
+            while len(output) <= limit:
+                try:
+                    chunk = os.read(worker.stdout.fileno(), min(4096, limit + 1))
+                except BlockingIOError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
             break
         time.sleep(min(.01, remaining))
 finally:
@@ -195,7 +202,7 @@ finally:
         except ChildProcessError:
             break
     # All descendants were adopted by this subreaper and have now been reaped.
-if cancelled or worker.returncode != 0 or len(output) > 1024 or time.monotonic() >= deadline:
+if cancelled or worker.returncode != 0 or len(output) > limit or time.monotonic() >= deadline:
     raise SystemExit(1)
 sys.stdout.buffer.write(output)
 '''

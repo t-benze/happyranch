@@ -1,0 +1,771 @@
+"""Private B13 ready-to-ready transaction, owned by the fixed root helper.
+
+The activation operation is retained: it owns the consumed node enrollment.
+This separate journal owns address publication/undo, never trust or issuer undo.
+Only a durable terminal decision permits the root helper to open the fence.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+import socket
+import ssl
+import stat
+import subprocess
+import time
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable, Iterator
+
+from runtime.remote_access import headscale_service as headscale, home_refresh_fence
+from runtime.remote_access.home_activation import ACTIVATION_PATH, HomeActivationReceipt, _signature
+from runtime.remote_access.home_activation_txn import TRANSACTION_PATH, Effect, HomeActivationTransaction
+from runtime.remote_access.home_firewall_record import FirewallRecord
+from runtime.remote_access.home_headscale import select_lan_dial_ip
+from runtime.remote_access.installer import HOME_ISSUER, ManagedInstaller
+
+DIRECTORY = 'var/lib/happyranch-remote-access'
+NAME = 'home-refresh-txn.json'
+PATH = '/' + DIRECTORY + '/' + NAME
+_PUBLICATION = '/' + DIRECTORY + '/headscale-publication.json'
+_SIDECAR = '/etc/happyranch/sidecar.json'
+_ISSUER = '/etc/happyranch/invite-issuer.json'
+_STAGING = '/' + headscale.HOME_CA
+_SERVED = '/' + headscale.CUSTODY[0]
+MEMBERS = (ACTIVATION_PATH, TRANSACTION_PATH, _PUBLICATION,
+           _SERVED + '/config.yaml', _SERVED + '/derp.yaml', _SIDECAR, _ISSUER,
+           _STAGING + '/leaf.key', _STAGING + '/leaf.pem',
+           _SERVED + '/server.key', _SERVED + '/server.crt')
+_UNITS = ('happyranch-headscale.service', 'happyranch-managed.target', 'happyranch-tsnet-sidecar.service',
+          'happyranch-connector.service', 'happyranch-release-verifier.socket',
+          'happyranch-release-verifier.service')
+_TERMINAL = ('committed', 'rolled_back')
+
+# Private refresh runner only. The existing UFW holder owns this worker's
+# process group and inherits the SAME activation-directory flock. It sends no
+# result until native descendants have settled, including after backend death.
+_NATIVE_WORKER = r'''
+import base64, json, os, subprocess, sys, time
+request = json.load(sys.stdin)
+data = request['input']
+process = subprocess.Popen(request['argv'],
+    stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+if data is not None:
+    process.stdin.write(base64.b64decode(data, validate=True))
+    process.stdin.close()
+os.set_blocking(process.stdout.fileno(), False)
+output = b''
+while True:
+    try:
+        chunk = os.read(process.stdout.fileno(), 4096)
+    except BlockingIOError:
+        chunk = b''
+    output += chunk
+    if len(output) > 65536:
+        raise RuntimeError('native output')
+    if process.poll() is not None:
+        while len(output) <= 65536:
+            try:
+                chunk = os.read(process.stdout.fileno(), 4096)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            output += chunk
+        break
+    time.sleep(.01)
+if len(output) > 65536:
+    raise RuntimeError('native output')
+code = process.wait()
+print(json.dumps(dict(code=code, output=base64.b64encode(output).decode('ascii'))))
+'''
+
+
+def run_native(argv: list[str], *, timeout: float, deadline: float, custody_fd: int,
+               input_bytes: bytes | None = None) -> tuple[int, str | bytes]:
+    """Retain refresh custody independently of the killable backend process."""
+    from runtime.remote_access.home_firewall import _SUPERVISOR
+    until = min(deadline, time.monotonic() + timeout)
+    if (until <= time.monotonic() or type(custody_fd) is not int
+            or (input_bytes is not None and len(input_bytes) > 65536)):
+        raise RefreshRefused()
+    process = subprocess.Popen(('/usr/bin/python3', '-I', '-c', _SUPERVISOR,
+        _NATIVE_WORKER, str(os.getpid()), '100000'), stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(custody_fd,),
+        env={'LC_ALL': 'C', 'LANG': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}, cwd='/')
+    try:
+        output, _ = process.communicate(_json(dict(argv=argv, deadline=until,
+            input=None if input_bytes is None else _encode(input_bytes))),
+            timeout=max(.001, until - time.monotonic()))
+    except BaseException:
+        # Never kill the holder. It retains custody until its subreaper has
+        # positively waited for every descendant, even beyond the effect budget.
+        process.terminate()
+        process.communicate()
+        raise
+    if process.returncode != 0 or len(output) > 100000 or time.monotonic() >= until:
+        raise RefreshRefused()
+    value = json.loads(output)
+    if (type(value) is not dict or value.keys() != {'code', 'output'}
+            or type(value['code']) is not int or type(value['output']) is not str):
+        raise RefreshRefused()
+    data = _bytes(value['output'])
+    if len(data) > 65536:
+        raise RefreshRefused()
+    return value['code'], data if input_bytes is not None else data.decode('utf-8', errors='strict')
+
+
+class RefreshRefused(ValueError):
+    def __init__(self) -> None:
+        super().__init__('home_refresh_refused')
+
+
+def _hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _encode(data: bytes) -> str:
+    return base64.b64encode(data).decode('ascii')
+
+
+def _bytes(data: str) -> bytes:
+    return base64.b64decode(data, validate=True)
+
+
+def _json(value: dict) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+
+
+def read_record(io: ManagedInstaller) -> dict | None:
+    """Read only the final protected decision; never interpret pending as commit."""
+    with io._publication_parent(DIRECTORY) as (parent, check):
+        try:
+            data = io._read_file(parent, NAME, owner=io.root_owner, mode=0o600)
+        except FileNotFoundError:
+            io._headscale_no_pending(parent, NAME)
+            check()
+            return None
+        record = io._json(data)
+        if (record.keys() != {'format', 'operation_id', 'capture', 'uid', 'phase', 'selection',
+                             'members', 'units', 'renewal', 'cancelled', 'cancel_attempted', 'issuer', 'firewall'}
+                or record['format'] != 'home-refresh-txn@1'
+                or type(record['operation_id']) is not str or len(record['operation_id']) != 32
+                or any(c not in '0123456789abcdef' for c in record['operation_id'])
+                or type(record['uid']) is not int or record['uid'] < 1000
+                or record['phase'] not in ('owned', 'renewing', 'publishing', 'verifying',
+                                           'rollback', *_TERMINAL)
+                or type(record['capture']) is not str or len(record['capture']) > 2048
+                or type(record['members']) is not dict or set(record['members']) != set(MEMBERS)
+                or type(record['units']) is not dict or set(record['units']) != set(_UNITS)
+                or type(record['renewal']) is not bool or type(record['cancelled']) is not bool
+                or type(record['cancel_attempted']) is not bool
+                or type(record['firewall']) is not dict):
+            raise RefreshRefused()
+        for path, member in record['members'].items():
+            if (type(member) is not dict or member.keys() != {'owner', 'mode', 'old', 'new', 'signature'}
+                    or type(member['owner']) is not list or len(member['owner']) != 2
+                    or any(type(v) is not int or v < 0 for v in member['owner'])
+                    or type(member['mode']) is not int or member['mode'] not in (0o600, 0o640)
+                    or type(member['signature']) is not list or len(member['signature']) != 9
+                    or not 0 < len(_bytes(member['old'])) <= 65536
+                    or (member['new'] is not None and not 0 < len(_bytes(member['new'])) <= 65536)):
+                raise RefreshRefused()
+        previous = HomeActivationReceipt.parse(_bytes(record['members'][ACTIVATION_PATH]['old']))
+        if previous.phase != 'ready' or previous.release_uid != record['uid']:
+            raise RefreshRefused()
+        if any(value not in ('active', 'inactive', 'absent') for value in record['units'].values()):
+            raise RefreshRefused()
+        check()
+        return record
+
+
+def refuse_unsettled(io: ManagedInstaller) -> None:
+    try:
+        record = read_record(io)
+    except FileNotFoundError:
+        return  # Legacy clean installation before the protected parent exists.
+    if (record is not None and record['phase'] not in _TERMINAL
+            and getattr(io, '_active_home_refresh', None) != record['operation_id']):
+        raise RefreshRefused()
+
+
+class HomeAddressRefresh:
+    def __init__(self, io: ManagedInstaller, *, deadline: float,
+                 before_commit: Callable[[], None]) -> None:
+        from runtime.remote_access.home_activation_backend import HomeActivationBackend
+        self.io, self.deadline, self.live = io, deadline, before_commit
+        self.backend = HomeActivationBackend(io=io, deadline=deadline)
+        self.record: dict | None = None
+        self.directory: int | None = None
+
+    @contextmanager
+    def _custody(self) -> Iterator[int]:
+        with self.backend._transactions.locked() as directory:
+            self.io._home_refresh_custody_fd = directory
+            try:
+                yield directory
+            finally:
+                self.io._home_refresh_custody_fd = None
+
+    def _budget(self, maximum: float = 30.0) -> float:
+        remaining = min(maximum, self.deadline - time.monotonic())
+        if remaining <= 0:
+            raise RefreshRefused()
+        return remaining
+
+    def _live(self) -> None:
+        self._budget()
+        self.live()
+        self._budget()
+
+    @staticmethod
+    def _selection() -> dict:
+        from runtime.remote_access.home_firewall import selected_subnet
+        interfaces, routes = headscale.collect_lan_inventory()
+        address = select_lan_dial_ip(interfaces, routes)
+        selected = [route for route in routes if route.source_ip == address]
+        if len(selected) != 1:
+            raise RefreshRefused()
+        interface = next(i for i in interfaces if i.index == selected[0].interface_index)
+        subnet = selected_subnet(address)
+        if subnet is None:
+            raise RefreshRefused()
+        return dict(address=address, index=interface.index, up=interface.up,
+                    prefixes=list(interface.prefix_lengths), addresses=list(interface.addresses), subnet=subnet)
+
+    @staticmethod
+    def capture(io: ManagedInstaller, uid: int) -> str:
+        from runtime.remote_access.home_activation import HomeActivationStore
+        record = read_record(io)
+        if record is not None:
+            if record['uid'] != uid:
+                raise RefreshRefused()
+            if record['phase'] not in _TERMINAL:
+                return record['capture']
+        receipt = HomeActivationStore(root=io.root, root_owner=io.root_owner).current()
+        if receipt is None or receipt.phase != 'ready' or receipt.release_uid != uid:
+            raise RefreshRefused()
+        selection = HomeAddressRefresh._selection()
+        if record is not None and selection == record['selection']:
+            # Stable across our own publication and outer terminal settlement.
+            return record['capture']
+        if selection['address'] == receipt.dial_ip:
+            raise RefreshRefused()
+        return _json(dict(uid=uid, receipt=_hash(receipt.to_bytes()), selection=selection)).decode()
+
+    def _write_record(self) -> None:
+        data = _json(self.record)
+        if len(data) > 65536:
+            raise RefreshRefused()
+        with self.io._publication_parent(DIRECTORY) as (parent, check):
+            pending = '.' + NAME + '.pending'
+            try:
+                self.io._read_file(parent, pending, owner=self.io.root_owner, mode=0o600)
+            except FileNotFoundError:
+                pass
+            else:
+                # No member effect runs before its write-ahead record returns.
+                # The final record remains authoritative after an interrupted
+                # journal replacement, including a lost terminal-write reply.
+                os.unlink(pending, dir_fd=parent)
+                os.fsync(parent)
+            descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                 0o600, dir_fd=parent)
+            try:
+                os.fchown(descriptor, *self.io.root_owner)
+                os.fchmod(descriptor, 0o600)
+                with os.fdopen(descriptor, 'wb', closefd=False) as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(descriptor)
+                check()
+                os.replace(pending, NAME, src_dir_fd=parent, dst_dir_fd=parent)
+                os.fsync(parent)
+                check()
+            finally:
+                os.close(descriptor)
+
+    def _phase(self, phase: str) -> None:
+        self.record['phase'] = phase
+        self._write_record()
+
+    def _member(self, path: str, *, new: bool) -> bytes:
+        return _bytes(self.record['members'][path]['new' if new else 'old'])
+
+    def _read_member(self, path: str) -> tuple[bytes, tuple[int, ...]]:
+        item = self.record['members'][path]
+        relative, name = path.lstrip('/').rsplit('/', 1)
+        with self.io._publication_parent(relative) as (parent, check):
+            data = self.io._read_file(parent, name, owner=tuple(item['owner']), mode=item['mode'])
+            signature = _signature(os.stat(name, dir_fd=parent, follow_symlinks=False))
+            check()
+            return data, signature
+
+    def _publish_member(self, path: str, *, new: bool) -> None:
+        self._budget()
+        item = self.record['members'][path]
+        target = self._member(path, new=new)
+        other = item['old' if new else 'new']
+        current, signature = self._read_member(path)
+        if current == target:
+            return
+        if other is None or current != _bytes(other):
+            raise RefreshRefused()  # Never overwrite a foreign replacement.
+        if new and list(signature) != item['signature']:
+            raise RefreshRefused()
+        relative, name = path.lstrip('/').rsplit('/', 1)
+        pending = '.refresh-' + self.record['operation_id'] + '-' + name
+        with self.io._publication_parent(relative) as (parent, check):
+            try:
+                retained = self.io._read_file(parent, pending, owner=tuple(item['owner']), mode=item['mode'])
+            except FileNotFoundError:
+                pass
+            else:
+                if retained not in (target, current):
+                    raise RefreshRefused()
+                os.unlink(pending, dir_fd=parent)
+                os.fsync(parent)
+            descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                 item['mode'], dir_fd=parent)
+            try:
+                os.fchown(descriptor, *item['owner'])
+                os.fchmod(descriptor, item['mode'])
+                with os.fdopen(descriptor, 'wb', closefd=False) as stream:
+                    stream.write(target)
+                    stream.flush()
+                    os.fsync(descriptor)
+                check()
+                observed = self.io._read_file(parent, name, owner=tuple(item['owner']), mode=item['mode'])
+                if (observed != current or _signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != signature):
+                    raise RefreshRefused()
+                self.io._rename_provision_entry(parent, pending, name, updating=True)
+                os.fsync(parent)
+                check()
+            finally:
+                os.close(descriptor)
+        if self._read_member(path)[0] != target:
+            raise RefreshRefused()
+
+    def _certificate(self, receipt: HomeActivationReceipt) -> None:
+        """Validate a usable rollback pair, independently of renewal scheduling."""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.x509.oid import ExtendedKeyUsageOID
+        ca = self.io._headscale_ca_sources()
+        if ca is None or set(ca) != {'ca.pem', 'leaf.pem', 'leaf.key'}:
+            raise RefreshRefused()
+        root = x509.load_pem_x509_certificate(ca['ca.pem'])
+        leaf = x509.load_pem_x509_certificate(ca['leaf.pem'])
+        key = serialization.load_pem_private_key(ca['leaf.key'], password=None)
+        now = datetime.now(timezone.utc)
+        if (not root.not_valid_before_utc <= leaf.not_valid_before_utc <= now < leaf.not_valid_after_utc <= root.not_valid_after_utc
+                or leaf.not_valid_after_utc <= now + timedelta(seconds=self._budget(480))
+                or leaf.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+                or not leaf.extensions.get_extension_for_class(x509.KeyUsage).value.digital_signature
+                or list(leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value)
+                    != [x509.DNSName('control.happyranch.invalid')]
+                or list(leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value)
+                    != [ExtendedKeyUsageOID.SERVER_AUTH]
+                or leaf.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+                    != key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+                or _hash(root.public_bytes(serialization.Encoding.DER)) != receipt.ca_der_sha256):
+            raise RefreshRefused()
+        leaf.verify_directly_issued_by(root)
+        with self.io._publication_parent(headscale.CUSTODY[0]) as (parent, check):
+            for name, source in (('server.key', 'leaf.key'), ('server.crt', 'leaf.pem')):
+                if self.io._read_file(parent, name, owner=self.io._headscale_owner, mode=0o600) != ca[source]:
+                    raise RefreshRefused()
+            check()
+
+    def _capture_members(self, receipt: HomeActivationReceipt) -> dict:
+        owners = self.io._headscale_members()
+        owners.update({_SIDECAR: ((self.io.root_owner[0], self.io._service_owner[1]), 0o640)})
+        result = {}
+        for path in MEMBERS:
+            owner, mode = owners.get(path, (self.io.root_owner, 0o600))
+            relative, name = path.lstrip('/').rsplit('/', 1)
+            with self.io._publication_parent(relative) as (parent, check):
+                self.io._headscale_no_pending(parent, name)
+                data = self.io._read_file(parent, name, owner=owner, mode=mode)
+                signature = list(_signature(os.stat(name, dir_fd=parent, follow_symlinks=False)))
+                check()
+            result[path] = dict(owner=list(owner), mode=mode, old=_encode(data), new=_encode(data), signature=signature)
+        return result
+
+    def _units(self) -> dict:
+        result = {}
+        for name in _UNITS:
+            props = self._unit_properties(name)
+            if props.get('LoadState') == 'not-found' and self._unit_settled(name, props, inactive=True):
+                result[name] = 'absent'
+            elif props.get('LoadState') == 'loaded' and self._unit_settled(name, props):
+                result[name] = props['ActiveState']
+            else:
+                raise RefreshRefused()
+        if any(result[n] != 'active' for n in _UNITS[:-1]):
+            raise RefreshRefused()
+        return result
+
+    def _begin(self, uid: int, expected: str) -> None:
+        from runtime.remote_access.home_admission import HomeProfileAdmission
+        from runtime.remote_access.helper_invite_backend import HelperInviteBackend
+        from runtime.remote_access.invite_issuer import HomeInviteIssuer
+        admitted = HomeProfileAdmission(self.io).require()
+        receipt = admitted.receipt
+        if receipt.release_uid != uid:
+            raise RefreshRefused()
+        txn = self.backend._transactions.read_optional()
+        if txn is None or txn.phase != 'joined' or not txn.matches(receipt):
+            raise RefreshRefused()
+        self._certificate(receipt)
+        status = self.io._headscale_materializer('status')
+        if status['ca_fingerprint'] != receipt.ca_der_sha256:
+            raise RefreshRefused()
+        selection = self._selection()
+        if selection['address'] == receipt.dial_ip or self.capture(self.io, uid) != expected:
+            raise RefreshRefused()
+        invite_backend = HelperInviteBackend(self.io)
+        _, config = invite_backend._config(uid)
+        issuer = HomeInviteIssuer(config=config, minter=None, pairing=None,
+            state_dir=self.io.root / HOME_ISSUER, refresh_lineage=invite_backend._lineage())
+        if issuer.observe().phase in ('minting', 'uncertain'):
+            raise RefreshRefused()
+        previous_issuer = None if self.record is None else self.record['issuer']
+        self.record = dict(format='home-refresh-txn@1', operation_id=secrets.token_hex(16), capture=expected,
+            uid=uid, phase='owned', selection=selection, members=self._capture_members(receipt),
+            units=self._units(), renewal=status['renewal_due'], cancelled=False,
+            cancel_attempted=False, issuer=previous_issuer,
+            firewall=dict(old=None if txn.firewall is None else txn.firewall.to_dict(), new=None,
+                          added=[False, False], removed=[False, False]))
+        # Size/custody/readback failure here precedes any native/address effect.
+        self._write_record()
+        if read_record(self.io) != self.record:
+            raise RefreshRefused()
+
+    def _fence(self, *, opening: bool, receipt: HomeActivationReceipt) -> None:
+        home_refresh_fence.publish(self.io, operation_id=self.record['operation_id'],
+                                  generation=receipt.activation_generation, state='open' if opening else 'closed')
+
+    def _ack(self, receipt: HomeActivationReceipt, *, reopening: bool) -> None:
+        from runtime.remote_access.helper_control import ControlClient
+        self._live()
+        ControlClient().refresh_fence(self.record['operation_id'], receipt.activation_generation,
+            reopening=reopening, deadline=time.monotonic() + self._budget(110), before_commit=self._live)
+
+    def _cancel(self) -> None:
+        from runtime.remote_access.helper_invite_backend import HelperInviteBackend
+        from runtime.remote_access.invite_issuer import HomeInviteIssuer
+        backend = HelperInviteBackend(self.io)
+        uid = self.record['uid']
+        _, config = backend._config(uid)
+        issuer = HomeInviteIssuer(config=config, minter=None, pairing=None,
+            state_dir=self.io.root / HOME_ISSUER, refresh_lineage=backend._lineage())
+        if issuer.observe().phase in ('uncertain', 'minting'):
+            raise RefreshRefused()  # Explicit existing B11 recovery is required.
+        self.record['cancel_attempted'] = True
+        self._write_record()
+        result = backend.dispatch('CancelInvite', uid, 'recover', backend.capture(uid),
+            deadline=time.monotonic() + self._budget(110), before_commit=self._live)
+        if result not in (dict(outcome='complete', invite='cancelled', cleanup='complete'),
+                          dict(outcome='complete', invite='none', cleanup='not_needed')):
+            # B11 remains the only owner of unresolved issuer uncertainty.
+            raise RefreshRefused()
+        self.record['cancelled'] = True
+        _, config = backend._config(uid)
+        issuer = HomeInviteIssuer(config=config, minter=None, pairing=None,
+            state_dir=self.io.root / HOME_ISSUER, refresh_lineage=backend._lineage())
+        with issuer._recovery_record() as (_, current):
+            if current is not None and current['outcome'] != 'recovered':
+                raise RefreshRefused()
+            self.record['issuer'] = current
+        self._write_record()
+
+    def _unit_properties(self, name: str) -> dict:
+        if name not in _UNITS:
+            raise RefreshRefused()
+        process = (('MainPID', 'ControlPID', 'ControlGroup') if name.endswith('.service') else
+                   ('ControlPID', 'ControlGroup') if name.endswith('.socket') else ())
+        keys = ('LoadState', 'FragmentPath', 'DropInPaths', 'NeedDaemonReload',
+                'ActiveState', 'SubState', 'Job', *process)
+        props = self.io.manager.show_properties(name, keys)
+        loaded = props.get('LoadState') == 'loaded'
+        if (set(props) != set(keys) or props['LoadState'] not in ('loaded', 'not-found')
+                or props['FragmentPath'] != (str(self.io.root / 'etc/systemd/system' / name) if loaded else '')
+                or props['DropInPaths'] != '' or props['NeedDaemonReload'] != 'no'):
+            raise RefreshRefused()
+        return props
+
+    @staticmethod
+    def _unit_settled(name: str, props: dict, *, inactive: bool = False) -> bool:
+        if props['Job'] != '' or props.get('ControlPID', '0') != '0':
+            return False
+        if props['ActiveState'] == 'inactive':
+            return (props['SubState'] == 'dead' and props.get('ControlGroup', '') == ''
+                    and (not name.endswith('.service') or props['MainPID'] == '0'))
+        return (not inactive and props['ActiveState'] == 'active'
+                and (not name.endswith('.service') or props['MainPID'].isascii()
+                     and props['MainPID'].isdigit() and int(props['MainPID']) > 0))
+
+    def _settle_unit(self, name: str, *, inactive: bool = False) -> dict:
+        while True:
+            self._live()
+            props = self._unit_properties(name)
+            if self._unit_settled(name, props, inactive=inactive):
+                return props
+            # A systemctl client's exit does not settle a PID-1-owned job.
+            # Observe only this exact fixed unit, within the ORIGINAL budget.
+            time.sleep(min(.05, self._budget(.05)))
+
+    def _quiesce(self) -> None:
+        for name in reversed(_UNITS):
+            if self.record['units'][name] == 'absent':
+                continue
+            props = self._settle_unit(name)
+            if props['ActiveState'] == 'inactive':
+                continue
+            self.io.manager.stop(name, timeout=self._budget(50))
+            self._settle_unit(name, inactive=True)
+        # Dependency-induced work on an earlier unit cannot authorize restore.
+        for name in _UNITS:
+            if self.record['units'][name] != 'absent':
+                self._settle_unit(name, inactive=True)
+
+    def _render(self) -> HomeActivationReceipt:
+        from runtime.remote_access.home_live_config import _addition
+        old = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=False))
+        address = self.record['selection']['address']
+        new = replace(old, activation_generation=old.activation_generation + 1, dial_ip=address)
+        rendered = self.io._headscale_config(address)
+        for name, data in rendered.items():
+            self.record['members'][_SERVED + '/' + name]['new'] = _encode(data)
+        issuer = self.io._json(self._member(_ISSUER, new=False))
+        issuer['dial_ip'] = address
+        self.record['members'][_ISSUER]['new'] = _encode(_json(issuer))
+        sidecar = self._member(_SIDECAR, new=False)
+        end, addition = sidecar.rindex(b'}'), _addition(old)
+        if sidecar[end-len(addition):end] != addition:
+            raise RefreshRefused()
+        self.record['members'][_SIDECAR]['new'] = _encode(sidecar[:end-len(addition)] + _addition(new) + sidecar[end:])
+        digests = dict(old.member_digests)
+        for path in digests:
+            if path in self.record['members']:
+                digests[path] = _hash(self._member(path, new=True))
+        new = replace(new, member_digests=digests)
+        self.record['members'][ACTIVATION_PATH]['new'] = _encode(new.to_bytes())
+        publication = self.io._json(self._member(_PUBLICATION, new=False))
+        publication['dial_ip'] = address
+        for path in publication['files']:
+            if path in self.record['members']:
+                publication['files'][path] = _hash(self._member(path, new=True))
+        self.record['members'][_PUBLICATION]['new'] = _encode(_json(publication))
+        txn = HomeActivationTransaction.parse(self._member(TRANSACTION_PATH, new=False))
+        effects = tuple(Effect(e.name, e.state, {p: _hash(self._member(p, new=True))
+            if p in self.record['members'] else e.member_digests[p] for p in e.member_digests}) for e in txn.effects)
+        firewall = FirewallRecord.parse(self.record['firewall']['new'])
+        updated = replace(txn, activation_generation=new.activation_generation, dial_ip=address,
+                          effects=effects, firewall=firewall)
+        self.record['members'][TRANSACTION_PATH]['new'] = _encode(updated.to_bytes())
+        return new
+
+    def _renew(self) -> None:
+        if not self.record['renewal']:
+            return
+        self._phase('renewing')
+        self._live()
+        status = self.io._headscale_materializer('renew-leaf')
+        old = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=False))
+        if status['ca_fingerprint'] != old.ca_der_sha256 or status['renewal_due']:
+            raise RefreshRefused()
+        sources = self.io._headscale_ca_sources()
+        if sources is None:
+            raise RefreshRefused()
+        for staging, served in (('leaf.key', 'server.key'), ('leaf.pem', 'server.crt')):
+            self.record['members'][_STAGING + '/' + staging]['new'] = _encode(sources[staging])
+            self.record['members'][_SERVED + '/' + served]['new'] = _encode(sources[staging])
+        self._write_record()
+
+    def _firewall(self, *, undo: bool) -> None:
+        from runtime.remote_access import home_firewall
+        record = self.record['firewall']
+        old_receipt = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=False))
+        old = None if record['old'] is None else FirewallRecord.parse(record['old'])
+        new = None if record['new'] is None else FirewallRecord.parse(record['new'])
+        if not undo:
+            available = home_firewall.host_firewall.observe_ufw(timeout=self._budget(2)).availability
+            if available in ('absent', 'inactive'):
+                record['new'] = FirewallRecord(self.record['selection']['subnet'],
+                    ('skipped_ufw_' + available,) * 2).to_dict()
+                self._write_record()
+                return
+            if available != 'active':
+                raise RefreshRefused()
+            record['new'] = FirewallRecord(self.record['selection']['subnet'], ('added', 'added')).to_dict()
+            self._write_record()
+            new = FirewallRecord.parse(record['new'])
+        operations = ((old, old_receipt.dial_ip, 'add', 'removed'),
+                      (new, self.record['selection']['address'], 'remove', 'added')) if undo else (
+                      (new, self.record['selection']['address'], 'add', 'added'),
+                      (old, old_receipt.dial_ip, 'remove', 'removed'))
+        for spec, address, action, key in operations:
+            if spec is None or spec.subnet is None:
+                continue
+            for index in range(2):
+                owned = spec.states[index] == 'added'
+                if not owned or undo and not record[key][index]:
+                    continue
+                self._budget()
+                # Intent survives lost CLI reply; worker verifies exact tuples
+                # under UFW's lock and retains our activation-directory custody.
+                record[key][index] = True
+                self._write_record()
+                result = home_firewall._ufw(action, spec.subnet, address, index,
+                    timeout=self._budget(8), deadline=self.deadline, custody_fd=self.directory)
+                if action == 'add' and (not result['active'] or result['states'][index] not in ('missing', 'owned')):
+                    raise RefreshRefused()
+                if undo:
+                    record[key][index] = False
+                    self._write_record()
+
+    def _restart(self) -> None:
+        for name in _UNITS:
+            if self.record['units'][name] != 'absent':
+                self._settle_unit(name)
+        for name in _UNITS:
+            if self.record['units'][name] != 'active':
+                continue
+            self._live()
+            if self._settle_unit(name)['ActiveState'] == 'active':
+                continue
+            self.io.manager.start(name, timeout=self._budget(250))
+            if self._settle_unit(name)['ActiveState'] != 'active':
+                raise RefreshRefused()
+
+    def _verify(self, receipt: HomeActivationReceipt, *, old: bool) -> None:
+        from runtime.remote_access.home_admission import HomeProfileAdmission
+        if HomeProfileAdmission(self.io).require().receipt != receipt:
+            raise RefreshRefused()
+        self._certificate(receipt)
+        coordinator, _, observer = self.backend._compose(receipt, allow_due_leaf=old)
+        # Due scheduling is separate from validity. The rollback pair was
+        # independently validated above and must remain usable, even if due.
+        if not coordinator._owner.verify('joined', receipt) or not coordinator._owner.verify('owned_ports', receipt):
+            raise RefreshRefused()
+        observation = observer.observe(receipt, expected_generation=receipt.activation_generation)
+        if (observation.stable_id, observation.home_endpoint) != (receipt.local_node_stable_id, receipt.home_endpoint):
+            raise RefreshRefused()
+        # Independently observe the certificate actually loaded by Headscale.
+        context = ssl.create_default_context(cadata=self.io._headscale_ca_sources()['ca.pem'].decode('ascii'))
+        with socket.create_connection((receipt.dial_ip, 28443), timeout=self._budget(5)) as connection:
+            with context.wrap_socket(connection, server_hostname='control.happyranch.invalid') as tls:
+                expected = ssl.PEM_cert_to_DER_cert(self.io._headscale_ca_sources()['leaf.pem'].decode('ascii'))
+                if tls.getpeercert(binary_form=True) != expected:
+                    raise RefreshRefused()
+        self._live()
+
+    def _rollback(self) -> None:
+        old = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=False))
+        self._fence(opening=False, receipt=old)
+        if not self.record['cancelled']:
+            self._cancel()
+        self._phase('rollback')
+        self._quiesce()
+        # A renewal may have interrupted between staging key and certificate.
+        # Only the original, settled materializer's fixed staging pair belongs
+        # to this intent. No CA, issuer, trust, DB or consumed record is undone.
+        for path in MEMBERS:
+            if path.startswith(_STAGING + '/') and self.record['renewal']:
+                data, signature = self._read_member(path)
+                self.record['members'][path]['new'] = _encode(data)
+        self._write_record()
+        for path in reversed(MEMBERS):
+            self._publish_member(path, new=False)
+        self._firewall(undo=True)
+        self._restart()
+        self._verify(old, old=True)
+        self._ack(old, reopening=True)
+        self._phase('rolled_back')
+        self._fence(opening=True, receipt=old)
+
+    def run(self, uid: int, expected: str) -> dict:
+        if os.geteuid() not in (0, self.io.root_owner[0]) or self.capture(self.io, uid) != expected:
+            raise RefreshRefused()
+        with self._custody() as directory:
+            self.directory = directory
+            self.record = read_record(self.io)
+            if self.record is not None and self.record['phase'] not in _TERMINAL:
+                self.io._active_home_refresh = self.record['operation_id']
+                try:
+                    self._rollback()
+                    return dict(outcome='rolled_back')
+                finally:
+                    self.io._active_home_refresh = None
+            if self.record is not None and self.record['phase'] == 'committed' and self._selection() == self.record['selection']:
+                current = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=True))
+                self._verify(current, old=False)
+                self._fence(opening=True, receipt=current)
+                return dict(outcome='complete')
+            if self.record is not None and self.record['phase'] == 'rolled_back':
+                try:
+                    fence = home_refresh_fence.CeremonyFence(root=self.io.root, root_owner=self.io.root_owner).read()
+                except home_refresh_fence.FenceRefused:
+                    fence = None
+                if fence is None or fence['state'] != 'open':
+                    prior = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=False))
+                    self._verify(prior, old=True)
+                    self._fence(opening=True, receipt=prior)
+                    return dict(outcome='rolled_back')
+            self._begin(uid, expected)
+            self.io._active_home_refresh = self.record['operation_id']
+            old = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=False))
+            try:
+                self._fence(opening=False, receipt=old)
+                self._ack(old, reopening=False)
+                self._cancel()
+                if self._selection() != self.record['selection']:
+                    raise RefreshRefused()
+                self._quiesce()
+                self._renew()
+                self._firewall(undo=False)
+                new = self._render()
+                self._phase('publishing')
+                for path in reversed(MEMBERS):
+                    self._live()
+                    if self._selection() != self.record['selection']:
+                        raise RefreshRefused()
+                    self._publish_member(path, new=True)
+                self._phase('verifying')
+                self._restart()
+                self._verify(new, old=False)
+                if self._selection() != self.record['selection']:
+                    raise RefreshRefused()
+                self._fence(opening=False, receipt=new)
+                self._ack(new, reopening=True)
+                self._verify(new, old=False)
+                if self._selection() != self.record['selection']:
+                    raise RefreshRefused()
+                self._live()
+                self._phase('committed')
+                self._fence(opening=True, receipt=new)
+                return dict(outcome='complete')
+            except Exception:
+                # Readback, never a returned write call, chooses the target.
+                retained = read_record(self.io)
+                if retained is not None and retained['phase'] == 'committed':
+                    raise RefreshRefused() from None
+                if retained is not None:
+                    self.record = retained
+                if self.record['cancel_attempted'] and not self.record['cancelled']:
+                    return dict(outcome='uncertain')
+                try:
+                    self._rollback()
+                except Exception:
+                    return dict(outcome='uncertain')
+                return dict(outcome='rolled_back')
+            finally:
+                self.io._active_home_refresh = None

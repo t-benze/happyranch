@@ -199,10 +199,12 @@ class HomeInviteIssuer:
 
     def __init__(self, *, config: HomeInviteConfig, minter: JoinKeyMinter,
                  pairing: PinnedPairingManager, state_dir: Path,
-                 now_fn: Callable[[], datetime] | None = None) -> None:
+                 now_fn: Callable[[], datetime] | None = None,
+                 refresh_lineage: dict | None = None) -> None:
         self._config, self._minter, self._pairing = config, minter, pairing
         self._state_dir = state_dir
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
+        self._refresh_lineage = refresh_lineage
 
     def __repr__(self) -> str:
         return "HomeInviteIssuer(<redacted>)"
@@ -243,7 +245,12 @@ class HomeInviteIssuer:
         record = json.loads(raw, object_pairs_hook=_pairs)
         if (type(record) is not dict
                 or record.keys() != {"operation_id", "binding_digest", "not_before", "expires_at", "outcome"}
-                or record["binding_digest"] != binding
+                or (record["binding_digest"] != binding and not (
+                    type(self._refresh_lineage) is dict
+                    and self._refresh_lineage.keys() == {'binding', 'record'}
+                    and self._refresh_lineage['binding'] == binding
+                    and self._refresh_lineage['record'] == record
+                    and record.get('outcome') == 'recovered'))
                 or type(record["operation_id"]) is not str
                 or re.fullmatch("[0-9a-f]{32}", record["operation_id"]) is None
                 or type(record["outcome"]) is not str or record["outcome"] not in _OUTCOMES

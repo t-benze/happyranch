@@ -4289,6 +4289,8 @@ class ManagedInstaller:
 
     def _refuse_install_transaction(self) -> None:
         """Any transaction inventory is inert until its recovery owner ships."""
+        from runtime.remote_access.home_address_refresh import refuse_unsettled
+        refuse_unsettled(self)
         try:
             with self._directory("etc/happyranch") as parent:
                 self._refuse_provision_entry(parent, "install-transaction.json")
@@ -4566,6 +4568,9 @@ class ManagedInstaller:
     def _home_activation_lock(self, directory_fd: int | None) -> Iterator[int]:
         """Use the existing flock, borrowing its open description in Enable."""
         from runtime.remote_access.home_activation_txn import HomeActivationTransactionStore, TRANSACTION_PATH
+        from runtime.remote_access.home_address_refresh import refuse_unsettled
+
+        refuse_unsettled(self)
 
         store = HomeActivationTransactionStore(root=self.root, root_owner=self.root_owner)
         if directory_fd is None:
