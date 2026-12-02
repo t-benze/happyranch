@@ -883,13 +883,16 @@ class HomeAddressRefresh:
                            for name in ('ca.pem', 'ca.key'))):
                 raise RefreshRefused()
             pending = {'.leaf.key.pending', '.leaf.pem.pending'}
+            restoring = {'.refresh-' + self.record['operation_id'] + '-' + name: name
+                         for name in ('leaf.key', 'leaf.pem')}
             names = set()
             with os.scandir(parent) as entries:
                 for entry in entries:
                     names.add(entry.name)
-                    if len(names) > 6:
+                    if len(names) > 8:
                         raise RefreshRefused()
-            if not {'ca.key', 'ca.pem', 'leaf.key', 'leaf.pem'} <= names or names - pending != {'ca.key', 'ca.pem', 'leaf.key', 'leaf.pem'}:
+            if (not {'ca.key', 'ca.pem', 'leaf.key', 'leaf.pem'} <= names
+                    or names - pending - restoring.keys() != {'ca.key', 'ca.pem', 'leaf.key', 'leaf.pem'}):
                 raise RefreshRefused()
             for name in ('leaf.key', 'leaf.pem'):
                 info = os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -897,6 +900,14 @@ class HomeAddressRefresh:
                         or (info.st_uid, info.st_gid) != self.io.root_owner
                         or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 4096):
                     raise RefreshRefused()
+            # An earlier compensation can itself crash before its staging
+            # rename. These exact operation-owned temps use the member writer's
+            # custody and known-payload checks, never the native producer's
+            # arbitrary partial-byte allowance. All other names still refuse.
+            for temporary in sorted(names & restoring.keys()):
+                self._budget()
+                item = self.record['members'][_STAGING + '/' + restoring[temporary]]
+                self._discard_member_pending(parent, temporary, item, check)
             for name in sorted(names & pending):
                 self._budget()
                 named = os.stat(name, dir_fd=parent, follow_symlinks=False)

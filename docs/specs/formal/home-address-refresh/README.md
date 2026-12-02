@@ -1,0 +1,60 @@
+# Home address refresh
+
+THR-387 / TASK-20339: one ready-to-ready Linux host operation, with one
+interruption and a second compensation failure. `faults=2` bounds failures;
+clearing a fault never clears a native producer, unit job, undo or cancelled
+invite. Reply loss after a released slot admits only a fresh-authorized
+reconciliation of the same terminal generation. There is no second forward
+generation in this model. No runtime dependency or CI check is added.
+
+| Model actions | Source owner and boundary |
+|---|---|
+| Capture, Close, Cancel | `HomeAddressRefresh._begin`, `_fence`, `_ack`, `_cancel`; D0-D2 journal, private closure and irreversible B10 cancellation |
+| Stop, SettleUnit | `_quiesce`, `_unit_properties`, `_unit_settled`; D3 exact six-unit Job/process/quiescence observation, independently of client exit |
+| StartNative, NativeWrite, Reap, NativeDone | `_renew`, `run_native`, the UFW `_SUPERVISOR`, `Custody.reap_group` and outer `hold_refresh`; D4/R7-W producer lifetime independent of backend death |
+| RuleEffect | `_firewall`; D6 four effects: add the new TCP/UDP tuples, remove the old TCP/UDP tuples, retaining foreign rules |
+| CreatePending, WritePending, RenameMember, SyncMember | `_publish_member`; D5/U exclusive temp, write/file fsync, rename, parent fsync. Eleven ordered member positions represent `MEMBERS`, including staging/served leaf and digest/activation records |
+| StartNew, VerifyNew, Commit | `_restart`, `_verify`, `_phase`; D7-D9 loaded generation, fresh complete-set observation and protected terminal decision |
+| Fault, FreshAuthorization, CancelRecovery, Recover | `run` recovery branch, `_rollback`, fresh public authorization and the retained original operation; cancellation/deadline/crash/reply uncertainty never authorizes forward replay |
+| RestoreLeaf, reverse member writes, RestoreRules, StartOld, VerifyOld, RollbackCommit | `_discard_renewal_pending`, `_publish_member(new=False)`, `_firewall(undo=True)`, `_restart`, `_verify(old=True)`, durable `rolled_back`; U including failure of compensation itself |
+| Reconcile, Open, Release, Reply, LostReply, Retry | terminal branches of `run`, `_fence(opening=True)`, `hold_refresh`, `_refresh_effect`, `_run_address_refresh`; D9-D10 commit determines retry target, holder proof precedes slot release |
+
+Run the existing pinned [TLC recipe](../task-lifecycle/README.md#run-tlc), module
+`HomeAddressRefresh`, in this directory with distinct task-scratch metadirs.
+`current.cfg` must exit 0 with all ten invariants and both temporal properties.
+`early-open.cfg` must exit 12 at `AdmissionImpliesCompleteVerifiedTerminal`;
+`early-release.cfg` must exit 12 at `NoEffectAfterCustodyRelease`. These constants
+exist only in the formal model. Actual commands, jar/runtime hashes, state counts
+and counterexamples belong in the task evidence, not an inferred PASS here.
+
+Liveness assumes usable original custody/files/CA/routes, eventual positive
+reaping and exact job settlement, successful durable IO and fresh authorization,
+and a caller who retries with enough of its ordinary recovery budget. Two faults
+are a finite abstraction of faults eventually ceasing. Weak fairness applies to
+progress, native writes/reaping and each unit's settlement; stage ordering makes
+the continuously enabled progress choices finite. No strong fairness is assumed.
+Without these conditions, closed refusal is safe but eventual reachability is
+not promised. Initial authorization and all live rechecks are abstract admission
+conditions, not proof of polkit or caller identity.
+
+The previous ready generation remains verified/admissible between capture and
+closure, before any mutation. Closure invalidates verification until a fresh
+complete terminal decision. `leaf` abstracts the native key-first pair separately
+from helper member copies. Each rule effect abstracts its own completed native
+worker; its detailed durable intent/ack cuts belong to concrete owner tests.
+The six Job values represent the fixed owned unit set, not arbitrary host jobs.
+The separate refresh journal's `_write_record` is abstracted as an atomic durable
+decision at Capture/Commit/RollbackCommit; faults before/after choose the retained
+decision. Its own pending-byte and rename/fsync cuts require concrete tests.
+`authority`, `rate`, approved-device access and foreign rules are frozen inputs;
+their preservation is a specification constraint, not proof of real trust/HTTP,
+rate-window or UFW implementation. Concrete tests must verify those boundaries.
+
+The model assumes original-owner settlement evidence is available to recovery.
+It does not manufacture that evidence from a free flock, missing PID or killed
+holder. Public adoption after missing/corrupt holder proof remains a separate
+concrete implementation/proof obligation until delivered. Filesystem inode/mode/
+digest validation, journal byte cuts, native containment, TLS, clock duration,
+fresh address selection and installed/network/Mac availability are not proved by
+this finite abstraction. TLC evidence never substitutes for the required real
+harmless-process interruption tests or independent exact-head review/QA.

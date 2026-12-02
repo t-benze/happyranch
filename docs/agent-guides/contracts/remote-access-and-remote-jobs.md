@@ -4317,7 +4317,12 @@ unchanged CA inodes. Only that started intent owns `.leaf.key.pending` and
 bytes, including empty or torn writes. Cleanup pins/rechecks their inodes,
 unlinks and directory-fsyncs them before restoring the old staged and served
 pair. A fresh recovery repeats the directory fsync even if an earlier unlink
-lost its acknowledgement. Unknown entries, substituted parents or CA metadata,
+lost its acknowledgement. An interrupted staging restore may also leave the
+exact current-operation `.refresh-<operation_id>-leaf.key` or `leaf.pem` temp.
+Under the same directory/CA custody, cleanup validates and removes those with
+the member writer's known-payload-prefix rules before finishing native residue
+cleanup. Another operation's temp or unknown payload never gains this authority.
+Unknown entries, substituted parents or CA metadata,
 unsafe final/pending members and a contended materializer lock refuse cleanup.
 Renewal scheduling alone owns no residue. No CA private-key contents are read
 or restored, and ordinary materializer/installer residue rules stay unchanged.
@@ -4396,6 +4401,12 @@ malformed or oversized frames, additional keys or bytes after terminal proof
 retain the sealed namespace.
 Drain/reap still finishes after a protocol refusal, without retaining discarded
 output or treating it as settlement. Ordinary invite framing is unchanged.
+
+The bounded [refresh model](../../specs/formal/home-address-refresh/README.md)
+maps generation publication, irreversible cancellation, descendant/unit
+settlement, compensation and commit-selected retry to these owners. Its finite
+fairness assumptions and native/installed-proof limits are explicit; TLC is
+review evidence, outside required CI checks.
 
 **B14 — Fixed-policy renewal timer.**
 `happyranch-remote-access-policy-renew.service` is root, oneshot, with no

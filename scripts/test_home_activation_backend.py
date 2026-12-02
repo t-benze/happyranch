@@ -2616,11 +2616,12 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch,
 @pytest.mark.parametrize('phase', ['issued', 'pending', 'delivery'])
 @pytest.mark.parametrize('failure', ['none', 'recheck', 'lost-cancel-reply'])
 def test_refresh_cancels_ceremony_without_changing_grants(refresh_composition: Any,
-        monkeypatch: pytest.MonkeyPatch, phase: str, failure: str) -> None:
+        monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, phase: str, failure: str) -> None:
     """B10 cancellation survives address commit/undo; grants and rate fences do.
 
-    Regression: skip cancellation. B11's phase table has no address publication;
-    the generation table below starts with no invite. No production test seam.
+    Regression: skip cancellation or apply the ceremony fence to approved HTTP.
+    B11's phase table has no address publication; pinned HTTP keepers have no
+    refresh fence. The generation table starts with no invite. No production seam.
     """
     from copy import deepcopy
     from datetime import timedelta
@@ -2640,6 +2641,39 @@ def test_refresh_cancels_ceremony_without_changing_grants(refresh_composition: A
     device = v.manager.approve_pending(approved.generation, (control, 'approved-node'))
     credential = v.manager.complete(approved.completion_handle, 'approved-node', control, now)
     assert device is not None and credential is not None
+    # Shipping HRID listener/context/gateway, with only the final daemon hop
+    # simulated. The exact manager/store/registry also own the refresh ceremony.
+    from runtime.remote_access import managed_provider as managed
+    from runtime.remote_access.credentials import StaticDaemonCredentialProvider
+    from runtime.remote_access.forwarding import ForwardingHarness
+    from scripts.test_managed_admission import READY, call, policy_now, result as http_result
+    import tempfile
+    scratch = tempfile.TemporaryDirectory(prefix='hr-refresh-http-', dir='/tmp')
+    request.addfinalizer(scratch.cleanup)
+    socket_path = Path(scratch.name) / 'ingress.sock'
+    monkeypatch.setattr(managed, 'INGRESS_SOCKET', socket_path)
+    monkeypatch.setattr(managed, 'os', SimpleNamespace(**(dict(vars(os)) | {'geteuid': os.getuid})))
+    monkeypatch.setattr(managed.pwd, 'getpwnam', lambda name: SimpleNamespace(pw_uid=os.getuid()))
+    forwarder = ForwardingHarness()
+    def serving() -> Any:
+        context = managed.make_pinned_context_factory(identity=v.trust.load().connector_identity,
+            pairing=v.manager, control_plane_id=control, policy=policy_now(),
+            credential_provider=StaticDaemonCredentialProvider('synthetic-refresh-daemon-bearer'),
+            forwarder=forwarder, registry=v.manager._registry)
+        adapter = managed.ManagedProviderAdapter(config=managed.ManagedProviderConfig(
+            profile=managed.LINUX_IDENTITY_PROFILE, control_plane_id=control), readiness=READY,
+            pairing=v.manager, identity=v.trust.load().connector_identity, ctx_factory=context)
+        adapter.start()
+        request.addfinalizer(adapter.stop)
+        return adapter
+    provider = serving()
+    def protected() -> None:
+        forwarded = len(forwarder.streams)
+        assert http_result(call(socket_path, 'approved-node', credential=credential))[0] == 200
+        assert len(forwarder.streams) == forwarded + 1
+        assert http_result(call(socket_path, 'wrong-node', credential=credential))[0] == 403
+        assert len(forwarder.streams) == forwarded + 1, 'wrong HRID reached the daemon hop'
+    protected()
     with v.trust.transaction() as tx:
         for consumed in (False, True):
             tx.state.pending_pairings['unrelated-' + str(consumed)] = PendingPairing(
@@ -2672,6 +2706,11 @@ def test_refresh_cancels_ceremony_without_changing_grants(refresh_composition: A
             assert v.manager.approve_pending(pending.generation, (control, 'old-node')) is None
             assert v.manager.complete(pending.completion_handle, 'old-node', control, now) is None
         assert v.manager.admit(credential, 'approved-node', control, now).ok
+        assert http_result(call(socket_path, 'old-node', '/pair/invite', body=parsed.pair_secret.encode()))[0] == 403
+        if pending is not None:
+            assert http_result(call(socket_path, 'old-node', '/pair/complete',
+                body=pending.completion_handle.encode()))[0] == 403
+        protected()
     def while_closed(self: Any) -> None:
         assert v.fence.read()['state'] == 'closed'
         assert json.loads(journal.read_bytes()) == before | {'outcome': 'recovered'}
@@ -2740,6 +2779,8 @@ def test_refresh_cancels_ceremony_without_changing_grants(refresh_composition: A
     v.manager = type(v.manager)(state_store=v.trust, identity=trust.connector_identity,
         registry=StreamRegistry(), ceremony_admission=v.fence.require_open, now_fn=v.invite_clock)
     v.invites = type(v.invites)(v.io)
+    provider.stop()
+    provider = serving()
     denied()
     new = issue()
     assert new['result'] == 'complete'
@@ -3321,7 +3362,8 @@ def test_refresh_renewal_start_intent_owns_no_prior_residue(refresh_composition:
 
 
 @pytest.mark.parametrize('custody', ['mode', 'symlink', 'hardlink', 'oversize', 'directory',
-                                    'unknown-name', 'ca-identity', 'parent-identity', 'lock'])
+                                    'unknown-name', 'ca-identity', 'parent-identity', 'lock',
+                                    'restore-mode', 'restore-payload', 'foreign-restore'])
 def test_refresh_renewal_pending_refuses_foreign_custody(refresh_composition: Any,
         monkeypatch: pytest.MonkeyPatch, custody: str) -> None:
     """R8b/D4: the write-ahead intent cannot authorize foreign residue cleanup.
@@ -3329,7 +3371,9 @@ def test_refresh_renewal_pending_refuses_foreign_custody(refresh_composition: An
     Observe unchanged suspect files and all final members, closed admission,
     then same-operation terminal recovery only after original custody returns.
     Regressions omit parent/CA identity, literal-name, link/mode/size or flock
-    guards. Native-cut table covers safe residue, not hostile substitution;
+    guards, or delete an unvalidated/foreign operation's compensation temp.
+    Member-cut table covers valid compensation residue; native-cut table
+    covers safe producer residue, not hostile substitution;
     generic installer materializer preserves all residue. No production seam.
     """
     from runtime.remote_access import home_address_refresh as refresh
@@ -3352,6 +3396,13 @@ def test_refresh_renewal_pending_refuses_foreign_custody(refresh_composition: An
     operation = refresh.read_record(v.io)['operation_id']
     before = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
     other = v.root / 'retained-native-residue'
+    restoring = None
+    if custody in ('restore-mode', 'restore-payload', 'foreign-restore'):
+        owner = 'f' * 32 if custody == 'foreign-restore' else operation
+        assert custody != 'foreign-restore' or owner != operation
+        restoring = staging / ('.refresh-' + owner + '-leaf.key')
+        restoring.write_bytes(b'foreign compensation bytes' if custody == 'restore-payload' else b'')
+        restoring.chmod(0o644 if custody == 'restore-mode' else 0o600)
     fd = None
     if custody == 'mode': pending.chmod(0o644)
     if custody == 'symlink':
@@ -3392,6 +3443,7 @@ def test_refresh_renewal_pending_refuses_foreign_custody(refresh_composition: An
         assert {p.name: (p.read_bytes() if p.is_file() and not p.is_symlink() else None, p.lstat())
                 for p in staging.iterdir()} == named
     finally:
+        if restoring is not None: restoring.unlink(missing_ok=True)
         if fd is not None: os.close(fd)
         if custody == 'mode': pending.chmod(0o600)
         if custody == 'symlink':
@@ -3415,15 +3467,17 @@ def test_refresh_renewal_pending_refuses_foreign_custody(refresh_composition: An
 
 
 @pytest.mark.parametrize('cut', ['before-unlink', 'after-unlink', 'before-fsync', 'after-fsync'])
+@pytest.mark.parametrize('source', ['producer', 'restore-key', 'restore-cert'])
 def test_refresh_renewal_pending_second_failure_retains_undo(refresh_composition: Any,
-        monkeypatch: pytest.MonkeyPatch, cut: str) -> None:
+        monkeypatch: pytest.MonkeyPatch, cut: str, source: str) -> None:
     """R7-U/R8b: lost cleanup acknowledgements retain undo through fresh fsync.
 
     Observe closed admission and unchanged staged/served generation after a
     second fault; a fresh same-operation call must sync the original staging
     directory before any restore/start, then verify/open the prior generation.
-    Regressions clear intent after unlink or skip the retry's no-temp fsync.
-    Safe native cuts do not interrupt compensation. No production seam.
+    Regressions clear intent after unlink or skip the retry's no-temp fsync,
+    including cleanup of the compensation writer's own staged-key/cert temps.
+    Member/native-cut tables do not interrupt their cleanup. No production seam.
     """
     from runtime.remote_access import home_address_refresh as refresh
     v = refresh_composition
@@ -3431,16 +3485,28 @@ def test_refresh_renewal_pending_second_failure_retains_undo(refresh_composition
     staging = v.path('/var/lib/happyranch-remote-access/home-ca')
     baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
     native_open = os.open
+    suffix = '-leaf.key' if source == 'restore-key' else '-leaf.pem'
+    temporary = []
     def opened(path: Any, flags: int, *a: Any, **kw: Any) -> int:
         fd = native_open(path, flags, *a, **kw)
-        if path == '.leaf.pem.pending' and flags & os.O_CREAT:
+        if flags & os.O_CREAT and (path == '.leaf.pem.pending' if source == 'producer'
+                else str(path).startswith('.refresh-') and str(path).endswith(suffix)):
             os.close(fd)
+            temporary.append(str(path))
             raise Crash()
         return fd
+    native_verify = refresh.HomeAddressRefresh._verify
+    def verify(self: Any, receipt: Any, *, old: bool) -> None:
+        if source != 'producer' and not old:
+            raise OSError('synthetic forward verification refusal')
+        native_verify(self, receipt, old=old)
     with monkeypatch.context() as fault:
         fault.setattr(os, 'open', opened)
+        fault.setattr(refresh.HomeAddressRefresh, '_verify', verify)
         with pytest.raises(Crash): v.refresh_call()
+    assert len(temporary) == 1 and (staging / temporary[0]).read_bytes() == b''
     intent = refresh.read_record(v.io)['operation_id']
+    loaded_before = (v.loaded['cert'], v.loaded['key'])
     native_clean = refresh.HomeAddressRefresh._discard_renewal_pending
     native_unlink, native_sync = os.unlink, os.fsync
     active, reached = [], []
@@ -3452,9 +3518,9 @@ def test_refresh_renewal_pending_second_failure_retains_undo(refresh_composition
         try: native_clean(self)
         finally: active.pop()
     def unlink(name: Any, **kw: Any) -> None:
-        if active and name == '.leaf.pem.pending' and cut == 'before-unlink': fail()
+        if active and name == temporary[0] and cut == 'before-unlink': fail()
         native_unlink(name, **kw)
-        if active and name == '.leaf.pem.pending' and cut == 'after-unlink': fail()
+        if active and name == temporary[0] and cut == 'after-unlink': fail()
     def sync(fd: int) -> None:
         if active and cut == 'before-fsync': fail()
         native_sync(fd)
@@ -3466,7 +3532,9 @@ def test_refresh_renewal_pending_second_failure_retains_undo(refresh_composition
         with pytest.raises(ValueError): v.refresh_call()
     assert reached and v.fence.read()['state'] == 'closed'
     assert refresh.read_record(v.io)['phase'] == 'rollback'
-    assert v.loaded['cert'] == baseline['/etc/happyranch/headscale/server.crt']
+    assert (v.loaded['cert'], v.loaded['key']) == loaded_before
+    if source == 'producer':
+        assert v.loaded['cert'] == baseline['/etc/happyranch/headscale/server.crt']
     synced, restored = [], []
     native_publish = refresh.HomeAddressRefresh._publish_member
     def synced_first(fd: int) -> None:
@@ -3483,6 +3551,8 @@ def test_refresh_renewal_pending_second_failure_retains_undo(refresh_composition
         v.lifecycle = h.HelperLifecycleBackend(v.io)
         assert v.refresh_call() == {'outcome': 'rolled_back'}
     assert synced and restored and {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+    assert v.loaded['cert'] == baseline['/etc/happyranch/headscale/server.crt']
+    assert v.loaded['key'] == baseline['/etc/happyranch/headscale/server.key']
     assert v.fence.read()['state'] == 'open' and refresh.read_record(v.io)['operation_id'] == intent
 
 
