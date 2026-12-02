@@ -307,30 +307,62 @@ class HomeAddressRefresh:
             check()
             return data, signature
 
+    def _discard_member_pending(self, parent: int, pending: str, item: dict,
+                                check: Callable[[], None]) -> None:
+        """Discard only this operation's interrupted member write.
+
+        A crash can precede chown, chmod or the first byte. The fixed final
+        member still has its ordinary strict reader; only this operation-named
+        temp permits the creator's identity and an empty/partial known payload.
+        """
+        try:
+            named = os.stat(pending, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if (not stat.S_ISREG(named.st_mode) or named.st_nlink != 1
+                or (named.st_uid, named.st_gid) not in (self.io.root_owner, tuple(item['owner']))
+                or stat.S_IMODE(named.st_mode) not in (0o600, item['mode'])
+                or named.st_size > 65536):
+            raise RefreshRefused()
+        descriptor = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+        try:
+            info = os.fstat(descriptor)
+            if _signature(info) != _signature(named):
+                raise RefreshRefused()
+            with os.fdopen(descriptor, 'rb', closefd=False) as stream:
+                data = stream.read(65537)
+            if (_signature(os.fstat(descriptor)) != _signature(named)
+                    or _signature(os.stat(pending, dir_fd=parent, follow_symlinks=False)) != _signature(named)
+                    or len(data) != named.st_size
+                    or not any(_bytes(item[key]).startswith(data)
+                               for key in ('old', 'new') if item[key] is not None)):
+                raise RefreshRefused()
+            check()
+            if _signature(os.stat(pending, dir_fd=parent, follow_symlinks=False)) != _signature(named):
+                raise RefreshRefused()
+            os.unlink(pending, dir_fd=parent)
+            os.fsync(parent)
+            check()
+        finally:
+            os.close(descriptor)
+
     def _publish_member(self, path: str, *, new: bool) -> None:
         self._budget()
         item = self.record['members'][path]
         target = self._member(path, new=new)
         other = item['old' if new else 'new']
         current, signature = self._read_member(path)
-        if current == target:
-            return
-        if other is None or current != _bytes(other):
+        if current != target and (other is None or current != _bytes(other)):
             raise RefreshRefused()  # Never overwrite a foreign replacement.
-        if new and list(signature) != item['signature']:
+        if new and current != target and list(signature) != item['signature']:
             raise RefreshRefused()
         relative, name = path.lstrip('/').rsplit('/', 1)
         pending = '.refresh-' + self.record['operation_id'] + '-' + name
         with self.io._publication_parent(relative) as (parent, check):
-            try:
-                retained = self.io._read_file(parent, pending, owner=tuple(item['owner']), mode=item['mode'])
-            except FileNotFoundError:
-                pass
-            else:
-                if retained not in (target, current):
-                    raise RefreshRefused()
-                os.unlink(pending, dir_fd=parent)
-                os.fsync(parent)
+            self._discard_member_pending(parent, pending, item, check)
+            if current == target:
+                check()
+                return
             descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                                  item['mode'], dir_fd=parent)
             try:
@@ -600,6 +632,12 @@ class HomeAddressRefresh:
         if not undo:
             available = home_firewall.host_firewall.observe_ufw(timeout=self._budget(2)).availability
             if available in ('absent', 'inactive'):
+                if old is not None and any(state in ('added', 'add_intent', 'remove_intent', 'unverified')
+                                           for state in old.states):
+                    # Unavailable UFW proves no removal. Keep the old tuple's
+                    # ownership for compensation/Turn off instead of replacing
+                    # it with a new-generation no-effect skip.
+                    raise RefreshRefused()
                 record['new'] = FirewallRecord(self.record['selection']['subnet'],
                     ('skipped_ufw_' + available,) * 2).to_dict()
                 self._write_record()

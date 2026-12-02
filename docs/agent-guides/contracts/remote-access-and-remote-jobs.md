@@ -4281,6 +4281,16 @@ post-commit reply loss reconciles the committed set without another generation.
 Failed compensation retains undo and closed admission for the same freshly
 authorized method to recover; it never restores an old invite.
 
+Member publication uses `.refresh-<operation_id>-<member>` temporary files in
+the member's existing pinned parent. Recovery removes only that operation's
+regular, single-link, bounded temp with the expected target/creator ownership,
+restrictive mode and bytes that are an empty or partial prefix of its recorded
+old/new payload. These allowances cover interruption before chown/chmod or a
+completed write; final members keep their strict existing modes and readers.
+Cleanup is directory-fsynced even when the final member already equals the
+rollback target. Foreign content, links, unsafe modes or oversized temps retain
+closed admission and evidence; recovery never adopts or deletes them.
+
 Active UFW migration names both source subnet and destination address for each
 owned TCP/UDP tuple. It refuses a pre-existing tuple at the new binding before
 claiming it, preserves foreign rules, and brackets each forward/undo native
@@ -4288,6 +4298,9 @@ effect with a durable refresh audit intent/outcome. Fresh terminal verification
 reads the actual selected generation's owned rules again; receipt or CLI success
 alone cannot reopen admission. The existing native worker fixture exercises
 same-subnet and cross-subnet migration and rollback with independent rule state.
+Absent/inactive UFW cannot replace previously acquired or uncertain ownership
+with a new-generation skip. Refresh retains the old tuple record and closed
+recovery state until native proof returns; it never assumes those rules vanished.
 
 Ceremony admission uses two NEW root:root 0644 nonsecret files: the constant
 `/etc/happyranch/home-refresh.required` expectation marker and

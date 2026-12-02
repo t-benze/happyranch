@@ -8,6 +8,7 @@ import io
 import json
 import os
 import socket
+import stat
 import threading
 import time
 import ssl
@@ -2585,13 +2586,15 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch) -> It
 
 @pytest.mark.parametrize('firewall,failure', [('absent', 'none'), ('absent', 'recheck')] + [
     (kind, fault) for kind in ('same-subnet', 'cross-subnet')
-    for fault in ('none', 'recheck', 'lost-rule', 'collision', 'collision-untagged', 'collision-deny')])
+    for fault in ('none', 'recheck', 'lost-rule', 'collision', 'collision-untagged', 'collision-deny',
+                  'inactive-owned', 'absent-owned')])
 def test_refresh_complete_generation_and_stable_authority(refresh_composition: Any,
         monkeypatch: pytest.MonkeyPatch, firewall: str, failure: str) -> None:
     """R4/R5/R8: independent disk/loaded-state oracles, unchanged stable inputs.
 
     Regression: omit a publication/restart or old-rule removal, adopt a foreign
-    new tuple, omit native rule recheck or renew on IP change. Existing Enable
+    new tuple, discard acquired ownership when UFW is unavailable, omit native
+    rule recheck or renew on IP change. Existing Enable
     tests stop at first activation; the existing single-generation NativeUFW
     cases cannot observe a migration or its undo. No production test seam.
     """
@@ -2640,6 +2643,18 @@ def test_refresh_complete_generation_and_stable_authority(refresh_composition: A
              '/var/lib/happyranch-tsnet-sidecar/credential.consumed')
     before = {p: v.path(p).read_bytes() for p in fixed}
     mints = list(v.mints)
+    if failure.endswith('-owned'):
+        from runtime.remote_access import home_firewall, host_firewall
+        ownership = backend._transactions.read_optional().firewall
+        commands = list(native.commands)
+        native.active = False
+        with monkeypatch.context() as unavailable:
+            unavailable.setattr(home_firewall, 'host_firewall', SimpleNamespace(observe_ufw=lambda **kw:
+                host_firewall.UFWObservation('unknown', failure.removesuffix('-owned'))))
+            assert v.refresh_call() == {'outcome': 'uncertain'}
+        assert native.commands == commands and backend._transactions.read_optional().firewall == ownership
+        assert v.receipts.current() == v.initial and v.fence.read()['state'] == 'closed'
+        native.active = True
     assert v.refresh_call() == {'outcome': 'rolled_back' if fail_recheck else 'complete'}, v.refresh_errors
     address = '192.168.1.40' if fail_recheck else v.head.dial_ip
     current = v.receipts.current()
@@ -2669,7 +2684,8 @@ def test_refresh_complete_generation_and_stable_authority(refresh_composition: A
             assert sorted(map(repr, (vars(rule) for rule in native.rules))) == sorted(map(repr, baseline_rules))
         audit = list(map(json.loads, v.path('/var/lib/happyranch-remote-access/home-audit.jsonl').read_text().splitlines()))
         effects = [row for row in audit if row['event'] == 'refresh']
-        assert len(effects) == (0 if failure.startswith('collision') else 16 if fail_recheck else 8)
+        assert len(effects) == (0 if failure.startswith('collision') or failure.endswith('-owned')
+                               else 16 if fail_recheck else 8)
         assert all(effects[i]['stage'] == 'intent' and effects[i+1]['stage'] == 'outcome'
                    and effects[i+1]['outcome'] == 'succeeded' for i in range(0, len(effects), 2))
 
@@ -2701,6 +2717,190 @@ def test_refresh_failure_restores_prior_loaded_generation(refresh_composition: A
     assert v.loaded['sidecar']['control_tls']['dial_ip'] == '192.168.1.40'
     assert v.loaded['headscale']['listen_addr'] == '192.168.1.40:28443'
     assert v.fence.read()['state'] == 'open'
+
+
+@pytest.mark.parametrize('member', [
+    '/etc/happyranch/sidecar.json', '/etc/happyranch/invite-issuer.json',
+    '/etc/happyranch/headscale/config.yaml', '/etc/happyranch/headscale/derp.yaml',
+    '/var/lib/happyranch-remote-access/headscale-publication.json',
+    '/var/lib/happyranch-remote-access/home-activation-txn.json',
+    '/var/lib/happyranch-remote-access/home-activation.json',
+])
+@pytest.mark.parametrize('cut', ['create', 'chown', 'partial-write', 'before-file-fsync', 'file-fsync',
+                                 'before-rename', 'after-rename', 'before-directory-fsync', 'directory-fsync'])
+@pytest.mark.parametrize('direction', ['publish', 'rollback'])
+def test_refresh_member_cut_recovers_prior_generation(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, member: str, cut: str, direction: str) -> None:
+    """D5/U: real member IO cuts recover through a fresh authorized invocation.
+
+    Observable: byte-identical complete prior generation, independently loaded
+    services, durable rollback/open fence and no operation-owned temp residue.
+    Regression: leave a temp when final already matches, reject an interrupted
+    prefix/empty temp, or choose forward replay on recovery. The ordinary error
+    table never interrupts individual writes or compensation. Only test-side
+    filesystem faults and the existing native venue; no production test seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    from runtime.remote_access.home_activation import HomeActivationStore
+    v = refresh_composition
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    native_publish, native_verify = refresh.HomeAddressRefresh._publish_member, refresh.HomeAddressRefresh._verify
+    active, reached, renamed = [], [], []
+    pending_fds = set()
+    pending_paths = []
+    native_open, native_fdopen = os.open, os.fdopen
+    native_chown, native_sync = os.fchown, os.fsync
+    native_rename = v.io._rename_provision_entry
+
+    def fail() -> None:
+        reached.append(True)
+        raise Crash()
+
+    def publish(self: Any, path: str, *, new: bool) -> None:
+        if path == member and new == (direction == 'publish') and not reached:
+            active.append(True)
+            try:
+                native_publish(self, path, new=new)
+            finally:
+                active.pop()
+        else:
+            native_publish(self, path, new=new)
+
+    def opened(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        descriptor = native_open(path, flags, *args, **kwargs)
+        if active and str(path).startswith('.refresh-') and flags & os.O_CREAT:
+            pending_fds.add(descriptor)
+            pending_paths.append(v.path(member).with_name(str(path)))
+            if cut == 'create':
+                os.close(descriptor)  # A crashed process would close its fd.
+                fail()
+        return descriptor
+
+    def chown(descriptor: int, uid: int, gid: int) -> None:
+        native_chown(descriptor, uid, gid)
+        if active and descriptor in pending_fds and cut == 'chown':
+            fail()
+
+    class PartialWrite:
+        def __init__(self, stream: Any) -> None: self.stream = stream
+        def __enter__(self) -> Any: return self
+        def __exit__(self, *args: Any) -> None: self.stream.close()
+        def write(self, data: bytes) -> None:
+            self.stream.write(data[:max(1, len(data) // 2)])
+            self.stream.flush()
+            fail()
+
+    def fdopen(descriptor: int, *args: Any, **kwargs: Any) -> Any:
+        stream = native_fdopen(descriptor, *args, **kwargs)
+        return PartialWrite(stream) if active and descriptor in pending_fds and cut == 'partial-write' else stream
+
+    def sync(descriptor: int) -> None:
+        if active and ((cut == 'before-file-fsync' and stat.S_ISREG(os.fstat(descriptor).st_mode)
+                        and descriptor in pending_fds) or
+                       (cut == 'before-directory-fsync' and renamed and stat.S_ISDIR(os.fstat(descriptor).st_mode))):
+            fail()
+        native_sync(descriptor)
+        if active and ((cut == 'file-fsync' and stat.S_ISREG(os.fstat(descriptor).st_mode)
+                        and descriptor in pending_fds) or
+                       (cut == 'directory-fsync' and renamed and stat.S_ISDIR(os.fstat(descriptor).st_mode))):
+            fail()
+
+    def rename(parent: int, source: str, target: str, **kwargs: Any) -> None:
+        if active and cut == 'before-rename': fail()
+        native_rename(parent, source, target, **kwargs)
+        if active:
+            renamed.append(True)
+            if cut == 'after-rename': fail()
+
+    def verify(self: Any, receipt: Any, *, old: bool) -> None:
+        if direction == 'rollback' and not old:
+            raise OSError('synthetic forward verification refusal')
+        native_verify(self, receipt, old=old)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(refresh.HomeAddressRefresh, '_publish_member', publish)
+        fault.setattr(refresh.HomeAddressRefresh, '_verify', verify)
+        fault.setattr(os, 'open', opened)
+        fault.setattr(os, 'fdopen', fdopen)
+        fault.setattr(os, 'fchown', chown)
+        fault.setattr(os, 'fsync', sync)
+        fault.setattr(v.io, '_rename_provision_entry', rename)
+        with pytest.raises(Crash):
+            v.refresh_call()
+    assert reached, 'member cut was not reached'
+    record = refresh.read_record(v.io)
+    assert record['phase'] not in ('committed', 'rolled_back')
+    assert v.fence.read()['state'] == 'closed'
+    # Reconstruct the journal/lifecycle/refresh owners; retain the independently
+    # loaded native state rather than manufacturing it from the prior receipt.
+    v.receipts = HomeActivationStore(root=v.root, root_owner=v.io.root_owner)
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    assert v.refresh_call() == {'outcome': 'rolled_back'}
+    assert not {p for p in refresh.MEMBERS if v.path(p).read_bytes() != baseline[p]}
+    assert v.receipts.current() == v.initial
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == '192.168.1.40'
+    assert v.loaded['headscale']['listen_addr'] == '192.168.1.40:28443'
+    assert refresh.read_record(v.io)['operation_id'] == record['operation_id']
+    assert refresh.read_record(v.io)['phase'] == 'rolled_back'
+    assert v.fence.read()['state'] == 'open'
+    assert pending_paths and not any(path.exists() for path in pending_paths)
+
+
+@pytest.mark.parametrize('custody', ['mode', 'symlink', 'hardlink', 'foreign-content', 'oversized'])
+def test_refresh_member_pending_refuses_foreign_custody(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, custody: str) -> None:
+    """D5/U refuses foreign temps without deletion, then recovers after repair.
+
+    Boundary = retained inode/bytes/mode and closed admission, followed by real
+    rollback with restored authoritative custody. Regression = unconditional
+    temp unlink. The IO-cut table owns only valid interrupted payloads. No
+    test-only production seam; all bad objects are test-owned native files.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    member = '/etc/happyranch/sidecar.json'
+    native_publish = refresh.HomeAddressRefresh._publish_member
+    pending_paths = []
+    foreign = v.root / 'foreign-pending-source'
+    foreign.write_bytes(b'foreign untouched source')
+    foreign.chmod(0o600)
+
+    def interrupted(self: Any, path: str, *, new: bool) -> None:
+        if path != member or not new:
+            native_publish(self, path, new=new)
+            return
+        pending = v.path(path).with_name('.refresh-' + self.record['operation_id'] + '-sidecar.json')
+        pending_paths.append(pending)
+        if custody == 'symlink':
+            pending.symlink_to(foreign)
+        elif custody == 'hardlink':
+            os.link(foreign, pending)
+        else:
+            pending.write_bytes(b'x' * 65537 if custody == 'oversized' else
+                refresh._bytes(self.record['members'][path]['new']) if custody == 'mode' else b'foreign pending payload')
+            pending.chmod(0o644 if custody == 'mode' else 0o640)
+        raise Crash()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(refresh.HomeAddressRefresh, '_publish_member', interrupted)
+        with pytest.raises(Crash): v.refresh_call()
+    pending = pending_paths[0]
+    before = pending.lstat()
+    data = pending.read_bytes()
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    with pytest.raises(refresh.RefreshRefused): v.refresh_call()
+    assert refresh._signature(pending.lstat()) == refresh._signature(before)
+    assert pending.read_bytes() == data and foreign.read_bytes() == b'foreign untouched source'
+    assert v.fence.read()['state'] == 'closed'
+    # Only the test repairs its synthetic drift. Production never adopts it.
+    pending.unlink()
+    record = refresh.read_record(v.io)
+    pending.write_bytes(refresh._bytes(record['members'][member]['new'])[:17])
+    pending.chmod(0o640)
+    assert v.refresh_call() == {'outcome': 'rolled_back'}
+    assert not {p for p in refresh.MEMBERS if v.path(p).read_bytes() != baseline[p]}
+    assert not pending.exists() and v.fence.read()['state'] == 'open'
 
 
 @pytest.mark.parametrize('pending_property', ['Job', 'MainPID', 'ControlPID', 'ControlGroup'])
