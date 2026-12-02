@@ -2846,6 +2846,240 @@ def test_refresh_member_cut_recovers_prior_generation(refresh_composition: Any,
     assert pending_paths and not any(path.exists() for path in pending_paths)
 
 
+@pytest.mark.parametrize('stage', ['initial', 'cancelling', 'cancelled', 'publishing', 'verifying',
+                                   'committed', 'rollback', 'rolled_back'])
+@pytest.mark.parametrize('cut', ['create', 'chown', 'partial-write', 'before-file-fsync', 'file-fsync',
+                                 'before-rename', 'after-rename', 'before-directory-fsync', 'directory-fsync'])
+def test_refresh_journal_cut_recovers_final_decision(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, stage: str, cut: str) -> None:
+    """D0/D2/D5/D8/D9/U: pending bytes never choose the recovery target.
+
+    Boundary: complete independently loaded old/new generation, durable final
+    decision and open admission after a fresh call; no remaining journal temp.
+    Regression: reject empty initial/replacement intent, execute pending commit,
+    or roll back a final committed decision. Member-cut coverage never interrupts
+    the journal itself. Filesystem faults are test-side; no production seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    from runtime.remote_access.home_activation import HomeActivationStore
+    v = refresh_composition
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    journal, pending = v.path(refresh.PATH), v.path(refresh.PATH).with_name('.' + refresh.NAME + '.pending')
+    write, verify = refresh.HomeAddressRefresh._write_record, refresh.HomeAddressRefresh._verify
+    opened, fdopen, chown, sync, rename = os.open, os.fdopen, os.fchown, os.fsync, os.replace
+    active, reached, renamed, descriptors = [], [], [], set()
+
+    def fail() -> None:
+        reached.append(True)
+        raise Crash()
+
+    def target(record: dict) -> bool:
+        if stage == 'initial':
+            return not journal.exists()
+        if stage in ('cancelling', 'cancelled'):
+            return record['phase'] == 'owned' and record['cancel_attempted'] and record['cancelled'] == (stage == 'cancelled')
+        return record['phase'] == stage
+
+    def writing(self: Any) -> None:
+        if not reached and target(self.record):
+            active.append(True)
+            try:
+                write(self)
+            finally:
+                active.pop()
+        else:
+            write(self)
+
+    def opening(path: Any, flags: int, *args: Any, **kw: Any) -> int:
+        fd = opened(path, flags, *args, **kw)
+        if active and str(path) == pending.name and flags & os.O_CREAT:
+            descriptors.add(fd)
+            if cut == 'create':
+                os.close(fd)
+                fail()
+        return fd
+
+    def chowning(fd: int, uid: int, gid: int) -> None:
+        chown(fd, uid, gid)
+        if active and fd in descriptors and cut == 'chown':
+            fail()
+
+    class PartialWrite:
+        def __init__(self, stream: Any) -> None: self.stream = stream
+        def __enter__(self) -> Any: return self
+        def __exit__(self, *args: Any) -> None: self.stream.close()
+        def write(self, data: bytes) -> None:
+            self.stream.write(data[:max(1, len(data) // 2)])
+            self.stream.flush()
+            fail()
+
+    def opening_stream(fd: int, *args: Any, **kw: Any) -> Any:
+        stream = fdopen(fd, *args, **kw)
+        return PartialWrite(stream) if active and fd in descriptors and cut == 'partial-write' else stream
+
+    def syncing(fd: int) -> None:
+        file = stat.S_ISREG(os.fstat(fd).st_mode) and fd in descriptors
+        directory = stat.S_ISDIR(os.fstat(fd).st_mode) and renamed
+        if active and (cut == 'before-file-fsync' and file or cut == 'before-directory-fsync' and directory):
+            fail()
+        sync(fd)
+        if active and (cut == 'file-fsync' and file or cut == 'directory-fsync' and directory):
+            fail()
+
+    def renaming(source: Any, destination: Any, **kw: Any) -> None:
+        selected = active and source == pending.name and destination == refresh.NAME
+        if selected and cut == 'before-rename': fail()
+        rename(source, destination, **kw)
+        if selected:
+            renamed.append(True)
+            if cut == 'after-rename': fail()
+
+    def verifying(self: Any, receipt: Any, *, old: bool) -> None:
+        if stage in ('rollback', 'rolled_back') and not old:
+            raise OSError('synthetic forward verification failure')
+        verify(self, receipt, old=old)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(refresh.HomeAddressRefresh, '_write_record', writing)
+        fault.setattr(refresh.HomeAddressRefresh, '_verify', verifying)
+        fault.setattr(os, 'open', opening)
+        fault.setattr(os, 'fdopen', opening_stream)
+        fault.setattr(os, 'fchown', chowning)
+        fault.setattr(os, 'fsync', syncing)
+        fault.setattr(os, 'replace', renaming)
+        with pytest.raises(Crash):
+            v.refresh_call()
+    assert reached, 'journal cut was not reached'
+    record = refresh.read_record(v.io)
+    if record is None:
+        # No final ownership ever existed: no fence, cancellation or member
+        # effect may have preceded the interrupted initial journal write.
+        assert stage == 'initial' and not renamed
+        assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+        assert v.fence.read() is None
+        expected = 'complete'
+    else:
+        expected = 'complete' if record['phase'] == 'committed' else 'rolled_back'
+        if stage != 'initial':
+            with pytest.raises(Exception): v.fence.require_open()
+    calls, renewals = list(v.calls), list(v.renewals)
+    v.receipts = HomeActivationStore(root=v.root, root_owner=v.io.root_owner)
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    assert v.refresh_call() == {'outcome': expected}
+    final = refresh.read_record(v.io)
+    assert final['phase'] == ('committed' if expected == 'complete' else 'rolled_back')
+    if record is not None:
+        assert final['operation_id'] == record['operation_id']
+    if record is not None and record['phase'] in ('committed', 'rolled_back'):
+        assert not [c for c in v.calls[len(calls):] if c[0] in ('start', 'stop')]
+        assert v.renewals == renewals
+    if expected == 'rolled_back':
+        assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+        assert v.receipts.current() == v.initial
+    else:
+        assert v.receipts.current().activation_generation == v.initial.activation_generation + 1
+        assert v.receipts.current().home_endpoint == v.initial.home_endpoint
+        assert v.receipts.current().ca_der_sha256 == v.initial.ca_der_sha256
+    address = '192.168.1.40' if expected == 'rolled_back' else '192.168.1.41'
+    assert v.loaded['headscale']['listen_addr'] == address + ':28443'
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == address
+    assert v.fence.read()['state'] == 'open'
+    assert not pending.exists()
+
+
+@pytest.mark.parametrize('retained', [False, True])
+@pytest.mark.parametrize('custody', ['mode', 'symlink', 'hardlink', 'oversized'])
+def test_refresh_journal_pending_preserves_unsafe_custody(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, retained: bool, custody: str) -> None:
+    """Journal-temp exception keeps custody mandatory; repaired ownership recovers.
+
+    Observable: exact retained inode/bytes, no address effect, then terminal old
+    or new loaded generation after repair. Dropping any temp custody guard is
+    the regression. Member-temp tests own another path and prefix contract.
+    Only real test-owned files and the existing composition; no production seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    if retained:
+        with monkeypatch.context() as fault:
+            fault.setattr(refresh.HomeAddressRefresh, '_quiesce', lambda self: (_ for _ in ()).throw(Crash()))
+            with pytest.raises(Crash): v.refresh_call()
+    protected = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    journal = None if not retained else v.path(refresh.PATH).read_bytes()
+    pending = v.path(refresh.PATH).with_name('.' + refresh.NAME + '.pending')
+    foreign = v.root / 'foreign-journal-source'
+    foreign.write_bytes(b'unrelated protected record')
+    foreign.chmod(0o600)
+    if custody == 'symlink': pending.symlink_to(foreign)
+    elif custody == 'hardlink': os.link(foreign, pending)
+    else:
+        pending.write_bytes(b'x' * 65537 if custody == 'oversized' else b'partial')
+        pending.chmod(0o644 if custody == 'mode' else 0o600)
+    signature, data = refresh._signature(pending.lstat()), pending.read_bytes()
+    with pytest.raises(Exception): v.refresh_call()
+    assert refresh._signature(pending.lstat()) == signature
+    assert pending.read_bytes() == data and foreign.read_bytes() == b'unrelated protected record'
+    assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == protected
+    assert (None if not retained else v.path(refresh.PATH).read_bytes()) == journal
+    if retained:
+        with pytest.raises(Exception): v.fence.require_open()
+    else:
+        assert v.fence.read() is None
+    pending.unlink()
+    pending.touch(mode=0o600)
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    assert v.refresh_call() == {'outcome': 'rolled_back' if retained else 'complete'}
+    address = '192.168.1.40' if retained else '192.168.1.41'
+    assert v.loaded['headscale']['listen_addr'] == address + ':28443'
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == address
+    assert not pending.exists() and v.fence.read()['state'] == 'open'
+
+
+@pytest.mark.parametrize('terminal', [False, True])
+@pytest.mark.parametrize('pending', [False, True])
+def test_refresh_missing_final_is_not_initial_intent(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, terminal: bool, pending: bool) -> None:
+    """Expected fence excludes no-effects bootstrap when a final record is lost.
+
+    Boundary: refuse with protected members, fence and pending bytes unchanged;
+    restoring the authentic final record lets the same method finish. Removing
+    the expected-fence check is the regression. No prior table loses the final
+    journal independently of its pending file; faults are entirely test-side.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    if terminal:
+        assert v.refresh_call() == {'outcome': 'complete'}
+    else:
+        with monkeypatch.context() as fault:
+            fault.setattr(refresh.HomeAddressRefresh, '_quiesce', lambda self: (_ for _ in ()).throw(Crash()))
+            with pytest.raises(Crash): v.refresh_call()
+    path = v.path(refresh.PATH)
+    original = path.read_bytes()
+    path.rename(path.with_name('test-owned-retained-journal'))
+    if terminal:
+        # A later kernel address must not turn lost prior ownership into
+        # permission for a fresh generation, even with the fence currently open.
+        v.head.dial_ip = '192.168.1.42'
+    temporary = path.with_name('.' + refresh.NAME + '.pending')
+    if pending: temporary.touch(mode=0o600)
+    protected = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    fence = v.fence.read()
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    with pytest.raises(Exception): v.refresh_call()
+    assert not path.exists()
+    assert v.fence.read() == fence
+    assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == protected
+    assert temporary.exists() == pending
+    if pending: assert temporary.read_bytes() == b''
+    path.with_name('test-owned-retained-journal').rename(path)
+    assert path.read_bytes() == original
+    if pending: temporary.unlink()
+    if terminal: v.head.dial_ip = '192.168.1.41'
+    assert v.refresh_call() == {'outcome': 'complete' if terminal else 'rolled_back'}
+    assert v.fence.read()['state'] == 'open'
+
+
 @pytest.mark.parametrize('custody', ['mode', 'symlink', 'hardlink', 'foreign-content', 'oversized'])
 def test_refresh_member_pending_refuses_foreign_custody(refresh_composition: Any,
         monkeypatch: pytest.MonkeyPatch, custody: str) -> None:

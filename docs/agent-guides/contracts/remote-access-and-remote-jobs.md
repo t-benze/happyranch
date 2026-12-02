@@ -4281,6 +4281,20 @@ post-commit reply loss reconciles the committed set without another generation.
 Failed compensation retains undo and closed admission for the same freshly
 authorized method to recover; it never restores an old invite.
 
+The fixed `.home-refresh-txn.json.pending` file is never a decision or an
+authority for effects. Journal replacement recovery follows the strict final
+record even if its pending replacement is empty, torn or contains a terminal
+phase. Only this temporary reader accepts empty bytes; it still requires exact
+root ownership, 0600, a regular single-link bounded file, no-follow open and
+unchanged named/opened inode and content metadata. Under the original directory
+lock, cleanup revalidates the pinned parent and pending inode, unlinks that
+temporary file and fsyncs its parent before publishing another intent. Final
+journal/member readers remain strict. If the very first intent never reached
+its final name, genuine legacy fence absence and complete ready-state preflight
+permit a fresh intent: no effect was authorized by that pending file. An
+expected, missing or corrupt fence cannot establish this bootstrap. Loss of a
+previous final record is refused, rather than inferred to be a new operation.
+
 Member publication uses `.refresh-<operation_id>-<member>` temporary files in
 the member's existing pinned parent. Recovery removes only that operation's
 regular, single-link, bounded temp with the expected target/creator ownership,

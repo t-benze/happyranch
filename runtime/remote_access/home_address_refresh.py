@@ -148,13 +148,57 @@ def _json(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
 
 
+def _journal_pending(io: ManagedInstaller, parent: int) -> tuple[int, ...] | None:
+    """Inspect only the fixed, nonauthoritative journal temp, including empty IO.
+
+    Its final record, never these bytes, owns every effect and recovery choice.
+    Keep the ordinary final-file reader strict. A crash can precede the first
+    write; this allowance changes neither ownership nor the required 0600 mode.
+    """
+    name = '.' + NAME + '.pending'
+    try:
+        named = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISREG(named.st_mode) or named.st_nlink != 1
+            or (named.st_uid, named.st_gid) != io.root_owner
+            or stat.S_IMODE(named.st_mode) != 0o600 or named.st_size > 65536):
+        raise RefreshRefused()
+    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+    try:
+        before = os.fstat(descriptor)
+        if _signature(before) != _signature(named):
+            raise RefreshRefused()
+        with os.fdopen(descriptor, 'rb', closefd=False) as stream:
+            data = stream.read(65537)
+        if (len(data) != named.st_size or _signature(os.fstat(descriptor)) != _signature(named)
+                or _signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != _signature(named)):
+            raise RefreshRefused()
+        return _signature(named)
+    finally:
+        os.close(descriptor)
+
+
 def read_record(io: ManagedInstaller) -> dict | None:
     """Read only the final protected decision; never interpret pending as commit."""
     with io._publication_parent(DIRECTORY) as (parent, check):
         try:
             data = io._read_file(parent, NAME, owner=io.root_owner, mode=0o600)
         except FileNotFoundError:
-            io._headscale_no_pending(parent, NAME)
+            pending = _journal_pending(io, parent)
+            # Before the first final intent, no effect has been authorized.
+            # Bootstrap only from genuine legacy fence absence; loss of a
+            # previously expected decision is not an unstarted invocation.
+            try:
+                with io._publication_parent() as (_, fence_check):
+                    if home_refresh_fence.CeremonyFence(root=io.root, root_owner=io.root_owner).read() is not None:
+                        raise RefreshRefused()
+                    fence_check()
+            except FileNotFoundError:
+                # Ordinary first Enable also consults this reader before its
+                # configuration parent exists. It has no refresh temp/intent.
+                if pending is not None:
+                    raise RefreshRefused() from None
             check()
             return None
         record = io._json(data)
@@ -417,14 +461,14 @@ class HomeAddressRefresh:
             raise RefreshRefused()
         with self.io._publication_parent(DIRECTORY) as (parent, check):
             pending = '.' + NAME + '.pending'
-            try:
-                self.io._read_file(parent, pending, owner=self.io.root_owner, mode=0o600)
-            except FileNotFoundError:
-                pass
-            else:
+            signature = _journal_pending(self.io, parent)
+            if signature is not None:
                 # No member effect runs before its write-ahead record returns.
                 # The final record remains authoritative after an interrupted
                 # journal replacement, including a lost terminal-write reply.
+                check()
+                if _signature(os.stat(pending, dir_fd=parent, follow_symlinks=False)) != signature:
+                    raise RefreshRefused()
                 os.unlink(pending, dir_fd=parent)
                 os.fsync(parent)
             descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
