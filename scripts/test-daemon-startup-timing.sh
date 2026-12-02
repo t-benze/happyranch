@@ -711,8 +711,8 @@ try:
         for method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'):
             labels.update((route_template_label(method, None), error_label(method)))
         labels.update(set(state.metrics_registry._http) - {"__all__"})
-        # Main gained this route after P1's 323-label reference measurement.
-        # Preserve that exact reference fixture, then measure the current inventory too.
+        # P14/P15/P17/P18 removed 23 labels; PR1990 added two secret-read labels.
+        # Keep exact counts for the reference subset and the current inventory.
         added_routes = {'PUT /api/v1/orgs/{slug}/custom-skills/{skill_id}/maintainer',
                         'GET /api/v1/metrics/launch-attempts', 'GET /api/v1/metrics/receipts'}
         assert added_routes <= labels
@@ -720,7 +720,7 @@ try:
             for n in range(1024):
                 state.metrics_registry.record_http_latency(label, .00123456789 + n / 100000)
         from starlette.responses import JSONResponse
-        for fixture, expected_labels in (('reference', 323), ('current', len(labels))):
+        for fixture, expected_labels in (('reference', 302), ('current', 305)):
             if fixture == 'current':
                 for added_route in added_routes:
                     for n in range(1024):
