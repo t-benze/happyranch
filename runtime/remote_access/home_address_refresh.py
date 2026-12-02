@@ -7,6 +7,7 @@ Only a durable terminal decision permits the root helper to open the fence.
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -203,7 +204,7 @@ def read_record(io: ManagedInstaller) -> dict | None:
             return None
         record = io._json(data)
         if (record.keys() != {'format', 'operation_id', 'capture', 'uid', 'phase', 'selection',
-                             'members', 'units', 'renewal', 'cancelled', 'cancel_attempted', 'issuer', 'firewall'}
+                             'members', 'units', 'renewal', 'renewal_custody', 'cancelled', 'cancel_attempted', 'issuer', 'firewall'}
                 or record['format'] != 'home-refresh-txn@1'
                 or type(record['operation_id']) is not str or len(record['operation_id']) != 32
                 or any(c not in '0123456789abcdef' for c in record['operation_id'])
@@ -217,6 +218,15 @@ def read_record(io: ManagedInstaller) -> dict | None:
                 or type(record['cancel_attempted']) is not bool
                 or type(record['firewall']) is not dict):
             raise RefreshRefused()
+        custody = record['renewal_custody']
+        if custody is not None:
+            if (not record['renewal'] or type(custody) is not dict
+                    or custody.keys() != {'directory', 'ca.pem', 'ca.key', 'started'}
+                    or type(custody['started']) is not bool
+                    or any(type(custody[key]) is not list or len(custody[key]) != length
+                           or any(type(value) is not int or value < 0 for value in custody[key])
+                           for key, length in (('directory', 5), ('ca.pem', 9), ('ca.key', 9)))):
+                raise RefreshRefused()
         for path, member in record['members'].items():
             if (type(member) is not dict or member.keys() != {'owner', 'mode', 'old', 'new', 'signature'}
                     or type(member['owner']) is not list or len(member['owner']) != 2
@@ -655,6 +665,11 @@ class HomeAddressRefresh:
         status = self.io._headscale_materializer('status')
         if status['ca_fingerprint'] != receipt.ca_der_sha256:
             raise RefreshRefused()
+        # Existing homeca.MinimumLeafLifetime: a known-impossible renewal
+        # refuses before closing ceremonies or irreversibly cancelling one.
+        if (status['renewal_due'] and datetime.strptime(status['ca_not_after'], '%Y-%m-%dT%H:%M:%SZ')
+                .replace(tzinfo=timezone.utc) < datetime.now(timezone.utc) + timedelta(days=30)):
+            raise RefreshRefused()
         selection = self._selection()
         if selection['address'] == receipt.dial_ip or self.capture(self.io, uid) != expected:
             raise RefreshRefused()
@@ -667,7 +682,8 @@ class HomeAddressRefresh:
         previous_issuer = None if self.record is None else self.record['issuer']
         self.record = dict(format='home-refresh-txn@1', operation_id=secrets.token_hex(16), capture=expected,
             uid=uid, phase='owned', selection=selection, members=self._capture_members(receipt),
-            units=self._units(), renewal=status['renewal_due'], cancelled=False,
+            units=self._units(), renewal=status['renewal_due'],
+            renewal_custody=self._renewal_snapshot() if status['renewal_due'] else None, cancelled=False,
             cancel_attempted=False, issuer=previous_issuer,
             firewall=dict(old=None if txn.firewall is None else txn.firewall.to_dict(), new=None,
                           added=[False, False], removed=[False, False]))
@@ -801,9 +817,35 @@ class HomeAddressRefresh:
         self.record['members'][TRANSACTION_PATH]['new'] = _encode(updated.to_bytes())
         return new
 
+    def _renewal_snapshot(self) -> dict:
+        """Capture metadata only; the CA private key is never opened."""
+        with self.io._publication_parent(headscale.HOME_CA) as (parent, check):
+            fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            names = set()
+            with os.scandir(parent) as entries:
+                for entry in entries:
+                    names.add(entry.name)
+                    if len(names) > 4:
+                        raise RefreshRefused()
+            if names != {'ca.key', 'ca.pem', 'leaf.key', 'leaf.pem'}:
+                raise RefreshRefused()
+            result = dict(started=False, directory=list(_signature(os.fstat(parent))[:5]),
+                **{name: list(_signature(os.stat(name, dir_fd=parent, follow_symlinks=False)))
+                   for name in ('ca.pem', 'ca.key')})
+            check()
+            return result
+
     def _renew(self) -> None:
         if not self.record['renewal']:
             return
+        if self._renewal_snapshot() != self.record['renewal_custody']:
+            raise RefreshRefused()
+        for path in (_STAGING + '/leaf.key', _STAGING + '/leaf.pem'):
+            data, signature = self._read_member(path)
+            if data != self._member(path, new=False) or list(signature) != self.record['members'][path]['signature']:
+                raise RefreshRefused()
+        # This write-ahead flag, never renewal scheduling alone, owns residue.
+        self.record['renewal_custody']['started'] = True
         self._phase('renewing')
         self._live()
         status = self.io._headscale_materializer('renew-leaf')
@@ -817,6 +859,69 @@ class HomeAddressRefresh:
             self.record['members'][_STAGING + '/' + staging]['new'] = _encode(sources[staging])
             self.record['members'][_SERVED + '/' + served]['new'] = _encode(sources[staging])
         self._write_record()
+
+    def _discard_renewal_pending(self) -> None:
+        """Undo only the settled materializer's two write-ahead-owned temps.
+
+        The producer deliberately preserves atomicWrite residue. Its protected
+        directory was empty of temps before the durable renewing intent; that
+        original directory and both untouched CA inodes must still be present.
+        No final reader, ordinary materializer recovery or CA authority changes.
+        """
+        custody = self.record['renewal_custody']
+        if custody is None:
+            return  # This operation never authorized a materializer producer.
+        if not custody['started']:
+            if self._renewal_snapshot() != custody:
+                raise RefreshRefused()
+            return
+        self._budget()
+        with self.io._publication_parent(headscale.HOME_CA) as (parent, check):
+            fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if (list(_signature(os.fstat(parent))[:5]) != custody['directory']
+                    or any(list(_signature(os.stat(name, dir_fd=parent, follow_symlinks=False))) != custody[name]
+                           for name in ('ca.pem', 'ca.key'))):
+                raise RefreshRefused()
+            pending = {'.leaf.key.pending', '.leaf.pem.pending'}
+            names = set()
+            with os.scandir(parent) as entries:
+                for entry in entries:
+                    names.add(entry.name)
+                    if len(names) > 6:
+                        raise RefreshRefused()
+            if not {'ca.key', 'ca.pem', 'leaf.key', 'leaf.pem'} <= names or names - pending != {'ca.key', 'ca.pem', 'leaf.key', 'leaf.pem'}:
+                raise RefreshRefused()
+            for name in ('leaf.key', 'leaf.pem'):
+                info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or (info.st_uid, info.st_gid) != self.io.root_owner
+                        or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 4096):
+                    raise RefreshRefused()
+            for name in sorted(names & pending):
+                self._budget()
+                named = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                if (not stat.S_ISREG(named.st_mode) or named.st_nlink != 1
+                        or (named.st_uid, named.st_gid) != self.io.root_owner
+                        or stat.S_IMODE(named.st_mode) != 0o600 or named.st_size > 4096):
+                    raise RefreshRefused()
+                descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+                try:
+                    if _signature(os.fstat(descriptor)) != _signature(named):
+                        raise RefreshRefused()
+                    check()
+                    if _signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != _signature(named):
+                        raise RefreshRefused()
+                    self._budget()
+                    os.unlink(name, dir_fd=parent)
+                    os.fsync(parent)
+                    check()
+                finally:
+                    os.close(descriptor)
+            # Repeat this durability boundary even if an earlier unlink lost
+            # its fsync acknowledgement and there is no longer a named temp.
+            self._budget()
+            os.fsync(parent)
+            check()
 
     def _firewall(self, *, undo: bool) -> None:
         from runtime.remote_access import home_firewall
@@ -936,11 +1041,13 @@ class HomeAddressRefresh:
             self._cancel()
         self._phase('rollback')
         self._quiesce()
+        self._discard_renewal_pending()
         # A renewal may have interrupted between staging key and certificate.
         # Only the original, settled materializer's fixed staging pair belongs
         # to this intent. No CA, issuer, trust, DB or consumed record is undone.
         for path in MEMBERS:
-            if path.startswith(_STAGING + '/') and self.record['renewal']:
+            if (path.startswith(_STAGING + '/') and self.record['renewal_custody'] is not None
+                    and self.record['renewal_custody']['started']):
                 data, signature = self._read_member(path)
                 self.record['members'][path]['new'] = _encode(data)
         self._write_record()

@@ -4268,7 +4268,9 @@ pre-existing uncertain issuer work must first be settled by B11. Host/control-
 plane/connector/node identities, approvals and `home_endpoint` stay unchanged.
 The same-CA leaf has a DNS SAN only. Renew it only when already due under the
 existing materializer rules; an expired/invalid prior pair refuses before closure
-because it cannot supply a usable rollback base. Never generate a new CA.
+because it cannot supply a usable rollback base. A prior leaf must also outlive
+the remaining operation budget; due renewal with less than the existing 30-day
+minimum CA lifetime refuses before closure. Never generate a new CA.
 
 Flow: close ceremonies → acknowledge the private closure → B10 cancel → prove
 owned units quiescent → renew only if due → migrate exact owned UFW tuples →
@@ -4304,6 +4306,21 @@ completed write; final members keep their strict existing modes and readers.
 Cleanup is directory-fsynced even when the final member already equals the
 rollback target. Foreign content, links, unsafe modes or oversized temps retain
 closed admission and evidence; recovery never adopts or deletes them.
+
+Due-leaf renewal additionally captures the original root-only staging directory
+identity and metadata-only signatures of `ca.pem` and `ca.key`. It rechecks them
+before the materializer starts and durably records that producer's start intent.
+After native descendants and owned-unit jobs settle, rollback takes the existing
+materializer directory flock and revalidates that original directory and both
+unchanged CA inodes. Only that started intent owns `.leaf.key.pending` and
+`.leaf.pem.pending`: root-owned, single-link regular files, 0600, at most 4096
+bytes, including empty or torn writes. Cleanup pins/rechecks their inodes,
+unlinks and directory-fsyncs them before restoring the old staged and served
+pair. A fresh recovery repeats the directory fsync even if an earlier unlink
+lost its acknowledgement. Unknown entries, substituted parents or CA metadata,
+unsafe final/pending members and a contended materializer lock refuse cleanup.
+Renewal scheduling alone owns no residue. No CA private-key contents are read
+or restored, and ordinary materializer/installer residue rules stay unchanged.
 
 Active UFW migration names both source subnet and destination address for each
 owned TCP/UDP tuple. It refuses a pre-existing tuple at the new binding before

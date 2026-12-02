@@ -2403,7 +2403,8 @@ def test_thr327_old_ready_capture_refusal_frame(composition: Any, monkeypatch: p
 
 
 @pytest.fixture
-def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch,
+                        request: pytest.FixtureRequest) -> Iterator[Any]:
     """B13 extends the existing venue with config-loaded service state.
 
     Crypto, journals, issuer, pairing and private transport are real. Native
@@ -2442,19 +2443,21 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch) -> It
         original_rollback(self)
     monkeypatch.setattr(refresh.HomeAddressRefresh, '_rollback', diagnose)
     now = datetime.now(timezone.utc)
+    options = getattr(request, 'param', {})
     ca_key = ed25519.Ed25519PrivateKey.generate()
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Synthetic refresh CA')])
     ca = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(ca_key.public_key())
-        .serial_number(1).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1000))
+        .serial_number(1).not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(seconds=options.get('ca_remaining', 1000 * 86400)))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
         .sign(ca_key, None))
     v.head.ca_pem = ca.public_bytes(serialization.Encoding.PEM)
-    def leaf(days: int = 365) -> None:
+    def leaf(seconds: int = 365 * 86400) -> None:
         key = ed25519.Ed25519PrivateKey.generate()
         cert = (x509.CertificateBuilder().subject_name(x509.Name([])).issuer_name(name).public_key(key.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(hours=1))
-            .not_valid_after(now + timedelta(days=days))
+            .not_valid_after(now + timedelta(seconds=seconds))
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
             .add_extension(x509.SubjectAlternativeName([x509.DNSName('control.happyranch.invalid')]), critical=True)
@@ -2463,7 +2466,7 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch) -> It
         v.head.leaf_pem = cert.public_bytes(serialization.Encoding.PEM)
         v.head.leaf_key = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                           serialization.NoEncryption())
-    leaf()
+    leaf(options.get('remaining', 365 * 86400))
     native_head = v.head.run
     v.renewals = []
     def materializer(args: list[str], **kw: Any) -> tuple[int, str]:
@@ -2473,15 +2476,40 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch) -> It
             v.renewals.append(True)
             leaf()
             v.head.materializer_due = False
-            code, out = native_head([args[0], 'ensure'], **kw)
+            # Native materializer's existing key-first atomicWrite contract.
+            # Only its file effects are simulated; refresh owns all undo.
+            staging = v.path('/var/lib/happyranch-remote-access/home-ca')
+            parent = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for name, data in (('leaf.key', v.head.leaf_key), ('leaf.pem', v.head.leaf_pem)):
+                    pending = '.' + name + '.pending'
+                    descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                         0o600, dir_fd=parent)
+                    try:
+                        os.fchown(descriptor, *v.io.root_owner)
+                        os.fchmod(descriptor, 0o600)
+                        with os.fdopen(descriptor, 'wb', closefd=False) as stream:
+                            stream.write(data)
+                            stream.flush()
+                            os.fsync(descriptor)
+                        os.replace(pending, name, src_dir_fd=parent, dst_dir_fd=parent)
+                        os.fsync(parent)
+                    finally:
+                        os.close(descriptor)
+            finally:
+                os.close(parent)
+            code, out = native_head([args[0], 'status'], **kw)
         else:
             code, out = native_head(args, **kw)
         status = json.loads(out)
+        status['ca_not_after'] = ca.not_valid_after_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
         status['leaf_not_after'] = x509.load_pem_x509_certificate(v.head.leaf_pem).not_valid_after_utc.strftime('%Y-%m-%dT%H:%M:%SZ')
         return code, json.dumps(status) + '\n'
     v.head.run = materializer
     assert v.lifecycle.dispatch('Enable', os.getuid(), 'enable', v.lifecycle.capture('Enable', os.getuid()),
                                 deadline=time.monotonic() + 480)['outcome'] == 'ready'
+    v.head.materializer_due = options.get('due', False)
     v.initial = v.receipts.current()
     v.loaded = {}
     def load(name: str) -> None:
@@ -2945,16 +2973,18 @@ def test_refresh_failure_restores_prior_loaded_generation(refresh_composition: A
     assert v.fence.read()['state'] == 'open'
 
 
-@pytest.mark.parametrize('member', [
+@pytest.mark.parametrize('member,direction', [(member, direction) for member in (
     '/etc/happyranch/sidecar.json', '/etc/happyranch/invite-issuer.json',
     '/etc/happyranch/headscale/config.yaml', '/etc/happyranch/headscale/derp.yaml',
     '/var/lib/happyranch-remote-access/headscale-publication.json',
     '/var/lib/happyranch-remote-access/home-activation-txn.json',
     '/var/lib/happyranch-remote-access/home-activation.json',
-])
+    '/etc/happyranch/headscale/server.key', '/etc/happyranch/headscale/server.crt',
+) for direction in ('publish', 'rollback')] + [
+    ('/var/lib/happyranch-remote-access/home-ca/' + name, 'rollback')
+    for name in ('leaf.key', 'leaf.pem')])
 @pytest.mark.parametrize('cut', ['create', 'chown', 'partial-write', 'before-file-fsync', 'file-fsync',
                                  'before-rename', 'after-rename', 'before-directory-fsync', 'directory-fsync'])
-@pytest.mark.parametrize('direction', ['publish', 'rollback'])
 def test_refresh_member_cut_recovers_prior_generation(refresh_composition: Any,
         monkeypatch: pytest.MonkeyPatch, member: str, cut: str, direction: str) -> None:
     """D5/U: real member IO cuts recover through a fresh authorized invocation.
@@ -2969,6 +2999,8 @@ def test_refresh_member_cut_recovers_prior_generation(refresh_composition: Any,
     from runtime.remote_access import home_address_refresh as refresh
     from runtime.remote_access.home_activation import HomeActivationStore
     v = refresh_composition
+    if member.endswith(('/server.key', '/server.crt', '/leaf.key', '/leaf.pem')):
+        v.head.materializer_due = True
     baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
     native_publish, native_verify = refresh.HomeAddressRefresh._publish_member, refresh.HomeAddressRefresh._verify
     active, reached, renamed = [], [], []
@@ -3072,7 +3104,389 @@ def test_refresh_member_cut_recovers_prior_generation(refresh_composition: Any,
     assert pending_paths and not any(path.exists() for path in pending_paths)
 
 
-@pytest.mark.parametrize('stage', ['initial', 'cancelling', 'cancelled', 'publishing', 'verifying',
+@pytest.mark.parametrize('refresh_composition', [
+    {'remaining': 365 * 86400}, {'remaining': 90 * 86400 + 1},
+    {'remaining': 90 * 86400, 'due': True}, {'remaining': 89 * 86400, 'due': True, 'rollback': True},
+    {'remaining': -1, 'due': True},
+    {'remaining': 300, 'due': True, 'refuse': True},
+    {'remaining': 14 * 86400, 'ca_remaining': 20 * 86400, 'due': True, 'refuse': True},
+], indirect=True)
+def test_refresh_due_leaf_keeps_ca_and_usable_rollback(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """R8a/c: use native due status, never IP change or an unusable prior leaf.
+
+    Observe actual crypto/file/loaded TLS pairs and all generation digests;
+    regressions renew early, change CA, skip renewal or restore only served data.
+    Go TestSameCARenewal owns the exact scheduling algorithm. This composition
+    owns the materializer result at refresh and later-failure undo, absent from
+    that crypto keeper and the earlier fresh-only generation table. No seam.
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    options = request.node.callspec.params['refresh_composition']
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    effects = list(v.calls)
+    ca = v.path('/var/lib/happyranch-remote-access/home-ca/ca.pem')
+    private = ca.with_name('ca.key')
+    fixed = [(p.read_bytes(), p.stat()) for p in (ca, private)]
+    protected_read = v.io._read_file
+    def public_or_leaf(parent: int, name: str, **kw: Any) -> bytes:
+        assert name != 'ca.key', 'refresh must never read the CA private key'
+        return protected_read(parent, name, **kw)
+    monkeypatch.setattr(v.io, '_read_file', public_or_leaf)
+    verify, reached = refresh.HomeAddressRefresh._verify, []
+    def reject(self: Any, receipt: Any, *, old: bool) -> None:
+        verify(self, receipt, old=old)
+        if options.get('rollback') and not old:
+            reached.append(True)
+            raise OSError('synthetic failure after renewed leaf is served')
+    monkeypatch.setattr(refresh.HomeAddressRefresh, '_verify', reject)
+    if options['remaining'] < 0 or options.get('refuse'):
+        with pytest.raises(ValueError):
+            v.refresh_call()
+        assert refresh.read_record(v.io) is None and v.fence.read() is None
+        assert not v.renewals and {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+        assert v.calls == effects
+    else:
+        rollback = options.get('rollback', False)
+        assert v.refresh_call() == {'outcome': 'rolled_back' if rollback else 'complete'}, v.refresh_errors
+        assert len(v.renewals) == int(options.get('due', False)), 'renew exactly when native status is due'
+        assert bool(reached) == rollback
+        if rollback:
+            assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+        elif options.get('due'):
+            assert v.path('/etc/happyranch/headscale/server.crt').read_bytes() != baseline['/etc/happyranch/headscale/server.crt']
+        else:
+            assert v.path('/etc/happyranch/headscale/server.crt').read_bytes() == baseline['/etc/happyranch/headscale/server.crt']
+        assert v.fence.read()['state'] == 'open'
+    assert [(p.read_bytes(), p.stat()) for p in (ca, private)] == fixed
+    stage = v.path('/var/lib/happyranch-remote-access/home-ca')
+    assert v.loaded['cert'] == v.path('/etc/happyranch/headscale/server.crt').read_bytes() == (stage / 'leaf.pem').read_bytes()
+    assert v.loaded['key'] == v.path('/etc/happyranch/headscale/server.key').read_bytes() == (stage / 'leaf.key').read_bytes()
+    leaf = x509.load_pem_x509_certificate(v.loaded['cert'])
+    leaf.verify_directly_issued_by(x509.load_pem_x509_certificate(ca.read_bytes()))
+    assert list(leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value) == [x509.DNSName('control.happyranch.invalid')]
+    key = serialization.load_pem_private_key(v.loaded['key'], password=None)
+    assert leaf.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) == key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    current = v.receipts.current()
+    assert all(hashlib.sha256(v.path(p).read_bytes()).hexdigest() == digest for p, digest in current.member_digests.items())
+    for name in ('home_id', 'control_plane_id', 'connector_id', 'operation_id', 'ca_der_sha256', 'home_endpoint', 'local_node_stable_id'):
+        assert getattr(current, name) == getattr(v.initial, name)
+
+
+@pytest.mark.parametrize('member', ['leaf.key', 'leaf.pem'])
+@pytest.mark.parametrize('cut', ['create', 'chown', 'partial-write', 'file-fsync',
+                                 'before-rename', 'after-rename', 'directory-fsync', 'lost-reply'])
+def test_refresh_materializer_cut_recovers_staged_and_served_pair(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, member: str, cut: str) -> None:
+    """R8b/U: native key-first residue must not strand complete-generation undo.
+
+    Observe exact prior staged/served bytes, digests, loaded pair, closed/open
+    fence and cleared owned native temps after actual IO interruption/reload.
+    Regression: skip native-residue cleanup or staging restoration. Existing
+    member table covers helper temps; Go keeper owns producer atomicWrite but
+    intentionally preserves crash residue. No production test-only seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    v.head.materializer_due = True
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    staging = v.path('/var/lib/happyranch-remote-access/home-ca')
+    native_open, native_chown, native_fdopen = os.open, os.fchown, os.fdopen
+    native_replace, native_sync, native_run = os.replace, os.fsync, v.head.run
+    active, reached, renamed, descriptors = [], [], [], set()
+    def fail() -> None:
+        reached.append(True)
+        raise Crash()
+    def run(args: list[str], **kw: Any) -> Any:
+        if args[0].endswith('happyranch-home-ca') and args[1] == 'renew-leaf':
+            active.append(True)
+            try:
+                value = native_run(args, **kw)
+                if cut == 'lost-reply': fail()
+                return value
+            finally: active.pop()
+        return native_run(args, **kw)
+    def opened(path: Any, flags: int, *a: Any, **kw: Any) -> int:
+        fd = native_open(path, flags, *a, **kw)
+        if active and path == '.' + member + '.pending' and flags & os.O_CREAT:
+            descriptors.add(fd)
+            if cut == 'create':
+                os.close(fd)
+                fail()
+        return fd
+    def chown(fd: int, *a: Any) -> None:
+        native_chown(fd, *a)
+        if active and fd in descriptors and cut == 'chown': fail()
+    class Partial:
+        def __init__(self, stream: Any) -> None: self.stream = stream
+        def __enter__(self) -> Any: return self
+        def __exit__(self, *a: Any) -> None: self.stream.close()
+        def write(self, data: bytes) -> None:
+            self.stream.write(data[:max(1, len(data) // 2)])
+            self.stream.flush()
+            fail()
+    def fdopen(fd: int, *a: Any, **kw: Any) -> Any:
+        stream = native_fdopen(fd, *a, **kw)
+        return Partial(stream) if active and fd in descriptors and cut == 'partial-write' else stream
+    def replace(source: Any, target: Any, **kw: Any) -> None:
+        selected = active and source == '.' + member + '.pending'
+        if selected and cut == 'before-rename': fail()
+        native_replace(source, target, **kw)
+        if selected:
+            renamed.append(True)
+            if cut == 'after-rename': fail()
+    def sync(fd: int) -> None:
+        native_sync(fd)
+        if active and ((fd in descriptors and stat.S_ISREG(os.fstat(fd).st_mode) and cut == 'file-fsync')
+                       or (renamed and stat.S_ISDIR(os.fstat(fd).st_mode) and cut == 'directory-fsync')): fail()
+    with monkeypatch.context() as fault:
+        fault.setattr(v.head, 'run', run)
+        fault.setattr(os, 'open', opened)
+        fault.setattr(os, 'fchown', chown)
+        fault.setattr(os, 'fdopen', fdopen)
+        fault.setattr(os, 'replace', replace)
+        fault.setattr(os, 'fsync', sync)
+        with pytest.raises(Crash): v.refresh_call()
+    assert reached, 'named materializer cut was not reached'
+    record = refresh.read_record(v.io)
+    assert record['phase'] == 'renewing' and record['renewal'] and v.fence.read()['state'] == 'closed'
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    v.receipts = HomeActivationStore(root=v.root, root_owner=v.io.root_owner)
+    assert v.refresh_call() == {'outcome': 'rolled_back'}
+    assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+    assert v.receipts.current() == v.initial and v.fence.read()['state'] == 'open'
+    assert set(p.name for p in staging.iterdir()) == {'ca.key', 'ca.pem', 'leaf.key', 'leaf.pem'}
+    assert v.loaded['cert'] == baseline['/etc/happyranch/headscale/server.crt']
+    assert v.loaded['key'] == baseline['/etc/happyranch/headscale/server.key']
+    assert refresh.read_record(v.io)['operation_id'] == record['operation_id']
+
+
+@pytest.mark.parametrize('drift', ['foreign-pending', 'ca-identity', 'lock'])
+def test_refresh_renewal_start_intent_owns_no_prior_residue(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, drift: str) -> None:
+    """D4/R8: capture and a due schedule do not authorize a producer's residue.
+
+    Observe no materializer call, preserved foreign pending/CA/lock custody,
+    closed undo, then same-operation rollback after the original owner returns.
+    Regression: drop pre-start identity comparison or treat scheduled renewal
+    as started. The pending table below begins after producer birth; no seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    v.head.materializer_due = True
+    staging = v.path('/var/lib/happyranch-remote-access/home-ca')
+    pending = staging / '.leaf.key.pending'
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    native_renew, native_stat = refresh.HomeAddressRefresh._renew, os.stat
+    active, reached, held = [], [], []
+    def renew(self: Any) -> None:
+        reached.append(True)
+        active.append(True)
+        if drift == 'foreign-pending':
+            pending.write_bytes(b'foreign before producer start')
+            pending.chmod(0o600)
+        if drift == 'lock':
+            fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+            held.append(fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        native_renew(self)
+    def statted(path: Any, *a: Any, **kw: Any) -> Any:
+        info = native_stat(path, *a, **kw)
+        if active and drift == 'ca-identity' and path == 'ca.key':
+            fields = list(info)
+            fields[1] += 1
+            return os.stat_result(fields)
+        return info
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(refresh.HomeAddressRefresh, '_renew', renew)
+            fault.setattr(os, 'stat', statted)
+            assert v.refresh_call() == {'outcome': 'uncertain'}
+        assert reached and not v.renewals
+        record = refresh.read_record(v.io)
+        assert record['renewal_custody']['started'] is False and record['phase'] == 'rollback'
+        assert v.fence.read()['state'] == 'closed'
+        assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+        if drift == 'foreign-pending': assert pending.read_bytes() == b'foreign before producer start'
+    finally:
+        for fd in held: os.close(fd)
+        if drift == 'foreign-pending': pending.unlink()
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    assert v.refresh_call() == {'outcome': 'rolled_back'}
+    assert refresh.read_record(v.io)['operation_id'] == record['operation_id']
+    assert not v.renewals and v.fence.read()['state'] == 'open'
+
+
+@pytest.mark.parametrize('custody', ['mode', 'symlink', 'hardlink', 'oversize', 'directory',
+                                    'unknown-name', 'ca-identity', 'parent-identity', 'lock'])
+def test_refresh_renewal_pending_refuses_foreign_custody(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, custody: str) -> None:
+    """R8b/D4: the write-ahead intent cannot authorize foreign residue cleanup.
+
+    Observe unchanged suspect files and all final members, closed admission,
+    then same-operation terminal recovery only after original custody returns.
+    Regressions omit parent/CA identity, literal-name, link/mode/size or flock
+    guards. Native-cut table covers safe residue, not hostile substitution;
+    generic installer materializer preserves all residue. No production seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    v.head.materializer_due = True
+    staging = v.path('/var/lib/happyranch-remote-access/home-ca')
+    pending = staging / '.leaf.key.pending'
+    native_open, reached = os.open, []
+    def opened(path: Any, flags: int, *a: Any, **kw: Any) -> int:
+        fd = native_open(path, flags, *a, **kw)
+        if path == pending.name and flags & os.O_CREAT:
+            os.close(fd)
+            reached.append(True)
+            raise Crash()
+        return fd
+    with monkeypatch.context() as fault:
+        fault.setattr(os, 'open', opened)
+        with pytest.raises(Crash): v.refresh_call()
+    assert reached and pending.read_bytes() == b''
+    operation = refresh.read_record(v.io)['operation_id']
+    before = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    other = v.root / 'retained-native-residue'
+    fd = None
+    if custody == 'mode': pending.chmod(0o644)
+    if custody == 'symlink':
+        pending.rename(other)
+        pending.symlink_to(other)
+    if custody == 'hardlink': os.link(pending, other)
+    if custody == 'oversize': pending.write_bytes(b'X' * 4097)
+    if custody == 'directory':
+        pending.unlink()
+        pending.mkdir(mode=0o700)
+    if custody == 'unknown-name': pending.rename(staging / '.ca.key.pending')
+    if custody == 'parent-identity':
+        staging.rename(other)
+        staging.mkdir(mode=0o700)
+        for name in ('ca.key', 'ca.pem', 'leaf.key', 'leaf.pem', pending.name):
+            path = staging / name
+            path.write_bytes((other / name).read_bytes())
+            path.chmod(0o600)
+    if custody == 'lock':
+        fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    named = {p.name: (p.read_bytes() if p.is_file() and not p.is_symlink() else None, p.lstat())
+             for p in staging.iterdir()}
+    native_stat = os.stat
+    def changed(path: Any, *a: Any, **kw: Any) -> Any:
+        info = native_stat(path, *a, **kw)
+        if path == 'ca.key':
+            fields = list(info)
+            fields[1] += 1
+            return os.stat_result(fields)
+        return info
+    try:
+        with monkeypatch.context() as drift:
+            if custody == 'ca-identity': drift.setattr(os, 'stat', changed)
+            with pytest.raises(ValueError): v.refresh_call()
+        assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == before
+        assert v.fence.read()['state'] == 'closed'
+        assert {p.name: (p.read_bytes() if p.is_file() and not p.is_symlink() else None, p.lstat())
+                for p in staging.iterdir()} == named
+    finally:
+        if fd is not None: os.close(fd)
+        if custody == 'mode': pending.chmod(0o600)
+        if custody == 'symlink':
+            pending.unlink()
+            other.rename(pending)
+        if custody == 'hardlink': other.unlink()
+        if custody == 'oversize': pending.write_bytes(b'')
+        if custody == 'directory':
+            pending.rmdir()
+            pending.write_bytes(b'')
+            pending.chmod(0o600)
+        if custody == 'unknown-name': (staging / '.ca.key.pending').rename(pending)
+        if custody == 'parent-identity':
+            for name in ('ca.key', 'ca.pem', 'leaf.key', 'leaf.pem', pending.name): (staging / name).unlink()
+            staging.rmdir()
+            other.rename(staging)
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    assert v.refresh_call() == {'outcome': 'rolled_back'}
+    assert refresh.read_record(v.io)['operation_id'] == operation
+    assert v.fence.read()['state'] == 'open' and not pending.exists()
+
+
+@pytest.mark.parametrize('cut', ['before-unlink', 'after-unlink', 'before-fsync', 'after-fsync'])
+def test_refresh_renewal_pending_second_failure_retains_undo(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, cut: str) -> None:
+    """R7-U/R8b: lost cleanup acknowledgements retain undo through fresh fsync.
+
+    Observe closed admission and unchanged staged/served generation after a
+    second fault; a fresh same-operation call must sync the original staging
+    directory before any restore/start, then verify/open the prior generation.
+    Regressions clear intent after unlink or skip the retry's no-temp fsync.
+    Safe native cuts do not interrupt compensation. No production seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    v.head.materializer_due = True
+    staging = v.path('/var/lib/happyranch-remote-access/home-ca')
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    native_open = os.open
+    def opened(path: Any, flags: int, *a: Any, **kw: Any) -> int:
+        fd = native_open(path, flags, *a, **kw)
+        if path == '.leaf.pem.pending' and flags & os.O_CREAT:
+            os.close(fd)
+            raise Crash()
+        return fd
+    with monkeypatch.context() as fault:
+        fault.setattr(os, 'open', opened)
+        with pytest.raises(Crash): v.refresh_call()
+    intent = refresh.read_record(v.io)['operation_id']
+    native_clean = refresh.HomeAddressRefresh._discard_renewal_pending
+    native_unlink, native_sync = os.unlink, os.fsync
+    active, reached = [], []
+    def fail() -> None:
+        reached.append(True)
+        raise OSError('synthetic second cleanup failure')
+    def clean(self: Any) -> None:
+        active.append(True)
+        try: native_clean(self)
+        finally: active.pop()
+    def unlink(name: Any, **kw: Any) -> None:
+        if active and name == '.leaf.pem.pending' and cut == 'before-unlink': fail()
+        native_unlink(name, **kw)
+        if active and name == '.leaf.pem.pending' and cut == 'after-unlink': fail()
+    def sync(fd: int) -> None:
+        if active and cut == 'before-fsync': fail()
+        native_sync(fd)
+        if active and cut == 'after-fsync': fail()
+    with monkeypatch.context() as fault:
+        fault.setattr(refresh.HomeAddressRefresh, '_discard_renewal_pending', clean)
+        fault.setattr(os, 'unlink', unlink)
+        fault.setattr(os, 'fsync', sync)
+        with pytest.raises(ValueError): v.refresh_call()
+    assert reached and v.fence.read()['state'] == 'closed'
+    assert refresh.read_record(v.io)['phase'] == 'rollback'
+    assert v.loaded['cert'] == baseline['/etc/happyranch/headscale/server.crt']
+    synced, restored = [], []
+    native_publish = refresh.HomeAddressRefresh._publish_member
+    def synced_first(fd: int) -> None:
+        native_sync(fd)
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) == (staging.stat().st_dev, staging.stat().st_ino): synced.append(True)
+    def publish(self: Any, path: str, *, new: bool) -> None:
+        assert synced, 'native residue removal must be durable before any restore/start'
+        restored.append(path)
+        native_publish(self, path, new=new)
+    with monkeypatch.context() as observe:
+        observe.setattr(os, 'fsync', synced_first)
+        observe.setattr(refresh.HomeAddressRefresh, '_publish_member', publish)
+        v.lifecycle = h.HelperLifecycleBackend(v.io)
+        assert v.refresh_call() == {'outcome': 'rolled_back'}
+    assert synced and restored and {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+    assert v.fence.read()['state'] == 'open' and refresh.read_record(v.io)['operation_id'] == intent
+
+
+@pytest.mark.parametrize('stage', ['initial', 'cancelling', 'cancelled', 'renewing', 'publishing', 'verifying',
                                    'committed', 'rollback', 'rolled_back'])
 @pytest.mark.parametrize('cut', ['create', 'chown', 'partial-write', 'before-file-fsync', 'file-fsync',
                                  'before-rename', 'after-rename', 'before-directory-fsync', 'directory-fsync'])
@@ -3089,6 +3503,7 @@ def test_refresh_journal_cut_recovers_final_decision(refresh_composition: Any,
     from runtime.remote_access import home_address_refresh as refresh
     from runtime.remote_access.home_activation import HomeActivationStore
     v = refresh_composition
+    if stage == 'renewing': v.head.materializer_due = True
     baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
     journal, pending = v.path(refresh.PATH), v.path(refresh.PATH).with_name('.' + refresh.NAME + '.pending')
     write, verify = refresh.HomeAddressRefresh._write_record, refresh.HomeAddressRefresh._verify
