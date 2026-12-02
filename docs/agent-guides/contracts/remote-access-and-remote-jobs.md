@@ -4388,6 +4388,29 @@ observations retain the outer lock and public slot. A private settled frame
 followed by a clean holder exit permits slot release; direct-child exit, EOF,
 missing/corrupt frame or a killed holder does not. Lost parent output never
 substitutes for the holder's positive native and unit settlement.
+The same protected directory contains `home-refresh-custody.json`, root:root
+0600, with format `home-refresh-custody@1`, a random owner identifier, running/
+settled state and the complete refresh-journal SHA-256 (or null before any
+journal). It contains no credential. Under the SAME flock the holder durably
+publishes running before fork. Only positive reaping of its producer and all
+adopted descendants, followed by exact owned-unit settlement, permits a
+file-and-parent-fsynced settled record. Evidence persistence may finish after
+the effect deadline; it cannot authorize an effect, undo, start or reopen.
+Persistence failure retains the lock and retries only settlement evidence.
+A replacement holder checks the original settled record against the current
+journal before creating a producer. Running, corrupt, unsafe, absent-required
+or mismatched evidence refuses replacement even when the flock is free.
+The same proof guard refuses conflicting lifecycle capture and installer
+publication; only the current refresh's already-held directory custody may
+continue its own effects.
+Genuine absence of both custody record and refresh journal is the legacy
+prestate. Only the fixed root-owned 0600 `.home-refresh-custody.json.pending`
+temp (bounded to 4096 bytes) can be discarded under this lock after original
+settlement is established; pending bytes never prove settlement. Parent/reply
+loss after original settlement therefore permits a later fresh-authorized
+invocation to recover the retained transaction through the same method.
+A killed holder without this positive proof remains closed; a missing PID is
+not an alternative proof or permission to replace it.
 The refresh transport retains partially read frame bytes across the original
 deadline while requesting cancellation and draining proof. That cleanup grants
 no further commit acknowledgement; a post-deadline proof yields `uncertain`.

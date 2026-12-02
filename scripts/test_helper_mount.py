@@ -15,6 +15,7 @@ import hashlib
 import inspect
 import io
 import subprocess
+import stat
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from pathlib import Path
@@ -3146,7 +3147,8 @@ def test_replace_failed_status_survives_unrecognized_path(
 @pytest.mark.parametrize('cut,pending_property', [
     ('backend-kill', 'Job'), ('deadline', 'ControlPID'),
     ('caller-refusal', 'MainPID'), ('successful-reply', 'ControlGroup'),
-    ('parent-kill', 'Job')])
+    ('parent-kill', 'Job'), ('settlement-file-fsync', 'Job'),
+    ('settlement-rename', 'Job'), ('settlement-directory-fsync', 'Job')])
 def test_refresh_public_holder_custody(refresh_composition: Any, mount: Any,
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str, pending_property: str) -> None:
     """R7-W/D10: mounted slot and flock outlive real producers and PID-1 work.
@@ -3166,6 +3168,10 @@ def test_refresh_public_holder_custody(refresh_composition: Any, mount: Any,
     v, host = mount, refresh_composition
     # Produce a real retained operation and complete config via the real owner.
     assert host.refresh_call() == {'outcome': 'complete'}
+    # This direct-owner fixture has no native producers. Seed only its known
+    # settled prestate; the subprocess below must write its OWN real proof.
+    refresh._write_holder(host.io, dict(format='home-refresh-custody@1', owner='1' * 32,
+        state='settled', record=refresh._holder_digest(host.io)), expected=None)
     gate, pids, effect, worker_pid, observed, settled, job_effect, holder_pid, parent_pid = (
         tmp_path / name for name in ('gate', 'pids', 'effect', 'worker-pid',
                                     'observed', 'settled', 'job-effect', 'holder-pid', 'parent-pid'))
@@ -3182,8 +3188,10 @@ def test_refresh_public_holder_custody(refresh_composition: Any, mount: Any,
     # The holder/worker/group implementation remains production code. Only the
     # native executable and authoritative systemd observation are substituted.
     diagnostic = tmp_path / 'holder-diagnostic'
+    proof_gate, proof_observed, proof_durable = (tmp_path / name for name in
+        ('proof-gate', 'proof-observed', 'proof-durable'))
     script = f"""
-import json,os,pathlib,sys,time
+import errno,fcntl,json,os,pathlib,stat,sys,time
 os.dup2(os.open({str(diagnostic)!r},os.O_WRONLY|os.O_CREAT,0o600),2)
 from types import SimpleNamespace
 sys.path.insert(0,{str(Path(__file__).resolve().parents[1])!r})
@@ -3192,6 +3200,30 @@ from runtime.remote_access.home_address_refresh import hold_refresh,run_native
 from runtime.remote_access.helper_invite import confirm
 request=json.loads(sys.stdin.buffer.readline())
 root=pathlib.Path({str(host.root)!r})
+if {cut!r}.startswith('settlement-'):
+    original_fsync,original_replace,failed=os.fsync,os.replace,[]
+    proof=root/'var/lib/happyranch-remote-access/home-refresh-custody.json'
+    pending=proof.with_name('.'+proof.name+'.pending')
+    def state(path):
+        return path.exists() and b'"state":"settled"' in path.read_bytes()
+    def fault():
+        failed.append(True)
+        pathlib.Path({str(proof_observed)!r}).write_text('settlement receipt IO pending')
+        with open({str(proof_gate)!r},'w') as gate:
+            fcntl.lockf(gate,fcntl.LOCK_EX)
+        raise OSError(errno.EIO,'synthetic settlement receipt IO failure')
+    def fsync(fd):
+        directory=stat.S_ISDIR(os.fstat(fd).st_mode)
+        if not failed and (({cut!r}=='settlement-file-fsync' and not directory and state(pending))
+                or ({cut!r}=='settlement-directory-fsync' and directory and state(proof))): fault()
+        result=original_fsync(fd)
+        if failed and directory and state(proof):
+            pathlib.Path({str(proof_durable)!r}).write_text('settled receipt parent fsynced after retry')
+        return result
+    def replace(src,dst,**kw):
+        if not failed and {cut!r}=='settlement-rename' and dst==proof.name and state(pending): fault()
+        return original_replace(src,dst,**kw)
+    os.fsync,os.replace=fsync,replace
 def properties(name,keys):
     values=dict(LoadState='loaded',FragmentPath=str(root/'etc/systemd/system'/name),
         DropInPaths='',NeedDaemonReload='no',ActiveState='inactive',SubState='dead',
@@ -3254,8 +3286,9 @@ print(json.dumps(dict(result='settled',outcome=value['outcome'])),flush=True)
     thread = REAL_THREAD(target=invoke)
     directory = os.open(host.path('/var/lib/happyranch-remote-access'), os.O_RDONLY | os.O_DIRECTORY)
     try:
-        with gate.open('w') as lock:
+        with gate.open('w') as lock, proof_gate.open('w') as proof_lock:
             fcntl.lockf(lock, fcntl.LOCK_EX)
+            fcntl.lockf(proof_lock, fcntl.LOCK_EX)
             thread.start()
             until = time.monotonic() + 5
             while not pids.exists():
@@ -3274,15 +3307,29 @@ print(json.dumps(dict(result='settled',outcome=value['outcome'])),flush=True)
             # the holder performs read-only settlement, retaining both owners.
             assert v.helper.inflight is not None
             if cut != 'parent-kill': assert v.helper.lifecycle_result is None
+            running = refresh._holder_record(host.io)
+            assert running['state'] == 'running' and running['owner'] != '1' * 32
             with pytest.raises(BlockingIOError):
                 fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
             assert not effect.exists()
             assert process.wait(timeout=2) == 0 and job_effect.read_text() == 'owned job finished'
             settled.write_text('positively waited owned job')
+            if cut.startswith('settlement-'):
+                while not proof_observed.exists():
+                    assert time.monotonic() < until and thread.is_alive(), errors
+                    time.sleep(.005)
+                assert v.helper.inflight is not None and v.helper.lifecycle_result is None
+                assert not proof_durable.exists() and not effect.exists()
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.lockf(proof_lock, fcntl.LOCK_UN)
             thread.join(5)
             assert not thread.is_alive() and not errors
             assert (v.helper.inflight is None) == (cut != 'parent-kill')
-            assert v.helper.lifecycle_result == dict(outcome='complete' if cut == 'successful-reply' else 'uncertain')
+            assert v.helper.lifecycle_result == dict(outcome='complete' if
+                cut == 'successful-reply' or cut.startswith('settlement-') else 'uncertain')
+            if cut.startswith('settlement-'):
+                assert proof_durable.read_text() == 'settled receipt parent fsynced after retry'
             if cut == 'parent-kill':
                 # Positively reap this exact adopted holder; a PID's absence
                 # would not establish either custody settlement or cleanup.
@@ -3295,6 +3342,9 @@ print(json.dumps(dict(result='settled',outcome=value['outcome'])),flush=True)
                     assert time.monotonic() < until, 'orphaned holder did not settle'
                     time.sleep(.005)
             fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            proof = refresh._holder_record(host.io)
+            assert proof == dict(running, state='settled', record=refresh._holder_digest(host.io))
+            assert stat.S_IMODE(host.path('/var/lib/happyranch-remote-access/home-refresh-custody.json').stat().st_mode) == 0o600
             fcntl.lockf(lock, fcntl.LOCK_UN)
         time.sleep(.05)
         assert not effect.exists(), 'native descendant wrote after settlement/slot release'
@@ -3373,7 +3423,8 @@ def test_refresh_settlement_frame_controls_public_slot(mount: Any, case: str) ->
             v.helper._start_lifecycle(v.message)
 
 
-@pytest.mark.parametrize('cut', ['custody', 'lock', 'first-pipe', 'second-pipe', 'fork'])
+@pytest.mark.parametrize('cut', ['custody', 'lock', 'first-pipe', 'second-pipe', 'fork',
+    'receipt-file-fsync', 'receipt-rename', 'receipt-directory-fsync'])
 def test_refresh_pre_fork_refusal_releases_only_its_invocation(
         refresh_composition: Any, mount: Any, tmp_path: Path, cut: str) -> None:
     """D0/R3: a positively unstarted producer returns refusal without effects.
@@ -3405,6 +3456,20 @@ if {cut!r} in ('first-pipe','second-pipe'):
         calls.append(True)
         return fail() if len(calls)==(1 if {cut!r}=='first-pipe' else 2) else original(flags)
     os.pipe2=pipe
+if {cut!r}.startswith('receipt-'):
+    original_fsync,original_replace,failed=os.fsync,os.replace,[]
+    def fsync(fd):
+        is_directory=__import__('stat').S_ISDIR(os.fstat(fd).st_mode)
+        if not failed and {cut!r}==('receipt-directory-fsync' if is_directory else 'receipt-file-fsync'):
+            failed.append(True)
+            raise OSError(errno.EIO,'synthetic receipt persistence failure')
+        return original_fsync(fd)
+    def replace(src,dst,**kw):
+        if not failed and {cut!r}=='receipt-rename' and dst=='home-refresh-custody.json':
+            failed.append(True)
+            raise OSError(errno.EIO,'synthetic receipt rename failure')
+        return original_replace(src,dst,**kw)
+    os.fsync,os.replace=fsync,replace
 io=ManagedInstaller(root=root,root_owner={(os.getuid(),os.getgid())!r},layout='deb')
 def dispatch():
     pathlib.Path({str(marker)!r}).write_text('producer was created')
@@ -3426,7 +3491,19 @@ raise SystemExit(refresh.hold_refresh(io,request['deadline'],dispatch))
         v.admit()
         assert v.helper.inflight is None, 'a positively unstarted invocation must not seal the slot'
         assert v.helper.lifecycle_result == {'outcome': 'refused'}
-        assert not marker.exists() and staged_inventory(host.fixture) == before
+        assert not marker.exists()
+        after = staged_inventory(host.fixture)
+        if cut == 'fork' or cut.startswith('receipt-'):
+            # A failed fork has no application effects. Its new durable
+            # no-producer proof legitimately changes this file/parent only.
+            proof_path = 'var/lib/happyranch-remote-access/home-refresh-custody.json'
+            assert proof_path in after, 'no durable no-producer settlement'
+            proof = host.io._json(after.pop(proof_path)[-1])
+            assert proof['state'] == 'settled' and proof['record'] is None
+            parent = 'var/lib/happyranch-remote-access'
+            assert after[parent][:6] == before[parent][:6]
+            after[parent] = before[parent]
+        assert after == before
         rows = [json.loads(line) for line in v.helper.audit.path.read_text().splitlines()]
         assert [row['stage'] for row in rows] == ['intent', 'outcome']
         assert rows[-1]['outcome'] == 'refused'
@@ -3438,3 +3515,103 @@ raise SystemExit(refresh.hold_refresh(io,request['deadline'],dispatch))
             correlation=dict(serial=17, owner=':1.100'), outcome='failed', category='refused')
     finally:
         os.close(directory)
+
+
+@pytest.mark.parametrize('case', ['legacy-absent', 'settled', 'running', 'missing-expected',
+    'digest-drift', 'corrupt', 'mode', 'symlink', 'hardlink', 'pending-empty',
+    'pending-partial', 'pending-mode', 'lost-reply'])
+def test_refresh_original_holder_receipt_controls_replacement(
+        refresh_composition: Any, tmp_path: Path, case: str) -> None:
+    """R7-I/L: replacement dispatch requires durable ORIGINAL settlement.
+
+    Observe actual holder publication from legacy absence, restart after lost
+    transport, exact journal binding and no replacement marker on uncertain or
+    hostile evidence. Regression: accept running/absent-required/stale receipt,
+    omit settled publication, or trust unsafe pending custody. The public-holder
+    table owns live descendants/jobs; this row table owns persistence across
+    independent helper processes. Only native unit properties/executable are
+    synthetic; there is no production hook or real host systemd operation.
+    """
+    from runtime.remote_access import home_address_refresh as refresh, helper_invite
+    host = refresh_composition
+    marker = tmp_path / 'replacement-dispatched'
+    source = Path(__file__).resolve().parents[1]
+    script = f'''
+import builtins,json,os,pathlib,sys
+from types import SimpleNamespace
+sys.path.insert(0,{str(source)!r})
+from runtime.remote_access.home_address_refresh import hold_refresh
+from runtime.remote_access.installer import ManagedInstaller
+request=json.loads(sys.stdin.buffer.readline())
+root=pathlib.Path({str(host.root)!r})
+def properties(name,keys):
+    values=dict(LoadState='loaded',FragmentPath=str(root/'etc/systemd/system'/name),
+        DropInPaths='',NeedDaemonReload='no',ActiveState='inactive',SubState='dead',
+        Job='',MainPID='0',ControlPID='0',ControlGroup='')
+    return {{k:values[k] for k in keys}}
+io=ManagedInstaller(root=root,root_owner={(os.getuid(),os.getgid())!r},layout='deb',
+    manager=SimpleNamespace(show_properties=properties),run=lambda *a,**kw:(1,'unavailable'))
+if request.get('drop_reply'):
+    original=builtins.print
+    def lost(*args,**kw):
+        if args and '"result":"settled"' in str(args[0]): return
+        original(*args,**kw)
+    builtins.print=lost
+def dispatch():
+    pathlib.Path({str(marker)!r}).write_text('replacement dispatched')
+    print('{{"outcome":"complete"}}',flush=True)
+    return 0
+raise SystemExit(hold_refresh(io,request['deadline'],dispatch))
+'''
+    command = (sys.executable, '-I', '-c', script)
+    def invoke(*, drop: bool = False) -> dict:
+        return helper_invite.effect(command, dict(method='RefreshHomeAddress',
+            deadline=time.monotonic() + 3, drop_reply=drop), lambda: None)
+    path = host.path('/var/lib/happyranch-remote-access/home-refresh-custody.json')
+    pending = path.with_name('.' + path.name + '.pending')
+    original = None
+    if case != 'legacy-absent':
+        if case == 'lost-reply':
+            with pytest.raises(helper_invite.RefreshUnsettled): invoke(drop=True)
+        else:
+            assert invoke() == {'outcome': 'complete'}
+        original = refresh._holder_record(host.io)
+        assert original['state'] == 'settled' and original['record'] is None
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        marker.unlink()
+    if case in ('missing-expected', 'digest-drift'):
+        assert host.refresh_call() == {'outcome': 'complete'}
+        assert refresh._holder_digest(host.io) is not None
+    if case == 'missing-expected': path.unlink()
+    if case == 'running': path.write_bytes(refresh._json(dict(original, state='running')))
+    if case == 'corrupt': path.write_bytes(b'{bad receipt')
+    if case == 'mode': path.chmod(0o644)
+    if case in ('symlink', 'hardlink'):
+        foreign = tmp_path / 'foreign-proof'
+        foreign.write_bytes(path.read_bytes())
+        foreign.chmod(0o600)
+        path.unlink()
+        if case == 'symlink': path.symlink_to(foreign)
+        else: os.link(foreign, path)
+    if case.startswith('pending-'):
+        pending.write_bytes(b'' if case == 'pending-empty' else b'{"format":')
+        pending.chmod(0o644 if case == 'pending-mode' else 0o600)
+    before = staged_inventory(host.fixture)
+    refused = case in ('running', 'missing-expected', 'digest-drift', 'corrupt',
+                       'mode', 'symlink', 'hardlink', 'pending-mode')
+    if case in ('running', 'missing-expected', 'digest-drift'):
+        with pytest.raises(refresh.RefreshRefused):
+            refresh.refuse_unsettled(host.io)
+        for method in ('Enable', 'Disable'):
+            with pytest.raises(refresh.RefreshRefused):
+                host.lifecycle.capture(method, os.getuid())
+    assert invoke() == {'outcome': 'refused' if refused else 'complete'}
+    if refused:
+        assert not marker.exists(), 'replacement ran without original-owner settlement'
+        assert staged_inventory(host.fixture) == before
+    else:
+        assert marker.read_text() == 'replacement dispatched'
+        proof = refresh._holder_record(host.io)
+        assert proof['state'] == 'settled' and proof['record'] == refresh._holder_digest(host.io)
+        assert original is None or proof['owner'] != original['owner']
+        assert not pending.exists()

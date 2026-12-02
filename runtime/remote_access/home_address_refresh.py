@@ -36,6 +36,7 @@ from runtime.remote_access.installer import HOME_ISSUER, ManagedInstaller
 
 DIRECTORY = 'var/lib/happyranch-remote-access'
 NAME = 'home-refresh-txn.json'
+_HOLDER_NAME = 'home-refresh-custody.json'
 PATH = '/' + DIRECTORY + '/' + NAME
 _PUBLICATION = '/' + DIRECTORY + '/headscale-publication.json'
 _SIDECAR = '/etc/happyranch/sidecar.json'
@@ -149,21 +150,22 @@ def _json(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
 
 
-def _journal_pending(io: ManagedInstaller, parent: int) -> tuple[int, ...] | None:
+def _journal_pending(io: ManagedInstaller, parent: int, *, name: str = NAME,
+                     maximum: int = 65536) -> tuple[int, ...] | None:
     """Inspect only the fixed, nonauthoritative journal temp, including empty IO.
 
     Its final record, never these bytes, owns every effect and recovery choice.
     Keep the ordinary final-file reader strict. A crash can precede the first
     write; this allowance changes neither ownership nor the required 0600 mode.
     """
-    name = '.' + NAME + '.pending'
+    name = '.' + name + '.pending'
     try:
         named = os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError:
         return None
     if (not stat.S_ISREG(named.st_mode) or named.st_nlink != 1
             or (named.st_uid, named.st_gid) != io.root_owner
-            or stat.S_IMODE(named.st_mode) != 0o600 or named.st_size > 65536):
+            or stat.S_IMODE(named.st_mode) != 0o600 or named.st_size > maximum):
         raise RefreshRefused()
     descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
     try:
@@ -171,7 +173,7 @@ def _journal_pending(io: ManagedInstaller, parent: int) -> tuple[int, ...] | Non
         if _signature(before) != _signature(named):
             raise RefreshRefused()
         with os.fdopen(descriptor, 'rb', closefd=False) as stream:
-            data = stream.read(65537)
+            data = stream.read(maximum + 1)
         if (len(data) != named.st_size or _signature(os.fstat(descriptor)) != _signature(named)
                 or _signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != _signature(named)):
             raise RefreshRefused()
@@ -248,11 +250,92 @@ def read_record(io: ManagedInstaller) -> dict | None:
 def refuse_unsettled(io: ManagedInstaller) -> None:
     try:
         record = read_record(io)
+        if getattr(io, '_home_refresh_custody_fd', None) is None:
+            holder = _holder_record(io)
+            if ((record is not None and holder is None)
+                    or (holder is not None and (holder['state'] != 'settled'
+                        or holder['record'] != (None if record is None else _hash(_json(record)))))):
+                raise RefreshRefused()
     except FileNotFoundError:
         return  # Legacy clean installation before the protected parent exists.
     if (record is not None and record['phase'] not in _TERMINAL
             and getattr(io, '_active_home_refresh', None) != record['operation_id']):
         raise RefreshRefused()
+
+
+def _holder_record(io: ManagedInstaller) -> dict | None:
+    """Original outer-owner proof, never inferred from a free flock or PID."""
+    with io._publication_parent(DIRECTORY) as (parent, check):
+        try:
+            data = io._read_file(parent, _HOLDER_NAME, owner=io.root_owner, mode=0o600)
+        except FileNotFoundError:
+            check()
+            return None
+        value = io._json(data)
+        if (len(data) > 4096 or value.keys() != {'format', 'owner', 'state', 'record'}
+                or value['format'] != 'home-refresh-custody@1'
+                or type(value['owner']) is not str or len(value['owner']) != 32
+                or any(c not in '0123456789abcdef' for c in value['owner'])
+                or value['state'] not in ('running', 'settled')
+                or (value['record'] is not None and (type(value['record']) is not str
+                    or len(value['record']) != 64
+                    or any(c not in '0123456789abcdef' for c in value['record'])))):
+            raise RefreshRefused()
+        check()
+        return value
+
+
+def _holder_digest(io: ManagedInstaller) -> str | None:
+    record = read_record(io)
+    return None if record is None else _hash(_json(record))
+
+
+def _write_holder(io: ManagedInstaller, value: dict, *, expected: dict | None) -> None:
+    """File+parent-fsynced evidence under the original directory flock."""
+    with io._publication_parent(DIRECTORY) as (parent, check):
+        if _holder_record(io) != expected:
+            raise RefreshRefused()
+        pending = '.' + _HOLDER_NAME + '.pending'
+        signature = _journal_pending(io, parent, name=_HOLDER_NAME, maximum=4096)
+        if signature is not None:
+            check()
+            if _signature(os.stat(pending, dir_fd=parent, follow_symlinks=False)) != signature:
+                raise RefreshRefused()
+            os.unlink(pending, dir_fd=parent)
+            os.fsync(parent)
+        descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                             0o600, dir_fd=parent)
+        try:
+            os.fchown(descriptor, *io.root_owner)
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, 'wb', closefd=False) as stream:
+                stream.write(_json(value))
+                stream.flush()
+                os.fsync(descriptor)
+            check()
+            if _holder_record(io) != expected:
+                raise RefreshRefused()
+            os.replace(pending, _HOLDER_NAME, src_dir_fd=parent, dst_dir_fd=parent)
+            os.fsync(parent)
+            check()
+        finally:
+            os.close(descriptor)
+
+
+def _settle_unstarted_holder(io: ManagedInstaller, ownership: dict, previous: dict | None) -> None:
+    """Only the still-live pre-fork owner knows no producer was created."""
+    settled = dict(ownership, state='settled')
+    while True:
+        try:
+            observed = _holder_record(io)
+            if observed not in (previous, ownership, settled):
+                raise RefreshRefused()
+            _write_holder(io, settled, expected=observed)
+            return
+        except Exception:
+            # This is proof persistence, never new effect authority. Keep the
+            # original flock on an unknown/failed durable publication.
+            time.sleep(.05)
 
 
 def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], int]) -> int:
@@ -266,6 +349,7 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
     from runtime.remote_access.helper_custody import Custody
     with ExitStack() as setup:
         opened = []
+        ownership = None
         try:
             custody = Custody(os.getppid())
             directory = setup.enter_context(HomeActivationTransactionStore(
@@ -280,9 +364,22 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
             sys.stdout.flush()
             if custody.cancelled or time.monotonic() >= deadline:
                 raise RefreshRefused()
+            original, digest = _holder_record(io), _holder_digest(io)
+            if ((original is None and digest is not None)
+                    or (original is not None and (original['state'] != 'settled'
+                        or original['record'] != digest))):
+                raise RefreshRefused()
+            with io._publication_parent(DIRECTORY) as (proof_parent, check):
+                _journal_pending(io, proof_parent, name=_HOLDER_NAME, maximum=4096)
+                check()
+            ownership = dict(format='home-refresh-custody@1', owner=secrets.token_hex(16),
+                             state='running', record=digest)
+            _write_holder(io, ownership, expected=original)
         except Exception:
             for fd in opened:
                 os.close(fd)
+            if ownership is not None:
+                _settle_unstarted_holder(io, ownership, original)
             # Positive control flow: no producer was ever created by this call.
             # This clears no prior refresh/fence and settles no other operation.
             print('{"result":"not_started"}', flush=True)
@@ -294,6 +391,7 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
             # must remain unknown; never infer this proof from a missing PID.
             for fd in opened:
                 os.close(fd)
+            _settle_unstarted_holder(io, ownership, original)
             print('{"result":"not_started"}', flush=True)
             return 0
         if pid == 0:
@@ -364,6 +462,14 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
                 record = read_record(io)
                 if record is None or all(observer._unit_settled(name, observer._unit_properties(name))
                         for name in _UNITS if record['units'][name] != 'absent'):
+                    settled = dict(ownership, state='settled', record=_holder_digest(io))
+                    # Only positive original reaping+unit settlement reaches
+                    # this publication. A lost reply or parent then remains
+                    # recoverable by the same fresh-authorized method.
+                    observed = _holder_record(io)
+                    if observed not in (ownership, settled):
+                        raise RefreshRefused()
+                    _write_holder(io, settled, expected=observed)
                     break
             except Exception:
                 pass  # Unknown custody/Job/process observations retain the lock.
