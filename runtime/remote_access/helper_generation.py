@@ -202,6 +202,14 @@ class HomeLifecycleClient:
         return helper_invite.effect(LIFECYCLE_COMMAND, dict(method=self.method, uid=self.uid,
             step='refresh', expected=expected, deadline=deadline), before_commit)
 
+    def refresh_settlement(self, remaining: float) -> bool:
+        if self.method != 'RefreshHomeAddress':
+            raise GenerationUnavailable()
+        value = self._call('settlement', None, min(2.0, remaining))
+        if set(value) != {'settled'} or type(value['settled']) is not bool:
+            raise GenerationUnavailable()
+        return value['settled']
+
     def replacement_status(self, remaining: float) -> bool:
         if self.method != 'ReplaceFailed':
             raise GenerationUnavailable()

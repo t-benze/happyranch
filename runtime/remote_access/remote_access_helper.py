@@ -106,6 +106,8 @@ class RemoteAccessHelper:
         self.audit = _home_audit.HomeAudit()
         self.lifecycle_operation: object | None = None
         self.lifecycle_result: dict | None = None
+        self.refresh_recovery: object | None = None
+        self.refresh_observer: object | None = None
         self.invite_observation: tuple | None = None
         self.status_worker: object | None = None
         self.status_lock = threading.Lock()
@@ -169,6 +171,14 @@ class RemoteAccessHelper:
         if not self.lock.acquire(blocking=False):
             return True
         try:
+            recovery = getattr(self, 'refresh_recovery', None)
+            if recovery is not None and getattr(self, 'refresh_observer', None) is None:
+                try:
+                    self.refresh_observer = threading.Thread(target=self._observe_refresh_settlement,
+                        args=(recovery,), daemon=True)
+                    self.refresh_observer.start()
+                except Exception:
+                    self.refresh_observer = None
             with self.status_lock:
                 if (self.inflight is None and self.status_worker is None
                         and (self.exit_requested or self.clock() - self.last_activity >= IDLE_SECONDS)):
@@ -998,6 +1008,23 @@ class RemoteAccessHelper:
                     # Unknown holder/producers/PID-1 work cannot release this
                     # namespace merely because the direct child disappeared.
                     self.exit_requested = True
+                    with self.lock:
+                        self.refresh_recovery = operation
+
+    def _observe_refresh_settlement(self, operation: object) -> None:
+        """Only retire a finished worker's slot; never resume its effects."""
+        try:
+            proven = operation.generations.refresh_settlement(2.0) is True
+        except Exception:
+            proven = False
+        with self.lock:
+            try:
+                if (proven and self.refresh_recovery is operation
+                        and self.inflight is operation.capture):
+                    self.refresh_recovery = None
+                    self.release(operation.capture)
+            finally:
+                self.refresh_observer = None
 
     def _run_policy_renewal(self, operation: object) -> None:
         capture = operation.capture

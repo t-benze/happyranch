@@ -290,6 +290,24 @@ def _holder_digest(io: ManagedInstaller) -> str | None:
     return None if record is None else _hash(_json(record))
 
 
+def original_settled(io: ManagedInstaller, uid: int) -> bool:
+    """Read-only slot proof; never a terminal outcome or recovery authority."""
+    try:
+        with HomeActivationTransactionStore(root=io.root, root_owner=io.root_owner).locked():
+            record, holder = read_record(io), _holder_record(io)
+            if record is not None and record['uid'] != uid:
+                return False
+            with io._publication_parent(DIRECTORY) as (parent, check):
+                _journal_pending(io, parent, name=_HOLDER_NAME, maximum=4096)
+                check()
+            # A free flock, legacy absence or pending bytes prove nothing.
+            # Only the original holder writes this after native+unit settlement.
+            return (holder is not None and holder['state'] == 'settled'
+                    and holder['record'] == (None if record is None else _hash(_json(record))))
+    except Exception:
+        return False
+
+
 def _write_holder(io: ManagedInstaller, value: dict, *, expected: dict | None) -> None:
     """File+parent-fsynced evidence under the original directory flock."""
     with io._publication_parent(DIRECTORY) as (parent, check):

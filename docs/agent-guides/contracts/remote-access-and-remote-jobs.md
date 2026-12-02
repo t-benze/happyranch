@@ -4411,6 +4411,18 @@ loss after original settlement therefore permits a later fresh-authorized
 invocation to recover the retained transaction through the same method.
 A killed holder without this positive proof remains closed; a missing PID is
 not an alternative proof or permission to replace it.
+After transport uncertainty, the finished public worker retains its slot and
+seals its namespace. Its idle tick starts at most one bounded read-only fixed-
+child observation at a time, without blocking the main context. This private
+`RefreshHomeAddress` / `settlement` step acquires the SAME protected-directory
+flock nonblocking and reads the strict original settled receipt and matching
+current journal digest. Missing, running, unsafe, corrupt, contended or stale
+evidence cannot release the slot; legacy absence and pending bytes supply no
+proof. Observation never removes pending files or changes application, fence,
+audit, authorization or outcome state. A valid proof retires only the finished
+worker's slot so the sealed helper can exit. Its result remains `uncertain`,
+including after deadline or caller disconnect. Undo, start, reopening and
+terminal reconciliation require a new ordinary freshly authorized invocation.
 The refresh transport retains partially read frame bytes across the original
 deadline while requesting cancellation and draining proof. That cleanup grants
 no further commit acknowledgement; a post-deadline proof yields `uncertain`.
@@ -4421,7 +4433,8 @@ release of that invocation's slot. This clears no old undo/fence state, and is
 never inferred from EOF, a generic refusal or absent PID. After the first ready
 frame only a native/unit-settled proof can release the slot. Partial EOF,
 malformed or oversized frames, additional keys or bytes after terminal proof
-retain the sealed namespace.
+retain the sealed namespace until independent durable original settlement is
+positively observed as above.
 Drain/reap still finishes after a protocol refusal, without retaining discarded
 output or treating it as settlement. Ordinary invite framing is unchanged.
 

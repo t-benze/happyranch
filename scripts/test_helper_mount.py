@@ -936,6 +936,7 @@ def mount(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     spec.loader.exec_module(h)
     helper = h.RemoteAccessHelper.__new__(h.RemoteAccessHelper)
     helper.lock = threading.RLock()
+    helper.cursors = {}
     helper.inflight = None
     helper.exit_requested = False
     helper.name_owned = True
@@ -947,6 +948,7 @@ def mount(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     helper.cancelled = helper.authorization_terminal = False
     helper.timer = 0
     helper.lifecycle_operation = helper.lifecycle_result = None
+    helper.refresh_recovery = helper.refresh_observer = None
     helper.release_uid = None
     owner = SimpleNamespace(uid=1000)
     helper.connection = SimpleNamespace(call_sync=Mock(return_value=Variant('', (1000,))))
@@ -3599,6 +3601,8 @@ raise SystemExit(hold_refresh(io,request['deadline'],dispatch))
     before = staged_inventory(host.fixture)
     refused = case in ('running', 'missing-expected', 'digest-drift', 'corrupt',
                        'mode', 'symlink', 'hardlink', 'pending-mode')
+    assert refresh.original_settled(host.io, os.getuid()) is (not refused and case != 'legacy-absent')
+    assert staged_inventory(host.fixture) == before, 'settlement observation must be read-only'
     if case in ('running', 'missing-expected', 'digest-drift'):
         with pytest.raises(refresh.RefreshRefused):
             refresh.refuse_unsettled(host.io)
@@ -3615,3 +3619,139 @@ raise SystemExit(hold_refresh(io,request['deadline'],dispatch))
         assert proof['state'] == 'settled' and proof['record'] == refresh._holder_digest(host.io)
         assert original is None or proof['owner'] != original['owner']
         assert not pending.exists()
+
+
+@pytest.mark.parametrize('case', ['lost-reply', 'committed', 'running', 'missing',
+    'digest-drift', 'corrupt', 'lock', 'expired', 'disconnect', 'bad-frame', 'read-error', 'slow-query'])
+def test_refresh_public_adopts_original_settlement(
+        refresh_composition: Any, mount: Any, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """Lost holder output permits only read-only slot retirement, then fresh auth.
+
+    The real holder writes proof and loses its terminal frame. The real fixed
+    child/transport reads it; no native effects are simulated by the observer.
+    The existing native-holder table owns original descendant/Job settlement;
+    these rows own live namespace sealing, read-only retry and nonblocking idle.
+    Regression: release on absence/running/stale proof, omit delayed adoption,
+    accept Boolean-like frames, or replay effects. No production test seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh, helper_generation as generation
+    host, v = refresh_composition, mount
+    if case == 'committed':
+        assert host.refresh_call() == {'outcome': 'complete'}
+        # Direct-owner fixture setup has no native producer; the subprocess
+        # below must durably publish its OWN running/settled original proof.
+        refresh._write_holder(host.io, dict(format='home-refresh-custody@1', owner='1' * 32,
+            state='settled', record=refresh._holder_digest(host.io)), expected=None)
+    source = Path(__file__).resolve().parents[1]
+    script = f'''
+import builtins,json,os,pathlib,sys
+from types import SimpleNamespace
+sys.path.insert(0,{str(source)!r})
+from runtime.remote_access import home_activation_backend as backend
+from runtime.remote_access.home_address_refresh import hold_refresh
+from runtime.remote_access.installer import ManagedInstaller
+root=pathlib.Path({str(host.root)!r})
+def properties(name,keys):
+    values=dict(LoadState='loaded',FragmentPath=str(root/'etc/systemd/system'/name),
+        DropInPaths='',NeedDaemonReload='no',ActiveState='inactive',SubState='dead',
+        Job='',MainPID='0',ControlPID='0',ControlGroup='')
+    return {{k:values[k] for k in keys}}
+io=ManagedInstaller(root=root,root_owner={(os.getuid(),os.getgid())!r},layout='deb',
+    manager=SimpleNamespace(show_properties=properties),run=lambda *a,**kw:(1,'unavailable'))
+request=json.loads(sys.stdin.buffer.readline())
+if request['step']=='refresh':
+    original=builtins.print
+    def lost(*args,**kw):
+        if args and '"result":"settled"' in str(args[0]): return
+        original(*args,**kw)
+    builtins.print=lost
+    def dispatch():
+        print('{{"outcome":"complete"}}',flush=True)
+        return 0
+    raise SystemExit(hold_refresh(io,request['deadline'],dispatch))
+import io as streams
+backend.ManagedInstaller=lambda **kw:io
+backend.os.geteuid=lambda:0
+sys.stdin=SimpleNamespace(buffer=streams.BytesIO(json.dumps(request).encode()))
+raise SystemExit(backend.helper_main())
+'''
+    command = (sys.executable, '-I', '-c', script)
+    monkeypatch.setattr(generation, 'LIFECYCLE_COMMAND', command)
+    client = generation.HomeLifecycleClient('RefreshHomeAddress', 1000)
+    v.reader.refresh_settlement = Mock(side_effect=client.refresh_settlement)
+    v.message.get_member = lambda: 'RefreshHomeAddress'
+    v.reader.refresh_address.side_effect = lambda expected, deadline, commit: v.h._helper_invite.effect(
+        command, dict(method='RefreshHomeAddress', uid=1000, step='refresh', expected=expected,
+                      deadline=time.monotonic() + 3), commit)
+    v.admit()
+    capture = v.helper.inflight
+    assert capture is not None and v.helper.exit_requested and v.helper.name_owned
+    assert v.helper.lifecycle_result == {'outcome': 'uncertain'}
+    assert v.helper.refresh_recovery is v.helper.lifecycle_operation
+    v.reader.refresh_settlement.assert_not_called()
+    proof = host.path('/var/lib/happyranch-remote-access/home-refresh-custody.json')
+    original = proof.read_bytes()
+    value = json.loads(original)
+    assert value['state'] == 'settled' and value['record'] == refresh._holder_digest(host.io)
+    if case == 'running': proof.write_bytes(refresh._json(dict(value, state='running')))
+    if case == 'missing': proof.unlink()
+    if case == 'digest-drift': proof.write_bytes(refresh._json(dict(value, record='a' * 64)))
+    if case == 'corrupt': proof.write_bytes(b'{bad proof')
+    if case == 'expired': v.helper.clock = lambda: 1000.0
+    if case == 'disconnect':
+        v.helper._owner_changed(None, None, None, None, None, Variant('', (':1.42', ':1.42', '')), None)
+        assert v.helper.cancelled
+    if case in ('bad-frame', 'read-error'):
+        monkeypatch.setattr(client, '_call', Mock(return_value={'settled': 1}) if case == 'bad-frame'
+                            else Mock(side_effect=generation.GenerationUnavailable()))
+    lock = os.open(proof.parent, os.O_RDONLY | os.O_DIRECTORY) if case == 'lock' else None
+    if lock is not None: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    audit, before = v.helper.audit.path.read_bytes(), staged_inventory(host.fixture)
+    assert [json.loads(row)['stage'] for row in audit.splitlines()] == ['intent', 'uncertain']
+    loop = SimpleNamespace(quit=Mock())
+    blocked = case in ('running', 'missing', 'digest-drift', 'corrupt', 'lock', 'bad-frame', 'read-error')
+    try:
+        if case == 'slow-query':
+            entered, gate = threading.Event(), threading.Event()
+            def observe(remaining: float) -> bool:
+                entered.set()
+                assert gate.wait(3)
+                return client.refresh_settlement(remaining)
+            v.reader.refresh_settlement.side_effect = observe
+            monkeypatch.setattr(v.h.threading, 'Thread', REAL_THREAD)
+            started = time.monotonic()
+            v.helper._idle(loop)
+            worker = v.helper.refresh_observer
+            try:
+                assert time.monotonic() - started < .2 and entered.wait(1)
+                assert v.helper.inflight is capture and not loop.quit.called
+                v.helper._idle(loop)
+                assert v.reader.refresh_settlement.call_count == 1, 'one observation worker at a time'
+            finally:
+                gate.set()
+                worker.join(4)
+            assert not worker.is_alive()
+            v.helper._idle(loop)
+        else:
+            v.helper._idle(loop)
+        assert staged_inventory(host.fixture) == before, 'observation wrote application or fence state'
+        if blocked:
+            assert v.helper.inflight is capture and not loop.quit.called and v.helper.name_owned
+            assert v.helper.refresh_observer is None
+            if lock is not None:
+                os.close(lock)
+                lock = None
+            proof.write_bytes(original)
+            proof.chmod(0o600)
+            if case in ('bad-frame', 'read-error'): monkeypatch.delattr(client, '_call')
+            repaired = staged_inventory(host.fixture)
+            v.helper._idle(loop)
+            assert staged_inventory(host.fixture) == repaired
+        assert v.helper.inflight is None and v.helper.refresh_recovery is None
+        assert v.helper.exit_requested and not v.helper.name_owned and loop.quit.called
+        assert v.helper.lifecycle_result == {'outcome': 'uncertain'}
+        assert v.helper.audit.path.read_bytes() == audit
+        assert v.reader.refresh_address.call_count == 1 and v.helper.authority.call.call_count == 1
+        v.helper._reply.assert_called_once_with(v.message, 'accepted')
+    finally:
+        if lock is not None: os.close(lock)

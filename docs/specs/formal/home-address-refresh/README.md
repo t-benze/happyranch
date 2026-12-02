@@ -17,7 +17,7 @@ generation in this model. No runtime dependency or CI check is added.
 | StartNew, VerifyNew, Commit | `_restart`, `_verify`, `_phase`; D7-D9 loaded generation, fresh complete-set observation and protected terminal decision |
 | Fault, FreshAuthorization, CancelRecovery, Recover | `run` recovery branch, `_rollback`, fresh public authorization and the retained original operation; cancellation/deadline/crash/reply uncertainty never authorizes forward replay |
 | RestoreLeaf, reverse member writes, RestoreRules, StartOld, VerifyOld, RollbackCommit | `_discard_renewal_pending`, `_publish_member(new=False)`, `_firewall(undo=True)`, `_restart`, `_verify(old=True)`, durable `rolled_back`; U including failure of compensation itself |
-| Reconcile, Open, Release, Reply, LostReply, Retry | terminal branches of `run`, `_fence(opening=True)`, `hold_refresh`, `_write_holder`, `_refresh_effect`, `_run_address_refresh`; D9-D10 commit determines retry target, durable original-holder proof precedes slot release |
+| Reconcile, Open, Release, Reply, LostReply, Retry | terminal branches of `run`, `_fence(opening=True)`, `hold_refresh`, `_write_holder`, `original_settled`, `_refresh_effect`, `_run_address_refresh`, `_observe_refresh_settlement`; D9-D10 commit determines retry target, durable original-holder proof precedes slot release |
 
 Run the existing pinned [TLC recipe](../task-lifecycle/README.md#run-tlc), module
 `HomeAddressRefresh`, in this directory with distinct task-scratch metadirs.
@@ -52,14 +52,19 @@ rate-window or UFW implementation. Concrete tests must verify those boundaries.
 
 The model assumes original-owner settlement evidence is available to recovery.
 It does not manufacture that evidence from a free flock, missing PID or killed
-holder. Public adoption after missing/corrupt holder proof remains a separate
-concrete implementation/proof obligation until delivered. The concrete holder
+holder. Missing or corrupt required proof keeps the concrete helper sealed.
+The concrete holder
 now durably writes running before fork and settled after positive descendant
 reaping and exact unit settlement, binding that proof to the retained journal.
 A replacement checks this evidence before fork; lost output can retain valid
 proof, while active/unsafe/missing-required/stale proof refuses replacement.
-The model abstracts this custody-record IO, so its pending/rename/fsync cuts and
-the still-sealed in-memory public slot require concrete proofs. Filesystem inode/mode/
+The public slot's bounded read-only observer can consume this positive proof
+after lost output, including after expiry/disconnect, and retire only the
+finished worker's slot. It preserves uncertainty and requires a replacement
+namespace with fresh authorization for recovery effects. The model abstracts
+custody-record IO and this read-only observation; pending/rename/fsync cuts,
+public adoption and fresh-authorized generation recovery require concrete
+proofs. Filesystem inode/mode/
 digest validation, journal byte cuts, native containment, TLS, clock duration,
 fresh address selection and installed/network/Mac availability are not proved by
 this finite abstraction. TLC evidence never substitutes for the required real

@@ -587,6 +587,9 @@ class HelperLifecycleBackend:
             if expected is not None:
                 raise ActivationRefused()
             return {'snapshot': self.capture(method, uid)}
+        if method == 'RefreshHomeAddress' and step == 'settlement' and expected is None:
+            from runtime.remote_access.home_address_refresh import original_settled
+            return {'settled': original_settled(self.io, uid)}
         if method == 'ReplaceFailed' and step == 'status' and expected is None:
             return self.replacement_status()
         if method == 'RetryPolicyRenewal' and step == 'status' and expected is None:
