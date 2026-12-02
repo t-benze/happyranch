@@ -114,7 +114,8 @@ def serve(conn):
                 count += 1
                 current = count
             status = 403 if current == 1 else 200
-            payload = {"error": "pairing_denied"} if current == 1 else {"credential": "hrpin_1_" + "b"*64}
+            credential = (root / "saved-credential").read_text() if (root / "saved-credential").exists() else "hrpin_1_" + "b"*64
+            payload = {"error": "pairing_denied"} if current == 1 else {"credential": credential}
         else:
             payload = {"ok": True}
         data = json.dumps(payload).encode()
@@ -145,14 +146,15 @@ def pump(sid, sock):
         frame(7,sid,struct.pack("!i",-14 if (root / "fail-close").exists() else 0))
         sock.close()
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+stable_node = (root / "stable-node").read_text() if (root / "stable-node").exists() else "node-synthetic"
 if mode != "hang-ready":
-    node = b"replacement-node" if mode == "identity-changed" else b"node-synthetic"
+    node = b"replacement-node" if mode == "identity-changed" else stable_node.encode()
     if mode == "bad-ready": node = b"bad node"
     status = -22 if mode == "identity-refused" else 0
     frame(2,0,struct.pack("!i",status) + (node if status == 0 else b""), b"HRP0" if mode == "old-version" else b"HRP1")
 if cfg.get("saveIntent"):
     def state(changed=False):
-        body = json.dumps({"version": 1, "controlPlaneID": cfg["controlPlaneID"], "stableNodeID": "node-synthetic",
+        body = json.dumps({"version": 1, "controlPlaneID": cfg["controlPlaneID"], "stableNodeID": stable_node,
                            "store": {"auxiliary": "Y2hhbmdlZA==" if changed else "U1RBVEUtQ0FOQVJZ"}}).encode()
         if mode == "bad-state": body = b"{}"
         if mode == "oversize-state": body = b"x"*65537
@@ -312,17 +314,35 @@ class ClientTests(unittest.TestCase):
             resumed.health()
 
     def test_address_recovery_frame_identity_and_grant(self) -> None:
-        self.session.join(self.invite, save_intent=True)
-        self.session.pair()
-        self.session.complete()
-        self.session.complete()
-        record = self.session.saved_record()
-        self.session.stop()
+        # The host's existing refresh ceremony table supplies actual old/new
+        # IssueInvite details and its independently approved grant. Optional
+        # inputs exist only in this test instance and executable native peer.
+        host = getattr(self, "host_refresh", None)
+        if host is not None:
+            initial, refreshed, stable_node, credential, record = host
+            self.invite = client._codec.DecodedInvite(**{
+                name: getattr(initial, name) for name in initial.__slots__})
+            (self.prefix / "stable-node").write_text(stable_node)
+            (self.prefix / "saved-credential").write_text(credential)
+        else:
+            self.session.join(self.invite, save_intent=True)
+            self.session.pair()
+            self.session.complete()
+            self.session.complete()
+            record = self.session.saved_record()
+            self.session.stop()
         values = {name: getattr(self.invite, name) for name in self.invite.__slots__}
         changed = client._codec.DecodedInvite(**(values | dict(dial_ip="192.168.1.41",
             control_url=self.invite.control_url + "/", home_endpoint="100.64.0.11:443")))
-        before = len(self.requests())
+        if host is not None:
+            changed = client._codec.DecodedInvite(**{
+                name: getattr(refreshed, name) for name in refreshed.__slots__})
+            self.assertEqual((record.stable_node_id, record.bearer), (stable_node, credential))
+            for field in ("home_id", "control_plane_id", "connector_id", "control_url", "ca_der", "home_endpoint"):
+                self.assertEqual(getattr(changed, field), getattr(record, field))
+        before = 0 if host is not None else len(self.requests())
         self.session = client.ClientSession(self.prefix)
+        self.addCleanup(self.session.stop)
         self.session.recover_address(record, changed)
         launch = json.loads((self.prefix / "launch").read_text())["cfg"]
         self.assertEqual((launch["dialIP"], launch["controlURL"], launch["target"]),
@@ -331,11 +351,16 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("recovery", launch)
         self.assertEqual(base64.b64decode(launch["networkState"]), record.network_state)
         updated = self.session.saved_record()
-        for field in ("bearer", "stable_node_id", "profile_id", "hostname", "ca_der", "fingerprint"):
+        for field in ("bearer", "stable_node_id", "profile_id", "hostname", "ca_der", "fingerprint",
+                      "home_id", "control_plane_id", "connector_id", "network_state"):
             self.assertEqual(getattr(updated, field), getattr(record, field))
+        self.assertEqual(launch["stableNodeID"], record.stable_node_id)
+        self.assertEqual((updated.dial_ip, updated.control_url, updated.home_endpoint),
+                         (changed.dial_ip, changed.control_url, changed.home_endpoint))
         self.assertEqual(self.session._pair_secret, "")
         self.assertEqual(len(self.requests()[before:]), 1)
         self.assertTrue(self.requests()[-1]["head"].startswith("GET /api/v1/health "))
+        self.assertIn("x-happyranch-device-credential: " + record.bearer, self.requests()[-1]["head"].lower())
         self.session.stop()
         for field, value in (("home_id", "other"), ("control_plane_id", "other"),
                              ("connector_id", "other"), ("ca_der", b"other-ca")):

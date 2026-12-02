@@ -2686,6 +2686,31 @@ def test_refresh_cancels_ceremony_without_changing_grants(refresh_composition: A
     assert old['result'] == 'complete'
     parsed = decode(old['invite'], now=int(now.timestamp()))
     assert parsed.dial_ip == '192.168.1.40'
+    # Capture the approved saved client BEFORE cancellation/publication. The
+    # native peer supplies the SAME grant/node already approved by this host.
+    import importlib.util
+    import unittest
+    spec = importlib.util.spec_from_file_location('refresh_linux_client_keeper',
+        Path(__file__).resolve().parents[1] / 'packaging/linux/desktop/test_client.py')
+    linux = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(linux)
+    # The host fixture simulates root globally; the client's private runtime
+    # directory belongs to the real test user, as in its standalone venue.
+    monkeypatch.setattr(linux.client, 'os', SimpleNamespace(**(dict(vars(os)) | {'geteuid': os.getuid})))
+    saved_client = linux.ClientTests('test_address_recovery_frame_identity_and_grant')
+    request.addfinalizer(saved_client.doCleanups)
+    saved_client.setUp()
+    saved_client.invite = linux.client._codec.DecodedInvite(**{
+        name: getattr(parsed, name) for name in parsed.__slots__})
+    (saved_client.prefix / 'stable-node').write_text('approved-node')
+    (saved_client.prefix / 'saved-credential').write_text(credential)
+    saved_client.session.join(saved_client.invite, save_intent=True)
+    saved_client.session.pair()
+    assert not saved_client.session.complete()
+    assert saved_client.session.complete()
+    saved_record = saved_client.session.saved_record()
+    saved_client.session.stop()
+    saved_client.environment.stop()
     pending = None
     if phase != 'issued':
         pending = v.manager.redeem(parsed.pair_secret, 'old-node', control, now)
@@ -2790,6 +2815,14 @@ def test_refresh_cancels_ceremony_without_changing_grants(refresh_composition: A
     assert (details.home_id, details.control_plane_id, details.connector_id) == (
         parsed.home_id, parsed.control_plane_id, parsed.connector_id)
     assert details.ca_der == parsed.ca_der and details.pair_secret != parsed.pair_secret
+    # R5-Linux-C19: drive the existing saved-client keeper with these actual
+    # produced host details and the same approved native node/grant. Native
+    # HRP1 remains the harmless executable peer; no real network is changed.
+    keeper = linux.ClientTests('test_address_recovery_frame_identity_and_grant')
+    keeper.host_refresh = (parsed, details, 'approved-node', credential, saved_record)
+    outcome = unittest.TestResult()
+    keeper.run(outcome)
+    assert outcome.testsRun == 1 and outcome.wasSuccessful(), (outcome.errors, outcome.failures)
     assert v.manager.redeem(details.pair_secret, 'new-node', control, v.invite_clock()) is not None
     assert v.trust.load().devices == expected_devices
 
@@ -3151,10 +3184,12 @@ def test_refresh_member_cut_recovers_prior_generation(refresh_composition: Any,
     {'remaining': -1, 'due': True},
     {'remaining': 300, 'due': True, 'refuse': True},
     {'remaining': 14 * 86400, 'ca_remaining': 20 * 86400, 'due': True, 'refuse': True},
+    pytest.param({'remaining': 365 * 86400, 'late_expiry': True}, id='expired-during-recovery-fresh'),
+    pytest.param({'remaining': 89 * 86400, 'due': True, 'late_expiry': True}, id='expired-during-recovery-renewed'),
 ], indirect=True)
 def test_refresh_due_leaf_keeps_ca_and_usable_rollback(refresh_composition: Any,
         monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
-    """R8a/c: use native due status, never IP change or an unusable prior leaf.
+    """R8a/c/d: native due status and usable prior leaf, also on recovery.
 
     Observe actual crypto/file/loaded TLS pairs and all generation digests;
     regressions renew early, change CA, skip renewal or restore only served data.
@@ -3178,8 +3213,12 @@ def test_refresh_due_leaf_keeps_ca_and_usable_rollback(refresh_composition: Any,
         return protected_read(parent, name, **kw)
     monkeypatch.setattr(v.io, '_read_file', public_or_leaf)
     verify, reached = refresh.HomeAddressRefresh._verify, []
+    class Crash(BaseException): pass
     def reject(self: Any, receipt: Any, *, old: bool) -> None:
         verify(self, receipt, old=old)
+        if options.get('late_expiry') and not old:
+            reached.append(True)
+            raise Crash()
         if options.get('rollback') and not old:
             reached.append(True)
             raise OSError('synthetic failure after renewed leaf is served')
@@ -3190,6 +3229,35 @@ def test_refresh_due_leaf_keeps_ca_and_usable_rollback(refresh_composition: Any,
         assert refresh.read_record(v.io) is None and v.fence.read() is None
         assert not v.renewals and {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
         assert v.calls == effects
+    elif options.get('late_expiry'):
+        with pytest.raises(Crash):
+            v.refresh_call()
+        assert reached and v.fence.read()['state'] == 'closed'
+        original = refresh.read_record(v.io)
+        assert original['phase'] == 'verifying'
+        renewed = len(v.renewals)
+        expiry = x509.load_pem_x509_certificate(baseline['/etc/happyranch/headscale/server.crt']).not_valid_after_utc
+        from datetime import timedelta
+        class ExpiredClock(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:
+                return (expiry + timedelta(seconds=1)).astimezone(tz)
+        v.receipts = HomeActivationStore(root=v.root, root_owner=v.io.root_owner)
+        v.lifecycle = h.HelperLifecycleBackend(v.io)
+        with monkeypatch.context() as clock:
+            clock.setattr(refresh, 'datetime', ExpiredClock)
+            with pytest.raises(refresh.RefreshRefused):
+                v.refresh_call()
+            retained = refresh.read_record(v.io)
+            assert retained['operation_id'] == original['operation_id'] and retained['phase'] == 'rollback'
+            assert v.fence.read()['state'] == 'closed' and len(v.renewals) == renewed
+            assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+        # No real clock is rewound: the simulated valid-prior-state assumption
+        # returns, allowing the SAME retained undo to finish without renewal.
+        assert v.refresh_call() == {'outcome': 'rolled_back'}, v.refresh_errors
+        assert refresh.read_record(v.io)['operation_id'] == original['operation_id']
+        assert refresh.read_record(v.io)['phase'] == 'rolled_back' and v.fence.read()['state'] == 'open'
+        assert len(v.renewals) == renewed
     else:
         rollback = options.get('rollback', False)
         assert v.refresh_call() == {'outcome': 'rolled_back' if rollback else 'complete'}, v.refresh_errors

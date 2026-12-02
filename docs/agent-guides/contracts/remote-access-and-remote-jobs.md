@@ -4408,6 +4408,21 @@ settlement, compensation and commit-selected retry to these owners. Its finite
 fairness assumptions and native/installed-proof limits are explicit; TLC is
 review evidence, outside required CI checks.
 
+The existing refresh ceremony table also feeds actual pre/post-terminal
+`IssueInvite` details to Linux's saved-client address-recovery keeper, with the
+same independently approved node/grant saved before refresh. It observes HRP1 saved-state launch,
+unchanged trust/endpoint/profile and network state, bearer-authenticated health
+without pairing, and identity/revocation refusal. This composes production host
+publication with production client recovery through a harmless executable native
+peer; native systemd/TLS/network effects remain simulated. Mac C19 and installed
+cross-device acceptance require their own venues.
+The due-leaf table also interrupts after forward verification, reconstructs
+owners and crosses the prior leaf's expiry before rollback verification. Fresh
+and renewed cases retain closed admission and the original nonterminal undo;
+they cannot report availability or renew merely to recover from invalid state.
+These are test-local clock observations, not recovery of an actually expired
+host certificate.
+
 **B14 — Fixed-policy renewal timer.**
 `happyranch-remote-access-policy-renew.service` is root, oneshot, with no
 inputs/environment/URL; its `.timer` has `OnUnitActiveSec=1800s`, `OnBootSec=60s`,
