@@ -1754,13 +1754,15 @@ raise SystemExit(0 if ok else 1)
 
     async def test_content_workflow_malformed_declared_shapes(self) -> None:
         from scripts.test_agent_retirement import fixture, rows
+        from runtime.models import TaskRecord, TaskStatus
+        from runtime.org_secrets.content import command_scope, workflow_content
         async with fixture(self.root / 'content-malformed-workflow') as (org, client):
             value = self.sentinels[0]
             store = store_for(org.root)
             store.mutate('create', 'SYNTH_NAME', value, operation())
             cases = []
-            # The publication route admits arbitrary definition JSON before its
-            # native compiler. Observe the HTTP guard, not a projected helper.
+            # P17 retired publication; the shared content owner still handles
+            # every protocol below, including historical proof shapes.
             arrays = [
                 ('workflow-sequential-start@1', 'bindings', dict(principal=value)),
                 ('workflow-sequential-start@2', 'role_overrides', dict(principal=value)),
@@ -1817,16 +1819,13 @@ raise SystemExit(0 if ok else 1)
             before = tuple(rows(org, table) for table in tables)
             for name, definition in cases:
                 with self.subTest(case=name):
-                    response = await client.post('/api/v1/orgs/alpha/workflows/templates/publish', json=dict(
-                        operation_key='synthetic-shape-operation', template_name='synthetic-shapes',
-                        team_slug='retiring', expected_current_version=0, definition=definition))
-                    self.assertEqual(response.status_code, 409)
-                    self.assertEqual(response.json()['detail']['code'], 'org_secret_content_refused')
-                    self.assertEqual(response.headers['cache-control'], 'no-store')
-                    self.assertFalse(value in response.text)
+                    with command_scope(), self.assertRaises(SecretError) as refused:
+                        workflow_content(org.root, definition)
+                    self.assertEqual(refused.exception.code, 'org_secret_content_refused')
+                    self.assertFalse(value in str(refused.exception))
                     self.assertTrue(tuple(rows(org, table) for table in tables) == before)
-            # A correctly shaped proof remains exempt and reaches the original
-            # compiler's invalid-definition response with no publication effects.
+            # Correctly shaped proofs remain exempt. The retired publication
+            # compiler's 422 is no longer part of this content-owner contract.
             for definition in (
                 dict(format='workflow-sequential-start@1', bindings=[dict(principal=value)]),
                 dict(format='workflow-activation-request@4', bindings={'reviewer': dict(principal=value)},
@@ -1834,11 +1833,41 @@ raise SystemExit(0 if ok else 1)
                      inputs=[dict(kind='task-attachment', task_id=value, recipients=[value])]),
                 dict(format='workflow-sequential-result@2', outputs=[dict(digest=value)]),
             ):
-                response = await client.post('/api/v1/orgs/alpha/workflows/templates/publish', json=dict(
-                    operation_key='synthetic-shape-operation', template_name='synthetic-shapes',
-                    team_slug='retiring', expected_current_version=0, definition=definition))
-                self.assertEqual(response.status_code, 422)
+                with command_scope():
+                    workflow_content(org.root, definition)
                 self.assertTrue(tuple(rows(org, table) for table in tables) == before)
+
+            # Surviving completion formats have strict parsers before content
+            # admission: these malformed commands get 422, not a guard 409.
+            # Ordinary-decision 409/no-store remains covered by the neighboring
+            # test_content_completion_malformed_declared_containers.
+            for index, (name, definition) in enumerate(cases):
+                fmt = definition['format']
+                if fmt == 'workflow-sequential-start@1':
+                    decision = dict(action='workflow_start', workflow=definition)
+                    code = 'sequential_start_invalid_decision'
+                elif fmt == 'workflow-sequential-start@2':
+                    decision = dict(action='workflow_start', workflows=[definition])
+                    code = 'workflow_invalid_decision'
+                elif fmt == 'workflow-sequential-control@2':
+                    decision = dict(action='workflow_control', workflow=definition)
+                    code = 'workflow_invalid_decision'
+                else:
+                    continue
+                with self.subTest(http_case=name):
+                    task_id, sid = f'TASK-workflow-shape-{index}', f'synthetic-workflow-shape-{index}'
+                    org.db.insert_task(TaskRecord(id=task_id, assigned_agent='manager', team='retiring',
+                        brief='Clean task', status=TaskStatus.IN_PROGRESS, current_session_id=sid))
+                    org.sessions.set_active(task_id, 'manager', sid, org_slug=org.slug)
+                    before = tuple(rows(org, table) for table in tables)
+                    response = await client.post(f'/api/v1/orgs/alpha/tasks/{task_id}/completion',
+                        headers={'X-HappyRanch-Surface': 'cli'}, json=dict(agent='manager', session_id=sid,
+                            status='completed', confidence=80, output_summary='Clean summary', decision=decision))
+                    self.assertEqual(response.status_code, 422)
+                    self.assertEqual(response.json()['detail']['code'], code)
+                    self.assertFalse(value in response.text)
+                    self.assertTrue(tuple(rows(org, table) for table in tables) == before)
+                    self.assertEqual(org.sessions.get_active(task_id, 'manager'), sid)
 
     async def test_content_adapter_dependency_proof_path_and_extra_members(self) -> None:
         from scripts.test_agent_retirement import fixture, rows

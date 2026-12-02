@@ -29,6 +29,7 @@ from runtime.daemon.org_state import OrgState
 from runtime.daemon.routes import agents
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator import prompt_loader
+from runtime.orchestrator.authority import _release_schema_digest, _live_schema_digest
 from runtime.orchestrator.agent_def import parse_agent_text, render_agent_text, AgentParseError
 from runtime.orchestrator.teams import TeamsRegistry
 from runtime.orchestrator.org_validation import OrgConsistencyError
@@ -86,9 +87,13 @@ def test_a1_install_migrate_reopen(tmp_path, monkeypatch):
                         assert observed==rows,table
                     with org.db.coherent_read_view() as conn:
                         assert workflow_schema.validate_workflow_schema(conn,expected_org_slug='alpha') == (source if outcome=='ready' else outcome)
-                        workflow_schema._validate_release_database(conn, source if outcome=='ready' else outcome, expected_org_slug='alpha')
+                        # P21 retired the offline migration validator. Authority
+                        # still owns the exact whole-database release comparison.
+                        reference = _release_schema_digest(source if outcome=='ready' else outcome,
+                            history, schema.validate_names(conn, org_slug='alpha'), pause_layout=True)
+                        assert reference != 'unavailable'
+                        assert _live_schema_digest(org.db) == reference
                 else:
-                    from runtime.orchestrator.authority import _release_schema_digest, _live_schema_digest
                     assert _live_schema_digest(org.db) == _release_schema_digest(layout,history,1,pause_layout=True)
                     if complete == 'complete':
                         assert names.classify(org,'Sam').revision == 7
@@ -426,7 +431,12 @@ def test_a2_admission_readiness(tmp_path,monkeypatch):
                 conn.execute('PRAGMA foreign_keys=ON');conn.execute('PRAGMA ignore_check_constraints=OFF')
                 damaged=snapshot(org)
                 if case=='extra-unrelated-object':
-                    with pytest.raises(ValueError,match='whole_database_mismatch'):workflow_schema._validate_release_database(conn,'F', expected_org_slug='alpha')
+                    # Same extra-object case, observed at the surviving authority
+                    # schema-drift boundary rather than a retired migration error.
+                    reference = _release_schema_digest('F', 'fresh', 1, pause_layout=True)
+                    assert reference != 'unavailable'
+                    actual = _live_schema_digest(org.db)
+                    assert actual != 'unavailable' and actual != reference
                 else:
                     assert not names.refresh_names(org)
                     assert org.naming_readiness=='unavailable'
@@ -1474,13 +1484,16 @@ def test_scenario12_interrupted_lifecycle_and_reservations(tmp_path, monkeypatch
         'same-id-chosen-spelling', 'stale-ABA'))
 
 
-# Accepted finite F1 shared-validator regression source; behavior/proof unexecuted.
+# Accepted finite F1 naming-owner regression source; behavior/proof unexecuted.
 # Fixture mutation requires separate execution authorization.
 def test_workflow_release_refuses_foreign_naming_owner(tmp_path):
     with owned_org(tmp_path / 'foreign-naming-release') as org:
         conn = org.db._conn
         assert workflow_schema.validate_workflow_schema(conn, expected_org_slug='alpha') == 'F'
-        workflow_schema._validate_release_database(conn, 'F', expected_org_slug='alpha')
+        reference = _release_schema_digest('F', 'fresh', 1, pause_layout=True)
+        assert reference != 'unavailable'
+        assert _live_schema_digest(org.db) == reference
+        assert schema.validate_names(conn, org_slug='alpha') == 1
         conn.execute("UPDATE identity_name_schema SET org_slug='beta'")
         conn.commit()
         # Establish two separately valid owners before exercising the real seam.
@@ -1488,5 +1501,7 @@ def test_workflow_release_refuses_foreign_naming_owner(tmp_path):
         assert schema.validate_names(conn, org_slug='beta') == 1
         before = snapshot(org)
         with pytest.raises(NamingError, match='naming_schema_marker_mismatch'):
-            workflow_schema._validate_release_database(conn, 'F', expected_org_slug='alpha')
+            # P21 removed the migration wrapper; OrgState.load still invokes
+            # this real naming owner with the attaching org's identity.
+            schema.validate_names(conn, org_slug='alpha')
         assert snapshot(org) == before
