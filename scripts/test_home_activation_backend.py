@@ -2583,35 +2583,95 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch) -> It
             listener.close()
 
 
-def test_refresh_complete_generation_and_stable_authority(refresh_composition: Any) -> None:
+@pytest.mark.parametrize('firewall,failure', [('absent', 'none'), ('absent', 'recheck')] + [
+    (kind, fault) for kind in ('same-subnet', 'cross-subnet')
+    for fault in ('none', 'recheck', 'lost-rule', 'collision', 'collision-untagged', 'collision-deny')])
+def test_refresh_complete_generation_and_stable_authority(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, firewall: str, failure: str) -> None:
     """R4/R5/R8: independent disk/loaded-state oracles, unchanged stable inputs.
 
-    Regression: omit a publication member or restart, or renew on IP change.
-    Existing Enable tests stop at first activation; no production test seam.
+    Regression: omit a publication/restart or old-rule removal, adopt a foreign
+    new tuple, omit native rule recheck or renew on IP change. Existing Enable
+    tests stop at first activation; the existing single-generation NativeUFW
+    cases cannot observe a migration or its undo. No production test seam.
     """
     from runtime.remote_access import home_address_refresh as refresh
     v = refresh_composition
+    fail_recheck = failure != 'none'
+    native = None
+    if firewall != 'absent':
+        from copy import deepcopy
+        from scripts.test_home_firewall import NativeUFW
+        from runtime.remote_access import headscale_service
+        from runtime.remote_access.home_headscale import LANInterface, LANDefaultRoute
+        native = NativeUFW(v, monkeypatch)
+        v.head.dial_ip = '192.168.1.40'
+        monkeypatch.setattr(headscale_service, 'collect_lan_inventory', lambda: (
+            (LANInterface(2, True, False, (v.head.dial_ip,), (24,)),),
+            (LANDefaultRoute(2, v.head.dial_ip),)))
+        backend = h.HomeActivationBackend(io=v.io)
+        with backend._transactions.locked():
+            backend._firewall().enable()
+        v.head.dial_ip = '10.23.4.41' if firewall == 'cross-subnet' else '192.168.1.41'
+        subnet = '10.23.4.0/24' if firewall == 'cross-subnet' else '192.168.1.0/24'
+        native.bindings.add((subnet, v.head.dial_ip))
+        foreign = native.rule(65000, 'tcp', comment='operator-managed')
+        native.rules.append(foreign)
+        if failure.startswith('collision'):
+            native.rules.append(native.rule(28443, 'tcp', subnet=subnet, address=v.head.dial_ip,
+                comment='' if failure == 'collision-untagged' else 'happyranch-home-headscale',
+                action='deny' if failure == 'collision-deny' else 'allow'))
+        foreign_before = deepcopy(vars(foreign))
+        baseline_rules = deepcopy([vars(rule) for rule in native.rules])
+    if failure in ('recheck', 'lost-rule'):
+        check, reached = refresh.HomeAddressRefresh._verify, []
+        def fail(self: Any, receipt: Any, *, old: bool) -> None:
+            if not old and not reached and failure == 'lost-rule':
+                wanted = native.rule(28443, 'tcp', subnet=subnet, address=v.head.dial_ip)
+                native.rules[:] = [rule for rule in native.rules if native.Rule.match(rule, wanted) != 0]
+                reached.append(True)
+            check(self, receipt, old=old)
+            if not old and not reached and failure == 'recheck':
+                reached.append(True)
+                raise OSError('synthetic final recheck failure')
+        monkeypatch.setattr(refresh.HomeAddressRefresh, '_verify', fail)
     fixed = ('/etc/happyranch/connector.json', '/etc/happyranch/control-ca.pem',
              '/etc/happyranch/headscale/server.key', '/etc/happyranch/headscale/server.crt',
              '/var/lib/happyranch-tsnet-sidecar/credential.consumed')
     before = {p: v.path(p).read_bytes() for p in fixed}
     mints = list(v.mints)
-    assert v.refresh_call() == {'outcome': 'complete'}, v.refresh_errors
+    assert v.refresh_call() == {'outcome': 'rolled_back' if fail_recheck else 'complete'}, v.refresh_errors
+    address = '192.168.1.40' if fail_recheck else v.head.dial_ip
     current = v.receipts.current()
-    assert current.dial_ip == '192.168.1.41' and current.activation_generation == 1
+    assert current.dial_ip == address and current.activation_generation == (0 if fail_recheck else 1)
     for key in ('release_uid', 'home_id', 'control_plane_id', 'connector_id', 'operation_id',
                 'ca_der_sha256', 'local_node_stable_id', 'home_endpoint'):
         assert getattr(current, key) == getattr(v.initial, key)
     assert {p: v.path(p).read_bytes() for p in fixed} == before
     assert v.mints == mints and not v.renewals
-    assert v.loaded['sidecar']['control_tls']['dial_ip'] == '192.168.1.41'
-    assert v.loaded['sidecar']['home_binding']['activation_generation'] == 1
-    assert v.loaded['headscale']['listen_addr'] == '192.168.1.41:28443'
-    assert json.loads(v.path('/etc/happyranch/invite-issuer.json').read_bytes())['dial_ip'] == '192.168.1.41'
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == address
+    assert v.loaded['sidecar']['home_binding']['activation_generation'] == current.activation_generation
+    assert v.loaded['headscale']['listen_addr'] == address + ':28443'
+    assert json.loads(v.path('/etc/happyranch/invite-issuer.json').read_bytes())['dial_ip'] == address
     for path, digest in current.member_digests.items():
         assert hashlib.sha256(v.path(path).read_bytes()).hexdigest() == digest
-    assert refresh.read_record(v.io)['phase'] == 'committed'
+    assert refresh.read_record(v.io)['phase'] == ('rolled_back' if fail_recheck else 'committed')
     assert v.fence.read()['state'] == 'open'
+    if failure in ('recheck', 'lost-rule'):
+        assert reached
+    if native is not None:
+        assert vars(foreign) == foreign_before and any(rule is foreign for rule in native.rules)
+        expected = [native.rule(port, proto, address=address,
+            subnet='192.168.1.0/24' if fail_recheck else subnet) for port, proto in ((28443, 'tcp'), (23478, 'udp'))]
+        assert len(native.rules) == (4 if failure.startswith('collision') else 3)
+        assert all(sum(native.Rule.match(rule, wanted) == 0 for rule in native.rules) == 1 for wanted in expected)
+        if fail_recheck:
+            assert sorted(map(repr, (vars(rule) for rule in native.rules))) == sorted(map(repr, baseline_rules))
+        audit = list(map(json.loads, v.path('/var/lib/happyranch-remote-access/home-audit.jsonl').read_text().splitlines()))
+        effects = [row for row in audit if row['event'] == 'refresh']
+        assert len(effects) == (0 if failure.startswith('collision') else 16 if fail_recheck else 8)
+        assert all(effects[i]['stage'] == 'intent' and effects[i+1]['stage'] == 'outcome'
+                   and effects[i+1]['outcome'] == 'succeeded' for i in range(0, len(effects), 2))
 
 
 @pytest.mark.parametrize('point', ['_fence', '_ack', '_cancel', '_quiesce', '_renew',

@@ -4281,6 +4281,14 @@ post-commit reply loss reconciles the committed set without another generation.
 Failed compensation retains undo and closed admission for the same freshly
 authorized method to recover; it never restores an old invite.
 
+Active UFW migration names both source subnet and destination address for each
+owned TCP/UDP tuple. It refuses a pre-existing tuple at the new binding before
+claiming it, preserves foreign rules, and brackets each forward/undo native
+effect with a durable refresh audit intent/outcome. Fresh terminal verification
+reads the actual selected generation's owned rules again; receipt or CLI success
+alone cannot reopen admission. The existing native worker fixture exercises
+same-subnet and cross-subnet migration and rollback with independent rule state.
+
 Ceremony admission uses two NEW root:root 0644 nonsecret files: the constant
 `/etc/happyranch/home-refresh.required` expectation marker and
 `/etc/happyranch/home-refresh/admission.json` under a NEW root:root 0755 directory.

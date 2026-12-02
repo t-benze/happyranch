@@ -175,6 +175,7 @@ class NativeUFW:
         self.Rule = UFWRule
         self.CommandRule, self.hex_encode = UFWCommandRule, hex_encode
         self.v, self.rules, self.commands = v, [], []
+        self.bindings = {('192.168.1.0/24', '192.168.1.40')}
         self.active, self.locked, self.crash_after_add = True, False, False
         self.crash_port = None
         self.lock_error = None
@@ -190,9 +191,9 @@ class NativeUFW:
         monkeypatch.setattr(f.subprocess, 'Popen', self.popen)
 
     def rule(self, port: int, proto: str, *, comment: str = COMMENT, action: str = 'allow',
-             subnet: str = '192.168.1.0/24', log: bool = False) -> Any:
+             subnet: str = '192.168.1.0/24', address: str = '192.168.1.40', log: bool = False) -> Any:
         args = [action] + (['log'] if log else []) + [
-            'proto', proto, 'from', subnet, 'to', '192.168.1.40', 'port', str(port)]
+            'proto', proto, 'from', subnet, 'to', address, 'port', str(port)]
         if comment:
             args += ['comment', comment]
         return self.CommandRule(action).parse(args).data['rule']
@@ -214,13 +215,29 @@ class NativeUFW:
         assert spec[0:2] == ['allow', 'proto'] and spec[3] == 'from' and spec[5] == 'to'
         assert spec[7] == 'port' and spec[9:] == ['comment', COMMENT]
         port, proto = int(spec[8]), spec[2]
-        assert (port, proto) in PORTS and spec[4] == '192.168.1.0/24' and spec[6] == '192.168.1.40'
-        txn = self.v.transactions.read_optional()
+        assert (port, proto) in PORTS and (spec[4], spec[6]) in self.bindings
         index = PORTS.index((port, proto))
-        assert txn.firewall.states[index] == ('remove_intent' if remove else 'add_intent')
+        refresh = self.v.path('/var/lib/happyranch-remote-access/home-refresh-txn.json')
+        if refresh.exists():
+            # Independent native boundary: the refresh owner must persist its
+            # exact old/new intent before the real worker reaches UFW's CLI.
+            current = json.loads(refresh.read_bytes())
+            from runtime.remote_access.home_activation import ACTIVATION_PATH, HomeActivationReceipt
+            import base64
+            old = HomeActivationReceipt.parse(base64.b64decode(current['members'][ACTIVATION_PATH]['old']))
+            bindings = {(current['firewall']['old']['subnet'], old.dial_ip),
+                        (current['firewall']['new']['subnet'], current['selection']['address'])}
+            assert (spec[4], spec[6]) in bindings
+            key = 'removed' if (spec[4], spec[6]) == (current['firewall']['old']['subnet'], old.dial_ip) else 'added'
+            assert current['firewall'][key][index] is True
+        else:
+            txn = self.v.transactions.read_optional()
+            assert txn.firewall.states[index] == ('remove_intent' if remove else 'add_intent')
         audit = json.loads(self.v.path('/var/lib/happyranch-remote-access/home-audit.jsonl').read_text().splitlines()[-1])
         assert audit['stage'] == 'intent' and audit['subject_id'] == 'subject-home-firewall-' + proto
-        rule = self.rule(port, proto)
+        if refresh.exists():
+            assert audit['event'] == 'refresh'
+        rule = self.rule(port, proto, subnet=spec[4], address=spec[6])
         self.commands.append(tuple(args))
         if remove:
             assert any(self.Rule.match(old, rule) == 0 for old in self.rules)

@@ -767,7 +767,7 @@ def test_enable_admission_diagnostic_preserves_refusal(
 
 @pytest.mark.parametrize('journal_fails', [False, True])
 def test_enable_child_diagnostic_preserves_closed_exit(
-        monkeypatch: pytest.MonkeyPatch, capsys: Any, journal_fails: bool) -> None:
+        monkeypatch: pytest.MonkeyPatch, capsys: Any, tmp_path: Path, journal_fails: bool) -> None:
     import syslog
 
     sent = Mock(side_effect=OSError('synthetic-journal-secret') if journal_fails else None)
@@ -775,6 +775,8 @@ def test_enable_child_diagnostic_preserves_closed_exit(
     monkeypatch.setattr(sys, 'argv', ['home_activation_backend.py'])
     request = dict(method='Enable', uid=1000, step='capture', expected=None,
                    deadline=time.monotonic() + 30)
+    native = backend.ManagedInstaller(root=tmp_path, root_owner=(os.getuid(), os.getgid()))
+    monkeypatch.setattr(backend, 'ManagedInstaller', lambda **_: native)
     monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode())))
     monkeypatch.setattr(os, 'geteuid', lambda: 0)
     monkeypatch.setattr(backend.HomeActivationStore, 'current',
@@ -1853,6 +1855,8 @@ def invite_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     issuer, original, _, trust, _, _, control, _, _ = issued(tmp_path)
     destination = tmp_path / b.HOME_ISSUER
     destination.parent.mkdir(parents=True)
+    for parent in (tmp_path / 'var', tmp_path / 'var/lib', destination.parent):
+        parent.chmod(0o700 if parent == destination.parent else 0o755)
     issuer._state_dir.rename(destination)
     issuer._state_dir = destination
     locked, admin, _, _, events = setup()
@@ -2171,6 +2175,8 @@ def issue_mount(mount: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     clock.now = admin_clock.now = datetime.now(timezone.utc)
     destination = tmp_path / b.HOME_ISSUER
     destination.parent.mkdir(parents=True)
+    for parent in (tmp_path / 'var', tmp_path / 'var/lib', destination.parent):
+        parent.chmod(0o700 if parent == destination.parent else 0o755)
     issuer._state_dir.rename(destination)
     issuer._state_dir = destination
     held = []

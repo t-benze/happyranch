@@ -592,6 +592,7 @@ class HomeAddressRefresh:
 
     def _firewall(self, *, undo: bool) -> None:
         from runtime.remote_access import home_firewall
+        from runtime.remote_access.home_audit import AUDIT_PATH, Event, HomeAudit, Outcome
         record = self.record['firewall']
         old_receipt = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=False))
         old = None if record['old'] is None else FirewallRecord.parse(record['old'])
@@ -620,17 +621,33 @@ class HomeAddressRefresh:
                 if not owned or undo and not record[key][index]:
                     continue
                 self._budget()
+                if not undo and action == 'add' and not record[key][index]:
+                    observed = home_firewall._ufw('inspect', spec.subnet, address, index,
+                        timeout=self._budget(8), deadline=self.deadline, custody_fd=self.directory)
+                    if not observed['active'] or observed['states'][index] != 'missing':
+                        raise RefreshRefused()  # Never adopt a pre-existing new tuple.
                 # Intent survives lost CLI reply; worker verifies exact tuples
                 # under UFW's lock and retains our activation-directory custody.
                 record[key][index] = True
                 self._write_record()
-                result = home_firewall._ufw(action, spec.subnet, address, index,
-                    timeout=self._budget(8), deadline=self.deadline, custody_fd=self.directory)
-                if action == 'add' and (not result['active'] or result['states'][index] not in ('missing', 'owned')):
-                    raise RefreshRefused()
-                if undo:
-                    record[key][index] = False
-                    self._write_record()
+                audit = HomeAudit(self.io.root / str(AUDIT_PATH).lstrip('/'), uid=self.io.root_owner[0],
+                                  gid=self.io.root_owner[1], directory_fd=self.directory)
+                suffix = ''.join(secrets.choice('ghjkmnpqrstuvwxyz') for _ in range(12))
+                intent = audit.intent(Event.REFRESH, intent_id='intent-firewall-' + suffix,
+                    operation_id='op-firewall-' + suffix,
+                    subject_id='subject-home-firewall-' + home_firewall.PORTS[index][1])
+                try:
+                    result = home_firewall._ufw(action, spec.subnet, address, index,
+                        timeout=self._budget(8), deadline=self.deadline, custody_fd=self.directory)
+                    if action == 'add' and (not result['active'] or result['states'][index] not in ('missing', 'owned')):
+                        raise RefreshRefused()
+                    if undo:
+                        record[key][index] = False
+                        self._write_record()
+                    audit.outcome(intent, Outcome.SUCCEEDED)
+                except Exception:
+                    audit.uncertain(intent)
+                    raise
 
     def _restart(self) -> None:
         for name in _UNITS:
@@ -650,6 +667,16 @@ class HomeAddressRefresh:
         from runtime.remote_access.home_admission import HomeProfileAdmission
         if HomeProfileAdmission(self.io).require().receipt != receipt:
             raise RefreshRefused()
+        firewall = self.record['firewall']['old' if old else 'new']
+        if firewall is not None:
+            from runtime.remote_access import home_firewall
+            expected = FirewallRecord.parse(firewall)
+            if any(state == 'added' for state in expected.states):
+                actual = home_firewall._ufw('inspect', expected.subnet, receipt.dial_ip, 0,
+                    timeout=self._budget(8), deadline=self.deadline, custody_fd=self.directory)
+                if not actual['active'] or any(state == 'added' and actual['states'][index] != 'owned'
+                                               for index, state in enumerate(expected.states)):
+                    raise RefreshRefused()
         self._certificate(receipt)
         coordinator, _, observer = self.backend._compose(receipt, allow_due_leaf=old)
         # Due scheduling is separate from validity. The rollback pair was

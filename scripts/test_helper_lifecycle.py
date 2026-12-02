@@ -308,7 +308,7 @@ def test_lifecycle_methods_in_exported_interface() -> None:
     interface = HELPER.Gio.DBusNodeInfo.new_for_xml(HELPER.INTROSPECTION).interfaces[0]
     expected = {'Status', 'StatusV2', 'NextDevice', 'ApprovePending', 'RejectPending', 'RevokeSelected',
                 'Enable', 'ReplaceFailed', 'Disable', 'IssueInvite', 'CancelInvite', 'RecoverInvite',
-                'RetryPolicyRenewal'}
+                'RetryPolicyRenewal', 'RefreshHomeAddress'}
     assert {method.name for method in interface.methods} == expected
     assert HELPER.METHODS == expected
 
