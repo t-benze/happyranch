@@ -128,6 +128,12 @@ TASK-19599 authoring answers (all use existing venues, no production test seam):
   owns that gap; all rule effects remain synthetic.
 NativeUFW's Popen adapter preserves its worker/CLI assertions and supports the
 old launcher for fail-before execution; no existing assertion is weakened.
+TASK-20339 custody extraction fixture reconciliation: test_worker_cli_identity
+and the existing NativeUFW consumers now bind the full fixed supervisor argv,
+including its 1024-byte UFW cap and installed helper_custody.py sibling. A changed
+cap or sibling path must fail before the fixture models native rule effects.
+The independent rule/audit/lock assertions remain; native lifetime tests own
+real holder execution. This is a test-side ABI adapter, no production seam.
 """
 from __future__ import annotations
 
@@ -272,7 +278,8 @@ class NativeUFW:
 
     def run(self, argv: tuple, **kwargs: Any) -> Any:
         assert argv == ('/usr/bin/python3', '-I', '-c', f._WORKER) or argv == (
-            '/usr/bin/python3', '-I', '-c', f._SUPERVISOR, f._WORKER, str(os.getpid()))
+            '/usr/bin/python3', '-I', '-c', f._SUPERVISOR, f._WORKER, str(os.getpid()),
+            '1024', str(Path(__file__).resolve().parents[1] / 'runtime/remote_access/helper_custody.py'))
         assert kwargs['cwd'] == '/' and kwargs['env'] == {'LC_ALL': 'C', 'LANG': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}
         self.worker_sys = SimpleNamespace(stdin=io.StringIO(kwargs['input'].decode()), argv=['-c'])
         ui = SimpleNamespace(get_status=lambda: 'Status: active' if self.active else 'Status: inactive',

@@ -966,14 +966,15 @@ class RemoteAccessHelper:
                 result = operation.generations.refresh_address(capture.generation,
                     operation.budget.deadline, before_commit)
                 if (type(result) is not dict or set(result) != {'outcome'}
-                        or result['outcome'] not in ('complete', 'rolled_back', 'uncertain')):
+                        or result['outcome'] not in ('complete', 'rolled_back', 'uncertain', 'refused')):
                     raise Refused('unavailable')
                 settled = True  # Private transport requires the holder's proof.
                 if result['outcome'] == 'uncertain':
                     self.audit.uncertain(intent)
                 else:
-                    self.audit.outcome(intent, _home_audit.Outcome.SUCCEEDED if result['outcome'] == 'complete'
-                                       else _home_audit.Outcome.FAILED)
+                    self.audit.outcome(intent,
+                        _home_audit.Outcome.SUCCEEDED if result['outcome'] == 'complete' else
+                        _home_audit.Outcome.REFUSED if result['outcome'] == 'refused' else _home_audit.Outcome.FAILED)
                 before_commit()
                 operation.budget.remaining()
         except Exception:

@@ -104,6 +104,42 @@ class RefreshUnsettled(ValueError):
     """No positive holder acknowledgement; the public slot must stay closed."""
 
 
+class _RefreshFrames:
+    """Retain a partial private proof when its effect deadline expires."""
+
+    def __init__(self, fd: int) -> None:
+        self.fd, self.data, self.invalid = fd, bytearray(), False
+
+    def read(self, deadline: float | None = None) -> dict | None:
+        if self.invalid:
+            raise ValueError('unavailable')
+        try:
+            while True:
+                if self.data.endswith(b'\n'):
+                    value = json.loads(self.data, object_pairs_hook=_pairs)
+                    if type(value) is not dict:
+                        raise ValueError('unavailable')
+                    self.data.clear()
+                    return value
+                if len(self.data) >= 4096:
+                    raise ValueError('unavailable')
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([self.fd], [], [], remaining)[0]:
+                        raise TimeoutError('expired')
+                value = os.read(self.fd, 1)
+                if not value:
+                    if self.data:
+                        raise ValueError('unavailable')
+                    return None
+                self.data.extend(value)
+        except TimeoutError:
+            raise  # Cleanup resumes with the same bytes, without effect authority.
+        except Exception:
+            self.invalid = True
+            raise
+
+
 def _refresh_effect(command: tuple[str, ...], request: dict,
                     before_commit: Callable[[], None]) -> dict:
     """Refresh-only transport: TERM requests custody cleanup, never bare KILL.
@@ -114,24 +150,30 @@ def _refresh_effect(command: tuple[str, ...], request: dict,
     """
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, env={}, cwd='/')
-    settled, outcome = False, 'uncertain'
+    settled, outcome, contacted = False, 'uncertain', False
+    frames = _RefreshFrames(process.stdout.fileno())
     try:
         try:
             process.stdin.write(json.dumps(request).encode() + b'\n')
             process.stdin.flush()
             for _ in range(2048):
-                value = read_frame(process.stdout.fileno(), request['deadline'])
+                value = frames.read(request['deadline'])
                 if value == {'result': 'ready'}:
+                    contacted = True
                     before_commit()
                     if time.monotonic() >= request['deadline']:
                         raise TimeoutError('expired')
                     process.stdin.write(b'{"commit":true}\n')
                     process.stdin.flush()
                     continue
-                if (set(value) == {'result', 'outcome'} and value['result'] == 'settled'
+                if value == {'result': 'not_started'} and not contacted:
+                    settled, outcome = True, 'refused'
+                    break
+                if (value is not None and set(value) == {'result', 'outcome'} and value['result'] == 'settled'
                         and value['outcome'] in ('complete', 'rolled_back', 'uncertain')):
                     settled, outcome = True, value['outcome']
                     break
+                frames.invalid = True
                 raise ValueError('unavailable')
             else:
                 raise ValueError('unavailable')
@@ -143,29 +185,48 @@ def _refresh_effect(command: tuple[str, ...], request: dict,
             # frame follows positive native reaping and owned-unit settlement.
             # Use bounded frames/bytes; no new effect deadline is manufactured.
             for _ in range(2048):
-                raw = process.stdout.readline(4097)
-                if not raw:
+                value = frames.read()
+                if value is None:
                     break
-                if len(raw) > 4096 or not raw.endswith(b'\n'):
+                if value == {'result': 'ready'}:
+                    contacted = True
+                    continue  # Never acknowledge another effect after expiry.
+                if value == {'result': 'not_started'} and not contacted:
+                    settled = True
                     break
-                value = json.loads(raw, object_pairs_hook=_pairs)
-                if (type(value) is dict and set(value) == {'result', 'outcome'}
+                if (set(value) == {'result', 'outcome'}
                         and value['result'] == 'settled'
                         and value['outcome'] in ('complete', 'rolled_back', 'uncertain')):
                     settled = True
                     break
-        if process.wait() != 0 or not settled:
+                frames.invalid = True
+                raise ValueError('unavailable')
+        # A closed proof is terminal. Additional bytes, including a second
+        # otherwise valid frame, cannot be silently accepted as holder proof.
+        if os.read(process.stdout.fileno(), 1):
+            frames.invalid = True
+        if process.wait() != 0 or not settled or frames.invalid:
             raise RefreshUnsettled('home_refresh_unsettled')
+        if time.monotonic() >= request['deadline']:
+            outcome = 'uncertain'
         return dict(outcome=outcome)
     except Exception:
         raise RefreshUnsettled('home_refresh_unsettled') from None
     finally:
-        if process.poll() is None:
-            process.terminate()
-        process.wait()  # Holder retains custody beyond the public deadline.
-        process.stdout.close()
-        if not process.stdin.closed:
-            process.stdin.close()
+        try:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                # A cancelling holder may still be flushing its bounded output.
+                # Drain without retaining it so a full pipe cannot block reaping.
+                while os.read(process.stdout.fileno(), 4096):
+                    pass
+            finally:
+                process.wait()  # Custody outlives the public effect deadline.
+        finally:
+            process.stdout.close()
+            if not process.stdin.closed:
+                process.stdin.close()
 
 
 def validate_issued(value: dict) -> None:

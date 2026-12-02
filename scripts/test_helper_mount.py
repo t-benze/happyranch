@@ -965,6 +965,16 @@ def mount(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         effects.append(step)
         return {'outcome': 'in_progress' if step == 'stop' else 'off', 'residue': []}
     reader.effect = Mock(side_effect=effect)
+    def refresh_address(expected: str, deadline: float, commit: Any) -> dict:
+        assert helper.inflight is not None and expected == token
+        assert helper.clock() < deadline <= helper.clock() + 480
+        assert json.loads(helper.audit.path.read_text().splitlines()[-1])['stage'] == 'intent'
+        commit()
+        effects.append('refresh')
+        # This fixture represents an acknowledged transport. The native holder
+        # and missing-proof tables exercise the real private framing separately.
+        return {'outcome': 'complete'}
+    reader.refresh_address = Mock(side_effect=refresh_address)
     monkeypatch.setattr(h._helper_generation, 'HomeLifecycleClient', lambda method, uid: reader)
     def revoke(generation: int, deadline: float, commit: Any) -> None:
         assert helper.inflight is not None and generation == 9 and deadline <= 220
@@ -1050,6 +1060,13 @@ def test_worker_settles_after_accepted_enable(
 @pytest.mark.parametrize('method', PUBLIC_LIFECYCLE)
 @pytest.mark.parametrize('granted', [False, True])
 def test_lifecycle_settlement_renews_namespace(mount: Any, method: str, granted: bool) -> None:
+    """A settled worker drains audit/status before releasing its bus namespace.
+
+    Regression: retain the slot despite a valid refresh settlement, or release
+    the bus while audit/status still runs. The mount supplies the same explicit
+    acknowledged refresh outcome as its other settled worker stubs; native and
+    framing tables separately own that acknowledgement. No production seam.
+    """
     v = mount
     v.message.get_member = lambda: method
     events = []
@@ -3294,24 +3311,126 @@ print(json.dumps(dict(result='settled',outcome=value['outcome'])),flush=True)
         os.close(directory)
 
 
-@pytest.mark.parametrize('failure', ['missing-frame', 'corrupt-frame', 'child-exit'])
-def test_refresh_missing_settlement_keeps_public_slot(mount: Any, failure: str) -> None:
-    """D10 uncertainty retains the slot; a dead direct child is no tree proof.
+@pytest.mark.parametrize('case', [
+    'missing-frame', 'corrupt-frame', 'child-exit', 'complete', 'at-limit',
+    'split-payload', 'split-newline', 'split-ready', 'extra-key', 'duplicate-key',
+    'malformed', 'over-limit', 'extra-frame', 'partial-eof', 'not-started',
+    'not-started-after-ready', 'not-started-extra', 'not-started-exit'])
+def test_refresh_settlement_frame_controls_public_slot(mount: Any, case: str) -> None:
+    """D10: only a bounded closed proof plus clean holder exit releases the slot.
 
-    Regression: unconditionally release in _run_address_refresh. Nearest native
-    custody test has a genuine acknowledgement; this covers lost/invalid proof.
-    No production seam: the fixed child transport alone is a harmless executable.
+    Observable: mounted slot/audit result after real fixed-child pipe transport.
+    Regressions: discard a partial frame at expiry, accept extra/duplicate keys,
+    oversized/trailing frames, or release after missing proof/nonzero exit.
+    Extends the former three missing-proof rows; the native holder table owns
+    descendant/unit settlement, while this table isolates framing and deadline
+    transitions. No production seam: only the executable is test-side.
     """
     v = mount
     v.message.get_member = lambda: 'RefreshHomeAddress'
-    output = {'missing-frame': '', 'corrupt-frame': '{"outcome":"complete"}',
-              'child-exit': '{"result":"settled","outcome":"complete"}'}[failure]
-    script = f'import sys; sys.stdin.buffer.readline(); print({output!r},flush=True); raise SystemExit({1 if failure == "child-exit" else 0})'
+    frame = '{"result":"settled","outcome":"complete"}\n'
+    output = {
+        'missing-frame': '', 'corrupt-frame': '{"outcome":"complete"}\n',
+        'extra-key': '{"result":"settled","outcome":"complete","extra":true}\n',
+        'duplicate-key': '{"result":"settled","result":"settled","outcome":"complete"}\n',
+        'malformed': '{bad json}\n', 'extra-frame': frame + frame,
+        'partial-eof': frame[:-2],
+        'not-started': '{"result":"not_started"}\n',
+        'not-started-after-ready': '{"result":"ready"}\n{"result":"not_started"}\n',
+        'not-started-extra': '{"result":"not_started","extra":true}\n',
+        'not-started-exit': '{"result":"not_started"}\n',
+    }.get(case, frame)
+    if case in ('at-limit', 'over-limit'):
+        output = frame[:-1] + ' ' * ((4096 if case == 'at-limit' else 4097) - len(frame)) + '\n'
+    if case.startswith('split-'):
+        output = ('{"result":"ready"}\n' + frame) if case == 'split-ready' else frame
+        split = len('{"result":') if case != 'split-newline' else len(frame) - 1
+        writer = (f'os.write(1,{output[:split].encode()!r}); '
+                  'time.sleep(max(0,r["deadline"]-time.monotonic())+.05); '
+                  f'os.write(1,{output[split:].encode()!r}); ')
+    else:
+        writer = f'os.write(1,{output.encode()!r}); '
+    script = ('import json,os,signal,sys,time; '
+              'signal.signal(signal.SIGTERM,lambda *a:None); '
+              'r=json.loads(sys.stdin.buffer.readline()); ' + writer
+              + f'raise SystemExit({1 if case in ("child-exit", "not-started-exit") else 0})')
+    v.reader.refresh_address = Mock(side_effect=lambda expected, deadline, commit:
+        v.h._helper_invite.effect((sys.executable, '-I', '-c', script),
+            dict(method='RefreshHomeAddress', deadline=time.monotonic()+.6), commit))
+    v.admit()
+    accepted = case in ('complete', 'at-limit', 'split-payload', 'split-newline', 'split-ready', 'not-started')
+    assert (v.helper.inflight is None) is accepted, 'slot must follow exact closed settlement proof'
+    assert v.helper.lifecycle_result == dict(
+        outcome='refused' if case == 'not-started' else
+                'complete' if case in ('complete', 'at-limit') else 'uncertain')
+    assert v.helper.exit_requested
+    if not accepted:
+        with pytest.raises(v.h.Refused, match='busy'):
+            v.helper._start_lifecycle(v.message)
+
+
+@pytest.mark.parametrize('cut', ['custody', 'lock', 'first-pipe', 'second-pipe', 'fork'])
+def test_refresh_pre_fork_refusal_releases_only_its_invocation(
+        refresh_composition: Any, mount: Any, tmp_path: Path, cut: str) -> None:
+    """D0/R3: a positively unstarted producer returns refusal without effects.
+
+    Observe the mounted terminal/slot, unchanged complete protected inventory,
+    and absent dispatch marker across real child setup. Removing the explicit
+    pre-fork proof permanently seals the otherwise safe namespace; accepting
+    generic EOF would instead violate the existing missing-proof table. That
+    table owns post-fork uncertainty, while the real-holder table owns lifetime.
+    Only syscall failures/native custody in the harmless test child are replaced;
+    no production seam or real host service/firewall operation.
+    """
+    host, v = refresh_composition, mount
+    marker = tmp_path / 'unexpected-producer'
+    source = Path(__file__).resolve().parents[1]
+    script = f'''
+import errno,json,os,pathlib,sys,time
+sys.path.insert(0,{str(source)!r})
+from runtime.remote_access import home_address_refresh as refresh,helper_custody
+from runtime.remote_access.installer import ManagedInstaller
+request=json.loads(sys.stdin.buffer.readline())
+root=pathlib.Path({str(host.root)!r})
+def fail(*a,**kw): raise OSError(errno.EAGAIN,'synthetic setup failure')
+if {cut!r}=='custody': helper_custody.Custody=fail
+if {cut!r}=='fork': os.fork=fail
+if {cut!r} in ('first-pipe','second-pipe'):
+    original,calls=os.pipe2,[]
+    def pipe(flags):
+        calls.append(True)
+        return fail() if len(calls)==(1 if {cut!r}=='first-pipe' else 2) else original(flags)
+    os.pipe2=pipe
+io=ManagedInstaller(root=root,root_owner={(os.getuid(),os.getgid())!r},layout='deb')
+def dispatch():
+    pathlib.Path({str(marker)!r}).write_text('producer was created')
+    return 0
+raise SystemExit(refresh.hold_refresh(io,request['deadline'],dispatch))
+'''
+    v.message.get_member = lambda: 'RefreshHomeAddress'
+    v.message.get_serial = lambda: 17
+    v.helper.connection.get_unique_name = lambda: ':1.100'
+    v.helper.connection.emit_signal = Mock()
     v.reader.refresh_address = Mock(side_effect=lambda expected, deadline, commit:
         v.h._helper_invite.effect((sys.executable, '-I', '-c', script),
             dict(method='RefreshHomeAddress', deadline=time.monotonic()+2), commit))
-    v.admit()
-    assert v.helper.lifecycle_result == dict(outcome='uncertain')
-    assert v.helper.inflight is not None and v.helper.exit_requested
-    with pytest.raises(v.h.Refused, match='busy'):
-        v.helper._start_lifecycle(v.message)
+    before = staged_inventory(host.fixture)
+    directory = os.open(host.path('/var/lib/happyranch-remote-access'), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if cut == 'lock':
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        v.admit()
+        assert v.helper.inflight is None, 'a positively unstarted invocation must not seal the slot'
+        assert v.helper.lifecycle_result == {'outcome': 'refused'}
+        assert not marker.exists() and staged_inventory(host.fixture) == before
+        rows = [json.loads(line) for line in v.helper.audit.path.read_text().splitlines()]
+        assert [row['stage'] for row in rows] == ['intent', 'outcome']
+        assert rows[-1]['outcome'] == 'refused'
+        v.reader.refresh_address.assert_called_once()
+        v.helper._reply.assert_called_once_with(v.message, 'accepted')
+        sent = v.helper.connection.emit_signal.call_args.args
+        assert sent[:4] == (':1.42', v.h.OBJECT_PATH, v.h.INTERFACE, 'LifecycleCompleted')
+        assert json.loads(sent[4].unpack()[0]) == dict(method='RefreshHomeAddress',
+            correlation=dict(serial=17, owner=':1.100'), outcome='failed', category='refused')
+    finally:
+        os.close(directory)

@@ -18,7 +18,7 @@ import ssl
 import stat
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -210,20 +210,38 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
     Cancellation/death of the public helper requests cleanup, not holder death.
     """
     from runtime.remote_access.helper_custody import Custody
-    custody = Custody(os.getppid())
-    with HomeActivationTransactionStore(root=io.root, root_owner=io.root_owner).locked() as directory:
-        io._home_refresh_outer_fd = io._home_refresh_custody_fd = directory
-        reader, writer = os.pipe2(os.O_CLOEXEC)
-        ready_reader, ready_writer = os.pipe2(os.O_CLOEXEC)
-        parent = os.getpid()
-        # Flush pre-fork Python buffers; no prior result may be duplicated.
-        sys.stdout.flush()
+    with ExitStack() as setup:
+        opened = []
+        try:
+            custody = Custody(os.getppid())
+            directory = setup.enter_context(HomeActivationTransactionStore(
+                root=io.root, root_owner=io.root_owner).locked())
+            io._home_refresh_outer_fd = io._home_refresh_custody_fd = directory
+            reader, writer = os.pipe2(os.O_CLOEXEC)
+            opened.extend((reader, writer))
+            ready_reader, ready_writer = os.pipe2(os.O_CLOEXEC)
+            opened.extend((ready_reader, ready_writer))
+            parent = os.getpid()
+            # Flush pre-fork buffers; no prior result may be duplicated.
+            sys.stdout.flush()
+            if custody.cancelled or time.monotonic() >= deadline:
+                raise RefreshRefused()
+        except Exception:
+            for fd in opened:
+                os.close(fd)
+            # Positive control flow: no producer was ever created by this call.
+            # This clears no prior refresh/fence and settles no other operation.
+            print('{"result":"not_started"}', flush=True)
+            return 0
         try:
             pid = os.fork()
-        except BaseException:
-            for fd in (reader, writer, ready_reader, ready_writer):
+        except OSError:
+            # A failed fork syscall created no child. Other post-fork exceptions
+            # must remain unknown; never infer this proof from a missing PID.
+            for fd in opened:
                 os.close(fd)
-            raise
+            print('{"result":"not_started"}', flush=True)
+            return 0
         if pid == 0:
             code = 1
             try:

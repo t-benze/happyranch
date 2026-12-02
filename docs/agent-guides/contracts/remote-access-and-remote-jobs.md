@@ -4352,6 +4352,19 @@ observations retain the outer lock and public slot. A private settled frame
 followed by a clean holder exit permits slot release; direct-child exit, EOF,
 missing/corrupt frame or a killed holder does not. Lost parent output never
 substitutes for the holder's positive native and unit settlement.
+The refresh transport retains partially read frame bytes across the original
+deadline while requesting cancellation and draining proof. That cleanup grants
+no further commit acknowledgement; a post-deadline proof yields `uncertain`.
+Frames are at most 4096 bytes including the newline, with unique JSON keys and
+closed shapes. A holder that positively fails before producer creation returns
+only `{"result":"not_started"}`; clean exit then permits ordinary refusal and
+release of that invocation's slot. This clears no old undo/fence state, and is
+never inferred from EOF, a generic refusal or absent PID. After the first ready
+frame only a native/unit-settled proof can release the slot. Partial EOF,
+malformed or oversized frames, additional keys or bytes after terminal proof
+retain the sealed namespace.
+Drain/reap still finishes after a protocol refusal, without retaining discarded
+output or treating it as settlement. Ordinary invite framing is unchanged.
 
 **B14 — Fixed-policy renewal timer.**
 `happyranch-remote-access-policy-renew.service` is root, oneshot, with no
