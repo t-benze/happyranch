@@ -557,8 +557,7 @@ if sys.argv[1:] in ([], ['--generic-abi'], ['--s8a']):
                 assert [getattr(compiled.pin, field) for field in ('compiler', 'validator', 'interpreter', 'capabilities')] == [
                     'workflow-sequential-compiler@2', 'workflow-sequential-validator@2', 'workflow-sequential-interpreter@2', 'workflow-sequential-capabilities@2']
                 assert entry.package == 'runtime' and entry.resource == ('workflows', 'builtin_templates', 'coding.v3.json') and entry.size == 5327
-                for version, size, digest in ((1, 634, '6ee02be98738d3c95fe584b165abe07d0dbef66e510133c117ee0d62c953cad8'),
-                        (2, 3795, '5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065')):
+                for version, size, digest in ((2, 3795, '5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065'),):
                     old = Path(f'runtime/workflows/builtin_templates/coding.v{version}.json').read_bytes()
                     assert len(old) == size and hashlib.sha256(old).hexdigest() == digest
                 assert release.read_coding_release().pin.version == 2 and set(release.MANIFEST) == {('release/happyranch/coding', 2)}
@@ -7538,8 +7537,6 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     async def start2_cases(case):
         if case == 'ordinary_pause_history':
             from runtime.infrastructure.task_pause_controls import decode_journal
-            from runtime.workflows.coding_authority_history import CodingAuthorityHistoryError
-            from runtime.workflows.coding_saved_records import CodingSavedRecordError
             async with dr_fixture() as f:
                 runs = await dr_start(f, (DR_IDENTITY, 'release/happyranch/coding'))
                 coding = next(run for run in runs if json.loads(run['start_bytes'])['definition']['identity'] == 'release/happyranch/coding')
@@ -7589,11 +7586,12 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 original = f.conn.execute('SELECT admission_journal_json FROM task_pause_controls '
                     'WHERE root_task_id=?', (root,)).fetchone()[0]
                 orphan = json.loads(original); orphan['entries'][0]['owner'] = 'coding'
-                for label, raw, error in (
-                    ('native type', sqlite3.Binary(original.encode()), AttributeError),
-                    ('per-value bytes', ' ' * 1048577, CodingAuthorityHistoryError),
-                    ('malformed journal', '{"version":1,"entries":[],"entries":[]}', PauseControlError),
-                    ('orphan Coding owner', s4bytes(orphan).decode(), CodingSavedRecordError),
+                for label, raw, error, code in (
+                    ('native type', sqlite3.Binary(original.encode()), AttributeError, None),
+                    ('per-value bytes', ' ' * 1048577, PauseControlError, 'pause_control_unavailable'),
+                    ('malformed journal', '{"version":1,"entries":[],"entries":[]}', PauseControlError, 'pause_control_unavailable'),
+                    ('orphan Coding owner', s4bytes(orphan).decode(), ValueError,
+                        'workflow_coding_data_unsupported: task_pause_controls.admission_journal_json; complete family reader required'),
                 ):
                     f.conn.execute('SAVEPOINT ordinary_pause_corruption')
                     try:
@@ -7601,8 +7599,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             (raw, root))
                         try:
                             read_sequential_history(f.conn, expected_org_slug='scratch')
-                        except error:
-                            pass
+                        except error as exc:
+                            if code is not None:
+                                assert str(exc) == code, (label, str(exc), code)
                         else:
                             raise AssertionError('ordinary_pause_history accepted ' + label)
                     finally:
@@ -17677,7 +17676,9 @@ for site in ('cutover', 'ownership', 'naming'):
             db = Database(paths.db_path)
             trace_observers = ExitStack()
             try:
-                initialize_complete_org_schema(db, expected_org_slug='scratch')
+                # J retains complete source/FK checks on cutover's metadata path
+                # after the old document and Coding semantic readers retired.
+                initialize_complete_org_schema(db, expected_org_slug='scratch', layout='J' if site == 'cutover' else 'G')
                 install_team_move_schema(db, org_slug='scratch')
                 install_pause_schema(db, org_slug='scratch')
                 if site != 'ownership' or scenario != 'owner-write':
