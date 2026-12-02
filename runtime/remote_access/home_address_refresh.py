@@ -834,15 +834,24 @@ class HomeAddressRefresh:
         _, config = backend._config(uid)
         issuer = HomeInviteIssuer(config=config, minter=None, pairing=None,
             state_dir=self.io.root / HOME_ISSUER, refresh_lineage=backend._lineage())
-        if issuer.observe().phase in ('uncertain', 'minting'):
-            raise RefreshRefused()  # Explicit existing B11 recovery is required.
+        phase = issuer.observe().phase
+        method = 'CancelInvite'
+        if phase == 'minting' or (phase == 'uncertain' and not self.record['cancel_attempted']):
+            raise RefreshRefused()
+        if phase == 'uncertain':
+            # Only this durable cancellation intent may select existing B11
+            # cleanup after a lost B10 reply. Fresh refresh authorization, the
+            # closed fence and shared lock still bind every recovery effect.
+            method = 'RecoverInvite'
         self.record['cancel_attempted'] = True
         self._write_record()
-        result = backend.dispatch('CancelInvite', uid, 'recover', backend.capture(uid),
+        result = backend.dispatch(method, uid, 'recover', backend.capture(uid),
             deadline=time.monotonic() + self._budget(110), before_commit=self._live)
-        if result not in (dict(outcome='complete', invite='cancelled', cleanup='complete'),
-                          dict(outcome='complete', invite='none', cleanup='not_needed')):
-            # B11 remains the only owner of unresolved issuer uncertainty.
+        expected = (dict(outcome='complete', invite='recovered', cleanup='complete'),) if method == 'RecoverInvite' else (
+            dict(outcome='complete', invite='cancelled', cleanup='complete'),
+            dict(outcome='complete', invite='none', cleanup='not_needed'))
+        if result not in expected:
+            # The existing B11 owner alone proves cancellation/key cleanup.
             raise RefreshRefused()
         self.record['cancelled'] = True
         _, config = backend._config(uid)

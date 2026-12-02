@@ -3755,3 +3755,328 @@ raise SystemExit(backend.helper_main())
         v.helper._reply.assert_called_once_with(v.message, 'accepted')
     finally:
         if lock is not None: os.close(lock)
+
+
+@pytest.mark.parametrize('cut', ['success', 'ordinary-error', 'producer-exit', 'lost-reply',
+    'disconnect', 'cancel', 'deadline', 'audit-outcome', 'terminal-signal', 'lost-cancel-reply', 'preexisting-uncertain', 'member-exit', 'rollback-exit'])
+def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any,
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str) -> None:
+    """R7-I/L/S: actual generation and original custody compose with fresh auth.
+
+    The existing synthetic native seam persists its own loaded state across
+    test-side forks. It never derives that state from a receipt or performs
+    undo. Production transport/holder/transaction/private control/auth run.
+    Observable: old/new complete generation, durable decision, unchanged stable
+    authority, original slot settlement and freshly authorized recovery without
+    committed-effect replay. Regression: resume forward from a partial journal,
+    undo/replay a commit, or reuse authorization. Earlier holder/adoption tests
+    use no-op producers; owner cuts bypass the mounted call. No production seam.
+    """
+    import signal
+    from datetime import timedelta
+    from runtime.remote_access import home_address_refresh as refresh, helper_invite, helper_control
+    from runtime.remote_access.invite_v2 import decode
+    from scripts.test_invite_control import Peer
+    from runtime.remote_access.home_activation import HomeActivationStore
+    from runtime.remote_access.service_manager import SystemdServiceManager
+    host, v = refresh_composition, mount
+    native_state, reached, diagnostic = (tmp_path / name for name in
+        ('native-state.json', 'public-generation-cut', 'fork-diagnostic'))
+    original_run, observe = host.io._run, host.loaded_observation
+    native_pid = os.getpid()
+
+    def save_native() -> None:
+        loaded = {key: value.hex() if isinstance(value, bytes) else value
+                  for key, value in host.loaded.items()}
+        pending = native_state.with_suffix('.pending')
+        pending.write_text(json.dumps(dict(states=host.states, calls=host.calls, loaded=loaded)))
+        pending.replace(native_state)
+
+    def load_native() -> None:
+        state = json.loads(native_state.read_text())
+        host.states.clear()
+        host.states.update(state['states'])
+        host.calls[:] = state['calls']
+        host.loaded.clear()
+        host.loaded.update({key: bytes.fromhex(value) if key in ('cert', 'key') else value
+                            for key, value in state['loaded'].items()})
+
+    def native(argv: list[str], **kw: Any) -> Any:
+        load_native()
+        result = original_run(argv, **kw)
+        if argv[:2] == ['systemctl', 'show'] and result[0] == 0:
+            # The observe socket belongs to the original simulated native
+            # service, not to the subsequently forked helper client.
+            result = (0, '\n'.join('MainPID=' + str(native_pid) if line.startswith('MainPID=')
+                and line != 'MainPID=0' else line for line in result[1].splitlines()))
+        if argv[0] == 'systemctl' and argv[1] != 'show': save_native()
+        return result
+
+    def observed() -> dict:
+        load_native()
+        return observe()
+
+    save_native()
+    host.io._run = native
+    host.io.manager = SystemdServiceManager(system=True, run=native)
+    host.loaded_observation = observed
+    clock_offset = [0.0]
+    v.helper.clock = lambda: time.monotonic() + clock_offset[0]
+    v.message.get_member = lambda: 'RefreshHomeAddress'
+    v.message.get_serial = lambda: 17
+    v.helper.connection.get_unique_name = lambda: ':1.100'
+    v.helper.connection.emit_signal = Mock()
+    v.reader.current_generation.side_effect = lambda remaining: backend.HelperLifecycleBackend(host.io).capture(
+        'RefreshHomeAddress', os.getuid())
+    v.reader.refresh_settlement = Mock(side_effect=lambda remaining:
+        backend.HelperLifecycleBackend(host.io).dispatch('RefreshHomeAddress', os.getuid(),
+            'settlement', None)['settled'])
+    # Test-side fork replaces only exec at the existing Popen boundary so the
+    # supported fixture's native and crypto seams survive in a separate process.
+    # All framing, wait/kill, custody, descendants and live acknowledgements are
+    # production code. No test implements an admission or settlement decision.
+    phase, processes = ['first'], []
+    render = refresh.HomeAddressRefresh._render
+    check = refresh.HomeAddressRefresh._verify
+    publish = refresh.HomeAddressRefresh._publish_member
+    def rendering(self: Any) -> Any:
+        result = render(self)
+        if phase[0] == 'first' and cut in ('producer-exit', 'disconnect', 'cancel', 'deadline'):
+            reached.write_text(cut)
+            if cut == 'producer-exit': os._exit(23)
+            self._live()
+        return result
+    def checking(self: Any, receipt: Any, *, old: bool) -> None:
+        check(self, receipt, old=old)
+        if phase[0] == 'first' and cut in ('ordinary-error', 'rollback-exit') and not old:
+            if cut == 'ordinary-error': reached.write_text(cut)
+            raise OSError('synthetic reached verification failure')
+    def publishing(self: Any, path: str, *, new: bool) -> None:
+        publish(self, path, new=new)
+        if (phase[0] == 'first' and path == '/etc/happyranch/invite-issuer.json'
+                and ((cut == 'member-exit' and new) or (cut == 'rollback-exit' and not new))):
+            reached.write_text(cut)
+            os._exit(23)
+    monkeypatch.setattr(refresh.HomeAddressRefresh, '_publish_member', publishing)
+    monkeypatch.setattr(refresh.HomeAddressRefresh, '_render', rendering)
+    monkeypatch.setattr(refresh.HomeAddressRefresh, '_verify', checking)
+
+    class ForkedChild:
+        def __init__(self, command: Any, **kw: Any) -> None:
+            assert command == ('fixture-refresh-holder',)
+            assert kw == dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env={}, cwd='/')
+            incoming, to_child = os.pipe()
+            from_child, outgoing = os.pipe()
+            sys.stdout.flush()
+            self.pid, self.returncode = os.fork(), None
+            if self.pid == 0:
+                code = 1
+                try:
+                    os.close(to_child)
+                    os.close(from_child)
+                    sys.stdin = os.fdopen(incoming, 'r')
+                    sys.stdout = os.fdopen(outgoing, 'w', buffering=1)
+                    request = json.loads(sys.stdin.buffer.readline())
+                    load_native()
+                    # Holder observes the native owner's persisted state after
+                    # its forked producer exits, independently of that producer.
+                    original_print = __import__('builtins').print
+                    if phase[0] == 'first' and cut == 'lost-reply':
+                        def lost(*args: Any, **options: Any) -> None:
+                            if args and '"result":"settled"' in str(args[0]):
+                                reached.write_text(cut)
+                                return
+                            original_print(*args, **options)
+                        __import__('builtins').print = lost
+                    def dispatch() -> int:
+                        value = backend.HelperLifecycleBackend(host.io).dispatch(
+                            'RefreshHomeAddress', os.getuid(), 'refresh', request['expected'],
+                            deadline=request['deadline'], before_commit=lambda: helper_invite.confirm(request['deadline']))
+                        print(json.dumps(value), flush=True)
+                        return 0
+                    code = refresh.hold_refresh(host.io, request['deadline'], dispatch)
+                except BaseException as error:
+                    diagnostic.write_text(type(error).__name__)
+                os._exit(code)
+            os.close(incoming)
+            os.close(outgoing)
+            self.stdin, self.stdout = os.fdopen(to_child, 'wb'), os.fdopen(from_child, 'rb')
+            processes.append(self)
+        def poll(self) -> int | None:
+            if self.returncode is None:
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+                if pid: self.returncode = os.waitstatus_to_exitcode(status)
+            return self.returncode
+        def wait(self) -> int:
+            if self.returncode is None:
+                pid, status = os.waitpid(self.pid, 0)
+                assert pid == self.pid
+                self.returncode = os.waitstatus_to_exitcode(status)
+            return self.returncode
+        def terminate(self) -> None:
+            if self.poll() is None: os.kill(self.pid, signal.SIGTERM)
+
+    monkeypatch.setattr(helper_invite, 'subprocess', SimpleNamespace(**(dict(vars(subprocess)) | {'Popen': ForkedChild})))
+    def transport(expected: str, deadline: float, commit: Any) -> dict:
+        def live() -> None:
+            if phase[0] == 'first' and reached.exists():
+                if cut == 'disconnect':
+                    v.helper._owner_changed(None, None, None, None, None,
+                        Variant('', (':1.42', ':1.42', '')), None)
+                if cut == 'cancel': v.helper._cancel('unavailable')
+                if cut == 'deadline': clock_offset[0] = deadline - time.monotonic() + 1
+            commit()
+        return helper_invite.effect(('fixture-refresh-holder',), dict(method='RefreshHomeAddress',
+            expected=expected, deadline=deadline), live)
+    v.reader.refresh_address.side_effect = transport
+    # Real serving B10 owns trust changes across helper/producer replacement.
+    now, control = host.invite_clock(), host.initial.control_plane_id
+    host.manager.issue_invite_record(hashlib.sha256(b'synthetic-public-approved').hexdigest(),
+                                    now + timedelta(seconds=240))
+    approved = host.manager.redeem('synthetic-public-approved', 'approved-node', control, now)
+    assert approved is not None
+    assert host.manager.approve_pending(approved.generation, (control, 'approved-node')) is not None
+    credential = host.manager.complete(approved.completion_handle, 'approved-node', control, now)
+    assert credential is not None
+    issued = host.invites.dispatch('IssueInvite', os.getuid(), 'issue', host.invites.capture(os.getuid()),
+        deadline=time.monotonic() + 60, before_commit=lambda: None)
+    assert issued['result'] == 'complete'
+    old_invite = decode(issued['invite'], now=int(now.timestamp()))
+    assert old_invite.dial_ip == '192.168.1.40'
+    issuer_path = host.path('/var/lib/happyranch-remote-access/home-issuer/invite-issuer.json')
+    issuer_before = json.loads(issuer_path.read_bytes())
+    if cut == 'preexisting-uncertain':
+        issuer_before['outcome'] = 'uncertain'
+        issuer_path.write_text(json.dumps(issuer_before))
+    if cut == 'lost-cancel-reply':
+        class LostReply(Peer):
+            def sendall(self, raw: bytes) -> None:
+                if (not reached.exists() and b'"result":"ok"' in raw and self.frames
+                        and json.loads(self.frames[0])['method'] == 'invite-invalidate@1'):
+                    self.frames.append(raw)
+                    reached.write_text(cut)
+                    raise OSError('synthetic lost B10 reply after serving commit')
+                super().sendall(raw)
+        handler = host.refresh_listener.handler
+        monkeypatch.setattr(handler, 'handle', lambda connection:
+            helper_control.ControlHandler.handle(handler, LostReply(connection, [])))
+    stable_paths = ('/etc/happyranch/connector.json', '/etc/happyranch/control-ca.pem',
+        '/var/lib/happyranch-tsnet-sidecar/credential.consumed',
+        '/etc/happyranch/headscale/server.crt', '/etc/happyranch/headscale/server.key')
+    stable = {path: host.path(path).read_bytes() for path in stable_paths}
+    members = {path: host.path(path).read_bytes() for path in refresh.MEMBERS}
+    trust = copy.deepcopy(host.trust.load())
+    if cut == 'audit-outcome':
+        outcome = v.helper.audit.outcome
+        def failed_outcome(*args: Any, **kw: Any) -> None:
+            reached.write_text(cut)
+            raise OSError('synthetic audit outcome IO failure')
+        monkeypatch.setattr(v.helper.audit, 'outcome', failed_outcome)
+    if cut == 'terminal-signal':
+        def lost_signal(*args: Any) -> None:
+            reached.write_text(cut)
+            raise OSError('synthetic terminal delivery loss')
+        v.helper.connection.emit_signal.side_effect = lost_signal
+    try:
+        if cut == 'preexisting-uncertain':
+            inventory, commands = staged_inventory(host.fixture), list(host.calls)
+            v.admit()
+            assert v.helper.lifecycle_result == {'outcome': 'uncertain'}
+            assert v.helper.inflight is None and refresh.original_settled(host.io, os.getuid())
+            assert refresh.read_record(host.io) is None and host.fence.read() is None
+            assert host.trust.load() == trust and json.loads(issuer_path.read_bytes()) == issuer_before
+            after = staged_inventory(host.fixture)
+            proof = 'var/lib/happyranch-remote-access/home-refresh-custody.json'
+            assert after.pop(proof)[-1]
+            parent = 'var/lib/happyranch-remote-access'
+            assert after[parent][:6] == inventory[parent][:6]
+            after[parent] = inventory[parent]
+            assert after == inventory
+            load_native()
+            assert host.calls == commands
+            return
+        v.admit()
+        assert not diagnostic.exists(), diagnostic.read_text() if diagnostic.exists() else ''
+        assert processes and all(process.poll() == 0 for process in processes)
+        if cut != 'success': assert reached.read_text() == cut
+        first = v.helper.lifecycle_result
+        record = refresh.read_record(host.io)
+        committed = cut in ('success', 'lost-reply', 'audit-outcome', 'terminal-signal')
+        terminal = committed or cut == 'ordinary-error'
+        if terminal:
+            assert record['phase'] == ('committed' if committed else 'rolled_back')
+        else:
+            assert record['phase'] in ('owned', 'publishing', 'rollback'), 'interrupted operation must remain preterminal'
+        if cut in ('member-exit', 'rollback-exit'):
+            issuer_ip = json.loads(host.path('/etc/happyranch/invite-issuer.json').read_bytes())['dial_ip']
+            sidecar_ip = json.loads(host.path('/etc/happyranch/sidecar.json').read_bytes())['control_tls']['dial_ip']
+            assert (issuer_ip, sidecar_ip) == (('192.168.1.41', '192.168.1.40') if cut == 'member-exit'
+                                              else ('192.168.1.40', '192.168.1.41'))
+        assert first == {'outcome': 'complete' if cut in ('success', 'terminal-signal') else
+                         'rolled_back' if cut == 'ordinary-error' else 'uncertain'}
+        assert host.fence.read()['state'] == ('open' if terminal else 'closed')
+        assert refresh.original_settled(host.io, os.getuid()), 'original holder must positively settle exact journal'
+        if cut == 'lost-reply':
+            assert v.helper.inflight is not None and v.helper.exit_requested
+            loop = SimpleNamespace(quit=Mock())
+            v.helper._idle(loop)
+            assert v.helper.inflight is None and loop.quit.called and not v.helper.name_owned
+            assert v.helper.lifecycle_result == first
+        assert v.helper.inflight is None
+        load_native()
+        calls_before_retry = list(host.calls)
+        original_id = record['operation_id']
+        if cut == 'audit-outcome': monkeypatch.setattr(v.helper.audit, 'outcome', outcome)
+        v.helper.connection.emit_signal.side_effect = None
+        clock_offset[0] = 0.0
+        phase[0] = 'recovery'
+        # A replacement namespace must authenticate even with a positive original
+        # receipt. Denial has zero effect, then a distinct fresh check may recover.
+        v.renew()
+        before_denial = staged_inventory(host.fixture)
+        v.helper._dispatch(v.message)
+        capture = v.helper.inflight
+        assert capture is not None
+        v.helper._authorized(v.helper.authority, Variant('', ((False, False, {}),)), capture)
+        assert v.helper.inflight is None
+        assert staged_inventory(host.fixture) == before_denial
+        load_native()
+        assert host.calls == calls_before_retry
+        v.renew()
+        host.receipts = HomeActivationStore(root=host.root, root_owner=host.io.root_owner)
+        host.lifecycle = backend.HelperLifecycleBackend(host.io)
+        v.admit()
+        assert v.helper.authority.call.call_count == 3
+        assert all(call.args[0] == 'CheckAuthorization' for call in v.helper.authority.call.call_args_list)
+        assert v.helper.lifecycle_result == {'outcome': 'complete' if terminal else 'rolled_back'}
+        assert v.helper.inflight is None and refresh.original_settled(host.io, os.getuid())
+        final = refresh.read_record(host.io)
+        if cut != 'ordinary-error': assert final['operation_id'] == original_id
+        load_native()
+        if committed: assert host.calls == calls_before_retry, 'committed retry replayed native effects'
+        address = '192.168.1.41' if terminal else '192.168.1.40'
+        receipt = host.receipts.current()
+        assert receipt.dial_ip == address and receipt.activation_generation == (1 if terminal else 0)
+        assert host.loaded['headscale']['listen_addr'] == address + ':28443'
+        assert host.loaded['sidecar']['control_tls']['dial_ip'] == address
+        assert json.loads(host.path('/etc/happyranch/invite-issuer.json').read_bytes())['dial_ip'] == address
+        assert host.fence.read()['state'] == 'open'
+        assert {path: host.path(path).read_bytes() for path in stable_paths} == stable
+        after = host.trust.load()
+        for field in ('connector_identity', 'pairing_epoch', 'revocation_epoch', 'devices',
+                      'current_device_id', 'pending_pairings'):
+            assert getattr(after, field) == getattr(trust, field)
+        assert after.invite_record is after.pending_approval is after.delivery is None
+        assert host.manager.redeem(old_invite.pair_secret, 'old-node', control, now) is None
+        assert host.manager.admit(credential, 'approved-node', control, now).ok
+        assert json.loads(issuer_path.read_bytes()) == issuer_before | {'outcome': 'recovered'}
+        assert not host.renewals and len(host.mints) == 1
+        if not terminal: assert {path: host.path(path).read_bytes() for path in refresh.MEMBERS} == members
+        for path, digest in receipt.member_digests.items():
+            assert hashlib.sha256(host.path(path).read_bytes()).hexdigest() == digest
+        assert v.helper._reply.call_count == 2 and v.helper._error.call_count == 1
+    finally:
+        for process in processes:
+            if process.poll() is None: process.terminate()
+            process.wait()

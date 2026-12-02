@@ -64,7 +64,15 @@ finished worker's slot. It preserves uncertainty and requires a replacement
 namespace with fresh authorization for recovery effects. The model abstracts
 custody-record IO and this read-only observation; pending/rename/fsync cuts,
 public adoption and fresh-authorized generation recovery require concrete
-proofs. Filesystem inode/mode/
+proofs. The mounted `test_refresh_public_generation_recovery` table composes
+actual generation publication/rollback with the original holder, private
+transport and new public authorization after producer exit, partial publication
+or rollback, cancellation, disconnect, deadline and terminal/audit/reply loss.
+Its lost-B10-reply row maps
+CancelRecovery to `_cancel` selecting the existing B11 recovery owner only for
+the retained cancellation intent. Synthetic native loaded state persists across
+its test-side forks; this is not installed systemd or network acceptance.
+Filesystem inode/mode/
 digest validation, journal byte cuts, native containment, TLS, clock duration,
 fresh address selection and installed/network/Mac availability are not proved by
 this finite abstraction. TLC evidence never substitutes for the required real

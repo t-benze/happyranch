@@ -4264,7 +4264,13 @@ The root-only `home-refresh-txn@1` record lives at
 0700 parent. It retains protected old/new complete member sets and the terminal
 commit/rollback decision. No issuer, trust, approval, consumed-marker, rate/window,
 CA or node database snapshot belongs in undo. B10 cancellation is irreversible;
-pre-existing uncertain issuer work must first be settled by B11. Host/control-
+pre-existing uncertain issuer work must first be settled by B11. A retained
+refresh's durable `cancel_attempted` intent may instead select that existing
+B11 RecoverInvite owner during same-method rollback after its own lost B10
+reply. This requires a new freshly authorized RefreshHomeAddress, the original
+settled custody proof, closed fence, shared lock and remaining recovery budget.
+It only invalidates/cleans the retained ceremony, never mints or restores one;
+pre-existing minting/uncertain work grants no such continuation. Host/control-
 plane/connector/node identities, approvals and `home_endpoint` stay unchanged.
 The same-CA leaf has a DNS SAN only. Renew it only when already due under the
 existing materializer rules; an expired/invalid prior pair refuses before closure
