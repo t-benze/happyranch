@@ -766,7 +766,8 @@ class HomeAddressRefresh:
             props = self._unit_properties(name)
             if props.get('LoadState') == 'not-found' and self._unit_settled(name, props, inactive=True):
                 result[name] = 'absent'
-            elif props.get('LoadState') == 'loaded' and self._unit_settled(name, props):
+            elif (props.get('LoadState') == 'loaded' and props['ActiveState'] in ('active', 'inactive')
+                  and self._unit_settled(name, props)):
                 result[name] = props['ActiveState']
             else:
                 raise RefreshRefused()
@@ -882,8 +883,13 @@ class HomeAddressRefresh:
     def _unit_settled(name: str, props: dict, *, inactive: bool = False) -> bool:
         if props['Job'] != '' or props.get('ControlPID', '0') != '0':
             return False
-        if props['ActiveState'] == 'inactive':
-            return (props['SubState'] == 'dead' and props.get('ControlGroup', '') == ''
+        if props['ActiveState'] in ('inactive', 'failed'):
+            # A completed failed job with positively empty process custody is
+            # settled enough to STOP, never permission to restore/start yet.
+            # The inactive=True observation after stop still requires dead.
+            state = (props['ActiveState'] == 'inactive' and props['SubState'] == 'dead'
+                     or not inactive and props['ActiveState'] == 'failed' and props['SubState'] == 'failed')
+            return (state and props.get('ControlGroup', '') == ''
                     and (not name.endswith('.service') or props['MainPID'] == '0'))
         return (not inactive and props['ActiveState'] == 'active'
                 and (not name.endswith('.service') or props['MainPID'].isascii()

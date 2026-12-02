@@ -3,9 +3,12 @@
 THR-387 / TASK-20339: one ready-to-ready Linux host operation, with one
 interruption and a second compensation failure. `faults=2` bounds failures;
 clearing a fault never clears a native producer, unit job, undo or cancelled
-invite. Reply loss after a released slot admits only a fresh-authorized
-reconciliation of the same terminal generation. There is no second forward
-generation in this model. No runtime dependency or CI check is added.
+invite. Committed reply loss after a released slot admits fresh-authorized
+reconciliation of the same terminal generation. Durable rollback with strict
+OPEN admission completes recovery; a subsequent freshly authorized call starts
+a new Capture through ordinary admission checks, outside this one-operation
+model. There is no second forward generation in this model. No runtime
+dependency or CI check is added.
 
 | Model actions | Source owner and boundary |
 |---|---|
@@ -43,6 +46,9 @@ complete terminal decision. `leaf` abstracts the native key-first pair separatel
 from helper member copies. Each rule effect abstracts its own completed native
 worker; its detailed durable intent/ack cuts belong to concrete owner tests.
 The six Job values represent the fixed owned unit set, not arbitrary host jobs.
+`SettleUnit` abstracts positive job/process quiescence. A concrete completed
+failed unit with no remaining work may enter Stop; inactive/dead proof is still
+required before restore. Failed baseline admission remains refused.
 The separate refresh journal's `_write_record` is abstracted as an atomic durable
 decision at Capture/Commit/RollbackCommit; faults before/after choose the retained
 decision. Its own pending-byte and rename/fsync cuts require concrete tests.
@@ -51,10 +57,15 @@ abstracted. `test_refresh_fence_cut_recovers_terminal_generation` cuts their
 concrete writes; `test_refresh_fence_pending_second_failure_stays_closed` cuts
 pending-name retirement again during recovery. The sole pending expectation
 must survive until its durable replacement, including across a service-reader
-restart; empty owned temps do not authorize admission. These tests do not imply
-that the model distinguishes a lost rollback reply from a deliberate new call
-after rollback and reopening. That terminal retry distinction needs an explicit
-contract; finite-model results cannot resolve it.
+restart; empty owned temps do not authorize admission. The B13 terminal boundary
+is durable `rolled_back` plus strict OPEN admission without pending publication.
+The next freshly authorized invocation starts a new operation with a new ID,
+capture and undo; it does not replay the old operation. Nonterminal or terminal
+rollback with admission not cleanly open only finishes recorded recovery.
+Committed same-address reconciliation still never repeats effects. All require
+positive original-holder settlement. The concrete fence table covers the three
+open rename/fsync cuts and a failed fresh attempt rolling back again; these
+successive operations are outside this model's single Capture.
 `authority`, `rate`, approved-device access and foreign rules are frozen inputs;
 their preservation is a specification constraint, not proof of real trust/HTTP,
 rate-window or UFW implementation. Concrete tests must verify those boundaries.

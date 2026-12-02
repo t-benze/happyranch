@@ -3916,6 +3916,90 @@ def test_refresh_member_pending_refuses_foreign_custody(refresh_composition: Any
     assert not pending.exists() and v.fence.read()['state'] == 'open'
 
 
+@pytest.mark.parametrize('writer', ['journal', 'member'])
+@pytest.mark.parametrize('cut', ['before-retire', 'after-retire', 'before-fsync', 'after-fsync'])
+def test_refresh_pending_cleanup_second_failure(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, writer: str, cut: str) -> None:
+    """U: a second failure in shared pending cleanup retains the original undo.
+
+    Observe real pending names, closed admission, complete prior bytes/loaded
+    state and original operation after recovery. Omitting terminal reopening
+    strands an otherwise completed rollback. Existing member/journal IO tables
+    interrupt publication once, not pending retirement during its recovery.
+    One representative member owns this shared writer; no production seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    replace, member_rename, unlink, sync = os.replace, v.io._rename_provision_entry, os.unlink, os.fsync
+    write = refresh.HomeAddressRefresh._write_record
+    active, first, second, retired = [], [], [], []
+    pending_paths = []
+    def record(self: Any) -> None:
+        if self.record['phase'] == 'publishing': active.append(True)
+        try:
+            write(self)
+        finally:
+            active.clear()
+    def replace_record(source: Any, target: Any, **kw: Any) -> None:
+        if writer == 'journal' and active and source == '.' + refresh.NAME + '.pending' and not first:
+            pending_paths.append(v.path(refresh.PATH).with_name(source))
+            first.append(True)
+            raise Crash()
+        replace(source, target, **kw)
+    def replace_member(parent: int, source: str, target: str, **kw: Any) -> None:
+        if writer == 'member' and target == 'sidecar.json' and not first:
+            pending_paths.append(v.path('/etc/happyranch/sidecar.json').with_name(source))
+            first.append(True)
+            raise Crash()
+        member_rename(parent, source, target, **kw)
+    with monkeypatch.context() as fault:
+        fault.setattr(refresh.HomeAddressRefresh, '_write_record', record)
+        fault.setattr(os, 'replace', replace_record)
+        fault.setattr(v.io, '_rename_provision_entry', replace_member)
+        with pytest.raises(Crash): v.refresh_call()
+    assert first and len(pending_paths) == 1 and pending_paths[0].exists()
+    pending = pending_paths[0]
+    parent_identity = (pending.parent.stat().st_dev, pending.parent.stat().st_ino)
+    original = refresh.read_record(v.io)
+    assert original['phase'] not in ('committed', 'rolled_back')
+    def fail() -> None:
+        second.append(True)
+        raise Crash()
+    def retiring(path: Any, *args: Any, **kw: Any) -> None:
+        selected = str(path) == pending.name
+        if selected and cut == 'before-retire': fail()
+        unlink(path, *args, **kw)
+        if selected:
+            retired.append(True)
+            if cut == 'after-retire': fail()
+    def syncing(fd: int) -> None:
+        info = os.fstat(fd)
+        selected = retired and (info.st_dev, info.st_ino) == parent_identity
+        if selected and cut == 'before-fsync': fail()
+        sync(fd)
+        if selected and cut == 'after-fsync': fail()
+    with monkeypatch.context() as fault:
+        fault.setattr(os, 'unlink', retiring)
+        fault.setattr(os, 'fsync', syncing)
+        with pytest.raises(Crash): v.refresh_call()
+    assert second, 'second pending-retirement cut was not reached'
+    retained = refresh.read_record(v.io)
+    assert retained['operation_id'] == original['operation_id']
+    assert retained['phase'] not in ('committed', 'rolled_back')
+    with pytest.raises(Exception): v.fence.require_open()
+    v.receipts = HomeActivationStore(root=v.root, root_owner=v.io.root_owner)
+    v.lifecycle = h.HelperLifecycleBackend(v.io)
+    assert v.refresh_call() == {'outcome': 'rolled_back'}, v.refresh_errors
+    assert not pending.exists()
+    assert refresh.read_record(v.io)['operation_id'] == original['operation_id']
+    assert refresh.read_record(v.io)['phase'] == 'rolled_back'
+    assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+    assert v.loaded['headscale']['listen_addr'] == '192.168.1.40:28443'
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == '192.168.1.40'
+    assert v.receipts.current() == v.initial and v.fence.read()['state'] == 'open'
+
+
 @pytest.mark.parametrize('command', ['show', 'start', 'foreign', 'input', 'other-tool'])
 def test_refresh_settlement_runner_stays_read_only(monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path, command: str) -> None:
@@ -3996,6 +4080,88 @@ def test_refresh_borrows_outer_lock(refresh_composition: Any, monkeypatch: pytes
         assert v.fence.read()['state'] == 'open'
     finally:
         os.close(probe)
+
+
+@pytest.mark.parametrize('unit', [
+    'happyranch-headscale.service', 'happyranch-managed.target', 'happyranch-connector.service',
+    'happyranch-tsnet-sidecar.service', 'happyranch-release-verifier.socket',
+    'happyranch-release-verifier.service'])
+@pytest.mark.parametrize('cut', ['stop-before', 'stop-lost-reply', 'start-failed', 'rollback-start-failed'])
+def test_refresh_owned_unit_failure_recovers_prior_generation(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, unit: str, cut: str) -> None:
+    """D3/D7/U: each owned unit's settled failure can reach verified rollback.
+
+    Observe independently loaded prior bindings, exact members and closed
+    admission until same-method recovery. A failed job with zero processes is
+    distinct from the existing pending-job/live-process table: refusing its
+    positive quiescence forever prevents recovery. No production test seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    # Include the socket-activated service in the captured active graph.
+    v.states[unit] = 'active'
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    native_run, native_properties = v.io.manager._run, v.io.manager.show_properties
+    verify = refresh.HomeAddressRefresh._verify
+    reached, failed_observations, checked = [], [], []
+    def run(args: list[str], **kw: Any) -> tuple[int, str]:
+        verb, name = args[1:3]
+        record = refresh.read_record(v.io)
+        undo = record is not None and record['phase'] == 'rollback'
+        selected_stop = name == unit and verb == 'stop' and cut.startswith('stop-')
+        dependency = name == 'happyranch-managed.target' and unit in (
+            'happyranch-connector.service', 'happyranch-tsnet-sidecar.service',
+            'happyranch-release-verifier.socket')
+        selected_start = verb == 'start' and (name == unit or dependency) and cut.endswith('start-failed')
+        selected = not reached and (selected_stop or selected_start and undo == (cut == 'rollback-start-failed'))
+        if selected and cut == 'stop-before':
+            reached.append(True)
+            raise OSError('owned stop refused before effect')
+        result = native_run(args, **kw)
+        if selected:
+            reached.append(True)
+            if selected_start:
+                v.states[unit] = 'failed'
+                return 1, ''  # PID-1 finished the job, but the unit failed.
+            raise OSError('owned stop reply lost after effect')
+        return result
+    def properties(name: str, keys: tuple[str, ...]) -> dict:
+        props = native_properties(name, keys)
+        if name == unit and props.get('ActiveState') == 'failed':
+            assert props['SubState'] == 'failed' and props['Job'] == ''
+            assert props.get('MainPID', '0') == props.get('ControlPID', '0') == '0'
+            assert props.get('ControlGroup', '') == ''
+            failed_observations.append(True)
+        return props
+    def checking(self: Any, receipt: Any, *, old: bool) -> None:
+        if cut == 'rollback-start-failed' and not old:
+            checked.append(True)
+            raise OSError('forward recheck starts compensation')
+        verify(self, receipt, old=old)
+    monkeypatch.setattr(v.io.manager, '_run', run)
+    monkeypatch.setattr(v.io.manager, 'show_properties', properties)
+    monkeypatch.setattr(refresh.HomeAddressRefresh, '_verify', checking)
+    def invoke() -> dict:
+        return v.lifecycle.dispatch('RefreshHomeAddress', os.getuid(), 'refresh',
+            v.lifecycle.capture('RefreshHomeAddress', os.getuid()),
+            deadline=time.monotonic() + 2, before_commit=lambda: None)
+    first = invoke()
+    assert reached, 'selected owned-unit boundary was not reached'
+    if cut == 'rollback-start-failed':
+        assert checked and first == {'outcome': 'uncertain'}
+        retained = refresh.read_record(v.io)
+        assert retained['phase'] == 'rollback' and v.fence.read()['state'] == 'closed'
+        v.lifecycle = h.HelperLifecycleBackend(v.io)
+        assert invoke() == {'outcome': 'rolled_back'}, v.refresh_errors
+        assert refresh.read_record(v.io)['operation_id'] == retained['operation_id']
+    else:
+        assert first == {'outcome': 'rolled_back'}, v.refresh_errors
+    assert bool(failed_observations) == cut.endswith('start-failed')
+    assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+    assert v.loaded['headscale']['listen_addr'] == '192.168.1.40:28443'
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == '192.168.1.40'
+    assert v.receipts.current() == v.initial and v.fence.read()['state'] == 'open'
+    assert v.states[unit] == 'active'
 
 
 @pytest.mark.parametrize('pending_property', ['Job', 'MainPID', 'ControlPID', 'ControlGroup'])
@@ -4095,7 +4261,8 @@ def test_refresh_rollback_waits_for_owned_job(refresh_composition: Any,
                                        'rollback-close', 'rolled-back-open')]
     for cut in ('create', 'chown', 'partial-write', 'before-file-fsync', 'file-fsync',
                 'before-rename', 'after-rename', 'before-directory-fsync', 'directory-fsync')
-] + [('initial-close', 'directory', cut) for cut in ('mkdir', 'chown', 'file-fsync', 'directory-fsync')])
+] + [('initial-close', 'directory', cut) for cut in ('mkdir', 'chown', 'file-fsync', 'directory-fsync')]
+  + [('rolled-back-open', 'record', 'after-rename-new-failure')])
 def test_refresh_fence_cut_recovers_terminal_generation(refresh_composition: Any,
         monkeypatch: pytest.MonkeyPatch, stage: str, member: str, cut: str) -> None:
     """D1/D9/U: concrete fence publication never chooses the recovery target.
@@ -4111,6 +4278,8 @@ def test_refresh_fence_cut_recovers_terminal_generation(refresh_composition: Any
     from runtime.remote_access.invite_v2 import decode
     from copy import deepcopy
     v = refresh_composition
+    retry_failure = cut.endswith('-new-failure')
+    cut = cut.removesuffix('-new-failure')
     old_invite = v.invites.dispatch('IssueInvite', os.getuid(), 'issue', v.invites.capture(os.getuid()),
         deadline=time.monotonic() + 60, before_commit=lambda: None)
     assert old_invite['result'] == 'complete'
@@ -4223,16 +4392,52 @@ def test_refresh_fence_cut_recovers_terminal_generation(refresh_composition: Any
         fresh_reader().require_open()
     else:
         with pytest.raises(fence.FenceRefused): fresh_reader().require_open()
-    expected = 'complete' if record['phase'] == 'committed' else 'rolled_back'
+    new_attempt = record['phase'] == 'rolled_back' and terminal_open
+    if new_attempt:
+        # Durable rollback + strict OPEN is the completed recovery boundary.
+        # The next independently authorized invocation owns a fresh operation.
+        assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+        assert v.receipts.current() == v.initial
+        assert v.loaded['headscale']['listen_addr'] == '192.168.1.40:28443'
+        assert v.loaded['sidecar']['control_tls']['dial_ip'] == '192.168.1.40'
+    expected = 'complete' if record['phase'] == 'committed' or new_attempt and not retry_failure else 'rolled_back'
     calls, renewals = list(v.calls), list(v.renewals)
     v.receipts = HomeActivationStore(root=v.root, root_owner=v.io.root_owner)
     v.lifecycle = h.HelperLifecycleBackend(v.io)
+    begun, undone, failed = [], [], []
+    begin, rollback = refresh.HomeAddressRefresh._begin, refresh.HomeAddressRefresh._rollback
+    def beginning(self: Any, *args: Any) -> None:
+        begin(self, *args)
+        begun.append(self.record['operation_id'])
+    def undoing(self: Any) -> None:
+        undone.append(self.record['operation_id'])
+        rollback(self)
+    def retry_verifying(self: Any, receipt: Any, *, old: bool) -> None:
+        if retry_failure and not old and not failed:
+            failed.append(self.record['operation_id'])
+            raise OSError('new attempt recheck failure')
+        verify(self, receipt, old=old)
+    monkeypatch.setattr(refresh.HomeAddressRefresh, '_begin', beginning)
+    monkeypatch.setattr(refresh.HomeAddressRefresh, '_rollback', undoing)
+    monkeypatch.setattr(refresh.HomeAddressRefresh, '_verify', retry_verifying)
     assert v.refresh_call() == {'outcome': expected}, v.refresh_errors
     final = refresh.read_record(v.io)
-    assert final['operation_id'] == record['operation_id']
+    effects = [c for c in v.calls[len(calls):] if c[0] in ('start', 'stop')]
+    if new_attempt:
+        assert begun == [final['operation_id']] and final['operation_id'] != record['operation_id']
+        assert undone == ([final['operation_id']] if retry_failure else [])
+        assert failed == ([final['operation_id']] if retry_failure else [])
+        # One forward set; failed fresh work has exactly one compensation set.
+        stops = [c[1] for c in effects if c[0] == 'stop']
+        starts = [c[1] for c in effects if c[0] == 'start']
+        active = [name for name in reversed(refresh._UNITS) if record['units'][name] == 'active']
+        assert stops == active * (2 if retry_failure else 1)
+        assert starts == ['happyranch-headscale.service', 'happyranch-managed.target'] * (2 if retry_failure else 1)
+    else:
+        assert final['operation_id'] == record['operation_id'] and not begun
     assert final['phase'] == ('committed' if expected == 'complete' else 'rolled_back')
-    if record['phase'] in ('committed', 'rolled_back'):
-        assert not [c for c in v.calls[len(calls):] if c[0] in ('start', 'stop')]
+    if record['phase'] in ('committed', 'rolled_back') and not new_attempt:
+        assert not effects and not undone
         assert v.renewals == renewals
     if expected == 'rolled_back':
         assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
@@ -4244,7 +4449,7 @@ def test_refresh_fence_cut_recovers_terminal_generation(refresh_composition: Any
     address = '192.168.1.41' if expected == 'complete' else '192.168.1.40'
     assert v.loaded['headscale']['listen_addr'] == address + ':28443'
     assert v.loaded['sidecar']['control_tls']['dial_ip'] == address
-    assert fresh_reader().read() == dict(format='home-refresh-admission@1', operation_id=record['operation_id'],
+    assert fresh_reader().read() == dict(format='home-refresh-admission@1', operation_id=final['operation_id'],
         generation=v.receipts.current().activation_generation, state='open')
     assert not pending.exists()
     assert not (directory.parent / ('.' + fence.MARKER + '.pending')).exists()

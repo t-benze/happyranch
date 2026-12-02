@@ -4289,6 +4289,21 @@ post-commit reply loss reconciles the committed set without another generation.
 Failed compensation retains undo and closed admission for the same freshly
 authorized method to recover; it never restores an old invite.
 
+After positive original-holder settlement, a nonterminal journal selects only
+the recorded rollback and returns `rolled_back`, without starting new work.
+A durable `rolled_back` journal with closed, pending, missing-while-expected or
+recoverably corrupt admission verifies the prior generation and reopens it,
+returning `rolled_back` without replaying units, firewall, renewal or cancellation.
+Durable `rolled_back` plus strict OPEN admission with no pending publication is
+the completed recovery boundary: the next freshly authorized call deliberately
+starts a new operation through ordinary `_begin` checks, with a new operation ID
+and its own undo. A new failed attempt rolls back to that same prior generation.
+An open rename read before parent-directory fsync has this same boundary; if a
+power loss loses the rename, the next reader sees closed and only reconciles
+rollback. A committed same-address call verifies and reconciles G+1 without
+replay. Unproven original-holder settlement refuses in every case. No request
+identity, acknowledgement, field, method or action distinguishes retries.
+
 The fixed `.home-refresh-txn.json.pending` file is never a decision or an
 authority for effects. Journal replacement recovery follows the strict final
 record even if its pending replacement is empty, torn or contains a terminal
@@ -4388,6 +4403,10 @@ are unchanged. Before restore/start, exact owned-unit Job, ActiveState/SubState,
 ControlPID/ControlGroup and service MainPID observations must positively settle;
 `systemctl` exit alone is insufficient. Pending/unknown settlement keeps admission
 closed and recoverable; it cannot authorize compensation, reopening or slot release.
+A completed owned job in `failed`/`failed` with no Job, control process, service
+MainPID or control group may enter the existing stop path. Stop must then prove
+`inactive`/`dead` before any restore. This does not admit a failed baseline or
+treat a failed unit with remaining work as settled.
 
 The fixed refresh child is also an independent outer holder: it acquires the
 same protected directory flock before forking its backend producer. The producer
