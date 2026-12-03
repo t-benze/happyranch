@@ -1125,13 +1125,20 @@ def disk_sweep(report: dict[str, Any]) -> None:
               dict(removed=removed, **attempts))
         check("symlink_target_preserved", (scratch / "outside").read_bytes() == outside, True)
 
-        # The hardlink exception may relax only nlink/ctime, and only to the
-        # exact expected decrement. Other sibling changes remain retention.
+        def survivor(path: Path) -> tuple:
+            value = path.stat()
+            return (path.read_bytes(), value.st_mode, value.st_uid, value.st_gid,
+                    value.st_size, value.st_mtime_ns)
+
+        # Shared payload permits witnessed link-only drift; stable fields stay exact.
         for change in ("mode", "size", "mtime", "nlink"):
             target = scratch / ("hardlink-" + change)
             target.mkdir()
             write(target / "a", b"original\n")
             os.link(target / "a", target / "b")
+            outside_link = scratch / ("survivor-" + change)
+            os.link(target / "a", outside_link)
+            original_outside = survivor(outside_link)
             tree = fs.snapshot(target, deadline, scratch=True)
             removed = []
 
@@ -1155,17 +1162,25 @@ def disk_sweep(report: dict[str, Any]) -> None:
                     fs.mutate(target, tree, deadline, remove=True, scratch=True)
                 except fs.Retain as exc:
                     reason = str(exc)
-            check("changed_hardlink_retains_" + change, reason == "tree_changed_before_mutation"
-                  and removed == ["a"] and (target / "b").exists() and attempts["leaf_opens"] == 0,
-                  dict(reason=reason, removed=removed, **attempts))
+            if change == "nlink":
+                check("outside_hardlink_churn_removed", reason is None and not target.exists()
+                      and removed == ["a", "b"] and survivor(outside_link) == original_outside
+                      and attempts["leaf_opens"] == 0, dict(reason=reason, removed=removed, **attempts))
+            else:
+                check("changed_hardlink_retains_" + change, reason == "tree_changed_before_mutation"
+                      and removed == ["a"] and (target / "b").exists() and attempts["leaf_opens"] == 0,
+                      dict(reason=reason, removed=removed, **attempts))
 
         # Inject at the final stat boundary, after visit's first leaf check.
         # A spare inode exists before snapshot so replacement cannot reuse it.
-        for change in ("swap", "mode", "size", "mtime", "nlink", "ctime"):
+        for change in ("swap", "mode", "size", "mtime", "nlink", "ctime", "shared_ctime"):
             target = scratch / change
             target.mkdir()
             leaf = target / "leaf"
             write(leaf, b"original\n")
+            outside_link = scratch / ("final-survivor-" + change)
+            if change == "shared_ctime": os.link(leaf, outside_link)
+            original_outside = survivor(leaf)
             spare = scratch / (change + "-spare")
             write(spare, b"replacement\n")
             tree = fs.snapshot(target, deadline, scratch=True)
@@ -1203,9 +1218,16 @@ def disk_sweep(report: dict[str, Any]) -> None:
                     fs.mutate(target, tree, deadline, remove=True, scratch=True)
                 except fs.Retain as exc:
                     reason = str(exc)
-            check("changed_leaf_retains_" + change, reason == "identity_changed" and calls == 2
-                  and unlinks == 0 and leaf.exists() and attempts["leaf_opens"] == 0,
-                  dict(reason=reason, final_stat_reached=calls == 2, unlinks=unlinks, **attempts))
+            if change in ("nlink", "shared_ctime"):
+                surviving = scratch / "extra-link" if change == "nlink" else outside_link
+                check("outside_leaf_removed_" + change, reason is None and calls == 2 and unlinks == 1
+                      and not target.exists() and survivor(surviving) == original_outside
+                      and attempts["leaf_opens"] == 0,
+                      dict(reason=reason, final_stat_reached=calls == 2, unlinks=unlinks, **attempts))
+            else:
+                check("changed_leaf_retains_" + change, reason == "identity_changed" and calls == 2
+                      and unlinks == 0 and leaf.exists() and attempts["leaf_opens"] == 0,
+                      dict(reason=reason, final_stat_reached=calls == 2, unlinks=unlinks, **attempts))
     section["scratch_removed"] = not scratch.exists()
     check("private_scratch_removed", section["scratch_removed"], section["scratch_removed"])
     if any(row["status"] != "PASS" for row in checks):

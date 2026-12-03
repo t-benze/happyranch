@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """THR307 disposable acceptance driver, explicitly outside retired Python units.
 
-Run from the repository: .venv/bin/python scripts/verify_disk_sweeper.py
+Run from the repository: uv run --frozen python -B scripts/verify_disk_sweeper.py
 Real files/Git/child processes, synthetic SQLite records, no daemon actors. The
 wall-clock argument is advanced two hours for old-ctime fixtures (ctime cannot
 be backdated on Linux). c12's comparison table advances an observed monotonic
 clock; its snapshots/signatures and all process/Git effects remain real.
+c1/c5/c11/c40 cover shared payload admission, last-name age, survivor invariants
+and real unlink races. The smaller --payload-entries benchmark records time and
+peak Python allocation per entry, with a private shortened deadline. Baselines
+load both sweeper modules from the same commit. See docs/operations/local-ci.md.
 No pytest or tests/ imports. Never run against existing orgs or cleanup data.
 """
 from __future__ import annotations
@@ -186,6 +190,80 @@ def no_endpoint_io():
             assert attempts == [], attempts
 
 
+def outside_state(path: Path) -> tuple:
+    """Independent surviving-inode oracle; atime/ctime/nlink may move."""
+    info = path.stat()
+    attrs = None
+    try:
+        attrs = {name: os.getxattr(path, name) for name in os.listxattr(path)}
+    except (AttributeError, OSError):
+        pass
+    return (path.read_bytes(), info.st_dev, info.st_ino, info.st_mode,
+            info.st_uid, info.st_gid, info.st_size, info.st_mtime_ns, attrs)
+
+
+def shared_payload(f: Fixture, target: Path, relative: str = 'nested/payload') -> Path:
+    leaf = target / relative
+    leaf.parent.mkdir(parents=True, exist_ok=True)
+    if not leaf.exists(): leaf.write_bytes(b'shared cache payload' * 2048)
+    outside = f.base / ('outside-' + target.name)
+    os.link(leaf, outside)
+    return outside
+
+
+def hardlink_accounting() -> list[dict]:
+    observations = []
+    for cross_org, extra, chmod in ((False, False, False), (True, False, False),
+                                    (False, True, False), (True, True, False), (False, False, True)):
+        with fixture() as f, fixture() as peer:
+            second = peer if cross_org else f
+            a = f.scratch('TASK-1'); b = second.scratch('TASK-2')
+            (b / 'nested/payload').unlink()
+            os.link(a / 'nested/payload', b / 'nested/payload')
+            outside = f.base / 'last-outside'
+            if extra: os.link(a / 'nested/payload', outside)
+            original = outside_state(b / 'nested/payload')
+            key = fs.identity((b / 'nested/payload').stat())
+            blocks = (b / 'nested/payload').stat().st_blocks * 512
+            a_credit = sum(x.lstat().st_blocks * 512 for x in (a, a / 'nested'))
+            os.utime(a, (1, 1)); os.utime(b, (2, 2))
+            cutoff = time.time()
+            time.sleep(0.02)  # cross filesystem timestamp resolution; no forged ctime
+            credits, result, events = set(), {}, []
+            def checkpoint():
+                first = next((c for c in result.get('candidates', []) if c['path'] == str(a)), None)
+                if chmod and first and first['state'] == 'removed' and not events:
+                    (b / 'nested/payload').chmod(0o400); events.append('post-A unshared chmod')
+            first = ds.sweep_org(f.org, time.monotonic() + 15, mode='on', now=cutoff + 3600,
+                                 removal_seen=credits, result=result, checkpoint=checkpoint)
+            assert row(first, a)['state'] == 'removed', first
+            assert row(first, a)['removed_attributable_bytes'] == a_credit, first
+            assert key not in credits, (first, credits)
+            if cross_org:
+                second_report = ds.sweep_org(second.org, time.monotonic() + 15, mode='on',
+                                            now=cutoff + 3600, removal_seen=credits)
+            else: second_report = first
+            if extra:
+                assert row(second_report, b)['state'] == 'removed', second_report
+                assert outside_state(outside) == original and key not in credits
+            else:
+                retained(second_report, b, 'changed_within_hour')
+                assert key not in credits
+                if not chmod: assert outside_state(b / 'nested/payload') == original
+                # Aged ctime in the SAME run-wide credit set, no formerly-shared clearance.
+                b_credit = sum(x.lstat().st_blocks * 512 for x in (b, b / 'nested', b / 'nested/payload'))
+                with (b / 'nested/payload').open('rb') as pinned:
+                    later = ds.sweep_org(second.org, time.monotonic() + 15, mode='on',
+                                         now=time.time() + 7200, removal_seen=credits)
+                    assert pinned.read() == original[0] and os.fstat(pinned.fileno()).st_nlink == 0
+                assert row(later, b)['state'] == 'removed' and key in credits, later
+                assert row(later, b)['removed_attributable_bytes'] == b_credit >= blocks > 0
+                assert later['physical_freed_bytes'] is None
+            observations.append(dict(cross_org=cross_org, outside_C=extra, chmod=chmod,
+                                     first_credit=0, B=row(second_report, b)['state']))
+    return observations
+
+
 def c1():
     with fixture() as f:
         p=f.scratch('TASK-1')
@@ -197,36 +275,60 @@ def c1():
         external=f.scratch('TASK-2')
         os.link(out/'external-link',external/'link-to-output')
         before={x.name:x.read_bytes() for x in manifest.iterdir()}
-        roots = [p]
+        roots = [p, external]
+        survivors = {out / 'external-link': outside_state(out / 'external-link')}
         for number, kind in enumerate(('git_directory', 'git_file', 'socket', 'fifo', 'all'), 3):
             target = f.scratch(f'TASK-{number}')
             disposable_contents(f, target, kind)
             (target / 'outside').symlink_to(out / 'keep')
             roots.append(target)
         before={x.name:x.read_bytes() for x in manifest.iterdir()}
-        # Independent allocation oracle: actual lstat blocks once per inode,
-        # with all links internal in these successful candidates.
-        expected = {}
+        # Cache-shaped payloads in both phases plus real local-clone objects.
+        for phase in ('scratch', 'worktree'):
+            for kind in ('uv', 'node_modules'):
+                name = f'TASK-{20 + len(roots)}'
+                target = f.scratch(name) if phase == 'scratch' else f.worktree(name)[1]
+                relative = ('nested/.venv/lib/package.py' if kind == 'uv' else 'nested/node_modules/pkg/index.js')
+                if phase == 'worktree': relative = 'ignored/' + relative
+                outside = shared_payload(f, target, relative)
+                survivors[outside] = outside_state(outside)
+                roots.append(target)
+        local = f.scratch('TASK-90')
+        repo, _ = f.worktree('TASK-91')
+        f.db.execute("UPDATE tasks SET status='in_progress' WHERE id='TASK-91'"); f.db.commit()
+        f.git(local, 'clone', '--local', str(repo), str(local / 'nested/clone'))
+        objects = [x for x in (repo / '.git/objects').rglob('*') if x.is_file()]
+        assert objects and any(x.stat().st_nlink > 1 for x in objects)
+        survivors.update({x: outside_state(x) for x in objects})
+        roots.append(local)
+        before={x.name:x.read_bytes() for x in manifest.iterdir()}
+        # Independent lstat oracle separates measured from exclusive blocks.
+        expected, credited = {}, {}
         for target in roots:
-            inodes = {(s.st_dev, s.st_ino): s.st_blocks * 512
-                      for x in (target, *target.rglob('*')) for s in (x.lstat(),)}
-            expected[str(target)] = sum(inodes.values())
+            stats = [x.lstat() for x in (target, *target.rglob('*'))]
+            keys = [(s.st_dev, s.st_ino) for s in stats]
+            inodes = {(s.st_dev, s.st_ino): s for s in stats}
+            expected[str(target)] = sum(s.st_blocks * 512 for s in inodes.values())
+            credited[str(target)] = sum(s.st_blocks * 512 for key, s in inodes.items()
+                                       if stat.S_ISDIR(s.st_mode) or s.st_nlink == keys.count(key))
         with no_endpoint_io(): r=f.sweep()
-        retained(r,external,'unknown_external_hardlinks')
+        assert row(r,external)['state']=='removed', row(r,external)
         assert all(row(r,target)['state']=='removed' for target in roots), [row(r,target) for target in roots]
         for target in roots:
             assert row(r,target)['state']=='removed',row(r,target)
             assert row(r,target)['allocated_bytes']==expected[str(target)],row(r,target)
-            assert row(r,target)['removed_attributable_bytes']==expected[str(target)],row(r,target)
+            assert row(r,target)['removed_attributable_bytes']==credited[str(target)],row(r,target)
             assert not target.exists(),target
         assert (out/'external-link').read_text()=='durable hardlink'
         assert row(r,p)['state']=='removed',r
         assert not p.exists()
         assert before=={x.name:x.read_bytes() for x in manifest.iterdir()}
         assert (out/'keep').read_text()=='durable'
-        assert r['phases']['scratch']['removed_attributable_bytes']==sum(expected.values())>0
+        assert sum(v['removed_attributable_bytes'] for v in r['phases'].values())==sum(credited.values())>0
         assert r['physical_freed_bytes'] is None
-        return dict(disposable_kinds=['ordinary/internal hardlinks', 'git_directory', 'git_file', 'socket', 'fifo', 'all'], allocated_by_path=expected,
+        assert all(outside_state(x) == value for x, value in survivors.items())
+        accounting = hardlink_accounting()
+        return dict(accounting=accounting, disposable_kinds=['ordinary/internal hardlinks', 'git_directory', 'git_file', 'socket', 'fifo', 'all'], allocated_by_path=expected,
                     preserved='manifest/lock/output/outside sentinel/external hardlink; metadata-only endpoints')
 
 
@@ -246,6 +348,7 @@ def c2():
         f.task('TASK-12')
         active=f.scratch('TASK-11',status='in_progress',parent='TASK-12');rejected.append(active)
         disposable_contents(f,active)
+        shared_payload(f, p); shared_payload(f, active)
         before=candidate_contents(p,active)
         with no_endpoint_io(),refuse_mutations(): r=f.sweep()
         retained(r,p,'task_or_root_not_terminal');retained(r,active,'task_or_root_not_terminal')
@@ -304,32 +407,70 @@ def c4():
 
 def c5():
     with fixture() as f:
-        p=f.scratch('TASK-1');(p/'nested').chmod(0o555)
-        assert row(f.sweep(),p)['state']=='removed'
-        repo,q=f.worktree('TASK-2');q.chmod(0o555)
-        r=f.sweep()
-        # This Git version removes registration on permission failure. That
-        # partial outcome correctly refuses fresh retry; never recreate it.
-        assert row(r,q)['state']=='partial_or_unknown',r
-        repo,z=f.worktree('TASK-3','retry-project');z.chmod(0o555)
+        p=f.scratch('TASK-1')
+        outside = shared_payload(f, p); outside.chmod(0o444)
+        before = outside_state(outside)
+        (p/'nested').chmod(0o555)
+        attempts, repairs, payload_roots = [], [], [p]
+        real_chmod, real_open = os.fchmod, os.open
+        def chmod(fd: int, mode: int) -> None:
+            assert stat.S_ISDIR(os.fstat(fd).st_mode), 'payload chmod'
+            repairs.append(mode)
+            return real_chmod(fd, mode)
+        def opened(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+            literal = Path(path)
+            if not literal.is_absolute():
+                literal = Path(os.readlink('/proc/self/fd/' + str(kwargs['dir_fd']))) / literal if 'dir_fd' in kwargs else Path.cwd() / literal
+            if any(literal == root or root in literal.parents for root in payload_roots) and not flags & os.O_DIRECTORY:
+                assert not flags & (os.O_WRONLY | os.O_RDWR | os.O_TRUNC), 'payload write-capable open'
+            return real_open(path, flags, *args, **kwargs)
+        with patch.object(os, 'fchmod', chmod), patch.object(os, 'open', opened):
+            scratch_report = f.sweep()
+            assert row(scratch_report,p)['state']=='removed', row(scratch_report,p)
+        assert outside_state(outside) == before
+        repo,q=f.worktree('TASK-2')
+        qoutside = shared_payload(f, q, 'ignored/cache'); qoutside.chmod(0o444)
+        qbefore = outside_state(qoutside); q.chmod(0o555)
+        repo,z=f.worktree('TASK-3','retry-project')
+        zoutside = shared_payload(f, z, 'ignored/cache'); zoutside.chmod(0o444)
+        zbefore = outside_state(zoutside); z.chmod(0o555)
+        payload_roots.extend((q, z))
         real=ds.git;fail_once=[True]
+        real_mutate = ds.mutate
+        def invariant() -> None:
+            assert outside_state(qoutside) == qbefore and outside_state(zoutside) == zbefore
         def fault(repo,deadline,*args):
-            if args[:2]==('worktree','remove') and args[-1]==str(z) and fail_once[0]:
-                fail_once[0]=False
-                # Controlled subprocess failure before mutation, using actual
-                # Git (exit129); subsequent command is the real remove.
-                return real(repo,deadline,'--THR307-controlled-invalid-option')
-            return real(repo,deadline,*args)
-        with patch.object(ds,'git',fault):r=f.sweep()
+            invariant()
+            if args[:2]==('worktree','remove'):
+                attempts.append(args[-1])
+                if args[-1]==str(z) and fail_once[0]:
+                    fail_once[0]=False
+                    try:
+                        return real(repo,deadline,'--THR307-controlled-invalid-option')
+                    finally: invariant()
+            try: return real(repo,deadline,*args)
+            finally: invariant()
+        def mutate(*args, **kwargs):
+            invariant()
+            try: return real_mutate(*args, **kwargs)
+            finally: invariant()
+        with patch.object(ds,'git',fault), patch.object(ds, 'mutate', mutate), \
+                patch.object(os, 'fchmod', chmod), patch.object(os, 'open', opened):
+            r=f.sweep()
+        # Real Git may unregister before a permission failure; do not repair that partial effect.
+        assert row(r,q)['state']=='partial_or_unknown',r
         assert row(r,z)['state']=='removed' and row(r,z).get('retry_count')==1,r
+        assert attempts.count(str(q)) == 1 and attempts.count(str(z)) == 2 and repairs
         assert 'task/TASK-3' in f.git(repo,'branch','--list')
-        return 'Readonly scratch removed. Real Git permission failure/unregistration retained partial. Separate controlled real-Git exit129 before mutation exercised one full-gated repair/retry, successful removal and branch preservation.'
-
+        return dict(git_version=f.git(repo, '--version').strip(), directory_repairs=len(repairs),
+                    outside_invariants='before/after scratch, first real Git partial failure, repair and real Git retry',
+                    attempts=attempts)
 
 
 def c6():
     with fixture() as f:
-        p=f.scratch('TASK-1');sentinel=f.base/'sentinel';sentinel.write_text('external');sentinel.chmod(0o400)
+        p=f.scratch('TASK-1');shared_payload(f, p)
+        sentinel=f.base/'sentinel';sentinel.write_text('external');sentinel.chmod(0o400)
         (p/'outside').symlink_to(sentinel)
         before=sentinel.stat();r=f.sweep();assert row(r,p)['state']=='removed',r
         assert sentinel.read_text()=='external' and sentinel.stat().st_mode==before.st_mode
@@ -353,6 +494,7 @@ def c7():
             (target/'ignored/nested').mkdir(parents=True)
             disposable_contents(f,target/'ignored',kind)
             special.append(target)
+        shared_payload(f, p, 'ignored/cache'); shared_payload(f, q, 'ignored/cache')
         before=candidate_contents(*special)
         with no_endpoint_io(): r=f.sweep()
         retained(r,p,'dirty');retained(r,q,'dirty')
@@ -404,6 +546,9 @@ def c8():
         (p/'outside').symlink_to(sentinel)
         (p/'nested').chmod(0o555)
         repo,q=f.worktree('TASK-2')
+        shared_payload(f, p); shared_payload(f, q, 'ignored/cache')
+        from runtime.infrastructure.org_access_fence import org_access
+        with org_access(f.org, deadline=time.monotonic() + 5): pass
         def signature():
             return {str(x.relative_to(f.base)):(x.lstat().st_mode,x.read_bytes() if x.is_file() else None) for x in f.base.rglob('*') if x.name!='happyranch.db'}
         before=signature();registered=f.git(repo,'worktree','list','--porcelain')
@@ -413,7 +558,9 @@ def c8():
         with no_endpoint_io(),patch.object(ds,'git',trace),patch.object(os,'fchmod',side_effect=AssertionError('dry chmod')),patch.object(os,'unlink',side_effect=AssertionError('dry unlink')),patch.object(os,'rmdir',side_effect=AssertionError('dry rmdir')):
             r=f.sweep('dry_run')
         assert all(c['state']=='eligible' for c in r['candidates']),r
-        assert before==signature() and registered==f.git(repo,'worktree','list','--porcelain')
+        after = signature()
+        assert before == after, [key for key in before.keys() | after.keys() if before.get(key) != after.get(key)]
+        assert registered==f.git(repo,'worktree','list','--porcelain')
         assert refs==f.git(repo,'show-ref')
         assert not any('remove' in c or 'prune' in c for c in calls)
         controls=f.workspace/'.happyranch/task-scratch-manifests'
@@ -554,6 +701,7 @@ def c10():
             unrelated.append(dict(status=status,both_removed=True,branch_retained=True))
     with fixture() as f:
         p=f.scratch('TASK-1');repo,q=f.worktree('TASK-2')
+        shared_payload(f, p); shared_payload(f, q, 'ignored/cache')
         for status in ('pending','queued','running'):
             f.db.execute('DELETE FROM jobs');f.db.executemany('INSERT INTO jobs VALUES(?,?)',[('TASK-1',status),('TASK-2',status)]);f.db.commit()
             r=f.sweep();retained(r,p,'active_job');retained(r,q,'active_job')
@@ -651,7 +799,28 @@ def c11():
             os.utime(root,(time.time()-20000,)*2)
             os.utime(file,(NOW,)*2)
         r=f.sweep();retained(r,p,'changed_within_hour');retained(r,q,'changed_within_hour')
-        return 'Backdated root mtime cannot admit nested recent writes in either phase.'
+    observations = []
+    for change in ('shared_write', 'unshared_chmod', 'directory_change', 'shared_metadata_limit', 'restored_mtime_limit'):
+        with fixture() as f:
+            p = f.scratch('TASK-1'); leaf = p / 'nested/payload'
+            outside = shared_payload(f, p) if change.startswith('shared_') or change == 'restored_mtime_limit' else None
+            before = leaf.stat()
+            cutoff = time.time()
+            time.sleep(0.02)  # cross filesystem timestamp resolution; no forged ctime
+            if change == 'shared_write': outside.write_bytes(b'new ordinary write')
+            elif change in ('unshared_chmod', 'shared_metadata_limit'): leaf.chmod(0o400)
+            elif change == 'directory_change': (p / 'nested').chmod(0o700)
+            else:
+                outside.write_bytes(b'backdated rewritten content')
+                os.utime(outside, ns=(before.st_atime_ns, before.st_mtime_ns))
+            after = outside_state(outside) if outside else None
+            report = ds.sweep_org(f.org, time.monotonic() + 12, mode='on', now=cutoff + 3600)
+            if change.endswith('_limit'):
+                assert row(report, p)['state'] == 'removed', report
+                assert outside_state(outside) == after
+            else: retained(report, p, 'changed_within_hour')
+            observations.append(dict(change=change, state=row(report, p)['state']))
+    return observations
 
 
 def c12():
@@ -680,6 +849,7 @@ def c12():
             amount = sum(inodes.values())  # c1's independent allocation oracle
             report, captures, admissions, returns, entries, checks = {}, [], [], [], [], []
             selected, captured, begun, pairs, differences = [], {}, set(), {}, []
+            admitted_trees = []
             real_snapshot, real_admit = ds.snapshot, ds.admit
             real_signature, real_check, real_clock = fs.signature, fs.check, time.monotonic
             real_chmod = os.chmod
@@ -752,8 +922,10 @@ def c12():
             def admit(candidate: dict, evidence: ds.Evidence, original_deadline: float, **kwargs) -> dict:
                 admissions.append(candidate['path'])
                 observed = real_admit(candidate, evidence, original_deadline, **kwargs)
+                if candidate['path'] == str(target):
+                    admitted_trees.append(observed)
                 if caller == 'sweep_org' and candidate['path'] == str(target) and len(captures) == 4:
-                    arm(captures[0], observed)
+                    arm(admitted_trees[0], observed)
                 return observed
 
             def checkpoint() -> None:
@@ -783,9 +955,9 @@ def c12():
                     checks.append(dict(deadline=original_deadline, at=clock['value']))
                 return real_check(original_deadline)  # observation adds no guard
 
-            def compare(left: dict, right: dict, original_deadline: float) -> bool:
+            def compare(left: dict, right: dict, original_deadline: float, **kwargs) -> bool:
                 if not selected or left is not selected[0] or right is not selected[1]:
-                    return real_compare(left, right, original_deadline)
+                    return real_compare(left, right, original_deadline, **kwargs)
                 assert original_deadline == deadline, label
                 # Expire at comparator entry, after the fresh scratch gitfile
                 # checks, so an earlier guard cannot mask this contract.
@@ -794,7 +966,7 @@ def c12():
                     clock['flipped'] = True
                 clock['inside'] = True
                 try:
-                    value = real_compare(left, right, original_deadline)
+                    value = real_compare(left, right, original_deadline, **kwargs)
                 except fs.Expired:
                     returns.append(dict(kind='Expired', at=clock['value'], deadline=original_deadline))
                     raise
@@ -1003,10 +1175,12 @@ ds.sweep_org(Path({str(g.org)!r}),time.monotonic()+10,mode='on',now={NOW!r},resu
 def c13():
     with fixture() as f:
         repo,p=f.worktree('TASK-1');f.git(p,'checkout','--detach','-q');(p/'source').write_text('unique');f.git(p,'add','source');f.git(p,'commit','-qm','detached')
+        outside = shared_payload(f, p, 'ignored/cache'); before = outside_state(outside)
         retained(f.sweep(),p,'unique_head_commit')
+        assert outside_state(outside) == before
         f.git(repo,'branch','retained',f.git(p,'rev-parse','HEAD').strip())
         r=f.sweep();assert row(r,p)['state']=='removed',r
-        assert f.git(repo,'rev-parse','retained').strip()
+        assert f.git(repo,'rev-parse','retained').strip() and outside_state(outside) == before
         return 'Unique detached commit retained; same detached HEAD removable after an actual retained local ref is created.'
 
 
@@ -2171,11 +2345,11 @@ def descendant_cases():
                         if boundary == 'failure_to_admission': introduce()
                         raise
                 return realgit(root, deadline, *args)
-            def mutate(path, tree, deadline, *, remove):
+            def mutate(path, tree, deadline, *, remove, **kwargs):
                 assert not remove
                 repair_attempts.append(str(path))
                 old = readonly.stat() if boundary == 'repaired_to_retry' else None
-                result = realmutate(path, tree, deadline, remove=False)
+                result = realmutate(path, tree, deadline, remove=False, **kwargs)
                 repairs.append(result)
                 if old:
                     assert stat.S_IMODE(old.st_mode) == 0o555
@@ -2678,9 +2852,9 @@ def c21():
                             if when in ('after_failure','partial_failure'):change()
                             raise
                     return realgit(root,deadline,*args)
-                def mutate(path,tree,deadline,*,remove):
+                def mutate(path,tree,deadline,*,remove,**kwargs):
                     if not remove:repairs.append(str(path))
-                    result=realmutate(path,tree,deadline,remove=remove)
+                    result=realmutate(path,tree,deadline,remove=remove,**kwargs)
                     if not remove and when=='after_repair':change()
                     return result
                 with patch.object(ds,'discover',discover),patch.object(ds,'git',git),patch.object(ds,'mutate',mutate):r=f.sweep()
@@ -3438,6 +3612,7 @@ def correction_stop_true():
     from runtime.orchestrator import producer_move
     with scheduled_fixture() as (f, orgs, state, stop, summary, paths, refs):
         stop.write_text('{"stop":true}')
+        shared_payload(f, paths[0]); shared_payload(f, paths[1], 'ignored/cache')
         before = candidate_contents(*paths, *(repo / '.git' for repo, _, _ in refs))
         report, calls = scheduled_attempt(state, summary, forbidden=True)
         assert_suspended(report, 'stop_true', summary)
@@ -3755,7 +3930,7 @@ def correction_per_org_settlement():
 
 def measurement_legacy(value):
     """Remove only the newly documented keys, preserving every legacy byte."""
-    additions = {'measurement', 'measurements', 'measurement_history', 'stop_cause', 'source_revision', 'coverage', 'scope_classifications', 'exclusions', 'deferred_arrivals', 'inventory_window', 'interrupted_removals', 'previous_interrupted_removals', 'night', 'policy', 'elapsed_seconds', 'unloaded_orgs_unknown', 'worker_group_stop', 'worker_returncode'}
+    additions = {'measurement', 'measurements', 'measurement_history', 'stop_cause', 'source_revision', 'coverage', 'scope_classifications', 'exclusions', 'deferred_arrivals', 'inventory_window', 'interrupted_removals', 'previous_interrupted_removals', 'night', 'policy', 'elapsed_seconds', 'unloaded_orgs_unknown', 'worker_group_stop', 'worker_returncode', 'system_tmp'}
     if isinstance(value, dict):
         return {key: measurement_legacy(item) for key, item in value.items() if key not in additions}
     if isinstance(value, list):
@@ -3788,6 +3963,7 @@ def c24():
         summary = f.base / 'daemon/disk-sweep/2026-11-13.json'
         deadline = time.monotonic() + 30
         common = dict(dry_run=True, scheduled_date='2026-11-13', revision='synthetic-code-binding')
+        private_tmp = f.base / 'observed-tmp'; private_tmp.mkdir()
         # Fix presentation inputs only; Git, filesystem gates and DB are real.
         real_publication, publications = ds.atomic_json, []
         def publication(path, report):
@@ -3798,10 +3974,10 @@ def c24():
                 patch.object(os, 'statvfs', return_value=SimpleNamespace(f_bavail=50, f_blocks=100)):
             legacy = old.sweep([str(f.org)], deadline, summary, **common)
             with patch.object(ds, 'atomic_json', publication):
-                measured = ds.sweep([str(f.org)], deadline, summary, **common)
+                measured = ds.sweep([str(f.org)], deadline, summary, tmp_root=private_tmp, **common)
             failed = None
             with patch.object(ds._Measurements, 'record', side_effect=ValueError('controlled measurement failure')):
-                failed = ds.sweep([str(f.org)], deadline, summary, **common)
+                failed = ds.sweep([str(f.org)], deadline, summary, tmp_root=private_tmp, **common)
         encode = lambda value: json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
         # Step 3 explicitly puts a recent-root keep before dirty status. The
         # same real-clock root is recent AND dirty: assert the exact permitted
@@ -3813,6 +3989,13 @@ def c24():
         row(expected['orgs'][0], q)['reason'] = 'changed_within_hour'
         del row(expected['orgs'][0], q)['dirty_paths']
         expected['orgs'][0]['retained_reasons'] = {'changed_within_hour': 2}
+        # Explicit previously shipped deltas: seq445 socket scope and seq439 temp advisory.
+        socket_scope = 'no general process check under THR307 seq117; root sockets use an own-network-namespace /proc/net/unix pathname veto only; ended possible owners and structural roots required; no process absence or authentication claim'
+        expected['process_scope'] = expected['orgs'][0]['process_scope'] = socket_scope
+        for current in (measured, failed):
+            assert current['system_tmp']['root'] == str(private_tmp)
+            assert current['system_tmp']['report_only'] is True
+            assert current['system_tmp']['status'] == 'complete' and current['system_tmp']['task_named_count'] == 0
         assert encode(expected) == encode(measurement_legacy(measured)), (expected, measured)
         assert encode(expected) == encode(measurement_legacy(failed)), (expected, failed)
         for report in (measured, failed):
@@ -3832,6 +4015,7 @@ def c24():
         legacy_preview = old.sweep_org(f.org, deadline, mode='dry_run', now=NOW)
         measured_preview = ds.sweep_org(f.org, deadline, mode='dry_run', now=NOW)
         assert row(legacy_preview, p)['state'] == 'eligible'
+        legacy_preview['process_scope'] = socket_scope
         assert encode(legacy_preview) == encode(measurement_legacy(measured_preview))
         # Production-shaped output: real measured dirty row and real org/counter
         # shape, 1,600 distinct paths of normal production length, 12 clones.
@@ -3851,9 +4035,10 @@ def c24():
         with patch.object(ds, 'datetime', FixedDate), patch.object(old, 'datetime', FixedDate), \
                 patch.object(os, 'statvfs', return_value=SimpleNamespace(f_bavail=50, f_blocks=100)):
             legacy_error = old.sweep([str(f.org)], deadline, summary, **common)
-            measured_error = ds.sweep([str(f.org)], deadline, summary, **common)
+            measured_error = ds.sweep([str(f.org)], deadline, summary, tmp_root=private_tmp, **common)
         assert measured_error['stop_cause'] == 'error', measured_error
         assert measured_error['orgs'][0]['stop_cause'] == 'error', measured_error
+        legacy_error['process_scope'] = socket_scope
         assert encode(legacy_error) == encode(measurement_legacy(measured_error))
         return dict(base=baseline, legacy_report_and_audit='byte-identical after removing additive keys', failure_errors=failed['orgs'][0]['measurements']['errors']['count'], candidates=1600, clones=12, date_report_bytes=size, audit_payload_bytes=audit_size)
 
@@ -5047,6 +5232,79 @@ def c39():
     return dict(variants=observations, equivalence_differences=[])
 
 
+def hardlink_races() -> list[dict]:
+    observations = []
+    for boundary, change in (('snapshot', 'appear'), ('snapshot', 'disappear'),
+                             ('unlink', 'appear'), ('unlink', 'disappear'), ('unlink', 'write'),
+                             ('sibling', 'churn'), ('sibling', 'roundtrip'),
+                             ('final', 'appear'), ('final', 'disappear'), ('final', 'write'),
+                             ('final', 'mode'), ('final', 'mtime')):
+        with fixture() as f:
+            target = f.scratch('TASK-1')
+            a, b = target / 'a', target / 'b'
+            a.write_bytes(b'original shared bytes' * 1024); os.link(a, b)
+            outside = f.base / 'outside'
+            if change not in ('appear', 'roundtrip'): os.link(a, outside)
+            key = fs.identity(a.stat())
+            original = outside_state(a)
+            cutoff = time.time()
+            time.sleep(0.02)  # cross filesystem timestamp resolution; no forged ctime
+            real_unlink, real_stat, real_fstat, real_snapshot = os.unlink, os.stat, os.fstat, ds.snapshot
+            events, file_stats, snapshots = [], [], []
+            def drift():
+                if events: return
+                if change == 'appear': os.link(b, outside)
+                elif change == 'disappear': outside.unlink()
+                elif change == 'roundtrip': os.link(b, outside); outside.unlink()
+                elif change == 'churn': os.link(b, f.base / 'extra')
+                elif change == 'write': outside.write_bytes(b'outside ordinary changed content')
+                elif change == 'mode': outside.chmod(0o400)
+                elif change == 'mtime': os.utime(outside, (time.time() + 1,) * 2)
+                events.append(change)
+            def unlink(name, *args, **kwargs):
+                value = real_unlink(name, *args, **kwargs)
+                if boundary == 'unlink' and name == 'a': drift()
+                return value
+            def snapshot(path, *args, **kwargs):
+                value = real_snapshot(path, *args, **kwargs)
+                if path == target:
+                    snapshots.append(value)
+                    if boundary == 'snapshot' and len(snapshots) == 1: drift()
+                return value
+            def observed_stat(name, *args, **kwargs):
+                if boundary == 'sibling' and name == 'b' and kwargs.get('dir_fd') is not None and not a.exists(): drift()
+                return real_stat(name, *args, **kwargs)
+            def fstat(fd):
+                value = real_fstat(fd)
+                if boundary == 'final' and fs.identity(value) == key and not stat.S_ISDIR(value.st_mode):
+                    file_stats.append(fd)
+                    # Linux O_PATH first final check, not a simulated stat result.
+                    if len(file_stats) == 1:
+                        drift(); value = real_fstat(fd)
+                return value
+            with patch.object(os, 'unlink', unlink), patch.object(os, 'stat', observed_stat), \
+                    patch.object(os, 'fstat', fstat), patch.object(ds, 'snapshot', snapshot):
+                report = ds.sweep_org(f.org, time.monotonic() + 12, mode='on', now=cutoff + 3600)
+            actual = row(report, target)
+            assert events == [change], (boundary, change, actual)
+            partial = change in ('write', 'mode', 'mtime', 'roundtrip')
+            if boundary == 'snapshot' and change == 'disappear':
+                retained(report, target, 'changed_within_hour')
+            elif partial:
+                assert actual['state'] == 'partial_or_unknown' and b.exists(), (boundary, change, actual)
+                assert report['phases']['scratch']['removed_attributable_bytes'] == 0
+                assert not report['coverage']['complete'], report
+                if change == 'write': assert b.read_bytes() == b'outside ordinary changed content'
+                if boundary == 'unlink': assert not a.exists(), 'N1 must perform first real unlink'
+            else:
+                assert actual['state'] == 'removed' and not target.exists(), actual
+            if outside.exists() and not partial: assert outside_state(outside) == original
+            assert report['physical_freed_bytes'] is None
+            observations.append(dict(boundary=boundary, change=change, state=actual['state'],
+                                     reason=actual.get('reason'), real_final_checks=len(file_stats)))
+    return observations
+
+
 def c40():
     """Recursive safety is fresh after inventory; a healed refusal stays kept."""
     old = ownership_base()
@@ -5093,8 +5351,12 @@ def c40():
                                 reports = [module.sweep_org(f.org, time.monotonic() + 20, mode='dry_run', now=NOW)
                                            for module in (old, ds)]
                                 decisions = [ownership_decisions(report, f.base) for report in reports]
-                                assert decisions[0] == decisions[1], (name, decisions)
-                                for report in reports: retained(report, path, expected)
+                                if label == 'outside_hardlink':
+                                    retained(reports[0], path, expected)
+                                    assert row(reports[1], path)['state'] == 'eligible', reports[1]
+                                else:
+                                    assert decisions[0] == decisions[1], (name, decisions)
+                                    for report in reports: retained(report, path, expected)
                                 heal()
                             else:
                                 original_inventory = getattr(module.Evidence, 'inventory', None)
@@ -5132,6 +5394,14 @@ def c40():
                                         patch.object(module, 'git', git), patch.object(module, 'mutate', mutate), patch.object(module, 'admit', admit):
                                     report = module.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW,
                                                           result=result, checkpoint=checkpoint)
+                                if label == 'outside_hardlink' and module is ds:
+                                    assert row(report, path)['state'] == 'removed', report
+                                    assert link.read_bytes() == (b'payload' * 2048 if phase == 'scratch' else b'preserved payload')
+                                    assert actions == [('filesystem mutation' if phase == 'scratch' else 'git remove')]
+                                    assert not path.exists() and events == ['changed_after_' + boundary]
+                                    if repo: assert f.git(repo, 'show-ref') == refs
+                                    observations.append(dict(variant=name, result='PASS', state='removed'))
+                                    continue
                                 retained(report, path, expected)
                                 assert events == ['changed_after_' + boundary, 'healed_after_refusal'], (name, events)
                                 assert actions == [], (name, actions)
@@ -5146,7 +5416,7 @@ def c40():
                     except Exception as exc:
                         failures.append(dict(variant=name, error=type(exc).__name__ + ': ' + str(exc)[:2000]))
     assert not failures, dict(passed=observations, failures=failures)
-    return dict(variants=observations, equivalence_differences=[],
+    return dict(variants=observations, hardlink_races=hardlink_races(), equivalence_differences=[],
                 limits='Real disposable files/links and synthetic age clock; no mount, Darwin or full cheaper-census proof')
 
 
@@ -5470,8 +5740,8 @@ def c42(*, native: bool = False) -> dict:
                                     counts['snapshots'] += 1
                                     if boundary == 'last_snapshot' and counts['snapshots'] == 4: change()
                                 return tree
-                            def equal(*args):
-                                same = original_equal(*args)
+                            def equal(*args, **kwargs):
+                                same = original_equal(*args, **kwargs)
                                 counts['comparisons'] += 1
                                 if boundary == 'final_comparison' and counts['comparisons'] == 3: change()
                                 return same
@@ -6542,33 +6812,75 @@ ds.sweep_org(Path({str(f.org)!r}), time.monotonic()+12, mode='on', now={NOW!r}, 
                     state=item['state'], effect='unknown', retries=0, credited_bytes=0)
 
 
-def candidate_benchmark(baseline: str, worktrees: int, deletes: int) -> dict:
+def candidate_benchmark(baseline: str, worktrees: int, deletes: int, payload_entries: int = 0) -> dict:
     """Regenerable production-shaped clone; real before/after sweep_org effects."""
-    if worktrees < 600 or deletes < 20 or deletes >= worktrees:
+    if payload_entries:
+        if not 2 <= worktrees <= 24 or not 1 <= deletes < worktrees or not 1000 <= payload_entries <= 10000:
+            raise ValueError('payload benchmark requires 2..24 worktrees, kept peers and 1000..10000 payload entries')
+    elif worktrees < 600 or deletes < 20 or deletes >= worktrees:
         raise ValueError('require >=600 registered worktrees and >=20 deletes with kept peers')
     root = Path(os.environ['TMPDIR']).resolve()
     if '/.happyranch/task-tmp/' not in str(root):
         raise ValueError('benchmark fixtures require runtime task-tmp, never output or shared /tmp')
     modules = [('before', candidate_baseline(baseline)), ('after', ds)]
+    if payload_entries:
+        modules += [('shared_after', ds), ('deadline_after', ds)]
     observations = []
     for label, module in modules:
         with fixture() as f:
             ownership_indexes(f)
+            survivors = {}
+            entries = 0
             for index in range(worktrees):
                 repo, path = f.worktree(f'TASK-{index + 1}')
                 if index >= deletes:
                     f.db.execute("UPDATE tasks SET status='in_progress' WHERE id=?", (path.name,))
+                elif payload_entries:
+                    directory = path / 'ignored/.venv/lib/node_modules/pkg'
+                    directory.mkdir(parents=True)
+                    for item in range(payload_entries):
+                        leaf = directory / f'payload-{item}'
+                        leaf.write_bytes(b'x' * 1024)
+                        entries += 1
+                        if item % 4 == 0:
+                            os.link(leaf, directory / f'internal-{item}')
+                            entries += 1
+                        if label in ('shared_after', 'deadline_after') and item % 2 == 0:
+                            outside = f.base / f'cache-{index}-{item}'
+                            os.link(leaf, outside)
+                            survivors[outside] = outside_state(outside)
             f.db.commit()
             refs = f.git(repo, 'show-ref', '--heads')
+            import tracemalloc
+            tracemalloc.start()
             started = time.perf_counter()
-            report = module.sweep_org(f.org, time.monotonic() + 1800, mode='on', now=NOW)
+            report = {}
+            try:
+                module.sweep_org(f.org, time.monotonic() + (0.01 if label == 'deadline_after' else 1800),
+                                 mode='on', now=NOW, result=report)
+            except module.Expired:
+                assert label == 'deadline_after', report
             elapsed = time.perf_counter() - started
+            _, peak = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            assert all(outside_state(path) == value for path, value in survivors.items())
+            if label == 'deadline_after':
+                assert report['outcome'] == 'incomplete' and report.get('error') == 'total sweep deadline', report
+                assert not any(c['state'] == 'removed' for c in report['candidates']), report
+                observations.append(dict(label=label, seconds=elapsed, peak_python_bytes=peak,
+                                         entries=entries, outcome=report['outcome'], unknown_scope=report['unknown_scope']))
+                print(json.dumps(observations[-1]), flush=True)
+                continue
             removed = [candidate for candidate in report['candidates'] if candidate['state'] == 'removed']
             assert len(removed) == deletes, (label, len(removed), report['retained_reasons'])
             assert f.git(repo, 'show-ref', '--heads') == refs
             durations = [item['measurement']['duration_seconds'] for item in removed]
             counts = report['measurements']['counters']
             observations.append(dict(label=label, registered_worktrees=worktrees, deletes=deletes,
+                                     entries=entries, peak_python_bytes=peak,
+                                     python_bytes_per_entry=peak / entries if entries else None,
+                                     seconds_per_entry=elapsed / entries if entries else None,
+                                     baseline_modules=getattr(module, '_baseline_modules', None),
                                      sweep_seconds=elapsed, per_delete_seconds=durations,
                                      mean_per_delete_seconds=sum(durations) / deletes,
                                      censuses=counts['censuses'], topology_reads=counts['topology_reads'],
@@ -7760,6 +8072,7 @@ if __name__=='__main__':
     parser.add_argument('--benchmark-baseline', default='53391d91b0812a2ef6bd2e7126ea87c9d6991e7d')
     parser.add_argument('--worktrees', type=int, default=600)
     parser.add_argument('--deletes', type=int, default=20)
+    parser.add_argument('--payload-entries', type=int, default=0, help='smaller realistic payload benchmark: 1000..10000 files per deleted worktree')
     selection.add_argument('--isolation-case',choices=('mount','root'),help='only the private executable namespace fixture; exit77 if unavailable')
     args=parser.parse_args()
     if args.candidate_baseline:
@@ -7771,7 +8084,7 @@ if __name__=='__main__':
     try:
         if args.candidate_benchmark:
             case('candidate-benchmark', 'Production-sized before/after delete wall time and census counts',
-                 lambda: candidate_benchmark(args.benchmark_baseline, args.worktrees, args.deletes))
+                 lambda: candidate_benchmark(args.benchmark_baseline, args.worktrees, args.deletes, args.payload_entries))
         elif args.corrections_only or args.correction_cases:
             corrections = ((1, 'Finished jobs before lineage', correction_jobs), (2, 'Superseded owner and structural root', correction_superseded), (3, 'Ended trees without process inspection and truthful reporting', correction_processes), (4, 'All-org policy and obsolete config compatibility', correction_policy), (5, 'Explicit preview for every legacy policy', correction_preview), (6, 'Fresh admission and bounded retry independent of policy', correction_fresh_policy), (7, 'Actual reporting and native deferred/partial disposition', correction_policy_reporting), (8, 'S1 default-on scheduled control', correction_stop_default), (9, 'S2 global scheduled stop and audit', correction_stop_true), (10, 'S3 strict invalid control suspension', correction_stop_invalid), (11, 'S4 next-attempt recovery', correction_stop_recovery), (12, 'S5 manual preview with stop controls', correction_stop_preview), (13, 'Per-org native writer settlement and orderly incomplete exit', correction_per_org_settlement))
             for number, purpose, fn in corrections:

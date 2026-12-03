@@ -2576,21 +2576,41 @@ submodule-style/non-worktree or dangling gitfiles, sockets and FIFOs remain
 disposable. Tasks creating linked worktrees in task-tmp must remove their own
 exact registered worktrees with non-force `git worktree remove` before
 completion; the sweeper never prunes, repairs or removes their registrations.
+Outside hardlinks on payload files alone no longer keep either phase (THR307
+seq448; TASK-20445 step3). Each fresh complete snapshot counts its own inode
+names; only non-directory payload with nlink greater than that count is shared.
+Directories and currently unshared files always use one-hour mtime+ctime age;
+shared payload uses mtime only. No formerly-shared age exemption exists: a folder
+left holding a last name waits for its ctime to age, usually until a later run.
+A metadata-only change, or a write with the old mtime restored, on a shared file
+is not seen by the age rule. Comparisons keep exact identity/type/mode/uid/gid/
+size/mtime, relaxing only witnessed shared nlink/ctime movement. Permission
+repair changes directories only, never payload mode/owner/content. A writer's
+changed stable fields cannot enter the own-unlink record. Zero-credit encounters
+do not consume later credit; only confirmed complete, observed-exclusive removal
+earns positive credit once across all orgs. Dry, failed, partial or uncertain
+removals earn none; physical_freed_bytes remains null. Strict Git/control/report/
+pending/stray-socket hardlink rules, historical unknown_external_hardlinks parsing
+and the separate agent workspace-cleanup procedure remain unchanged. See the
+[precise payload/platform/race contract](../specs/2026-10-15-nightly-disk-sweeper.md).
+
 Socket/FIFO handling uses no-follow
 stat/allocation and contained unlink, never endpoint/content I/O. Linux uses
 metadata-only O_PATH descriptors, including post-unlink inode observation.
-Darwin never opens any leaf: immediately before unlink it checks the full
-no-follow signature through the verified parent fd, with only the documented
-own-unlink hardlink adjustment. Darwin requires validated native getmntinfo/statfs
-mount evidence; unavailable or malformed evidence retains. It loses post-unlink
+Darwin never opens any leaf: immediately before unlink it checks no-follow
+metadata through the verified parent fd, using the strict metadata signature or
+the witnessed shared-payload relation and documented own-unlink adjustment.
+Darwin requires validated native getmntinfo/statfs mount evidence; unavailable or malformed evidence retains. It loses post-unlink
 observation and accepts the non-atomic stat-to-unlink window within the existing
 same-UID threat model, without an atomic identity guarantee. See the
 [maintained disk-sweeper contract](../specs/2026-10-15-nightly-disk-sweeper.md)
 for the exact platform and hardlink contract. Devices/unknown special types retain. Worktrees and
 Git metadata keep strict special-object checks; all ownership/jobs/age/link/
 mount gates and durable manifest/lock/output exclusions remain.
-Recursive mtime+ctime age of at least one hour and no-follow/same-filesystem containment
-apply to both phases. Git additionally requires owned registration,
+Recursive one-hour age and no-follow/same-filesystem containment apply to both
+phases. Directories and files unshared in the current fresh snapshot use
+mtime+ctime; outside-shared payload files use mtime only. Git additionally requires
+owned registration,
 clean/nonignored-untracked status and HEAD reachability through retained local
 branches/remotes; branches remain. Any different linked registration strictly
 beneath the candidate retains that containing worktree, including ignored,

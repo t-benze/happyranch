@@ -558,13 +558,32 @@ submodule-style/non-worktree or dangling gitfiles, sockets and FIFOs remain
 disposable. Tasks creating linked worktrees in task-tmp must remove their own
 exact registered worktrees with non-force `git worktree remove` before
 completion; the sweeper never prunes, repairs or removes their registrations.
+Outside hardlinks on payload files alone no longer keep either phase (THR307
+seq448; TASK-20445 step3). Each fresh complete snapshot counts its own inode
+names; only non-directory payload with nlink greater than that count is shared.
+Directories and currently unshared files always use one-hour mtime+ctime age;
+shared payload uses mtime only. No formerly-shared age exemption exists: a folder
+left holding a last name waits for its ctime to age, usually until a later run.
+A metadata-only change, or a write with the old mtime restored, on a shared file
+is not seen by the age rule. Comparisons keep exact identity/type/mode/uid/gid/
+size/mtime, relaxing only witnessed shared nlink/ctime movement. Permission
+repair changes directories only, never payload mode/owner/content. A writer's
+changed stable fields cannot enter the own-unlink record. Zero-credit encounters
+do not consume later credit; only confirmed complete, observed-exclusive removal
+earns positive credit once across all orgs. Dry, failed, partial or uncertain
+removals earn none; physical_freed_bytes remains null. Strict Git/control/report/
+pending/stray-socket hardlink rules, historical unknown_external_hardlinks parsing
+and the separate agent workspace-cleanup procedure remain unchanged. See the
+[precise payload/platform/race contract](../../specs/2026-10-15-nightly-disk-sweeper.md).
+
 Socket/FIFO handling uses no-follow
 stat/allocation and contained unlink, never endpoint/content I/O. Linux uses
 metadata-only O_PATH descriptors and observes the pinned inode after unlink.
 Darwin never opens any leaf: a final no-follow stat through the verified parent
-must match the full signature before unlink. After its own successful unlink of
-an inode with nlink>1, only that identity's exact expected nlink decrement and
-ctime change may be accepted for later sibling links; other drift/errors retain.
+uses the strict signature for metadata and the witnessed shared-payload comparison
+for payload. After its own successful unlink, internal-only siblings allow only
+that identity's exact expected nlink decrement/ctime change; witnessed outside
+sharing permits nlink/ctime drift with original stable fields exact.
 Darwin loses post-unlink observation. Its non-atomic stat-to-unlink window (and
 Linux's fstat-to-unlink-by-name window) remains an accepted same-UID threat-model
 limit, never an atomic identity guarantee. Devices/unknown special types retain.

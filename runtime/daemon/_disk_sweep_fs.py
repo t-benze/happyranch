@@ -119,18 +119,67 @@ def signature(s: os.stat_result) -> tuple:
     return identity(s) + (s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_nlink)
 
 
-def trees_equal(left: dict[str, os.stat_result], right: dict[str, os.stat_result], deadline: float) -> bool:
-    """Compare complete captured trees with constant additional storage.
+def stable_leaf(s: os.stat_result) -> tuple:
+    """Fields that neither outside nor our own unlink may change."""
+    return identity(s) + (s.st_mode, s.st_uid, s.st_gid, s.st_size, s.st_mtime_ns)
+
+
+def population(tree: dict[str, os.stat_result], deadline: float) -> Counter:
+    """Validate one fresh payload population, without outside-path lookups."""
+    counts: Counter = Counter()
+    first = {}
+    for s in tree.values():
+        check(deadline)
+        key = identity(s)
+        counts[key] += 1
+        if key in first and stable_leaf(s) != stable_leaf(first[key]):
+            raise Retain('inconsistent_inode_observation')
+        first[key] = s
+    for s in tree.values():
+        check(deadline)
+        if not stat.S_ISDIR(s.st_mode) and s.st_nlink < counts[identity(s)]:
+            raise Retain('inconsistent_link_count')
+    check(deadline)
+    return counts
+
+
+def leaf_equal(left: os.stat_result, right: os.stat_result, left_count: int, right_count: int,
+               uncertain: set | None = None) -> bool:
+    left_signature, right_signature = signature(left), signature(right)
+    if stat.S_ISDIR(left.st_mode) or stat.S_ISDIR(right.st_mode):
+        return left_signature == right_signature and (left.st_uid, left.st_gid) == (right.st_uid, right.st_gid)
+    if (stable_leaf(left) != stable_leaf(right) or left.st_nlink < left_count
+            or right.st_nlink < right_count):
+        return False
+    shared = left.st_nlink > left_count or right.st_nlink > right_count
+    if shared and uncertain is not None and left.st_nlink != right.st_nlink:
+        uncertain.add(identity(left))
+    return shared or left_signature == right_signature
+
+
+def trees_equal(left: dict[str, os.stat_result], right: dict[str, os.stat_result], deadline: float,
+                *, payload: bool = False, uncertain: set | None = None) -> bool:
+    """Compare complete trees; only payload leaves permit witnessed link drift.
 
     Mismatch does not skip later work or its original-deadline checks. A pair
     already in progress is not independently preemptible.
     """
     check(deadline)
+    left_counts = population(left, deadline) if payload else None
+    right_counts = population(right, deadline) if payload else None
     equal = len(left) == len(right)
     for path, observed in left.items():
         check(deadline)
         partner = right.get(path)
-        if partner is None or signature(observed) != signature(partner):
+        strict = not payload or Path(path).name in ('.git', '.worktree-guard.json')
+        if partner is None:
+            equal = False
+        elif strict:
+            if (signature(observed) != signature(partner)
+                    or payload and stable_leaf(observed) != stable_leaf(partner)):
+                equal = False
+        elif not leaf_equal(observed, partner, left_counts[identity(observed)],
+                            right_counts[identity(partner)], uncertain):
             equal = False
     check(deadline)
     return equal
@@ -281,10 +330,10 @@ def mounts(deadline: float) -> set[str]:
 
 @observed('snapshot')
 def snapshot(path: Path, deadline: float, *, scratch: bool = False) -> dict[str, os.stat_result]:
-    """Complete no-follow tree stat, including root; ctime AND mtime age.
+    """Complete no-follow tree stat, including root; sharing/age is caller policy.
 
-    ctime detects recent writes/chmods even when mtime was backdated; atime is
-    deliberately excluded because this observation itself may update atime.
+    Payload callers use mtime+ctime except for currently outside-shared leaves,
+    which use mtime only. Atime is excluded because observation may update it.
     Unreadable descendants and special objects refuse the whole candidate.
     Only task scratch admits sockets/FIFOs as metadata-only disposable entries;
     Git metadata and worktree callers retain the strict default.
@@ -327,18 +376,23 @@ def snapshot(path: Path, deadline: float, *, scratch: bool = False) -> dict[str,
     return result
 
 
-def allocated(tree: dict[str, os.stat_result], seen: set[tuple]) -> tuple[int, int]:
-    """Observed allocation and exclusive-link attribution ceiling, inode deduped."""
+def allocated(tree: dict[str, os.stat_result], seen: set[tuple], *, credit: bool = False,
+              excluded: set | None = None) -> tuple[int, int]:
+    """Deduped measurement; credit mode consumes only positive exclusive credit."""
     occurrences = Counter(identity(s) for s in tree.values())
     total = exclusive = 0
     for s in tree.values():
         key = identity(s)
         if key in seen:
             continue
-        seen.add(key)
         amount = s.st_blocks * 512
+        eligible = (stat.S_ISDIR(s.st_mode) or s.st_nlink == occurrences[key]) and key not in (excluded or ())
+        # A zero-credit encounter must leave a later last-name credit available.
+        if credit and (not eligible or amount <= 0):
+            continue
+        seen.add(key)
         total += amount
-        if stat.S_ISDIR(s.st_mode) or s.st_nlink == occurrences[key]:
+        if eligible:
             exclusive += amount
     return total, exclusive
 
@@ -438,7 +492,8 @@ def unlink_socket(path: Path, workspace: Path, tree: dict, parent_identity: tupl
 
 
 @observed('mutation')
-def mutate(path: Path, tree: dict, deadline: float, *, remove: bool, scratch: bool = False) -> dict:
+def mutate(path: Path, tree: dict, deadline: float, *, remove: bool, scratch: bool = False,
+           uncertain: set | None = None) -> dict:
     """One admitted operation: contained permission repair and optional removal.
 
     The caller refreshes ALL common gates immediately before entry. Each
@@ -452,21 +507,38 @@ def mutate(path: Path, tree: dict, deadline: float, *, remove: bool, scratch: bo
     """
     repairs = {}
     own_inode_updates = {}
+    original_counts = population(tree, deadline)
+    remaining = original_counts.copy()
 
-    def matches(current: os.stat_result, expected: os.stat_result) -> bool:
-        expected_signature = signature(expected)
+    def matches(current: os.stat_result, expected: os.stat_result, *, strict: bool = False) -> bool:
+        key = identity(expected)
+        if stable_leaf(current) != stable_leaf(expected):
+            return False
+        if stat.S_ISDIR(expected.st_mode):
+            return signature(current) == signature(expected)
         update = own_inode_updates.get(identity(expected))
+        if strict and update is None:
+            return signature(current) == signature(expected)
         if sys.platform == 'darwin':
             if update is None:
-                return signature(current) == expected_signature
-            # Only our own successful unlink permits nlink/ctime movement.
-            return signature(current)[:-2] == expected_signature[:-2] and current.st_nlink == update
-        return signature(current) == (update if update is not None else expected_signature)
+                return leaf_equal(expected, current, original_counts[key], remaining[key], uncertain)
+            if current.st_nlink < remaining[key]:
+                return False
+            if not strict and (current.st_nlink > remaining[key] or update > remaining[key]):
+                if uncertain is not None and current.st_nlink != update:
+                    uncertain.add(key)
+                return True
+            return current.st_nlink == update
+        reference = update if update is not None else expected
+        if strict:
+            return signature(reference) == signature(current)
+        count = remaining[key] if update is not None else original_counts[key]
+        return leaf_equal(reference, current, count, remaining[key], uncertain)
 
     with directory(path.parent, deadline) as parent:
         check(deadline)
         original = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-        if signature(original) != signature(tree['']):
+        if signature(original) != signature(tree['']) or stable_leaf(original) != stable_leaf(tree['']):
             raise Retain('identity_changed_before_mutation')
         mountpoints = mounts(deadline)
 
@@ -475,7 +547,8 @@ def mutate(path: Path, tree: dict, deadline: float, *, remove: bool, scratch: bo
             expected = tree[relative]
             current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             observe('entry')
-            if not matches(current, expected):
+            strict = name in ('.git', '.worktree-guard.json')
+            if not matches(current, expected, strict=strict):
                 raise Retain('tree_changed_before_mutation')
             if str(path / relative) in mountpoints or current.st_dev != original.st_dev:
                 raise Retain('filesystem_boundary')
@@ -486,7 +559,8 @@ def mutate(path: Path, tree: dict, deadline: float, *, remove: bool, scratch: bo
             if stat.S_ISDIR(current.st_mode):
                 fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
                 try:
-                    if signature(os.fstat(fd)) != signature(expected):
+                    opened = os.fstat(fd)
+                    if signature(opened) != signature(expected) or stable_leaf(opened) != stable_leaf(expected):
                         raise Retain('identity_changed')
                     check(deadline)
                     # Repair directories only, through the verified open fd.
@@ -514,10 +588,13 @@ def mutate(path: Path, tree: dict, deadline: float, *, remove: bool, scratch: bo
                     final = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
                 except OSError as exc:
                     raise Retain('identity_changed') from exc
-                if not matches(final, expected) or signature(final) != signature(current):
+                key = identity(expected)
+                if not matches(final, expected, strict=strict) or (signature(current) != signature(final) if strict else
+                        not leaf_equal(current, final, remaining[key], remaining[key], uncertain)):
                     raise Retain('identity_changed')
                 check(deadline)
                 os.unlink(name, dir_fd=parent_fd)
+                remaining[key] -= 1
                 if final.st_nlink > 1:
                     own_inode_updates[identity(expected)] = final.st_nlink - 1
             elif remove:
@@ -526,11 +603,21 @@ def mutate(path: Path, tree: dict, deadline: float, *, remove: bool, scratch: bo
                 # internal hardlinks need neither double counts nor a bypass.
                 leaf = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent_fd)
                 try:
-                    if signature(os.fstat(leaf)) != signature(current):
+                    key = identity(expected)
+                    final = os.fstat(leaf)
+                    if not matches(final, expected, strict=strict) or (signature(current) != signature(final) if strict else
+                            not leaf_equal(current, final, remaining[key], remaining[key], uncertain)):
                         raise Retain('identity_changed')
                     check(deadline)
                     os.unlink(name, dir_fd=parent_fd)
-                    own_inode_updates[identity(expected)] = signature(os.fstat(leaf))
+                    remaining[key] -= 1
+                    after = os.fstat(leaf)
+                    # Never import an outside writer's fields into an own effect.
+                    if stable_leaf(after) != stable_leaf(expected) or after.st_nlink < remaining[key]:
+                        raise Retain('tree_changed_after_unlink')
+                    if uncertain is not None and after.st_nlink != final.st_nlink - 1:
+                        uncertain.add(key)
+                    own_inode_updates[key] = after
                 finally:
                     os.close(leaf)
         visit(parent, path.name, '')
