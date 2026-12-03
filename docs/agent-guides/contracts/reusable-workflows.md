@@ -2987,8 +2987,9 @@ five-second deadline for a family request. Unrelated damage is no longer found
 by that cancel, and a multi-run request can hold the writer longer than five
 seconds. Each run's fence still replays its source's history until PR2; fence
 cost is not flat. The unfinished-run cap, native journal bounds and compatibility
-readers remain unchanged. Member-only capture still uses its existing certificate
-until its separate targeted-selection change.
+readers remain unchanged. Member-only capture uses the same selected-task owner
+lookup for exactly its carrier and visits, excluding the source, siblings and
+ordinary descendants from its captured native set.
 
 Before returning a retained inventory it proves absence over every column of the
 matched retained Coding/document tables, including shared catalog/authority,

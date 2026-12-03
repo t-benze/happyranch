@@ -24,19 +24,32 @@ def capture_member_cancel(org: Any, conn: sqlite3.Connection, run_id: str, captu
     """
     from runtime.orchestrator.run_step import _RootWorktreeTransitions
     from runtime.workflows.sequential_cancel import _controls
+    from runtime.workflows.sequential_cancel_selection import planning_scope, select_cancel
     from runtime.workflows.sequential_mixed_history import read_mixed_write_history_uncommitted
 
     budget = _ReadBudget()
     with _sql_budget(conn, budget):
         run = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))[0]
-        history = read_mixed_write_history_uncommitted(conn, org_slug=org.slug,
-            task_id=run['carrier_task_id'], budget=_ReadBudget(deadline=budget.deadline),
-            retained_budget=_Budget()).task_history
-        keys = {key for key, kind, _, instance in history.owners
-            if instance == run_id and kind in ('seq_carrier', 'seq_visit')}
-        tasks = {row[0]: dict(zip(history.task_columns, row, strict=True)) for row in history.tasks if row[0] in keys}
-        controls, _ = _controls(org, conn, run['carrier_task_id'], tasks, budget)
-        owners = CancelOwners.capture(org, conn, tasks, history, budget, saved=None, retained_cancelled=False)
+        with planning_scope(conn, budget):
+            selection = select_cancel(conn, org_slug=org.slug,
+                task_id=run['carrier_task_id'], cascade=True, budget=budget)
+            if selection is not None:
+                history = selection.history
+                keys = {key for key, kind, _, instance in history.owners
+                    if instance == run_id and kind in ('seq_carrier', 'seq_visit')}
+                tasks = {key: row for key, row in selection.tasks.items() if key in keys}
+                controls, _ = _controls(org, conn, selection.roots[run['carrier_task_id']], tasks, budget, targeted=True)
+                owners = CancelOwners.capture(org, conn, tasks, history, budget, saved=None,
+                    retained_cancelled=False, targeted=True)
+        if selection is None:
+            history = read_mixed_write_history_uncommitted(conn, org_slug=org.slug,
+                task_id=run['carrier_task_id'], budget=_ReadBudget(deadline=budget.deadline),
+                retained_budget=_Budget()).task_history
+            keys = {key for key, kind, _, instance in history.owners
+                if instance == run_id and kind in ('seq_carrier', 'seq_visit')}
+            tasks = {row[0]: dict(zip(history.task_columns, row, strict=True)) for row in history.tasks if row[0] in keys}
+            controls, _ = _controls(org, conn, run['carrier_task_id'], tasks, budget)
+            owners = CancelOwners.capture(org, conn, tasks, history, budget, saved=None, retained_cancelled=False)
         # Capture owns uncertainty; a known live original awaits observation.
         owners.attach(_RootWorktreeTransitions(), captures)
         budget.check()

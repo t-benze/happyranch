@@ -5457,6 +5457,14 @@ ordinary and original-settlement modes: exact member stamps, source cause and
 proof bytes retained, and idempotent replay. NativeTerminalSettlementTests owns
 proof-before-fence order, typed-only containment, raw propagation and Pause
 acknowledgment; those keepers remain required on the final head.
+`--s6b=targeted_member` refuses global original-invocation enumeration, captures
+only the addressed run's genuine object/control, preserves source/sibling rows,
+and checks rollback and index removal.
+`NativeTerminalSettlementTests.test_member_stop_keeps_original_proofs_and_other_members`
+drives the real private provider body through the Founder member-stop route
+before native exit, with callback-before and callback-after cases. Original
+terminal/outer hooks and the sweep finish only that run; callback bytes, source
+and sibling remain unchanged.
 
 ## Org secrets focused checks
 

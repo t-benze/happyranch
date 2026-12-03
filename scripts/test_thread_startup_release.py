@@ -5172,6 +5172,63 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(native['status'], 'pending')
         self.assertIsNone(native['current_session_id'])
 
+    async def test_member_stop_keeps_original_proofs_and_other_members(self) -> None:
+        import asyncio
+        import base64
+        from runtime.daemon.routes.tasks import cancel_task, CancelBody
+        summary = json.dumps(dict(format='workflow-sequential-callback@2', outcome='done',
+            content_base64=base64.b64encode(b'{"report":"original"}').decode('ascii'), findings=[]),
+            sort_keys=True, separators=(',', ':'))
+        for callback_first in (False, True):
+            with self.subTest(callback_first=callback_first):
+                observed = {}
+                def source_inspect(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+                    original = org.db.admit_task_completion_callback
+                    def callback(**kwargs: Any) -> Any:
+                        if kwargs['task_id'] == 'TASK-terminal':
+                            return original(**kwargs)
+                        observed['before'] = snapshot()
+                        value = original(**kwargs) if callback_first else None
+                        # The existing synthetic provider is still inside its
+                        # body: the original terminal/outer hooks have not run.
+                        future = asyncio.run_coroutine_threadsafe(cancel_task(kwargs['task_id'],
+                            CancelBody(cascade=True), org), org.orchestrator._main_loop)
+                        observed['cancel'] = future.result(timeout=20)
+                        if not callback_first:
+                            value = original(**kwargs)
+                        observed['cancelled'] = snapshot()
+                        return value
+                    stack.enter_context(patch.object(org.db, 'admit_task_completion_callback', side_effect=callback))
+                def visit_inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+                    if phase == 'before':
+                        observed['before_proof'] = snapshot()
+                result = await self.scenario(workflow=True, batches=2, visit_fault=False, visit_producer=True,
+                    visit_callback=summary, source_inspect=source_inspect, visit_inspect=visit_inspect, visit_sweep=True)
+                self.assertEqual(result.visit_errors, [])
+                self.assertEqual(result.producer_errors, [])
+                self.assertEqual(result.hook_errors, [])
+                self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+                self.assertTrue(dict(result.visit_evidence)['outer']['positive'])
+                if callback_first:
+                    self.assertEqual(result.callbacks, [True])
+                self.assertEqual(set(observed['cancel']['cancelled']),
+                    {result.ids[0].carrier_task_id, result.ids[0].visit_task_id})
+                columns = result.visit_after['columns']
+                def indexed(snapshot: Any, table: str) -> dict:
+                    return {row[0]: dict(zip(columns[table], row, strict=True)) for row in snapshot[table]}
+                prior = indexed(observed['before'], 'workflow_seq_runs')
+                cancelled = indexed(observed['before_proof'], 'workflow_seq_runs')
+                final = indexed(result.visit_after, 'workflow_seq_runs')
+                self.assertEqual(cancelled[result.ids[0].run_id]['progress'], 'cancelling')
+                self.assertEqual((final[result.ids[0].run_id]['state'], final[result.ids[0].run_id]['terminal_outcome']),
+                    ('finished', 'cancelled'))
+                self.assertEqual(final[result.ids[1].run_id], prior[result.ids[1].run_id])
+                self.assertEqual(indexed(result.visit_after, 'tasks')['TASK-terminal'],
+                    indexed(observed['before'], 'tasks')['TASK-terminal'])
+                self.assertEqual(result.visit_after['task_results'], observed['cancelled']['task_results'],
+                    'proof, finish and duplicate sweep must preserve the callback bytes')
+                self.assertEqual(result.visit_after['workflow_seq_controls'], observed['cancelled']['workflow_seq_controls'])
+
     async def test_source_proofs_precede_refused_publication(self) -> None:
         from runtime.workflows.sequential_engine import SequentialRefusal
         for batches in (1, 3):

@@ -263,7 +263,8 @@ Unrelated whole-family damage is no longer discovered by this cancel. Each
 run's fence still reads its source's history until PR2, so fence cost still grows.
 The run cap and native journal limits stay. Retained/engine-1/old-layout families
 select their unchanged compatibility path before mutation; refusal never causes
-fallback. Member-only capture retains its existing certificate for now.
+fallback. Member-only capture uses the same lookup for exactly its own carrier
+and visits; source, siblings and ordinary descendants stay outside its set.
 
 Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
 It is process memory only, bounded to256 run entries per org/DB object, lost

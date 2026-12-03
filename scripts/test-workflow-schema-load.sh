@@ -135,7 +135,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'selection_terminal_path', 'selection_retained', 'selection_cycle',
     'selection_missing', 'selection_cross_root', 'targeted_planning',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic',
-    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source')
+    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     s6b_case = sys.argv[1].split('=', 1)[1]
@@ -6180,7 +6180,39 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     for case in (S6B_CASES if s6b_case or not sys.argv[1:] else ()):
         if s6b_case not in (None, 'all', case):
             continue
-        if case == 'targeted_source':
+        if case == 'targeted_member':
+            from runtime.workflows.sequential_cancel_owners import capture_member_cancel
+            with s6fixture(hold=False) as f:
+                originals, stopped = [], []
+                for ids in f.batch_ids:
+                    task = f.db.get_task(ids.visit_task_id)
+                    invocation = TaskInvocation(f.org.orchestrator, task, task.assigned_agent,
+                        'targeted-member-' + ids.visit_id, owner='sequential', workflow_dispatcher=f.dispatcher)
+                    invocation.prepare()
+                    invocation.cancel_control = lambda key=task.id: stopped.append(key)
+                    originals.append(invocation)
+                class IndexedOnly(dict):
+                    def items(self):
+                        raise AssertionError('member capture scanned all original identities')
+                    def values(self):
+                        raise AssertionError('member capture scanned all original objects')
+                store = f.db._task_pause_store
+                store._live = IndexedOnly(store._live)
+                before = tuple(f.conn.iterdump())
+                capture = f.org.workflow_authority.capture_admission()
+                with f.org.workflow_authority.admission_writer(capture) as conn, ExitStack() as captures:
+                    member = capture_member_cancel(f.org, conn, f.ids.run_id, captures)
+                    assert member['owners'].originals == {originals[0].identity: ('seq_visit', originals[0])}
+                    assert [item[0] for item in member['controls']] == [f.ids.visit_task_id]
+                    assert len(originals[0]._sequential_cancel_owners) == 1
+                    assert not getattr(originals[1], '_sequential_cancel_owners', ())
+                    assert stopped == [] and member['owners'].incomplete
+                assert tuple(f.conn.iterdump()) == before and stopped == [] and s6queue(f) == []
+                assert all(not getattr(inv, '_sequential_cancel_owners', ()) for inv in originals)
+                store.remove_live(originals[0])
+                assert store.live_for_task(originals[0].task.id) == () and store.live_for_task(originals[1].task.id) == ((originals[1].identity, originals[1]),)
+                print('PASS targeted member exact original/control; source/sibling excluded; indexed lookup and rollback', flush=True)
+        elif case == 'targeted_source':
             from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
             for status, settlement in product(('failed', 'cancelled', 'superseded'), (False, True)):
                 with s6fixture() as f:

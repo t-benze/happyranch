@@ -686,7 +686,8 @@ before mutation, with no error-triggered fallback. Unrelated whole-family damage
 is no longer certified by a pure engine-2 cancel, and several run fences may
 hold the writer beyond five seconds total. The run cap, native journals and
 run replay of the source's history remain unchanged until their later PRs.
-Member-only capture remains on its existing certificate pending its own change.
+Member-only capture uses the same lookup for exactly its carrier and visits;
+source, sibling runs and ordinary descendants remain outside that native set.
 A state/selection/observation change is not damaged history: only explicitly
 classified SequentialRefusal codes gain containment. A cancelled run's committed
 finish invokes the continuation in original-settlement mode, including other
