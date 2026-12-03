@@ -4349,8 +4349,11 @@ Renewal scheduling alone owns no residue. No CA private-key contents are read
 or restored, and ordinary materializer/installer residue rules stay unchanged.
 
 Active UFW migration names both source subnet and destination address for each
-owned TCP/UDP tuple. It refuses a pre-existing tuple at the new binding before
-claiming it, preserves foreign rules, and brackets each forward/undo native
+owned TCP/UDP tuple. Fresh kernel address/interface/prefix selection must match
+capture before planning and before each forward tuple; missing or changed
+evidence refuses before that effect. Compensation uses the recorded prior
+binding and verifies its exact native rules. It refuses a pre-existing tuple at
+the new binding before claiming it, preserves foreign rules, and brackets each forward/undo native
 effect with a durable refresh audit intent/outcome. Fresh terminal verification
 reads the actual selected generation's owned rules again; receipt or CLI success
 alone cannot reopen admission. The existing native worker fixture exercises

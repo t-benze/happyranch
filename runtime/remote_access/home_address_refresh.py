@@ -1081,6 +1081,8 @@ class HomeAddressRefresh:
         old = None if record['old'] is None else FirewallRecord.parse(record['old'])
         new = None if record['new'] is None else FirewallRecord.parse(record['new'])
         if not undo:
+            if self._selection() != self.record['selection']:
+                raise RefreshRefused()
             available = home_firewall.host_firewall.observe_ufw(timeout=self._budget(2)).availability
             if available in ('absent', 'inactive'):
                 if old is not None and any(state in ('added', 'add_intent', 'remove_intent', 'unverified')
@@ -1110,6 +1112,8 @@ class HomeAddressRefresh:
                 if not owned or undo and not record[key][index]:
                     continue
                 self._budget()
+                if not undo and self._selection() != self.record['selection']:
+                    raise RefreshRefused()
                 if not undo and action == 'add' and not record[key][index]:
                     observed = home_firewall._ufw('inspect', spec.subnet, address, index,
                         timeout=self._budget(8), deadline=self.deadline, custody_fd=self.directory)

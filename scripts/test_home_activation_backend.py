@@ -3018,6 +3018,249 @@ def test_refresh_complete_generation_and_stable_authority(refresh_composition: A
                    and effects[i+1]['outcome'] == 'succeeded' for i in range(0, len(effects), 2))
 
 
+@pytest.mark.parametrize('direction,operation,index,cut', [
+    (direction, operation, index, cut)
+    for direction in ('forward', 'undo') for operation in ('new', 'old') for index in range(2)
+    for cut in (('before-intent', 'after-intent', 'before-effect', 'readback', 'lost-reply', 'no-effect')
+                if direction == 'forward' else ('before-effect', 'readback', 'lost-reply', 'no-effect'))])
+def test_refresh_firewall_effect_recovers_prior_generation(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, direction: str, operation: str, index: int, cut: str) -> None:
+    """D6/U: each native tuple and second compensation failure retains undo.
+
+    Observable: durable intent at the native boundary; exact old rules and full
+    disk/loaded generation after a fresh-owner recovery, with a terminal/open
+    record and no remint or CA/identity change. Regression: omit an intent,
+    trust CLI exit without effect/readback, lose undo after a second failure,
+    or skip old-rule restoration/new-rule cleanup. The migration success table
+    does not interrupt individual rules or their compensation. Shared journal
+    IO cuts are already covered, so undo does not duplicate that writer table.
+    NativeUFW uses the shipped worker/distro matcher; no production test seam.
+    """
+    from copy import deepcopy
+    from runtime.remote_access import headscale_service, home_address_refresh as refresh, home_firewall
+    from runtime.remote_access.home_activation import HomeActivationStore
+    from runtime.remote_access.home_headscale import LANInterface, LANDefaultRoute
+    from scripts.test_home_firewall import NativeUFW
+    v = refresh_composition
+    native = NativeUFW(v, monkeypatch)
+    v.head.dial_ip = '192.168.1.40'
+    monkeypatch.setattr(headscale_service, 'collect_lan_inventory', lambda: (
+        (LANInterface(2, True, False, (v.head.dial_ip,), (24,)),),
+        (LANDefaultRoute(2, v.head.dial_ip),)))
+    backend = h.HomeActivationBackend(io=v.io)
+    with backend._transactions.locked():
+        backend._firewall().enable()
+    v.head.dial_ip = '192.168.1.41'
+    native.bindings.add(('192.168.1.0/24', v.head.dial_ip))
+    # Same reserved tag/port with another destination, plus an unrelated rule:
+    # exact tuple ownership must not collapse into comment-only cleanup.
+    native.rules.extend((native.rule(28443, 'tcp', address='192.168.1.99'),
+                         native.rule(65000, 'tcp', comment='operator-managed')))
+    rules = deepcopy([vars(rule) for rule in native.rules])
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    loaded, mints, trust = deepcopy(v.loaded), list(v.mints), v.trust.load()
+    target_ip = '192.168.1.41' if operation == 'new' else '192.168.1.40'
+    key = 'added' if operation == 'new' else 'removed'
+    target_action = ('add' if operation == 'new' else 'remove') if direction == 'forward' else (
+        'remove' if operation == 'new' else 'add')
+    write, ufw, firewall = refresh.HomeAddressRefresh._write_record, home_firewall._ufw, refresh.HomeAddressRefresh._firewall
+    verify, cli, match = refresh.HomeAddressRefresh._verify, native.cli, native.Rule.match
+    reached, after_cli, unverified, intents = [], [], [], []
+    in_undo = False
+    selected = False
+
+    def fail() -> None:
+        reached.append((direction, operation, index, cut))
+        raise Crash()
+
+    def writing(self: Any) -> None:
+        previous = refresh.read_record(self.io)
+        chosen = (not reached and direction == 'forward' and previous is not None
+                  and not previous['firewall'].get(key, [False, False])[index]
+                  and self.record['firewall'].get(key, [False, False])[index])
+        if chosen and cut == 'before-intent':
+            fail()
+        write(self)
+        if chosen and cut == 'after-intent':
+            fail()
+
+    def applying(self: Any, *, undo: bool) -> None:
+        nonlocal in_undo
+        in_undo = undo
+        try:
+            firewall(self, undo=undo)
+        finally:
+            in_undo = False
+
+    def command(action: str, subnet: str, address: str, port_index: int, **kw: Any) -> dict:
+        nonlocal selected
+        selected = (not reached and in_undo == (direction == 'undo')
+                    and (action, address, port_index) == (target_action, target_ip, index))
+        try:
+            if selected:
+                intents.append(refresh.read_record(v.io)['firewall'][key][index])
+            if selected and cut == 'before-effect':
+                fail()
+            if selected and cut == 'no-effect':
+                reached.append((direction, operation, index, cut))
+                native.discard_added_rule = action == 'add'
+                native.keep_deleted_rule = action == 'remove'
+            result = ufw(action, subnet, address, port_index, **kw)
+            if selected and cut == 'no-effect':
+                unverified.append(result)
+            if selected and cut == 'lost-reply':
+                fail()
+            return result
+        finally:
+            native.discard_added_rule = native.keep_deleted_rule = False
+            selected = False
+
+    def effect(*args: Any, **kw: Any) -> None:
+        try:
+            cli(*args, **kw)
+        finally:
+            if selected and cut == 'readback':
+                after_cli.append(True)
+
+    def matching(left: Any, right: Any) -> int:
+        if selected and after_cli and not reached and cut == 'readback':
+            fail()
+        return match(left, right)
+
+    def checking(self: Any, receipt: Any, *, old: bool) -> None:
+        verify(self, receipt, old=old)
+        if direction == 'undo' and not old:
+            raise OSError('synthetic forward failure to reach compensation')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(refresh.HomeAddressRefresh, '_write_record', writing)
+        fault.setattr(refresh.HomeAddressRefresh, '_firewall', applying)
+        fault.setattr(refresh.HomeAddressRefresh, '_verify', checking)
+        fault.setattr(home_firewall, '_ufw', command)
+        fault.setattr(native, 'cli', effect)
+        fault.setattr(native.Rule, 'match', matching)
+        if cut == 'no-effect':
+            assert v.refresh_call() == {'outcome': 'uncertain' if direction == 'undo' else 'rolled_back'}
+        else:
+            with pytest.raises(Crash):
+                v.refresh_call()
+    assert reached == [(direction, operation, index, cut)], 'selected firewall cut was not reached'
+    if cut not in ('before-intent', 'after-intent'):
+        assert intents == [True], 'native effect preceded durable intent'
+    assert not unverified, 'native effect without exact readback was acknowledged'
+    record = refresh.read_record(v.io)
+    if cut == 'no-effect' and direction == 'forward':
+        assert record['phase'] == 'rolled_back' and v.fence.read()['state'] == 'open'
+    else:
+        assert record['phase'] not in ('committed', 'rolled_back') and v.fence.read()['state'] == 'closed'
+        v.receipts = HomeActivationStore(root=v.root, root_owner=v.io.root_owner)
+        v.lifecycle = h.HelperLifecycleBackend(v.io)
+        assert v.refresh_call() == {'outcome': 'rolled_back'}, v.refresh_errors
+    assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+    assert sorted(map(repr, (vars(rule) for rule in native.rules))) == sorted(map(repr, rules))
+    assert v.loaded == loaded and v.receipts.current() == v.initial
+    assert v.mints == mints and v.trust.load() == trust and not v.renewals
+    final = refresh.read_record(v.io)
+    assert final['phase'] == 'rolled_back' and final['operation_id'] == record['operation_id']
+    assert final['firewall']['added'] == final['firewall']['removed'] == [False, False]
+    assert v.fence.read()['state'] == 'open'
+
+
+@pytest.mark.parametrize('case,index', [('untagged', 0), ('foreign-comment', 1), ('deny', 0), ('log', 1),
+                                       ('inactive', 0), ('absent', 1), ('subnet-rejected', 0),
+                                       ('subnet-between-rules', 1)])
+def test_refresh_firewall_inspection_race_preserves_foreign_rules(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, case: str, index: int) -> None:
+    """R7-D7/D8: late collision/activity/subnet evidence cannot yield ready.
+
+    Observable: the worker reaches a fresh post-inspection rule set; no
+    colliding add is issued, all foreign rule fields survive, and prior disk,
+    loaded state and ownership recover. Unknown old-rule availability stays
+    closed until native observation returns. Regression: trust only refresh's
+    first inspection, delete by comment/port alone, or turn old ownership into
+    a skip. Existing collision/inactive rows fail before this reached race.
+    Fixed reserved-tag exact matches retain existing F3 ownership semantics;
+    these cases specifically exercise unowned comment/action/log shapes.
+    All substitutions are existing native fixture boundaries, no product seam.
+    """
+    from copy import deepcopy
+    import errno
+    from runtime.remote_access import headscale_service, home_address_refresh as refresh, home_firewall
+    from runtime.remote_access.home_headscale import LANInterface, LANDefaultRoute
+    from scripts.test_home_firewall import NativeUFW
+    v = refresh_composition
+    native = NativeUFW(v, monkeypatch)
+    v.head.dial_ip = '192.168.1.40'
+    monkeypatch.setattr(headscale_service, 'collect_lan_inventory', lambda: (
+        (LANInterface(2, True, False, (v.head.dial_ip,), (24,)),),
+        (LANDefaultRoute(2, v.head.dial_ip),)))
+    backend = h.HomeActivationBackend(io=v.io)
+    with backend._transactions.locked():
+        backend._firewall().enable()
+    v.head.dial_ip = '192.168.1.41'
+    native.bindings.add(('192.168.1.0/24', v.head.dial_ip))
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    loaded = deepcopy(v.loaded)
+    old_rules = deepcopy([vars(rule) for rule in native.rules])
+    commands = len(native.commands)
+    ufw, firewall = home_firewall._ufw, refresh.HomeAddressRefresh._firewall
+    reached, foreign = [], []
+
+    def command(action: str, subnet: str, address: str, port_index: int, **kw: Any) -> dict:
+        result = ufw(action, subnet, address, port_index, **kw)
+        if (case == 'subnet-between-rules' and not reached
+                and (action, address, port_index) == ('add', '192.168.1.41', 0)):
+            assert result['mutated'] and result['active']
+            reached.append(True)
+            fault.setattr(home_firewall, 'selected_subnet', lambda address: None)
+        elif (case != 'subnet-between-rules' and not reached
+                and action == 'inspect' and address == '192.168.1.41' and port_index == index):
+            assert result['active'] and result['states'][index] == 'missing'
+            reached.append(True)
+            if case in ('inactive', 'absent'):
+                native.active = False
+                if case == 'absent':
+                    native.lock_error = errno.ENOENT
+            else:
+                port, protocol = ((28443, 'tcp'), (23478, 'udp'))[index]
+                rule = native.rule(port, protocol, address=address,
+                    comment='' if case == 'untagged' else 'operator-managed' if case == 'foreign-comment'
+                    else 'happyranch-home-headscale', action='deny' if case == 'deny' else 'allow', log=case == 'log')
+                foreign.append(deepcopy(vars(rule)))
+                native.rules.append(rule)
+        return result
+
+    def applying(self: Any, *, undo: bool) -> None:
+        if not undo and case == 'subnet-rejected':
+            reached.append(True)
+            # Initial capture, cancellation and route binding were valid. The
+            # firewall's independent kernel-prefix lookup now loses evidence.
+            fault.setattr(home_firewall, 'selected_subnet', lambda address: None)
+        firewall(self, undo=undo)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(home_firewall, '_ufw', command)
+        fault.setattr(refresh.HomeAddressRefresh, '_firewall', applying)
+        result = v.refresh_call()
+    assert reached == [True], 'late firewall boundary was not reached'
+    if case in ('inactive', 'absent'):
+        assert not native.active and native.lock_error == (errno.ENOENT if case == 'absent' else None)
+        assert result == {'outcome': 'uncertain'} and v.fence.read()['state'] == 'closed'
+        assert refresh.read_record(v.io)['phase'] not in ('committed', 'rolled_back')
+        assert refresh.read_record(v.io)['firewall']['removed'] == [False, False]
+        native.active, native.lock_error = True, None
+        assert v.refresh_call() == {'outcome': 'rolled_back'}, v.refresh_errors
+    else:
+        assert result == {'outcome': 'rolled_back'}, v.refresh_errors
+    assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+    assert v.loaded == loaded and v.receipts.current() == v.initial
+    assert sorted(map(repr, (vars(rule) for rule in native.rules))) == sorted(map(repr, old_rules + foreign))
+    assert not any(args[1] == 'allow' and args[args.index('to') + 1] == '192.168.1.41'
+                   and args[args.index('port') + 1] == str(((28443, 'tcp'), (23478, 'udp'))[index][0])
+                   for args in native.commands[commands:])
+    assert refresh.read_record(v.io)['phase'] == 'rolled_back' and v.fence.read()['state'] == 'open'
+
+
 @pytest.mark.parametrize('case', ['unchanged', 'no-route', 'ecmp', 'down', 'unknown-interface', 'non-private'])
 def test_refresh_requires_changed_unique_kernel_address(refresh_composition: Any, case: str) -> None:
     """R2: refresh rejects unusable or unchanged host inventory before effects.
