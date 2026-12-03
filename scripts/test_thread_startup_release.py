@@ -3858,7 +3858,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                        visit_diagnostic_payload: bool = False, visit_inspect: Any = None,
                        visit_callback: str | None = None, source_inspect: Any = None,
                        batches: int = 1, visit_producer: bool = False, visit_outcome: str = '',
-                       visit_sweep: bool = False) -> Any:
+                       visit_sweep: bool = False, visit_failure: str = '') -> Any:
         import asyncio
         from runtime.platform.linux_systemd import _LaunchState
         from runtime.models import TaskRecord
@@ -4046,20 +4046,37 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                                         return original_run(request, on_terminal=observed_hook, **kwargs)
                                     def execute(**kwargs: Any) -> Any:
                                         visit_body(kwargs['running'])
-                                        return ExecutorResult(success=True, duration_seconds=0, session_id=visit.session_id)
+                                        return ExecutorResult(success=not visit_failure, duration_seconds=0,
+                                            session_id=visit.session_id, returncode=-9 if visit_failure == 'killed' else
+                                                1 if visit_failure == 'failed' else None,
+                                            error='timed out' if visit_failure == 'timeout' else None)
                                     visit.prompt_reader = lambda: 'Synthetic proof regression'
                                     org.orchestrator._host_supervisor = supervisor
                                     org.sessions.set_active(visit.task.id, visit.agent, visit.session_id)
                                     with patch.object(supervisor, 'run', side_effect=producer_run):
-                                        try:
-                                            await asyncio.to_thread(org.orchestrator._run_agent_launch_contained,
+                                        def build_spec(**kwargs: Any) -> Any:
+                                            if visit_failure == 'prelaunch':
+                                                raise RuntimeError('synthetic prelaunch failure')
+                                            return spec
+                                        if visit_failure == 'prelaunch':
+                                            visit.unsettled = True  # Original uncertainty, no native launch.
+                                        def produce(*args: Any, **kwargs: Any) -> Any:
+                                            result = org.orchestrator._run_agent_launch_contained(
                                                 task_id=visit.task.id, agent_name=visit.agent, workspace=Path(scratch),
                                                 provider='synthetic', model_name=None, reasoning_effort=None,
-                                                executor=SimpleNamespace(build_launch_spec=lambda **_: spec, run=execute),
+                                                executor=SimpleNamespace(build_launch_spec=build_spec, run=execute),
                                                 session_id=visit.session_id, full_prompt='Synthetic proof regression',
                                                 timeout_seconds=30, on_started=visit.started, on_throttle_event=None,
                                                 pre_launch_integrity_validator=lambda: None,
                                                 recovery_launch_validator=lambda: None)
+                                            return result, None
+                                        try:
+                                            if visit_failure:
+                                                with patch.object(org.orchestrator, '_run_agent_impl', side_effect=produce):
+                                                    await asyncio.to_thread(org.orchestrator._run_agent, visit.task.id,
+                                                        visit.agent, 'Synthetic failed session', runtime_session_id=visit.session_id)
+                                            else:
+                                                await asyncio.to_thread(produce)
                                         except BaseException as exc:
                                             producer_errors.append(exc)
                                 else:
@@ -4410,6 +4427,56 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((own['state'], own['progress']), ('running', 'result_pending_settlement'))
                     self.assertTrue(any('waiting for source fence' in line for line in messages), messages)
                     self.assertFalse(any('sweep_failed' in line for line in messages), messages)
+
+    async def test_failed_timeout_and_killed_results_keep_proofs_before_definition_read(self) -> None:
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        for failure in ('failed', 'timeout', 'killed'):
+            with self.subTest(result=failure):
+                reads, observed = [], {}
+                def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+                    if phase == 'after':
+                        observed['reason'] = outcome.terminal_reason.value
+                        def unavailable(*args: Any, **kwargs: Any) -> None:
+                            reads.append({row[0] for row in org.db.execute(
+                                'SELECT kind FROM workflow_seq_evidence WHERE visit_id=?', (result_visit[0],))})
+                            raise SequentialRefusal('synthetic_definition_unavailable')
+                        result_visit = [org.db.execute('SELECT id FROM workflow_seq_visits WHERE task_id=?',
+                            (visit.task.id,)).fetchone()[0]]
+                        stack.enter_context(patch.object(org.workflow_sequential_dispatch, '_entry', side_effect=unavailable))
+                    elif phase == 'settled':
+                        observed['latched'] = getattr(visit, 'sequential_failure', False)
+                        observed['cleanup_failed'] = visit.move_reservation.cleanup_failed
+                result = await self.scenario(workflow=True, visit_fault=False, visit_producer=True,
+                    visit_failure=failure, visit_inspect=inspect)
+                self.assertEqual(result.producer_errors, [])
+                self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'},
+                    'a non-success original session must keep terminal and outer proof despite unavailable definition')
+                self.assertEqual(observed['reason'], 'timeout' if failure == 'timeout' else 'failure')
+                self.assertTrue(observed['latched'], 'exercise the actual _run_agent failure wrapper')
+                self.assertFalse(observed['cleanup_failed'])
+                self.assertEqual(result.visit_errors, [])
+                self.assertTrue(reads)
+                self.assertTrue(all(kinds == {'terminal', 'outer'} for kinds in reads), reads)
+                self.assertEqual(result.visit_after['journal']['entries'], [])
+
+    async def test_prelaunch_unknown_keeps_unknown_without_session_proof(self) -> None:
+        result = await self.scenario(workflow=True, visit_fault=False, visit_producer=True, visit_failure='prelaunch')
+        self.assertEqual(result.producer_errors, [])
+        self.assertEqual(result.visit_errors, [])
+        self.assertEqual(result.visit_evidence, [])
+        entries = [entry for entry in result.visit_after['journal']['entries'] if entry['task_id'] == result.ids[0].visit_task_id]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]['phase'], 'unknown')
+        self.assertTrue(entries[0]['context']['execution_unknown'])
+        columns = result.visit_after['columns']['workflow_seq_visits']
+        visit = dict(zip(columns, result.visit_after['workflow_seq_visits'][0], strict=True))
+        self.assertIsNone(visit['session_id'])
+        self.assertIsNone(visit['result_id'])
+        columns = result.visit_after['columns']['tasks']
+        native = next(dict(zip(columns, row, strict=True)) for row in result.visit_after['tasks']
+            if row[0] == result.ids[0].visit_task_id)
+        self.assertEqual(native['status'], 'pending')
+        self.assertIsNone(native['current_session_id'])
 
     async def test_source_proofs_precede_refused_publication(self) -> None:
         from runtime.workflows.sequential_engine import SequentialRefusal

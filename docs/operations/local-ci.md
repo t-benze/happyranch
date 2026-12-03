@@ -450,6 +450,12 @@ The e keeper authenticates both proofs and observes a waiting diagnostic without
 calling acceptance under a terminal source. Its adjacent case creates a genuine
 prior native cancel fence, refuses the full source fence and requires the same
 continuation wake (without a later sweep) to finish only that fenced run.
+The f cases drive the real `_run_agent` failure-finally wrapper around the native
+producer for synthetic nonzero, timeout and rc=-9 executor results. A definition
+read refusal installed after terminal COMMIT is first reached only after outer
+COMMIT; both proofs and the clean original close survive. A separate original
+prelaunch-unknown/build-failure case keeps an unknown journal entry with no visit
+terminal/outer proof, bound SID, callback result or completed native task.
 The same selection checks maximum legal cleanup-observation cardinalities and
 paths plus large receipt collections against the unchanged native metadata cap.
 The retired Python unit suite, general integration suite, full workflow schema

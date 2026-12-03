@@ -680,6 +680,15 @@ same wake to drain that source's already-fenced runs from their original proofs.
 Unfenced members stay unfinished; no source wake or new acceptance follows that
 refusal. Unexpected and post-commit fence failures retain their handling.
 
+Non-success original executions (failed, timed out or killed executor results)
+use the same original terminal/outer proof path. Failure observation reads the
+engine-2 selection by key. For a committed attempt with safe outer cleanup,
+`settle_failure` authenticates its stored terminal proof before any definition
+read and lets the original native close/release and outer writer run. A missing
+or foreign terminal proof grants no fast path; prelaunch uncertainty keeps its
+original unknown disposition and creates no successful session or visit proof.
+Retained engine-1 failure handling and no-launch dispositions remain unchanged.
+
 Run identity stays U3b's identity of org/source principal/operation key. Carrier
 and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
 `[run_id,"visit",1]` respectively; collisions refuse. The single business COMMIT
