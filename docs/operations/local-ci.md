@@ -877,11 +877,17 @@ terminal races and mixed-owner delivery/refusal. Mixed-owner delivery is isolate
 at its existing return boundary; these checks do not prove workflow history or
 native containment. The reused fixture creates final-v2 storage with the real
 fresh-org initializer before attachment and checks the complete layout, foreign
-keys, marker and all three current registered definitions. The existing subtree
-table retains native status/audit outcomes for point/cascade cancellation. The
+keys, marker and all three current registered definitions. The subtree
+checks retain native status/audit outcomes for point/cascade cancellation and
+cover a 513-task ordinary subtree for both modes. An unrelated damaged owner
+outside the walked subtree no longer refuses ordinary cancellation; the matching
+inside-subtree case still refuses with an exact dump and empty queue.
+The complete schema shape and marker remain required without a whole-history
+read. Retained selected and mixed workflow paths keep their existing ceilings. The
 categorical log table includes a real malformed definition on a seeded current
 sequential owner: exact sequential 409/body,
-unchanged DB/task, one warning with exception classes, no private value,
+unchanged DB/task, one warning with a closed cause and integer journal charge,
+no exception class, authority code or private value,
 `input_value`, traceback or stack. Partial/foreign/altered storage and bad-marker
 cases retain complete-reader refusal and sequential route refusal with the
 entire database unchanged and no parent wake. The old Coding writer sub-assertion

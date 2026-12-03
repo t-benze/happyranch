@@ -24,7 +24,7 @@ def has_sequential_descendant(org: Any, task_id: str) -> bool:
     budget = _ReadBudget()
     with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
         return any(selected_owner(conn, key, org.slug)[0] in _KINDS
-                   for key in _closure(conn, task_id, budget))
+                   for key in _closure(conn, task_id, budget, maximum=None))
 
 
 def _tasks(history: MixedTaskHistory, budget: _ReadBudget) -> dict[str, dict]:

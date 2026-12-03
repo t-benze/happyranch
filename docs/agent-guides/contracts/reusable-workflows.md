@@ -2945,6 +2945,17 @@ parents/children and complete workflow families, max512 tasks, original namespac
 owner, cycle, orphan and INTEGER-result checks. Selected v2 runs use the group-1
 scoped replay and complete selected settings chains in the same snapshot.
 
+Founder cancellation of an ordinary task first walks only its descendant subtree,
+including terminal dependency paths, authenticating each walked ownership mark.
+That discovery and its post-lock ordinary recheck use the existing read meter
+without a 512-task ceiling. A reached sequential mark selects the atomic mixed
+workflow cancellation; no reached sequential mark retains ordinary stamping and
+post-commit delivery. The ordinary recheck validates the complete schema shape
+and sequential version marker without replaying unrelated workflow history.
+Damaged ownership outside that subtree does not refuse it; damaged walked
+ownership still refuses before any stamp or Stop. Retained selected cancellation
+and the mixed writer certificate below retain their existing 512-task ceilings.
+
 Before returning a retained inventory it proves absence over every column of the
 matched retained Coding/document tables, including shared catalog/authority,
 mapping, instance/task, submission/result, admission, event and publication links.

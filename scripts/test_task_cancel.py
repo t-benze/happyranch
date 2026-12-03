@@ -119,6 +119,55 @@ async def test_cancel_subtree_notifies_only_topmost_node(org_client: OrgClient, 
     wake.assert_called_once_with(org.orchestrator, "TASK-child")
 
 
+@pytest.mark.parametrize("cascade", [True, False])
+async def test_ordinary_cancel_walk_has_no_family_count_ceiling(org_client: OrgClient, cascade: bool) -> None:
+    org, client = org_client
+    seed(org)
+    descendants = {f"TASK-wide-{index:03d}" for index in range(512)}
+    for task_id in sorted(descendants):
+        org.db.insert_task(TaskRecord(id=task_id, parent_task_id="TASK-child", brief="Synthetic wide branch"))
+    parent = org.db.get_task("TASK-parent")
+    expected = {"TASK-child"} | (descendants if cascade else set())
+    response = await client.post(f"{PREFIX}/tasks/TASK-child/cancel", json={"cascade": cascade})
+    assert response.status_code == 200, response.text
+    assert set(response.json()["cancelled"]) == expected
+    assert org.db.get_task("TASK-parent") == parent
+    for task_id in descendants | {"TASK-child"}:
+        task = org.db.get_task(task_id)
+        assert task.status == (TaskStatus.CANCELLED if task_id in expected else TaskStatus.PENDING)
+        assert (task.cancelled_at is not None) == (task_id in expected)
+        assert [row["action"] for row in org.db.get_audit_logs(task_id)] == (
+            ["task_cancelled"] if task_id in expected else [])
+    assert queued(org) == [(org.slug, "TASK-parent", None)]
+
+
+@pytest.mark.parametrize("inside", [False, True])
+async def test_ordinary_cancel_authenticates_only_walked_owners(org_client: OrgClient, inside: bool) -> None:
+    org, client = org_client
+    seed(org)
+    org.db.insert_task(TaskRecord(id="TASK-damaged", parent_task_id="TASK-child" if inside else "TASK-parent",
+                                 brief="Synthetic damaged ownership"))
+    conn = org.db._conn
+    conn.execute("DELETE FROM workflow_task_ownership WHERE task_id='TASK-damaged'")
+    conn.commit()
+    before = tuple(conn.iterdump())
+    damaged = org.db.get_task("TASK-damaged")
+    response = await client.post(f"{PREFIX}/tasks/TASK-child/cancel", json={})
+    if inside:
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == dict(code="sequential_cancellation_reconciliation_required",
+                                                cause="unclassified", journal_bytes=0)
+        assert tuple(conn.iterdump()) == before
+        assert queued(org) == []
+    else:
+        assert response.status_code == 200, response.text
+        assert response.json()["cancelled"] == ["TASK-child"]
+        assert org.db.get_task("TASK-child").status == TaskStatus.CANCELLED
+        assert org.db.get_task("TASK-parent").status == TaskStatus.IN_PROGRESS
+        assert queued(org) == [], "the unselected live sibling still holds the parent"
+    assert org.db.get_task("TASK-damaged") == damaged
+
+
 async def test_cancel_root_never_notifies_descendant_parents(org_client: OrgClient) -> None:
     org, client = org_client
     seed(org)
