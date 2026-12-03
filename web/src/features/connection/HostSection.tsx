@@ -160,11 +160,15 @@ export function HostSection(): JSX.Element | null {
   // An uncertain action with no successful observation since: the retained snapshot proves nothing.
   const fresh = main.fresh;
   const freshMatches = fresh !== null && snapshot?.observation === 'known' && snapshot.setup === fresh.setup
-    && snapshot.inviteState === fresh.inviteState && snapshot.expiresAt === fresh.expiresAt && snapshot.canReplaceFailed === fresh.canReplaceFailed;
-  const mainUncertain = main.outcome !== null && (!fresh || !freshMatches || (main.outcome.command === 'host.replaceFailed' ? false : main.outcome.command === 'host.retryPolicyRenewal'
+    && snapshot.inviteState === fresh.inviteState && snapshot.expiresAt === fresh.expiresAt && snapshot.canReplaceFailed === fresh.canReplaceFailed && snapshot.addressState === fresh.addressState;
+  const mainUncertain = main.outcome !== null && (!fresh || !freshMatches || (main.outcome.command === 'host.refreshHomeAddress' ? ['unknown', 'stale'].includes(fresh.addressState ?? 'unknown')
+    : main.outcome.command === 'host.replaceFailed' ? false : main.outcome.command === 'host.retryPolicyRenewal'
     ? ['unknown', 'paused'].includes(fresh.setup) : fresh.inviteState === 'unknown'));
   const uncertain = pending === null && (mainUncertain || (uncertainSince !== null && reads.observed <= uncertainSince));
   const view = snapshot ? hostView(snapshot, uncertain, main.partialActive) : null;
+  // A fresh address can prove Refresh eligibility while an older invitation
+  // outcome still leaves its own cleanup/readiness unconfirmed.
+  const addressView = snapshot ? hostView(snapshot, uncertain && !(state.kind === 'ready' && freshMatches)) : null;
   const busy = pending !== null;
 
   const button = (
@@ -241,7 +245,7 @@ export function HostSection(): JSX.Element | null {
   })();
 
   const mainOutcome = main.outcome;
-  const mainControls = view && (view.cancelInvite || view.retryPolicyRenewal || view.recoverInvite || view.replaceFailed || mainOutcome || main.partialActive);
+  const mainControls = view && (view.cancelInvite || view.retryPolicyRenewal || view.recoverInvite || view.replaceFailed || addressView?.refreshHomeAddress || mainOutcome || main.partialActive);
   const mainFailureView = mainOutcome?.failure ? outcomeView(mainOutcome.command, { failure: mainOutcome.failure }, null) : null;
   const cleanupMessage = !main.cleanupUnknown ? null
     : main.pending === 'host.recoverInvite' ? 'connection.host.recoveringUnverified'
@@ -256,7 +260,7 @@ export function HostSection(): JSX.Element | null {
     <Section title={t('connection.host.hostEyebrow')} testId="connection-host" aside={view && <ToneBadge tone={view.tone} label={t(view.badge)} />}>
       {state.kind === 'loading' && <p className="text-text-secondary text-sm">{t('connection.host.loading')}</p>}
       {!snapshot && main.pending && <Notice tone="progress">{t(main.pending === 'host.cancelInvite' ? 'connection.host.cancellingInvite'
-        : main.pending === 'host.replaceFailed' ? 'connection.host.replacingFailed' : main.pending === 'host.retryPolicyRenewal' ? 'connection.host.renewingPolicy' : 'connection.host.recoveringInvite')}</Notice>}
+        : main.pending === 'host.refreshHomeAddress' ? 'connection.host.refreshingHomeAddress' : main.pending === 'host.replaceFailed' ? 'connection.host.replacingFailed' : main.pending === 'host.retryPolicyRenewal' ? 'connection.host.renewingPolicy' : 'connection.host.recoveringInvite')}</Notice>}
       {!snapshot && cleanupMessage && <Notice tone="attention">{t(cleanupMessage)}</Notice>}
       {!snapshot && mainOutcome?.result && <Notice tone="attention" announce>{t('connection.client.resultUnknown', { action: t(ACTION_LABEL[mainOutcome.command]) })}</Notice>}
       {!snapshot && mainOutcome && mainFailureView && <OutcomeNotice testId="connection-host-main-outcome"
@@ -274,20 +278,24 @@ export function HostSection(): JSX.Element | null {
         <div className="space-y-3">
           <h4 ref={headingRef} tabIndex={-1} className="text-base font-semibold break-words">{t(view.title, { name: view.requester ?? '' })}</h4>
           <p className="text-text-secondary text-sm break-words">{t(view.lead)}</p>
-          {state.kind === 'ready' && view.addressChanged && <Notice tone="attention">{t('connection.host.addressChanged')}</Notice>}
+          {state.kind === 'ready' && addressView?.addressNotice && <Notice tone="attention">{t(addressView.addressNotice)}</Notice>}
           {!confirm && mainControls && <Actions>
+            {state.kind === 'ready' && addressView?.refreshHomeAddress && button('host.refreshHomeAddress', t('connection.host.refreshHomeAddress'))}
             {state.kind === 'ready' && view.replaceFailed && button('host.replaceFailed', t('connection.host.replaceFailed'), { variant: 'destructiveOutline' })}
             {view.cancelInvite && button('host.cancelInvite', t('connection.host.cancelInvite'))}
             {view.retryPolicyRenewal && button('host.retryPolicyRenewal', t('connection.host.retryPolicyRenewal'))}
             {view.recoverInvite && button('host.recoverInvite', t('connection.host.recoverInvite'))}
             <Button size="sm" variant="outline" className={WRAP} onClick={checkAgain}>{t('connection.client.checkAgain')}</Button>
           </Actions>}
+          {state.kind === 'ready' && addressView?.refreshHomeAddress && <Hint>{t('connection.client.systemAsks')}</Hint>}
           {main.partialActive && view.requester && <p className="text-sm break-words">{t('connection.host.hTitleRequest', { name: view.requester })}</p>}
           {view.stale && <Notice tone="attention">{t('connection.host.hStale')}</Notice>}
           {outcomeNode}
           {main.pending && <Notice tone="progress">{t(main.pending === 'host.cancelInvite' ? 'connection.host.cancellingInvite'
-            : main.pending === 'host.replaceFailed' ? 'connection.host.replacingFailed' : main.pending === 'host.retryPolicyRenewal' ? 'connection.host.renewingPolicy' : 'connection.host.recoveringInvite')}</Notice>}
-          {mainOutcome?.result && <Notice tone="attention" announce>{t('connection.client.resultUnknown', { action: t(ACTION_LABEL[mainOutcome.command]) })}</Notice>}
+            : main.pending === 'host.refreshHomeAddress' ? 'connection.host.refreshingHomeAddress' : main.pending === 'host.replaceFailed' ? 'connection.host.replacingFailed' : main.pending === 'host.retryPolicyRenewal' ? 'connection.host.renewingPolicy' : 'connection.host.recoveringInvite')}</Notice>}
+          {mainOutcome?.result && <Notice tone="attention" announce>{mainOutcome.command === 'host.refreshHomeAddress'
+            && state.kind === 'ready' && freshMatches && fresh?.addressState === 'current' && fresh.setup === 'ready'
+            ? t('connection.host.refreshCurrent') : t('connection.client.resultUnknown', { action: t(ACTION_LABEL[mainOutcome.command]) })}</Notice>}
           {mainOutcome && mainFailureView && <OutcomeNotice testId="connection-host-main-outcome"
             view={{ ...mainFailureView, retry: false, checkAgain: !mainControls }}
             params={{ action: t(ACTION_LABEL[mainOutcome.command]), name: '' }} onCheckAgain={checkAgain} />}

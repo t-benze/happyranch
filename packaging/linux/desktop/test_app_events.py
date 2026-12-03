@@ -162,7 +162,7 @@ contexts.forEach((c,i)=>c.callbacks=handlers[i].get('message'));
  vm.runInContext('hrAppBridge.admit(hrAppBridge.token)',contexts[1]);
  if(sources.case==='main-host'){
   vm.runInContext("globalThis.hosts=[];happyranchConnection.on('host.stateChanged',raw=>hosts.push(raw));",contexts[0]);
-  for(const [command,code] of [['host.cancelInvite','cancelInviteCompleted'],['host.retryPolicyRenewal','policyRenewalCompleted'],['host.recoverInvite','recoverInviteCompleted'],['host.replaceFailed','replaceFailedCompleted']]){
+  for(const [command,code] of [['host.cancelInvite','cancelInviteCompleted'],['host.retryPolicyRenewal','policyRenewalCompleted'],['host.recoverInvite','recoverInviteCompleted'],['host.replaceFailed','replaceFailedCompleted'],['host.refreshHomeAddress','refreshHomeAddressCompleted']]){
    contexts[0].command=command;
    const before=native.length, count=contexts[0].hosts.length;
    const pending=vm.runInContext("happyranchConnection.call(command,'{}')",contexts[0]);
@@ -176,7 +176,7 @@ contexts.forEach((c,i)=>c.callbacks=handlers[i].get('message'));
    assert.equal(contexts[0].hosts.length,count);
    await vm.runInContext("hrAppBridge.emit('host.stateChanged','new',null,'2')",contexts[1]);
    assert.equal(contexts[0].hosts.at(-1),'new');
-   for(const category of ['failed','refused','partial_cleanup']){
+   for(const category of ['failed','refused','partial_cleanup',...(command==='host.refreshHomeAddress'?['rolled_back']:[])]){
     const error={code:'lifecycleFailed',category,effect:'unknown',recovery:'nativeRecovery'};
     const call=vm.runInContext("happyranchConnection.call(command,'{}').catch(raw=>JSON.parse(raw))",contexts[0]);
     contexts[1].refuse(new Error(JSON.stringify(error)));
@@ -356,7 +356,7 @@ contexts.forEach((c,i)=>c.callbacks=handlers[i].get('message'));
             Path(target).write_text(json.dumps(trace, sort_keys=True) + "\n")
 
     def retirement_boundary(self, case: str) -> None:
-        for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite', 'host.replaceFailed',
+        for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite', 'host.replaceFailed', 'host.refreshHomeAddress',
                         'host.revokeDevice', 'host.enable', 'host.turnOff', 'host.createInvite',
                         'host.approveDevice', 'host.rejectDevice', 'client.removeSaved', 'client.retrySave',
                         'client.acceptInvite', 'client.retry', 'client.connectSaved', 'client.cancelAttempt',
@@ -389,10 +389,14 @@ assert.ok(root(JSON.parse(fs.readFileSync(0,'utf8'))),JSON.stringify(root.errors
 for(const [command,code,name] of [['host.cancelInvite','cancelInviteCompleted','mainHostCancelInviteResult'],
  ['host.retryPolicyRenewal','policyRenewalCompleted','mainHostPolicyRenewalResult'],
  ['host.recoverInvite','recoverInviteCompleted','mainHostRecoverInviteResult'],
- ['host.replaceFailed','replaceFailedCompleted','mainHostReplaceFailedResult']]){
+ ['host.replaceFailed','replaceFailedCompleted','mainHostReplaceFailedResult'],
+ ['host.refreshHomeAddress','refreshHomeAddressCompleted','mainHostRefreshHomeAddressResult']]){
  const valid=ajv.getSchema('bridge#/definitions/'+name);
  const result={schema:2,command,code,effect:'unknown',recovery:'refresh'};
  assert.ok(valid(result),JSON.stringify(valid.errors));assert.ok(root(result),JSON.stringify(root.errors));
+ const errorName=command==='host.refreshHomeAddress'?'mainHostRefreshHomeAddressError':'mainHostActionError';
+ const validateError=ajv.getSchema('bridge#/definitions/'+errorName);
+ assert.equal(validateError({code:'lifecycleFailed',category:'rolled_back',effect:'unknown',recovery:'nativeRecovery'}),command==='host.refreshHomeAddress');
  for(const patch of [{code:'enableCompleted'},{effect:'confirmed'},{schema:true},{extra:'synthetic'}]){
   assert.equal(valid({...result,...patch}),false);assert.equal(root({...result,...patch}),false);
  }

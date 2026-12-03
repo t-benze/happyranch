@@ -175,7 +175,7 @@ is unchanged; outside-home key delivery remains an open founder/security gate (�
 | `Status()` / none | Bounded redacted phase, readiness, device summaries and selected device; no secrets or mutation. |
 | `StatusV2()` / none | Additive bounded read-only status with separate setup/runtime/invite/address/policy/cleanup observations; Status v1 stays byte-compatible. |
 | `Enable()` / `enable` | Default home-network mode: derive LAN address, install/configure local Headscale/private DERP, locally mint Linux join key, enroll and verify exact system units/READY. Already-ready uses the existing owned-unit restart/verification path and reconciles the scoped F3 UFW plan below. |
-| `RefreshHomeAddress()` / `refresh-home-address` | Deferred to B13: no helper method exists and the CLI verb remains unavailable. Planned behavior: re-derive LAN address from kernel inventory, renew the leaf/SAN/config with the same private CA, verify readiness; no supplied address or new CA accepted. |
+| `RefreshHomeAddress()` / `refresh-home-address` | B13 helper and PR3 Linux Main/CLI consumers derive the address natively. Behavior: re-derive LAN address from kernel inventory, renew the leaf/SAN/config with the same private CA, verify readiness; no supplied address or new CA accepted. |
 | `ReplaceFailed()` / `replace-failed` | Replace only a recognized failed/partial installation, with the verbatim loss-of-pairings warning and terminal confirmation in section 7 below. |
 | `Disable()` / `turn-off` (polkit action `disable`) | Stop admission, revoke devices, stop/disable/unlink owned remote units, then clean owned activation config/state/credentials. Renewal units remain package payload; install-scope policy/provision survive. Never stop/delete the release daemon or package. |
 | `IssueInvite()` / `create-invite` (polkit action `issue-invite`) | Public on the helper in I5a; Linux CLI delivered in I5b, bridge delivered in I5c (source only; I6 native/live acceptance pending). Fresh auth mints one-use join key and pairing secret, invalidates old invite, and delivers once in the sole terminal `(s)` JSON reply after B16 settlement within the original 120 seconds; no prior accepted reply. |
@@ -284,8 +284,7 @@ m:ss countdown; expiry/close drops the text and best-effort clears only our
 unchanged clipboard content. Closing does not cancel the invite; the Linux owner
 still approves the device. Missing desktop refuses before dispatch. Loss, late
 reply or cancellation never authorizes replay. Replacement, invite cancellation/
-recovery and policy renewal were CLI-only at I5c. Current Main v2 adds CancelInvite/RecoverInvite/RetryPolicyRenewal/ReplaceFailed (THR-387 seq216); replacement requires the helper eligibility signal and native loss-of-pairings confirmation. Refresh remains B13-deferred and
-Mac host closed. Source delivery is not I6 native/live acceptance (NOT RUN).
+recovery and policy renewal were CLI-only at I5c. Current Main v2 adds CancelInvite/RecoverInvite/RetryPolicyRenewal/ReplaceFailed (THR-387 seq216); replacement requires the helper eligibility signal and native loss-of-pairings confirmation. PR3 adds Refresh through the existing B13 helper; Mac host stays closed. Source delivery is not I6 native/live acceptance (NOT RUN).
 
 The remaining engineering details are recorded in the contract's
 [Home-network engineering settlements B1–B18](../agent-guides/contracts/remote-access-and-remote-jobs.md#home-network-engineering-settlements-b1-b18-thr-327-seq577);
@@ -294,7 +293,7 @@ these settlements preserve the approved behavior and UX and do not claim activat
 I1 added StatusV2 to the then-existing Status, NextDevice and three
 device-mutation methods; I5a's seven public lifecycle/invite additions are listed
 below, with unchanged admission, Linux CLI consumers in I5b and bridge consumers
-in I5c. RefreshHomeAddress remains absent and B13-deferred. StatusV2 retains the
+in I5c. B13 adds RefreshHomeAddress; PR3 adds Linux Main/CLI consumers. StatusV2 retains the
 same bus-owner gate and no polkit prompt for reads, returns the canonical B15
 bounded JSON within a 2-second status budget, and leaves unsupported observation
 dimensions unknown. Setup comes from a read-only protected HomeActivationStore snapshot through the fixed bundled Python
@@ -345,8 +344,7 @@ pin and installed root Type=dbus packaging. I3a adds the lifecycle/auth/audit
 composition below; I5a exposes Enable, ReplaceFailed, Disable, IssueInvite,
 CancelInvite, RecoverInvite and RetryPolicyRenewal on the public helper.
 Linux CLI consumers are delivered in I5b; I5c wires only the existing bridge
-enable/turnOff/createInvite commands. RefreshHomeAddress has no helper method
-and remains deferred to B13. I5b switches CLI consumers; I5c adds exactly those three existing v1 bridge mappings.
+enable/turnOff/createInvite commands. B13 supplies RefreshHomeAddress; PR3 supplies Main/CLI consumers. I5b switches CLI consumers; I5c adds exactly those three existing v1 bridge mappings.
 
 I3a wires the serving supervisor's optional B10 reserve/invalidate/revoke-all
 capability to the existing InviteControl and its one current pinned pairing
@@ -1110,11 +1108,10 @@ The Linux app offers **Replace failed setup** only when fresh StatusV2 Boolean `
 
 Linux StatusV2 also detects home-address changes read-only, using the installer's
 kernel route selector and validated publication `dial_ip`. Connection displays a
-notice for fresh `changed` only; it warns that remote devices may not reach the
-host. Missing publication/observation stays unknown; ambiguous/no usable RFC1918
+changed-address notice for fresh `changed`; it warns that remote devices may not
+reach the host. PR3 also shows uncertain/refreshing recovery guidance. Missing publication/observation stays unknown; ambiguous/no usable RFC1918
 route or refused publication reads report failed. Stale observations stay quiet.
-Detection adds no refresh action, permission prompt or mutation. H20's refresh
-helper, button and CLI remain deferred to the next slices.
+Detection itself remains read-only. B13 delivers the helper; PR3 adds the button, native confirmation and CLI described below.
 
 The CLI warning is exactly “Replace failed remote access; existing pairings will be lost”,
 followed on the controlling terminal by exactly `Continue? [y/N] ` (default No).
@@ -1580,3 +1577,9 @@ in place. Identical untagged allows need neither a duplicate nor a false warning
 Replace failed remains installer-only and refuses home activation before
 admission; that path cannot acquire F3 rules. Use Turn off for retained F3
 activation effects. This preserves the existing R2 compatibility contract.
+
+PR3 source (base f6e40042889238533513f239fad7533b1fa986b5) adds the Linux
+Main-only `host.refreshHomeAddress` and controlling-terminal CLI consumers.
+See the remote-access contract's PR3 section for recovery offers, fresh-status
+results, default-Cancel/default-No confirmation and the existing native Copy flow.
+Installed prompts, real-network and Mac C19 qualification remain separate NOT RUN.

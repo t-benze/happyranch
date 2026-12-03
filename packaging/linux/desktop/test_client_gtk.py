@@ -374,7 +374,7 @@ class GTKTests(unittest.TestCase):
     def test_host_invite_sheet_copy_expiry_and_close(self):
         parent = Gtk.ApplicationWindow(application=self.app)
         self.addCleanup(parent.destroy)
-        expiry = int(time.time()) + 200
+        invite, expiry = getattr(self, "refresh_issue", (INVITE, int(time.time()) + 200))
         for chinese in (False, True):
             owner = SimpleNamespace(Gtk=Gtk, GLib=GLib, window=parent, invite_sheet=None,
                                     tr=lambda en, zh: zh if chinese else en)
@@ -383,10 +383,10 @@ class GTKTests(unittest.TestCase):
                 primary = Gtk.Clipboard.get(Gdk.SELECTION_PRIMARY)
                 primary.set_text("other-app-primary", -1)
                 clipboard.set_text("other-app-content", -1)
-                sheet = connection_owner.InviteSheet(owner, INVITE, expiry, time.monotonic() + 120)
+                sheet = connection_owner.InviteSheet(owner, invite, expiry, time.monotonic() + 120)
                 owner.invite_sheet = sheet
                 self.addCleanup(sheet.close)
-                self.assertEqual(sheet.label.get_text(), INVITE)
+                self.assertEqual(sheet.label.get_text(), invite)
                 # Exercise GTK's real focus and key-binding handlers, including
                 # the label action shared by Ctrl+C and its context Copy.
                 for action in ("focus", "select-all", "ctrl-a", "ctrl-c", "label-copy"):
@@ -425,7 +425,7 @@ class GTKTests(unittest.TestCase):
                 self.assertEqual(sheet.dialog.get_default_widget(), sheet.dialog.get_widget_for_response(Gtk.ResponseType.CLOSE))
                 sheet.copy.clicked()
                 self.assertTrue(sheet.copied)
-                self.assertEqual(clipboard.wait_for_text(), INVITE)
+                self.assertEqual(clipboard.wait_for_text(), invite)
                 with self.subTest(chinese=chinese, close=close, action="explicit-copy-primary"):
                     self.assertEqual(primary.wait_for_text(), "other-app-primary")
                 if close:
@@ -438,12 +438,12 @@ class GTKTests(unittest.TestCase):
                 self.assertEqual((sheet.text, sheet.label.get_text()), ("", ""))
                 self.assertFalse(sheet.copy.get_sensitive())
                 self.assertFalse(sheet.copied)
-                self.assertNotEqual(clipboard.wait_for_text(), INVITE)
+                self.assertNotEqual(clipboard.wait_for_text(), invite)
                 with self.subTest(chinese=chinese, close=close, action="ending-primary"):
                     self.assertEqual(primary.wait_for_text(), "other-app-primary")
                 sheet.close()
             for ending in ("close", "expiry"):
-                sheet = connection_owner.InviteSheet(owner, INVITE, expiry, time.monotonic() + 120)
+                sheet = connection_owner.InviteSheet(owner, invite, expiry, time.monotonic() + 120)
                 owner.invite_sheet = sheet
                 self.addCleanup(sheet.close)
                 sheet.copy.clicked()
@@ -457,7 +457,7 @@ class GTKTests(unittest.TestCase):
                 sheet.close()
             for deadline, expires_at in ((0, expiry), (time.monotonic() + 120, 0)):
                 with self.assertRaises(ValueError):
-                    connection_owner.InviteSheet(owner, INVITE, expires_at, deadline)
+                    connection_owner.InviteSheet(owner, invite, expires_at, deadline)
                 self.assertIsNone(owner.invite_sheet)
 
         # The helper request has completed, but the native invite belongs to
@@ -465,19 +465,20 @@ class GTKTests(unittest.TestCase):
         bridge = connection_owner.HostBridge.__new__(connection_owner.HostBridge)
         bridge.Gtk, bridge.GLib, bridge.tr = Gtk, GLib, lambda en, zh: en
         bridge.subscribers, bridge.host_timer, bridge.invite_sheet = {}, None, None
+        bridge.enable_subscribers, bridge.enable_owner, bridge.enable_observer = {}, None, None
         document = bridge.operation_owner = object()
         bridge.cancel_request = None
-        bridge.show_invite(INVITE, expiry, time.monotonic() + 120, parent)
+        bridge.show_invite(invite, expiry, time.monotonic() + 120, parent)
         sheet = bridge.invite_sheet
         self.addCleanup(sheet.close)
         bridge.operation_owner = None
         sheet.copy.clicked()
         bridge.detach(object())
-        self.assertEqual(sheet.label.get_text(), INVITE)
+        self.assertEqual(sheet.label.get_text(), invite)
         bridge.detach(document)
         self.assertEqual((sheet.text, sheet.label.get_text()), ("", ""))
         self.assertFalse(sheet.dialog.get_visible())
-        self.assertNotEqual(sheet.clipboard.wait_for_text(), INVITE)
+        self.assertNotEqual(sheet.clipboard.wait_for_text(), invite)
 
     def test_updated_target_requires_native_confirmation(self):
         invite = SimpleNamespace(home_id="synthetic-home", control_plane_id="control", home_endpoint="100.64.0.2:443",
@@ -520,6 +521,46 @@ class GTKTests(unittest.TestCase):
         self.ui.prompt.response(Gtk.ResponseType.CANCEL)
         self.assertEqual(results, [False])
 
+
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory)
+            desktop = prefix / 'share/happyranch/desktop'
+            desktop.mkdir(parents=True)
+            for version in ('v1', 'v2'):
+                (desktop / f'native-connection-bridge.{version}.json').write_bytes(
+                    (Path(__file__).parents[3] / f'protocol/native-connection-bridge.{version}.json').read_bytes())
+            parent = Gtk.ApplicationWindow(application=self.app)
+            self.addCleanup(parent.destroy)
+            self.ui.parent = parent
+            for locale in ('en', 'zh-CN'):
+                self.ui.tr = lambda en, zh: zh if locale == 'zh-CN' else en
+                bridge = connection_owner.HostBridge(self.ui, prefix, self.ui.tr)
+                results = []
+                with patch.object(connection_owner._contract, 'request_host') as dispatch:
+                    bridge.host_request('RefreshHomeAddress', lambda *args: results.append(args),
+                        owner=self, current=lambda: True, window=parent, main_action=True)
+                    dialog = self.ui.prompt
+                    self.assertIsNotNone(dialog)
+                    self.pump(lambda: dialog.get_mapped())
+                    self.assertIs(dialog.get_default_widget(), dialog.get_widget_for_response(Gtk.ResponseType.CANCEL))
+                    dispatch.assert_not_called()
+                    target = os.environ.get('REFRESH_NATIVE_SCREENSHOTS')
+                    if target:
+                        destination = Path(target)
+                        destination.mkdir(parents=True, exist_ok=True)
+                        painted = []
+                        dialog.queue_draw()
+                        GLib.timeout_add(200, lambda: (painted.append(True), False)[1])
+                        self.pump(lambda: bool(painted))
+                        dialog.get_display().sync()
+                        width, height = dialog.get_window().get_width(), dialog.get_window().get_height()
+                        pixbuf = Gdk.pixbuf_get_from_window(dialog.get_window(), 0, 0, width, height)
+                        self.assertIsNotNone(pixbuf)
+                        pixbuf.savev(str(destination / ('native-confirmation-' + locale + '.png')), 'png', [], [])
+                    dialog.response(Gtk.ResponseType.CANCEL)
+                    dispatch.assert_not_called()
+                    self.assertEqual(results, [(None, 'permissionDenied', 'none', 'nativePermission')])
+                    self.assertFalse(bridge.busy)
 
 
 if __name__ == "__main__":

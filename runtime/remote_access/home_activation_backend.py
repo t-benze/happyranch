@@ -371,6 +371,10 @@ class HelperLifecycleBackend:
         from runtime.remote_access import headscale_service, home_headscale
         owner = self.io._headscale_owner
         try:
+            from runtime.remote_access.home_address_refresh import _address_recovery_status
+            recovery = _address_recovery_status(self.io, uid)
+            if recovery is not None:
+                return {'address': recovery}
             receipt = self.store.current()
             if receipt is not None and receipt.release_uid != uid:
                 raise ActivationRefused()

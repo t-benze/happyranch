@@ -2311,7 +2311,7 @@ binding is covered in the slice 2b-2 section below.
 
 ## Fixed Linux helper source (THR-327 slice 3a)
 
-Current Linux Main v2 (TASK-19975; THR-387 seq216 / PR #1975) consumes CancelInvite, RecoverInvite, RetryPolicyRenewal and ReplaceFailed through a separate fixed four-command map with exact empty args, existing fresh interactive authorization and terminal-awaited unknown-effect receipts. V1 hello and its 19 commands/3 events are unchanged, as is helper/polkit policy; the host snapshot accepts optional canReplaceFailed without changing older frames. ReplaceFailed is offered only from fresh read-only StatusV2 can_replace_failed=true, projected as canReplaceFailed. It additionally requires native GTK confirmation with Cancel as the default and the loss-of-pairings warning before fresh helper/polkit authorization. After every result the app re-reads host status; completion alone never proves successful replacement, Off, cleanup or readiness. H20 is absent. Web accepts the existing optional F3 firewallPorts closed vocabulary as well as field absence; it never uses ports as cleanup evidence. Named renewal_failed is the sole renewal offer. Recover requires a fresh ready spent/interrupted invite, or a retained own partial terminal plus a newer known cancelled read. Partial history survives dialog/locale changes; Check again only reads. A contextless cancelled observation never proves cleanup or enables that continuation. Detailed Main resource/fingerprint, stale-read and closed-error rules are in the connection bridge spec; live/polkit/package acceptance remains separate.
+Current Linux Main v2 (TASK-19975; THR-387 seq216 / PR #1975) consumes CancelInvite, RecoverInvite, RetryPolicyRenewal and ReplaceFailed through a separate fixed five-command map with exact empty args, existing fresh interactive authorization and terminal-awaited unknown-effect receipts. V1 hello and its 19 commands/3 events are unchanged, as is helper/polkit policy; the host snapshot accepts optional canReplaceFailed without changing older frames. ReplaceFailed is offered only from fresh read-only StatusV2 can_replace_failed=true, projected as canReplaceFailed. It additionally requires native GTK confirmation with Cancel as the default and the loss-of-pairings warning before fresh helper/polkit authorization. After every result the app re-reads host status; completion alone never proves successful replacement, Off, cleanup or readiness. H20 is delivered through the separate Main v2 Refresh command. Web accepts the existing optional F3 firewallPorts closed vocabulary as well as field absence; it never uses ports as cleanup evidence. Named renewal_failed is the sole renewal offer. Recover requires a fresh ready spent/interrupted invite, or a retained own partial terminal plus a newer known cancelled read. Partial history survives dialog/locale changes; Check again only reads. A contextless cancelled observation never proves cleanup or enables that continuation. Detailed Main resource/fingerprint, stale-read and closed-error rules are in the connection bridge spec; live/polkit/package acceptance remains separate.
 
 
 I5b delivers the Linux host CLI's seven zero-input lifecycle mappings:
@@ -2319,7 +2319,7 @@ I5b delivers the Linux host CLI's seven zero-input lifecycle mappings:
 `cancel-invite` → CancelInvite, `replace-failed` → ReplaceFailed,
 `recover-invite` → RecoverInvite and `retry-policy-renewal` → RetryPolicyRenewal.
 `issue-invite` remains the polkit action name, with no second CLI alias.
-The CLI has no RefreshHomeAddress consumer; `refresh-home-address` refuses without dispatch.
+The CLI dispatches `refresh-home-address` after controlling-terminal confirmation, default No, through the existing RefreshHomeAddress owner.
 The CLI retains the desktop-available gate and fresh per-call polkit authorization,
 without credential intake/caching or automatic retry. Its transport allows 482/302/122
 seconds for 480/300/120-second helper operations, respectively. The shared transport's
@@ -2352,7 +2352,7 @@ lifecycle/invite methods: Enable, ReplaceFailed, Disable, IssueInvite, CancelInv
 RecoverInvite, RetryPolicyRenewal and RefreshHomeAddress. The three device mutations and all eight
 lifecycle/invite methods request fresh interactive polkit authorization; admission
 is unchanged. Linux CLI consumers are delivered in I5b; bridge Enable/Disable/IssueInvite consumers are delivered in I5c (source only; I6 pending).
-B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred. B8's `helper_owner.py` now
+B13 supplies RefreshHomeAddress; PR3 supplies its Linux Main v2 and controlling-terminal CLI consumers (source delivery; installed/native acceptance remains separate). B8's `helper_owner.py` now
 derives the release owner from the bus credential UID, passwd and validated
 protected release record when present; the optional trusted constructor UID remains a compatibility
 pin. The root-only `serve()` connects Gio to the fixed system-bus socket
@@ -2362,7 +2362,7 @@ service without running Enable. I3a mounts Enable/ReplaceFailed/Disable
 through B9 and the fixed bundled-Python child; I5a exposes all seven lifecycle/invite
 methods in public dispatch and introspection. Linux CLI consumer wiring is
 delivered in I5b; bridge Enable/Disable/IssueInvite consumers are delivered in
-I5c (source only; I6 native/live acceptance pending). B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred. Run the fixed packaged entry with system
+I5c (source only; I6 native/live acceptance pending). B13 supplies RefreshHomeAddress; PR3 supplies its Linux Main v2 and controlling-terminal CLI consumers (source delivery; installed/native acceptance remains separate). Run the fixed packaged entry with system
 Python `-I`, without user settings or argv overrides.
 
 The helper captures caller/UID, target, ownership and snapshot generation before
@@ -2380,7 +2380,7 @@ uses a fixed build-configured server (see [Outside-home access (fixed operator s
 I5a exposes the seven lifecycle/invite methods through the public helper with
 unchanged admission, including issuance's one-per-minute rate limit and bounded
 policy-renewal installation. Linux CLI consumers are I5b and bridge consumers are
-I5c; B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred.
+I5c; B13 supplies RefreshHomeAddress; PR3 supplies its Linux Main v2 and controlling-terminal CLI consumers (source delivery; installed/native acceptance remains separate).
 
 `helper_control.OperationAPI` defines status, approve_pending, reject_pending,
 and revoke_device plus the shared trust mutation lock. The new root-only Unix
@@ -3770,7 +3770,7 @@ extend the helper's protected release-binding policy.
 The packaged entry exposes Status/StatusV2/NextDevice/ApprovePending/RejectPending/
 RevokeSelected plus I5a's seven public lifecycle/invite methods, with unchanged
 admission. Linux CLI consumers are I5b and bridge consumers are I5c;
-B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred. I3a supplies the stdlib-only
+B13 supplies RefreshHomeAddress; PR3 supplies its Linux Main v2 and controlling-terminal CLI consumers (source delivery; installed/native acceptance remains separate). I3a supplies the stdlib-only
 `helper_lifecycle.py` sibling and lifecycle mount; I3b adds the stdlib-only
 `helper_invite.py` pipe adapter and CancelInvite/RecoverInvite mounting; I4a adds
 zero-input IssueInvite with the exact issue-invite auth_admin/no-keep action.
@@ -3908,7 +3908,7 @@ The native 120-second auth and approximately 122-second transport are unchanged.
 I5a exports all seven lifecycle/invite methods on the public helper, retaining
 I3a's native polkit CheckAuthorization callback with the captured unique bus sender
 and exact action. Linux CLI consumers are I5b and bridge consumers are I5c;
-B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred. Admission is unchanged;
+B13 supplies RefreshHomeAddress; PR3 supplies its Linux Main v2 and controlling-terminal CLI consumers (source delivery; installed/native acceptance remains separate). Admission is unchanged;
 the terminal/cancellation rules retain the same slot through the entire worker.
 The slot is captured before authorization; its callback constructs the worker
 under the helper lock, then starts it only after leaving that lock. The slot stays
@@ -3936,7 +3936,7 @@ The child revalidates protected activation G/O and release UID before each effec
 B6 rechecks operation inside its existing lock. Native uncertainty seals the slot
 until terminal reply/cancellation acknowledgement. I5a public calls select this
 existing mount with unchanged admission; Linux CLI consumers are I5b and bridge
-consumers are I5c. B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred.
+consumers are I5c. B13 supplies RefreshHomeAddress; PR3 supplies its Linux Main v2 and controlling-terminal CLI consumers (source delivery; installed/native acceptance remains separate).
 
 **I5c Linux window consumer (source delivery; I6 native/live NOT RUN):** only
 `host.enable`, `host.turnOff` and `host.createInvite` join the existing v1 mapping
@@ -3988,8 +3988,7 @@ dispatch. At I5c delivery those four methods were CLI-only and StatusV2 was
 deferred. Current Main v2 adds CancelInvite/RecoverInvite/RetryPolicyRenewal/ReplaceFailed
 with existing StatusV2 setup/invite observations and optional firewall data;
 ReplaceFailed requires fresh read-only eligibility, native confirmation with Cancel
-as the default and a post-action status re-read; RefreshHomeAddress app wiring remains deferred and Mac
-host closed. See the current Main v2 paragraph above; I5c facts remain historical.
+as the default and a post-action status re-read; PR3 delivers RefreshHomeAddress app wiring; Mac host stays closed. See the current Main v2 paragraph above; I5c facts remain historical.
 No schema, helper, polkit, run-as, sandbox, IPC, daemon route, dependency or
 packaging-list change is part of I5c. Source and synthetic/native-widget evidence
 do not establish genuine helper/polkit, packaged or cross-device acceptance.
@@ -4166,7 +4165,7 @@ or invitation/key material.
 
 I3b mounts the two zero-input methods; I5a exposes them with the other five
 lifecycle/invite methods on the public helper with unchanged admission. Linux CLI
-consumers are I5b and bridge consumers are I5c; B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred. They share I3a's native fresh CheckAuthorization capture, B8
+consumers are I5b and bridge consumers are I5c; B13 supplies RefreshHomeAddress; PR3 supplies its Linux Main v2 and controlling-terminal CLI consumers (source delivery; installed/native acceptance remains separate). They share I3a's native fresh CheckAuthorization capture, B8
 binding and single helper mutation slot through worker settlement. The original
 monotonic deadline is passed unchanged to the fixed child and B11; auth consumes that same 120-second
 budget. `helper_invite_backend.HelperInviteBackend` derives B1 config and public
@@ -4257,7 +4256,7 @@ authorization on every call, never `_keep`. It shares B9's original 480-second
 budget, live caller revalidation, mutation slot and activation-directory flock.
 The kernel LAN selector used for address detection derives the new address;
 unchanged, missing, ambiguous or unsettled state refuses. No caller address,
-bridge command, CLI command or web button is added by this helper slice.
+bridge command, CLI command or web button was added by the historical helper slice. PR3 adds the fixed Linux Main/CLI consumers described below; it adds no caller address.
 
 The root-only `home-refresh-txn@1` record lives at
 `/var/lib/happyranch-remote-access/home-refresh-txn.json`, 0600 under the existing
@@ -4870,7 +4869,7 @@ the succeeded outcome and consumed issuer journal remain; append uncertain
 before the sole uncertain error, without delivering invite text.
 B16 adds no audit-specific public method. I5a exposes the seven lifecycle/invite
 methods with unchanged admission; Linux CLI consumers are I5b and bridge consumers
-are I5c. B13 adds the helper-only RefreshHomeAddress method; app/CLI consumers remain deferred.
+are I5c. B13 supplies RefreshHomeAddress; PR3 supplies its Linux Main v2 and controlling-terminal CLI consumers (source delivery; installed/native acceptance remains separate).
 The closed event spellings are
 `activation`, `invite_issued`, `invite_cancelled`, `invite_recovered`,
 `invite_expired`, `device_approved`, `device_rejected`, `device_revoked`, `refresh`,
@@ -5610,3 +5609,46 @@ in place. Identical untagged allows need neither a duplicate nor a false warning
 Replace failed remains installer-only and refuses home activation before
 admission; that path cannot acquire F3 rules. Use Turn off for retained F3
 activation effects. This preserves the existing R2 compatibility contract.
+
+### PR3 — Linux Refresh home address consumers and recovery
+
+Linux Main v2 adds `host.refreshHomeAddress` → the existing zero-input
+`RefreshHomeAddress`, and the CLI adds `happyranch connection host refresh-home-address`.
+The fixed Main command accepts exact `{}`; v1 commands/events/capabilities and Mac
+host availability are unchanged. Native GTK confirmation defaults to Cancel,
+before a fresh existing polkit challenge on every accepted attempt. It warns:
+“Remote devices will disconnect briefly. Unused invites will stop working.
+Approved devices will stay approved.” The controlling-terminal CLI defaults to
+No with `Continue? [y/N] `. No caller supplies an address.
+
+Refresh keeps the original 480-second cutoff, 482000 ms action budget and 122000 ms
+admission timeout. Its closed Main result is
+`{schema:2,command:"host.refreshHomeAddress",code:"refreshHomeAddressCompleted",effect:"unknown",recovery:"refresh"}`.
+Only this command accepts `lifecycleFailed/rolled_back/unknown/nativeRecovery`;
+rollback says the old address was kept and the user can try again. Refused and
+uncertain/lost replies remain honest failures/unknown effects. Replaced documents
+reject pending calls as effect unknown. Nothing automatically resends Refresh.
+Every result is followed by a separate read-only status read; a receipt never
+proves readiness or address success. Fresh current + ready status permits current
+copy and a separate Create invite click, followed by the existing native Copy flow.
+Old unused invites stay invalid; approved clients retain their grant and identity.
+
+The read-only helper decides retained recovery before publication comparison,
+without acquiring a mutation/materializer lock, writing or retiring temps, within
+the existing .35-second address allowance and 1.9-second watchdog/2-second status
+budget. A valid unsettled original holder gives `refreshing`; positive settlement
+plus a nonterminal record, or an exact current terminal result whose admission is
+not cleanly open, gives `uncertain`. Safe-custody corrupt admission payload is
+recoverable; corrupt journal/holder/marker, unsafe/foreign/unreadable custody and
+unstable reads give `failed`. Historical terminal evidence never selects recovery.
+A same-boot killed holder remains refreshing: Check again; if stopped, reboot this
+computer before a new deliberate Refresh. Do not delete or chmod retained records.
+
+Connection offers Refresh only for fresh known `changed` or `uncertain`, including
+setup_unverified/runtime_unavailable/partial_cleanup and a down connector or unknown
+invite state. Stale, unknown, failed, current and refreshing never offer it. A fresh
+address fact ends Refresh's outcome fence independently of invite/setup details;
+Create invite waits while refreshing/uncertain and still requires ordinary ready
+status. Native installed prompts, Mac C19 on a Mac and the real-network session
+remain separate NOT RUN qualification; synthetic screenshots/keepers do not claim
+those results. Inert publication still cannot refresh running services.

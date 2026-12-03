@@ -36,7 +36,7 @@ const owners = await import('../src/lib/native/owners.ts');
 
 if (process.env.MAIN_HOST_STATUS_TRACE) test('A07 actual Main Status/StatusV2 wire reaches the parser', () => {
   const trace=JSON.parse(readFileSync(process.env.MAIN_HOST_STATUS_TRACE,'utf8'));
-  assert.equal(trace.length,18);
+  assert.equal(trace.length,42);
   for(const row of trace) {
     assert.deepEqual(conn.parseHostSnapshot(row.raw),row.expected,row.case);
     const snapshot=JSON.parse(row.raw);
@@ -44,21 +44,31 @@ if (process.env.MAIN_HOST_STATUS_TRACE) test('A07 actual Main Status/StatusV2 wi
   }
 });
 
-test('Home address notice requires a fresh changed observation and adds no action', () => {
-  for (const addressState of [undefined, 'current', 'changed', 'failed', 'unknown', 'stale', 'refreshing', 'identity_changed', 'uncertain']) {
-    for (const observation of ['known', 'stale', 'unavailable']) for (const unconfirmed of [false, true]) {
-      const snapshot = host({ observation, ...(addressState === undefined ? {} : { addressState }) });
-      assert.deepEqual(conn.parseHostSnapshot(JSON.stringify(snapshot)), snapshot);
-      const view = model.hostView(snapshot, unconfirmed);
-      assert.equal(view.addressChanged, addressState === 'changed' && observation === 'known' && !unconfirmed);
-      const { addressChanged, ...rest } = view;
-      const { addressChanged: ignored, ...before } = model.hostView(host({ observation }), unconfirmed);
-      assert.deepEqual(rest, before);
-    }
-  }
-  for (const addressState of [null, true, '192.168.1.40', {}, 'CHANGED']) {
-    assert.equal(conn.parseHostSnapshot(JSON.stringify(host({ addressState }))), null);
-  }
+test('Home address recovery stays reachable across setup and connector states', () => {
+  for (const addressState of [undefined,'current','changed','failed','unknown','stale','refreshing','identity_changed','uncertain'])
+    for (const observation of ['known','stale','unavailable']) for (const unconfirmed of [false,true])
+      for (const setup of ['ready','setup_unverified','runtime_unavailable','partial_cleanup','unknown']) {
+        const snapshot=host({addressState,observation,setup,runtime:'offline',inviteState:'unknown'});
+        if(addressState===undefined)delete snapshot.addressState;
+        assert.deepEqual(conn.parseHostSnapshot(JSON.stringify(snapshot)),snapshot);
+        const view=model.hostView(snapshot,unconfirmed);
+        assert.equal(view.refreshHomeAddress,['changed','uncertain'].includes(addressState)&&observation==='known'&&!unconfirmed);
+        assert.equal(view.addressChanged,addressState==='changed'&&observation==='known'&&!unconfirmed);
+        const {addressChanged,addressNotice,refreshHomeAddress,createInvite,checkAgain,...rest}=view;
+        const baseline=model.hostView(host({observation,setup,runtime:'offline',inviteState:'unknown'}),unconfirmed);
+        const {addressChanged: oldChanged,addressNotice: oldNotice,refreshHomeAddress: oldRefresh,
+          createInvite: oldCreate,checkAgain: oldCheck,...before}=baseline;
+        assert.deepEqual(rest,before);
+        assert.equal(createInvite,['refreshing','uncertain'].includes(addressState)?false:oldCreate);
+        assert.equal(checkAgain,oldCheck||['refreshing','uncertain'].includes(addressState));
+      }
+  const rollback={code:'lifecycleFailed',category:'rolled_back',effect:'unknown',recovery:'nativeRecovery'};
+  assert.deepEqual(conn.parseMainHostFailure(JSON.stringify(rollback),'host.refreshHomeAddress'),rollback);
+  for(const command of ['host.replaceFailed','host.cancelInvite','host.recoverInvite','host.retryPolicyRenewal'])
+    assert.deepEqual(conn.parseMainHostFailure(JSON.stringify(rollback),command),conn.UNKNOWN_FAILURE);
+  assert.equal(model.errorKey('host.refreshHomeAddress','lifecycleFailed','rolled_back'),'connection.host.refreshRolledBack');
+  for(const addressState of [null,true,'192.168.1.40',{},'CHANGED'])
+    assert.equal(conn.parseHostSnapshot(JSON.stringify(host({addressState}))),null);
 });
 
 test('Replace failed is offered only by a fresh helper eligibility signal', () => {
@@ -81,11 +91,12 @@ test('Main v2 fixed results, closed failures and firewallPorts parser boundary',
     ['host.retryPolicyRenewal', 'policyRenewalCompleted'],
     ['host.recoverInvite', 'recoverInviteCompleted'],
     ['host.replaceFailed', 'replaceFailedCompleted'],
+    ['host.refreshHomeAddress', 'refreshHomeAddressCompleted'],
   ]) {
     const result = {schema:2,command,code,effect:'unknown',recovery:'refresh'};
     assert.deepEqual(conn.parseMainHostResult(command, JSON.stringify(result)), result);
     for (const patch of [{schema:true},{schema:'2'},{code:'enableCompleted'},{effect:'confirmed'},
-      {recovery:'none'},{secret:'SYNTHETIC_PRIVATE_CANARY'},{command:'host.refreshHomeAddress'}]) {
+      {recovery:'none'},{secret:'SYNTHETIC_PRIVATE_CANARY'},{command:'host.unsupportedAction'}]) {
       assert.equal(conn.parseMainHostResult(command, JSON.stringify({...result,...patch})), null);
     }
     assert.deepEqual(conn.parseMainHostFailure(JSON.stringify(result)), conn.UNKNOWN_FAILURE);
@@ -180,6 +191,15 @@ test('Main v2 retained partial history, new explicit attempt and stale read fenc
     assert.equal(conn.mainHostActionSnapshot().cleanupUnknown,true);
     conn.observeMainHost(cancelled,owner.revision);
     assert.equal(conn.mainHostActionSnapshot().partialActive,false,'later cancelled cannot revive an old partial ceremony');
+    for(const addressState of ['changed','uncertain','refreshing','current']) {
+      const address=host({setup:'setup_unverified',runtime:'offline',inviteState:'unknown',addressState});
+      conn.observeMainHost(address,owner.revision-1);
+      conn.beginMainHostRead();
+      conn.observeMainHost(address,owner.revision-1);
+      assert.equal(conn.mainHostActionSnapshot().fresh,null);
+      conn.observeMainHost(address,owner.revision);
+      assert.equal(conn.mainHostActionSnapshot().fresh.addressState,addressState);
+    }
     assert.deepEqual(calls,[{command:'host.enable',data:'{}'},{command:initial,data:'{}'},{command:'host.recoverInvite',data:'{}'}]);
     target.__setNativeBridgeForTests(null);
   }

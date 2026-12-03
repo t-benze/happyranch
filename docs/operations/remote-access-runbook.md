@@ -1211,3 +1211,28 @@ real Headscale or systemd acceptance is claimed. See the remote-access contract'
 Citations removed from the body, with the section they supported:
 
 - `THR-097` — HappyRanch Remote Access — Self-Hosted headscale + DERP Runbook (original line 3).
+
+### PR3 — Linux Refresh home address
+
+Linux Main v2 `host.refreshHomeAddress` takes exact `{}` and calls the existing
+zero-input RefreshHomeAddress. Native confirmation defaults to Cancel and explains
+brief disconnects, invalidated unused invites and preserved approved devices before
+fresh existing polkit authorization. The controlling-terminal CLI is
+`happyranch connection host refresh-home-address`, default No (`Continue? [y/N] `).
+Its original cutoff/deadline is 480/482 seconds (122-second admission).
+Only Refresh accepts lifecycleFailed/rolled_back; it says the old address was kept.
+Completed, refused, uncertain/lost reply and declined attempts re-read status;
+receipts alone never prove address success and never automatically replay Refresh.
+
+Fresh known changed/uncertain offers remain reachable with unavailable connector,
+unknown invite or unverified setup. Current/failed/unknown/stale/refreshing do not
+offer Refresh. Fresh current + ready permits a separate Create invite, then the
+existing native Copy flow. Retained unsettled holders show refreshing/Check again;
+if the refresh was stopped on this boot, restart this computer. A settled interrupted
+or current terminal result with admission still closed shows uncertain and offers a
+new deliberate Refresh. Safe-custody corrupt admission is recoverable for a current
+terminal result; unsafe/corrupt authoritative records never offer recovery. Never
+delete/chmod records or use Disable to escape the fence. Inert publication remains
+inert. See the remote-access contract's PR3 section for the read-only custody and
+freshness predicates. Mac C19 on a Mac, installed system prompts and the real-network
+session remain NOT RUN qualification, separate from synthetic source evidence.

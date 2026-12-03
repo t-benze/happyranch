@@ -34,7 +34,7 @@ const api = (globalThis as any).hostActionCase = {
     this.calls.push({ boundary: 'terminal', serial: request.serial, kind, category });
     if (kind === 'completed') {
       const codes = { 'host.cancelInvite': 'cancelInviteCompleted', 'host.retryPolicyRenewal': 'policyRenewalCompleted',
-        'host.recoverInvite': 'recoverInviteCompleted', 'host.replaceFailed': 'replaceFailedCompleted' };
+        'host.recoverInvite': 'recoverInviteCompleted', 'host.replaceFailed': 'replaceFailedCompleted', 'host.refreshHomeAddress': 'refreshHomeAddressCompleted' };
       request.resolve(JSON.stringify({ schema: 2, command: request.command, code: codes[request.command], effect: 'unknown', recovery: 'refresh' }));
     } else if (kind === 'malformed') request.resolve('{"schema":true,"secret":"SYNTHETIC_PRIVATE_CANARY"}');
     else request.reject(JSON.stringify(kind === 'lifecycleFailed'
@@ -74,7 +74,7 @@ __setNativeBridgeForTests(input.initial === 'absent' ? null : {
       if (api.readFailure) throw 'synthetic read loss';
       return JSON.stringify(api.snapshot);
     }
-    if (['host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite', 'host.replaceFailed'].includes(command)) {
+    if (['host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite', 'host.replaceFailed', 'host.refreshHomeAddress'].includes(command)) {
       if (data !== '{}') throw Error('Unexpected nonempty host arguments');
       return new Promise((resolve, reject) => api.requests.push({ command, serial: ++api.serial, resolve, reject }));
     }

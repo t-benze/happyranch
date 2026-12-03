@@ -23,7 +23,7 @@ spec = importlib.util.spec_from_file_location("connection_command", Path(__file_
 command = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(command)
 
-LIFECYCLE = {"enable": ("Enable", 480000), "turn-off": ("Disable", 300000),
+LIFECYCLE = {"refresh-home-address": ("RefreshHomeAddress", 480000), "enable": ("Enable", 480000), "turn-off": ("Disable", 300000),
              "create-invite": ("IssueInvite", 120000), "cancel-invite": ("CancelInvite", 120000),
              "replace-failed": ("ReplaceFailed", 480000), "recover-invite": ("RecoverInvite", 120000),
              "retry-policy-renewal": ("RetryPolicyRenewal", 120000)}
@@ -882,7 +882,7 @@ class ConnectionCLITests(unittest.TestCase):
     def test_lifecycle_grammar_and_exact_dispatch(self) -> None:
         parser = argparse.ArgumentParser()
         command.register(parser.add_subparsers(dest="command"))
-        self.assertEqual(command.UNAVAILABLE, ("refresh-home-address",))
+        self.assertEqual(command.UNAVAILABLE, ())
         for action, (method, budget) in LIFECYCLE.items():
             with self.subTest(action=action):
                 self.assertEqual(native.METHODS.get(action), method)
@@ -894,7 +894,7 @@ class ConnectionCLITests(unittest.TestCase):
                 self.assertEqual(execute.call_args.args,
                                  ("/usr/bin/python3", ["/usr/bin/python3", "-I", str(command.native_entry()), action]))
                 code, result, _ = self.run_native(action, "yes\n")
-                self.assertEqual([call[3] for call in self.bus.calls], [method])
+                self.assertEqual([call[3] for call in self.bus.calls], [method, "Status", "StatusV2"] if method == "RefreshHomeAddress" else [method])
                 call = self.bus.calls[0]
                 self.assertEqual(call[:6], ("ai.happyranch.RemoteAccess1", "/ai/happyranch/RemoteAccess1",
                                            "ai.happyranch.RemoteAccess1", method, None, "(s)"))
@@ -908,7 +908,7 @@ class ConnectionCLITests(unittest.TestCase):
                     self.assertEqual(result["code"], "outcomeUnknown")  # accepted is not terminal success.
                     self.assertGreater(self.holds[-1][0], budget)
                     self.assertFalse(self.holds[-1][1])  # The caller lives through the held budget.
-                if method in ("ReplaceFailed", "CancelInvite", "RecoverInvite", "RetryPolicyRenewal"):
+                if method in ("ReplaceFailed", "CancelInvite", "RecoverInvite", "RetryPolicyRenewal", "RefreshHomeAddress"):
                     host, outcomes = native.Host(), []
                     native.contract.request_host(host, method, lambda *args: outcomes.append(args),
                                                  lambda: True, lambda _snapshot: None)
@@ -926,9 +926,11 @@ class ConnectionCLITests(unittest.TestCase):
                 ("replace-failed", "ReplaceFailed", "replaceFailedCompleted"),
                 ("cancel-invite", "CancelInvite", "cancelInviteCompleted"),
                 ("recover-invite", "RecoverInvite", "recoverInviteCompleted"),
-                ("retry-policy-renewal", "RetryPolicyRenewal", "policyRenewalCompleted")):
+                ("retry-policy-renewal", "RetryPolicyRenewal", "policyRenewalCompleted"),
+                ("refresh-home-address", "RefreshHomeAddress", "refreshHomeAddressCompleted")):
             for early in (False, True):
-                for category in (None, "failed", "refused", "partial_cleanup", "uncertain"):
+                for category in ((None, "refused", "rolled_back", "uncertain") if method == "RefreshHomeAddress"
+                                 else (None, "failed", "refused", "partial_cleanup", "uncertain")):
                     with self.subTest(action=action, early=early, category=category):
                         self.bus.calls.clear()
                         self.bus.early = early
@@ -937,19 +939,26 @@ class ConnectionCLITests(unittest.TestCase):
                         if category:
                             frame["category"] = category
                         # A valid frame for another original method cannot settle this call.
-                        self.bus.terminal_frames = [terminal_frame(), json.dumps(frame), json.dumps(frame)]
+                        wire = json.dumps(frame)
+                        trace = os.environ.get('REFRESH_TERMINAL_TRACE')
+                        if method == 'RefreshHomeAddress' and trace and Path(trace).exists():
+                            produced = [raw for raw in json.loads(Path(trace).read_text())
+                                if json.loads(raw).get('category') == category]
+                            self.assertTrue(produced, 'real helper emitted no matching terminal bytes')
+                            wire = produced[0]
+                        self.bus.terminal_frames = [terminal_frame(), wire, wire]
                         code, result, _ = self.run_native(action, "yes\n")
                         expected = (dict(code=completed, effect="unknown", recovery="refresh") if category is None
                             else dict(code="outcomeUnknown", effect="unknown", recovery="nativeRecovery")
                             if category == "uncertain" else dict(code="lifecycleFailed", category=category,
                                 effect="unknown", recovery="nativeRecovery"))
                         self.assertEqual((code, result), (0 if category is None else 1, expected))
-                        self.assertEqual([call[3] for call in self.bus.calls], [method])
+                        self.assertEqual([call[3] for call in self.bus.calls], [method, "Status", "StatusV2"] if method == "RefreshHomeAddress" else [method])
                         self.assertEqual(self.bus.calls[0][7], 122000)
                         self.assertEqual((self.bus.filters, self.bus.subscriptions, self.bus.handlers), ({}, {}, {}))
 
     def test_terminal_admission_and_replace_confirmation(self) -> None:
-        for action in ("create-invite", "replace-failed"):
+        for action in ("create-invite", "replace-failed", "refresh-home-address"):
             with self.subTest(action=action):
                 code, result, _ = self.run_native(action, "yes\n", tty=False)
                 self.assertEqual((code, result["effect"]), (1, "none"))
@@ -969,6 +978,14 @@ class ConnectionCLITests(unittest.TestCase):
             code, result, _ = self.run_native("replace-failed", choice)
             self.assertEqual((code, result["effect"]), (1, "unknown"))
             self.assertEqual([call[3] for call in self.bus.calls], ["ReplaceFailed"])
+        for choice in ("", "\n", "n\n", "Y\n", "yes please\n", "y", "yes", "y\ntrailing"):
+            self.bus.calls.clear()
+            code, result, stderr = self.run_native('refresh-home-address', choice)
+            self.assertEqual((code, result['effect']), (0, 'none'))
+            self.assertEqual([call[3] for call in self.bus.calls], ['Status', 'StatusV2'])
+            self.assertIn('Refresh did not start. No change was made.', stderr)
+            self.assertIn('刷新未开始。未做任何更改。', stderr)
+            self.assertTrue(self.tty_output.endswith('Continue? [y/N] '))
         self.bus.calls.clear()
         self.assertEqual(self.run_native("turn-off", tty=False)[1]["effect"], "unknown")
         self.assertEqual([call[3] for call in self.bus.calls], ["Disable"])

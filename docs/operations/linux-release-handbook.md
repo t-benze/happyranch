@@ -591,8 +591,7 @@ private key is never read/copied by the installer and home-ca/ survives cleanup.
 Every new member uses exclusive pending and atomic no-replace publication,
 exact custody checks and owned-only cleanup before receipt retirement. Unchanged
 reruns write nothing; interrupted extension/renewal refuses without repair.
-Inert renewal retains the CA and never reloads a service. Authenticated
-RefreshHomeAddress and running-service coordination remain later work. See the
+Inert renewal retains the CA and never reloads a service. Authenticated B13 RefreshHomeAddress and PR3 consumers are separate from this inert publication path; it still cannot coordinate or refresh running services. See the
 [full publication/crash contract](../agent-guides/contracts/remote-access-and-remote-jobs.md#inert-linux-headscale-config-publication-3b-2f-2-prefix).
 
 Account ownership is distinct from its shape. An exact-shape pre-existing
@@ -735,8 +734,7 @@ validated own partial Cancel/Recover plus a newer known cancelled read permits a
 separate Recover; cancelled without that context keeps cleanup unverified and
 only checking/native guidance. Close/reopen/locale and Check again preserve the
 partial outcome, while new authority/context retires its continuation. No automatic
-issuance/restart follows. Failed-install replacement stays CLI-only/pending
-THR-387 seq212; address refresh is B13-deferred.
+issuance/restart follows. Main v2 also delivers failed-install replacement with fresh eligibility and default-Cancel confirmation; PR3 adds address refresh as described below.
 
 The payload includes native-connection-bridge.v2.json beside v1. HostBridge uses
 its separate fixed Main map via bounded/no-follow admission; build-deb requires
@@ -812,8 +810,7 @@ dedicated bus alive through the operation budget plus margin for the helper's
 live-caller revalidation, then reports
 `outcomeUnknown` / effect `unknown`, exit 1, rather than inventing completion,
 host denial or cleanup from admission. Private outcomes/residue are not a public
-terminal receipt. No polling or automatic retry follows. Only
-`refresh-home-address` remains closed unavailable without dispatch (B13).
+terminal receipt. No polling or automatic retry follows. PR3 also dispatches `refresh-home-address` after default-No terminal confirmation and reads status after every result.
 Linux foreground Client CLI is documented below. Mac host remains deferred/unavailable;
 the [Mac foreground client CLI](../../app/mac/README.md#thr-379-slice-5c-foreground-mac-client-cli) is separate. There is no connector, DIY, installer or admin fallback.
 
@@ -2249,3 +2246,28 @@ Turn off is a prior own provision to regenerate; it is never a trust binding.
 B6 has no legacy-publication acceptance. Receipt, custody, ownership and
 authorization checks remain unchanged. Clients consume the explicit DERP/STUN
 ports from the server map.
+
+### PR3 — Linux Refresh home address
+
+Linux Main v2 `host.refreshHomeAddress` takes exact `{}` and calls the existing
+zero-input RefreshHomeAddress. Native confirmation defaults to Cancel and explains
+brief disconnects, invalidated unused invites and preserved approved devices before
+fresh existing polkit authorization. The controlling-terminal CLI is
+`happyranch connection host refresh-home-address`, default No (`Continue? [y/N] `).
+Its original cutoff/deadline is 480/482 seconds (122-second admission).
+Only Refresh accepts lifecycleFailed/rolled_back; it says the old address was kept.
+Completed, refused, uncertain/lost reply and declined attempts re-read status;
+receipts alone never prove address success and never automatically replay Refresh.
+
+Fresh known changed/uncertain offers remain reachable with unavailable connector,
+unknown invite or unverified setup. Current/failed/unknown/stale/refreshing do not
+offer Refresh. Fresh current + ready permits a separate Create invite, then the
+existing native Copy flow. Retained unsettled holders show refreshing/Check again;
+if the refresh was stopped on this boot, restart this computer. A settled interrupted
+or current terminal result with admission still closed shows uncertain and offers a
+new deliberate Refresh. Safe-custody corrupt admission is recoverable for a current
+terminal result; unsafe/corrupt authoritative records never offer recovery. Never
+delete/chmod records or use Disable to escape the fence. Inert publication remains
+inert. See the remote-access contract's PR3 section for the read-only custody and
+freshness predicates. Mac C19 on a Mac, installed system prompts and the real-network
+session remain NOT RUN qualification, separate from synthetic source evidence.

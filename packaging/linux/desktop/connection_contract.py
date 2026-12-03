@@ -26,11 +26,12 @@ HOST_MUTATIONS = frozenset({"ApprovePending", "RejectPending", "RevokeSelected",
 # Main-only v2 actions never enter the v1 command/capability map.
 MAIN_HOST_ACTIONS = {"host.cancelInvite": "CancelInvite",
                      "host.replaceFailed": "ReplaceFailed",
+                     "host.refreshHomeAddress": "RefreshHomeAddress",
                      "host.retryPolicyRenewal": "RetryPolicyRenewal",
                      "host.recoverInvite": "RecoverInvite"}
 # Only these three lifecycle methods have v1 window commands.
 WINDOW_LIFECYCLE = frozenset({"Enable", "Disable", "IssueInvite"})
-CLI_LIFECYCLE_TIMEOUTS = {"Enable": 482000, "ReplaceFailed": 482000, "Disable": 302000,
+CLI_LIFECYCLE_TIMEOUTS = {"Enable": 482000, "ReplaceFailed": 482000, "RefreshHomeAddress": 482000, "Disable": 302000,
                           "IssueInvite": 122000, "CancelInvite": 122000,
                           "RecoverInvite": 122000, "RetryPolicyRenewal": 122000}
 FIREWALL_ADVISORIES = frozenset({"likely_blocked", "clear", "unverified"})
@@ -48,7 +49,7 @@ PREPARATION_CATEGORIES = frozenset({
 HELPER_NAME = "ai.happyranch.RemoteAccess1"
 HELPER_PATH = "/ai/happyranch/RemoteAccess1"
 DISABLE_CATEGORIES = frozenset({'partial_cleanup', 'failed', 'uncertain'})
-CLI_COMPLETION_CODES = {'ReplaceFailed': 'replaceFailedCompleted', 'CancelInvite': 'cancelInviteCompleted',
+CLI_COMPLETION_CODES = {'RefreshHomeAddress': 'refreshHomeAddressCompleted', 'ReplaceFailed': 'replaceFailedCompleted', 'CancelInvite': 'cancelInviteCompleted',
                         'RecoverInvite': 'recoverInviteCompleted', 'RetryPolicyRenewal': 'policyRenewalCompleted'}
 CLI_FAILURE_CATEGORIES = frozenset({'failed', 'refused', 'partial_cleanup', 'uncertain'})
 
@@ -70,7 +71,8 @@ def enable_terminal_frame(raw: str) -> dict:
     if "category" in value and (value["outcome"] != "failed"
             or type(value["category"]) is not str or value["category"] not in (
                 PREPARATION_CATEGORIES if value['method'] == 'Enable' else DISABLE_CATEGORIES
-                if value['method'] == 'Disable' else CLI_FAILURE_CATEGORIES)):
+                if value['method'] == 'Disable' else CLI_FAILURE_CATEGORIES | {'rolled_back'} if value['method'] == 'RefreshHomeAddress'
+                else CLI_FAILURE_CATEGORIES)):
         raise ValueError("invalid terminal category")
     if 'firewallWarning' in value and (value['method'] != 'Enable'
             or type(value['firewallWarning']) is not str
@@ -720,15 +722,16 @@ class MainHostProtocol(Protocol):
         names = {"host.cancelInvite": "mainHostCancelInviteResult",
                  "host.retryPolicyRenewal": "mainHostPolicyRenewalResult",
                  "host.recoverInvite": "mainHostRecoverInviteResult",
-                 "host.replaceFailed": "mainHostReplaceFailedResult"}
+                 "host.replaceFailed": "mainHostReplaceFailedResult",
+                 "host.refreshHomeAddress": "mainHostRefreshHomeAddressResult"}
         expected = {command: {key: {"$ref": "#/$defs/" + name} for key, name in (
-            ("args", "mainHostEmptyArgs"), ("result", result), ("error", "mainHostActionError"))}
+            ("args", "mainHostEmptyArgs"), ("result", result), ("error", "mainHostRefreshHomeAddressError" if command == "host.refreshHomeAddress" else "mainHostActionError"))}
             for command, result in names.items()}
         if type(self.schema) is not dict or self.schema.get("mainHostCommands") != expected:
             raise ValueError("invalid Main command map")
         self.commands = expected
         definitions = self.schema.get("$defs")
-        allowed = {"appRelaunch", "mainHostEmptyArgs", "mainHostActionResult", "mainHostActionError", *names.values()}
+        allowed = {"appRelaunch", "mainHostEmptyArgs", "mainHostActionResult", "mainHostActionError", "mainHostRefreshHomeAddressError", *names.values()}
         if type(definitions) is not dict or not allowed <= definitions.keys():
             raise ValueError("missing Main definition")
         visited = set()
@@ -830,6 +833,13 @@ class MainHostProtocol(Protocol):
                             actual_errors.add((code, effect, recovery, category))
         if actual_errors != expected_errors:
             raise ValueError("invalid Main error vocabulary")
+        if definitions["mainHostRefreshHomeAddressError"] != {"anyOf": [
+                {"$ref": "#/$defs/mainHostActionError"},
+                {"type": "object", "additionalProperties": False,
+                 "required": ["code", "category", "effect", "recovery"], "properties": {
+                    "code": {"const": "lifecycleFailed"}, "category": {"const": "rolled_back"},
+                    "effect": {"const": "unknown"}, "recovery": {"const": "nativeRecovery"}}}]}:
+            raise ValueError("invalid Refresh error contract")
         self.validate({}, self.commands["host.cancelInvite"]["args"])
 
     @classmethod
@@ -838,8 +848,8 @@ class MainHostProtocol(Protocol):
         protocol.load(raw)
         return protocol
 
-    def error(self, value: dict) -> dict:
-        self.validate(value, self.schema["$defs"]["mainHostActionError"])
+    def error(self, value: dict, command: str = "host.cancelInvite") -> dict:
+        self.validate(value, self.commands[command]["error"])
         parse_json(json.dumps(value), 1024)
         return value
 

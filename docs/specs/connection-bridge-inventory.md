@@ -165,7 +165,7 @@ F3 compatibility correction: native and v1 schema already export optional firewa
 | Capability | Current source / disposition |
 | --- | --- |
 | Recognized FAILED-SETUP replacement / interrupted recovery (H04/X02) | Existing ReplaceFailed helper/CLI plus Main-only v2 `host.replaceFailed` (THR-387 seq216). Offer only from fresh read-only StatusV2 `can_replace_failed=true` → `canReplaceFailed`; native Cancel-first loss-of-pairings confirmation, fresh polkit per action and post-action status read. 482000 ms action budget; 122000 ms admission timeout. Never derive recognition from stopped service. |
-| H20 address refresh | Read-only Linux detection fills StatusV2 address from the existing kernel LAN selector and validated publication. Main projects optional `addressState`; Connection shows an EN/zh-CN notice only for fresh `changed`. Other states stay quiet. No Refresh button or app/CLI command yet: host.refreshHomeAddress remains absent. The helper-only zero-input RefreshHomeAddress uses one fresh refresh-home-address polkit action and the B13 durable ceremony fence/generation transaction; app wiring is a separate slice. |
+| H20 address refresh | Linux detection and read-only retained recovery project existing addressState. PR3 adds Main-only host.refreshHomeAddress, native default-Cancel confirmation, the controlling-terminal CLI and fresh existing authorization. Fresh changed/uncertain offers remain reachable independently of setup/connector status. Rolled-back/unknown receipts re-read status; new invites use existing native Copy. Installed prompts, real network and Mac C19 remain separate qualification. |
 
 Cancel/Recover/renewal are built as Main v2 source above; the former blanket claim that CLI recovery placeholders were unavailable is superseded by the existing seven fixed CLI mappings. Mac hosting remains deferred; Mac Relaunch/keep-running are dropped.
 
@@ -181,3 +181,9 @@ Additional §7–10 findings, **not additional approved schema commands**:
 Any PR that changes the schema command/event list or a platform's implementation of a command updates this inventory in the same PR.
 
 Re-derive the closed lists, inspect both platform dispatchers and event producers, refresh CLI/prompt/web mappings, and use git history for landing PRs. Update the full base SHA/date and totals; distinguish main from open PRs and source implementation from native acceptance.
+
+PR3 source (base f6e40042889238533513f239fad7533b1fa986b5) adds the Linux
+Main-only `host.refreshHomeAddress` and controlling-terminal CLI consumers.
+See the remote-access contract's PR3 section for recovery offers, fresh-status
+results, default-Cancel/default-No confirmation and the existing native Copy flow.
+Installed prompts, real-network and Mac C19 qualification remain separate NOT RUN.

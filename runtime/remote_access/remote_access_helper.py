@@ -346,15 +346,6 @@ class RemoteAccessHelper:
                     return settled(raw, None)
                 if setup is not None:
                     setup = _status_v2.SetupObservation(setup.state, int(time.monotonic() - observed_at))
-                invite, cleanup = ((None, None) if can_replace_failed else self._invite_status(uid, observed, deadline))
-                policy = None
-                if not can_replace_failed:
-                    try:
-                        state = _helper_generation.HomeLifecycleClient('RetryPolicyRenewal', uid).policy_status(
-                            deadline - time.monotonic())
-                        policy = _status_v2.PolicyObservation(_status_v2.PolicyState(state['policy']), 0)
-                    except Exception:
-                        pass  # Unavailable evidence remains unknown, never current.
                 address = None
                 address_at = time.monotonic()
                 remaining = deadline - address_at - .3
@@ -366,6 +357,15 @@ class RemoteAccessHelper:
                                 min(_status_v2.MAX_AGE_SECONDS, max(0, int(time.monotonic() - address_at))))
                     except Exception:
                         pass  # Missing/late evidence stays unknown; retain other facts.
+                invite, cleanup = ((None, None) if can_replace_failed else self._invite_status(uid, observed, deadline))
+                policy = None
+                if not can_replace_failed:
+                    try:
+                        state = _helper_generation.HomeLifecycleClient('RetryPolicyRenewal', uid).policy_status(
+                            deadline - time.monotonic())
+                        policy = _status_v2.PolicyObservation(_status_v2.PolicyState(state['policy']), 0)
+                    except Exception:
+                        pass  # Unavailable evidence remains unknown, never current.
                 firewall = (_status_v2.FirewallObservation(_status_v2.FirewallState.UNVERIFIED, 0, ports)
                             if ports is not None else None)
                 try:
