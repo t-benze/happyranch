@@ -5001,6 +5001,81 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stops, [])
         self.assertEqual(result.queued, observed['queued'], 'refused drain must publish no new queue item')
 
+    async def test_cancellation_tail_commits_each_run_before_later_refusal(self) -> None:
+        import time
+        from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+        from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+        from runtime.workflows.sequential_engine import _engine_rows
+        from runtime.workflows.sequential_history import _ReadBudget, _sql_budgets
+        from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        observed: dict = {'draining': False, 'meters': []}
+
+        def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+            if phase == 'before':
+                capture = org.workflow_authority.capture_admission()
+                with org.workflow_authority.admission_writer(capture) as conn:
+                    for (task_id,) in conn.execute('SELECT task_id FROM workflow_seq_visits').fetchall():
+                        run, _, compiled = org.workflow_sequential_dispatch._entry(conn, task_id)
+                        native_cancel_fence_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
+                            compiled=compiled, authority=org.workflow_authority, capture=capture,
+                            origin='founder_cancel', deadline=time.monotonic() + 5, native_pending=True)
+                        if task_id == visit.task.id:
+                            observed['ready'] = run['id']
+                def defer_finish(*args: Any, **kwargs: Any) -> Any:
+                    if not observed['draining']:
+                        raise HistoryRefusal('digest_invalid')
+                    return finish_cancel_and_wake_uncommitted(*args, **kwargs)
+                stack.enter_context(patch('runtime.workflows.sequential_initiator.finish_cancel_and_wake_uncommitted',
+                                         side_effect=defer_finish))
+            elif phase == 'settled':
+                observed['draining'] = True
+                observed['before'] = snapshot()
+                observed['queue'] = list(org.orchestrator._queue._queue._queue)
+                self.assertEqual({row['kind'] for row in _engine_rows(org.db._conn, 'workflow_seq_evidence',
+                    _ReadBudget(),
+                    'run_id=? AND visit_id IS NOT NULL', (observed['ready'],))}, {'terminal', 'outer'})
+                def later_refusal(conn: Any, table: str, budget: Any, where: str, args: tuple, **kwargs: Any) -> Any:
+                    rows = _engine_rows(conn, table, budget, where, args, **kwargs)
+                    if table == 'workflow_seq_runs' and where == 'id=?':
+                        self.assertTrue(org.db._lock._is_owned() and conn.in_transaction)
+                        self.assertEqual([meter for connection, meter in _sql_budgets.get() if connection is conn], [budget])
+                        observed['meters'].append(budget)
+                        if args != (observed['ready'],):
+                            observed['later'] = args[0]
+                            raise HistoryRefusal('digest_invalid')
+                    if table == 'workflow_seq_runs' and 'source_task_id=' in where:
+                        # Deterministic refusal order; all rows still come from the real indexed query.
+                        rows.sort(key=lambda row: (row['id'] != observed['ready'], row['id']))
+                    return rows
+                with patch('runtime.workflows.sequential_cancellation_tail._engine_rows', side_effect=later_refusal):
+                    with self.assertRaisesRegex(HistoryRefusal, '^workflow_seq_digest_invalid$'):
+                        drain_source_cancellations(org, 'TASK-terminal')
+                observed['after'] = snapshot()
+                self.assertEqual(list(org.orchestrator._queue._queue._queue), observed['queue'])
+
+        result = await self.scenario(workflow=True, batches=2, visit_fault=False,
+                                     visit_producer=True, visit_inspect=inspect)
+        self.assertEqual(result.visit_errors, [])
+        before, after = observed['before'], observed['after']
+        columns = after['columns']['workflow_seq_runs']
+        runs = {row[columns.index('id')]: dict(zip(columns, row, strict=True)) for row in after['workflow_seq_runs']}
+        self.assertEqual((runs[observed['ready']]['state'], runs[observed['ready']]['terminal_outcome']), ('finished', 'cancelled'))
+        self.assertEqual((runs[observed['later']]['state'], runs[observed['later']]['progress']), ('running', 'cancelling'))
+        self.assertEqual([row for row in before['workflow_seq_runs'] if row[columns.index('id')] == observed['later']],
+                         [row for row in after['workflow_seq_runs'] if row[columns.index('id')] == observed['later']])
+        for table in ('workflow_seq_evidence', 'task_results', 'workflow_seq_controls',
+                      'workflow_seq_consumption_receipts', 'workflow_seq_inbox_deliveries', 'workflow_seq_consumed_notifications'):
+            self.assertEqual(before[table], after[table], table)
+        for table in ('workflow_seq_events', 'workflow_seq_inbox'):
+            self.assertEqual(len(after[table]), len(before[table]) + 1, table)
+            self.assertTrue(set(before[table]) <= set(after[table]), table)
+            row = next(row for row in after[table] if row not in before[table])
+            self.assertEqual(row[after['columns'][table].index('run_id')], observed['ready'], table)
+        self.assertEqual(len(observed['meters']), 2)
+        self.assertIsNot(observed['meters'][0], observed['meters'][1])
+        self.assertLess(observed['meters'][0].deadline, observed['meters'][1].deadline)
+
     async def test_pause_release_keeps_refused_source_fence_pending(self) -> None:
         import asyncio
         import time

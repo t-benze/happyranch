@@ -28,6 +28,10 @@ Result-owned control HTTP409 responses also add the same safe fields while
 preserving their existing code and status. The terminal-source fence,
 cancellation tail, original proof settlement and sweep report the same closed
 cause/count without changing which exceptions propagate or are contained.
+Each engine-2 cancellation-tail run rechecks and finishes in its own admission
+transaction, with fresh counters and a deadline started after its writer locks
+are held. A later run's refusal preserves earlier committed finishes and their
+inbox entries. Run-owned history replay remains complete.
 unclassified never enables containment. The existing task cancel error and
 run-state detail display these diagnostics in English and Simplified Chinese.
 

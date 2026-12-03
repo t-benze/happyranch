@@ -247,6 +247,8 @@ cancellation tail, original proof settlement and sweep report the same closed
 cause/count without changing which exceptions propagate or are contained.
 unclassified never enables containment. The existing task cancel error and
 run-state detail display these diagnostics in English and Simplified Chinese.
+Cancellation-tail finishes use a separate transaction and post-lock allowance
+per run; a later refusal does not undo an earlier committed finish.
 
 Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
 It is process memory only, bounded to256 run entries per org/DB object, lost

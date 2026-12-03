@@ -507,8 +507,12 @@ no later reconstruction, visit outer repeat/conflict, actual unencodable receipt
 fields with unsafe ends, and once-only rediscovery of kept 1/3-run source batches.
 The cancellation-tail regression also uses two genuinely fenced runs: this
 original finish commits, the other run's drain refuses and this session remains
-clean. Pause rediscovery separately retains its release marker on a refused
-source fence. Retryable SequentialRefusal codes stay unclassified and escape.
+clean. `test_cancellation_tail_commits_each_run_before_later_refusal` additionally
+drives both runs through one real tail call: the first finish/event/inbox stays
+committed after a later-run history refusal, proofs and the later run stay
+unchanged, the queue receives no new work, and each post-lock finish owns a
+different meter/deadline without a shared enclosing SQL scope. Pause rediscovery
+separately retains its release marker on a refused source fence. Retryable SequentialRefusal codes stay unclassified and escape.
 The e keeper authenticates both proofs and observes a waiting diagnostic without
 calling acceptance under a terminal source. Its adjacent case creates a genuine
 prior native cancel fence, refuses the full source fence and requires the same
