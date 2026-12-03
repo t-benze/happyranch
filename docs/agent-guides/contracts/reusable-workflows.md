@@ -936,9 +936,15 @@ with no Stop published; named causes and integer journal charges are diagnostic.
 The sweep reports a proved unfenced terminal-source run as waiting for its source
 fence, while the same wake can finish already-fenced runs. Non-success sessions
 keep their original proof path before definition reads; prelaunch unknowns keep
-uncertainty. Full genuine-exhaustion/identity/restart/flat-cost acceptance and the
-source-batch/contained-refusal model remain required for Stage1A. Stage1B's other
-refusal surfaces and targeted cancel selection have not started.
+uncertainty. The source-batch/contained-refusal model includes a later retry;
+native cases cover source-loss gaps, foreign/replaced owners, private cold-boot
+restoration, exact repeats/conflicts, unsafe diagnostic encoding and once-only
+source publication after refusal. Writer statement and byte costs are equal at
+one/three admitted runs and one/256 native journal entries. Genuine exhausted
+fence/replay with the specified earlier closed launch failure, and the 64-visit
+cost comparison, remain unverified Stage1A acceptance. These measurements do not
+certify those missing cases. Stage1B's other refusal surfaces and targeted cancel
+selection are still to come and have not started.
 Consumption still requires actual SID delivery; held/returned wakes and original
 receipt/result replay remain unchanged. The native start callback now stays on
 scoped validation through its initiator tail. Earlier phase timings do not

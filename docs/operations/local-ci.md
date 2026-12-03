@@ -445,7 +445,25 @@ prepared sibling control, reaches post-DML validation, then rolls back without
 publishing that control. Unexpected RuntimeError, naked ValueError, database
 errors and typed post-commit failures still escape. These finite injected
 transaction faults and direct meter charges are not acceptance evidence for
-genuine large shared journals/history; that remains a separate Stage 1A task.
+genuine large shared journals/history. The admitted-size measurement uses three
+runs and 255 genuine prepared ordinary siblings, reaching the native journal's
+256-entry limit (260,514 bytes). The production fence and normal replay both fit;
+this is not the required exhausted replay with an earlier closed launch failure.
+Entry 257 is refused by the native writer; one original preparation's own close
+permits a legitimate retry. No row, proof, meter or constant is fabricated to
+claim exhaustion. Genuine 5a(i)/(ii) exhaustion/recovery and the 64-visit cost
+comparison remain unverified. Eight runs/200 workflow siblings await PR3.
+The cost keeper compares identical callback bytes with one/three admitted runs,
+one/256 native journal entries: terminal 32 statements/10,100 traced SQL bytes,
+outer 16/5,866; total original visit evidence 1,729 bytes in both configurations.
+This counts actual expanded SQL and evidence bytes, not an estimated complexity.
+Source failure is exercised immediately before terminal write, between the two
+proof writes and after outer COMMIT before acceptance. The first two native
+setups fail on unchanged main at missing proof rows; main has no independent
+outer COMMIT on which to place the third boundary. Separate cases cover genuine
+foreign/replaced invocation identity and private cold-boot native restoration,
+no later reconstruction, visit outer repeat/conflict, actual unencodable receipt
+fields with unsafe ends, and once-only rediscovery of kept 1/3-run source batches.
 The cancellation-tail regression also uses two genuinely fenced runs: this
 original finish commits, the other run's drain refuses and this session remains
 clean. Pause rediscovery separately retains its release marker on a refused
