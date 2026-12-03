@@ -159,8 +159,16 @@ with zero series samples is a gap/unknown, never measured zero. Maxima preserve
 observed peaks, not incidents between samples. Restart objects expose epoch
 count, first/last boot IDs, earliest/latest `daemon_started_at`, unknown-epoch
 samples, `spans_restart`, and `changed_since_previous` known sample bucket.
-These bounded extrema disclose even several restarts inside one bucket without
-an unbounded marker list. Legacy rows without epoch evidence stay unknown.
+These bounded extrema disclose multiple boot identities inside one bucket without
+an unbounded marker list. `inferred_from_uptime` marks a strict decrease between
+valid finite non-Boolean uptimes >=0, including zero. Compare in snapshot ID
+order, skipping examined unusable values; use the later sample's recorded UTC
+time to choose its bucket. Equal timestamps and wall-clock rollback do not
+reverse capture order. The previous valid retained observation can precede
+`since`; a pruned/missing predecessor is never invented. Inference supplies
+neither exact restart time nor event count. Explicit boot-ID evidence takes
+precedence in the same bucket. If a row and its immediately preceding retained
+row both have boot IDs, those IDs settle the pair without uptime JSON/pending.
 
 The 20 series are task population and eight exclusive states; persisted/live/
 unknown jobs; executor sessions and run-step queue; host active/cap/queue/oldest
@@ -172,15 +180,35 @@ uptime. Series sample counts independently disclose missing source values.
 There is no event-accounting completeness claim.
 
 **Migration:** `MetricsStore` idempotently adds `metrics_history_samples`
-(snapshot PK, UTC epoch, validity, boot/start markers, fixed scalar columns)
-and its epoch index. No existing column changes meaning and startup does no
-backfill. Each bucketed read converts at most **256** matching legacy JSON rows
-under the store lock; old JSON stays byte-for-byte intact. Invalid JSON is
-recorded invalid, never zero. While rows remain, coverage is `partial`, maxima
-are lower bounds, and gaps may contain unconverted evidence. Further reads
-continue the bounded conversion; no silent full-coverage claim or first-week
-budget waiver. New aggregate JSON and scalar rows commit atomically. Existing
-30-day pruning also prunes the projection. There is no VACUUM, file deletion,
+(snapshot PK, UTC epoch, validity, boot/start markers, fixed scalar columns),
+its epoch index, and `metrics_uptime_evidence(snapshot_id PRIMARY KEY,
+uptime_seconds REAL)`. An evidence row means examined; null remembers unusable
+uptime, including invalid JSON. Already scalar-projected rows participate too.
+No existing column changes meaning and startup does no JSON backfill.
+Each bucketed read shares a **256 old-JSON-row** budget between conversion and
+uptime evidence, under the same store lock/transaction. It fills the selected
+range newest capture first, then the predecessor chain it needs. Metadata joins
+discover missing evidence after older-daemon writes even with older timestamps;
+no high-water mark is trusted. Old JSON stays byte-for-byte intact. Invalid
+values are never zero. No inferred marker crosses an unexamined retained row;
+confirmed markers remain stable while independent pending work fills.
+
+Coverage's optional `restart_evidence_pending` describes only this range and
+its predecessor dependencies. `restart_evidence_unavailable` counts selected
+rows with neither a boot ID nor usable uptime; `legacy_json_rows_examined` reports the
+shared read budget. Pending makes coverage `partial` without erasing available
+scalar gauges. `legacy_rows_pending` separately qualifies unconverted gauges,
+lower-bound maxima and gaps. Exhausting pending does not make unusable evidence
+proof of restart absence. No background fill: fixed minute fixtures with one
+valid predecessor take up to 1/6/169 successful reads for 1h/24h/30d at 256 rows;
+long invalid predecessor chains can take more. At the 60s cadence after an
+immediate first read, 24h is about 5 minutes and 30d about 168 minutes; hidden
+tabs, errors and tighter budgets extend this. The 7d UI is about 40 reads;
+30d remains API-only. New aggregate JSON, scalar and evidence rows commit
+atomically; failed fills/appends roll back rather than declaring completion.
+Existing 30-day pruning also prunes the projection and orphan evidence left by
+older writers. Source joins prevent such orphans contributing before prune.
+There is no VACUUM, file deletion,
 disk reclamation, new background migration or live deployment in this change.
 
 **Persistence:** format 3 keeps existing counts/freshness/epochs, loop records,

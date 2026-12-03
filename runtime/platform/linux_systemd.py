@@ -408,8 +408,8 @@ class LinuxSystemdBackend:
             counters = self._read_counters(cg)
             members_before = self._cgroup_members(cg)
             ok, teardown_evidence = self._teardown_and_verify(unit, cg, grace=3.0)
-            # Remove the probe slice chain (leaf + intermediates), never the
-            # aggregate HappyRanch slice.
+            # Remove only the probe-owned chain, through its prefix root;
+            # never cross into aggregate or configured backend slices.
             self._cleanup_probe_slice(slice_name)
             caps: dict[Capability, CapabilityLevel] = {}
             if all(
@@ -452,18 +452,24 @@ class LinuxSystemdBackend:
             self._cleanup_probe_slice(slice_name)
 
     def _cleanup_probe_slice(self, slice_name: str) -> None:
-        """Stop the probe slice and every intermediate parent slice.
+        """Stop only the probe-owned slice chain, leaf to prefix root.
 
         systemd derives parent slices by splitting the unit name on ``-``
-        (``a-b.slice`` sits under ``a.slice``); the probe must remove its
-        whole chain so a bounded probe leaves no residue, stopping at the
-        aggregate HappyRanch slice."""
+        (``a-b.slice`` sits under ``a.slice``). Only names at or below the
+        root derived from ``_PROBE_UNIT_PREFIX`` are eligible; unrelated
+        names and parents above that root are never stopped. End before the
+        first candidate that is the configured backend slice or contains it:
+        the configured name's dash-separated parts start with the candidate's
+        whole parts. Neither the configured slice nor its ancestors are stopped."""
         if not slice_name.endswith(".slice"):
             return
         parts = slice_name[: -len(".slice")].split("-")
-        for i in range(len(parts), 0, -1):
+        probe_parts = _PROBE_UNIT_PREFIX.rstrip("-").split("-")
+        if parts[:len(probe_parts)] != probe_parts:
+            return
+        for i in range(len(parts), len(probe_parts) - 1, -1):
             name = "-".join(parts[:i]) + ".slice"
-            if name == self._slice_name:
+            if self._slice_name.removesuffix(".slice").split("-")[:i] == parts[:i]:
                 break
             self._systemctl("stop", name, timeout=5)
 

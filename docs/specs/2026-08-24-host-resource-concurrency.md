@@ -206,8 +206,13 @@ concurrency (1 worker) and row lifecycle.
   non-triggering limits, verifies `ControlGroup`, the applied limit files
   (`memory.max`/`pids.max`/`cpu.max`), live membership, and the authoritative
   counters, then stops the scope, verifies cgroup emptiness, and removes the
-  probe slice chain; `launch` runs the target into a per-session transient
-  scope under the aggregate `happyranch.slice` and verifies membership;
+  probe-owned slice chain from leaf through `happyranch-probe.slice`, deriving
+  that boundary from `_PROBE_UNIT_PREFIX`. Cleanup never stops a parent above
+  that prefix. It ends before the first candidate that is the configured backend
+  slice or contains it, comparing whole dash-separated name parts; neither the
+  configured slice nor any containing ancestor is stopped, including with custom
+  slices. Non-probe inputs stop nothing. `launch` runs the target into a
+  per-session transient scope under the aggregate `happyranch.slice` and verifies membership;
   `finish` **explicitly stops the whole scope on every terminal path, clean
   success included**, waits within the measured grace, escalates to `KILL`,
   and verifies **cgroup emptiness** (the unit can report `inactive` while a
@@ -330,6 +335,15 @@ envelope; without
 enforcement the binding cap (macOS 4) applies — missing enforcement tightens
 admission. Cancellation while queued removes the request without launch.
 Admission is backpressure, not task failure.
+
+Health reads `head_stall_reason()` under the controller lock: nonempty queue
+and `active >= cap` yields `capacity_full`, including a new head whose waiter
+has not woken. With a free slot it returns the head's observed pressure-gate
+reason; an empty queue returns null even while a lease remains active. Reads
+do not evaluate gates, grant, notify, cancel or change ownership. Stored gate
+reasons cannot mask current full capacity. English and zh-CN Health translate
+only `capacity_full`; other diagnostic codes and older-daemon null keep their
+existing display. Admission order and wake behavior are unchanged.
 
 ## Residue and reconciliation
 

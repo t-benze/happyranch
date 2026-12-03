@@ -31,8 +31,38 @@ launch/retry/cancel/shutdown behavior are unchanged.
 Freshness/unknown states, task/job/capacity/collector diagnostics, receipts,
 accessibility and all D3 size/speed/cadence targets remain. Per Product Lead
 seq62, investigation-link requirements still apply to the links that remain.
-Capacity wait reason, legacy restart marker and GET badge contrast belong to a
-separate follow-up PR after this removal merges.
+The final follow-up PR covers AC-H04 capacity wait reason, AC-H06 legacy
+uptime-drop markers, HTTP method badge contrast and doc parity. TASK-20371's
+`pr2-design-acceptance.md` accepts TASK-20380's design with all TASK-20383
+corrections (R7a/R7b, R11-R16, F8 and E1); design acceptance is not behavioral
+PASS. No third PR or added feature is authorized by this scope.
+
+Capacity reason is `capacity_full`, derived from the current nonempty queue
+and full controller state without changing admission. Legacy uptime evidence
+is filled lazily even for already-projected rows. Compare successive valid
+finite non-Boolean values >=0 in snapshot ID order, skipping examined invalid
+rows; put a strict decrease in the later observation's timestamp bucket.
+Include the last retained valid predecessor before the range. Never infer
+across unexamined rows or move a provisional marker. Boot IDs settle pairs
+where both adjacent retained rows have them, without uptime JSON/pending;
+explicit evidence wins within a bucket. This establishes neither exact time
+nor restart-event count.
+
+Fill the selected range newest first, then its needed predecessor chain,
+sharing at most 256 old JSON rows per request with scalar conversion. Pending
+is range scoped; gauges and proven markers remain usable. When filling ends,
+selected rows with neither boot ID nor usable uptime still qualify absence text.
+Older-writer append/prune, concurrent readers and interrupted evidence writes
+must preserve source/evidence consistency without JSON rewrites, boot scan,
+table rebuild or high-watermark assumptions. New response fields are optional
+for older-daemon web compatibility. The 30d window is API-only.
+
+F8 measures every filling request separately from 100 settled requests on
+43,200 approximately 49 KiB legacy rows, mixed scalar conversion populations,
+through history plus JSON serialization. Each distribution must meet p95
+<=500ms (linear interpolation at `(n-1)*0.95`); report p95/max time and response
+size separately, with every response <=1 MiB. Warm OS cache is disclosed.
+Method badges in both themes must meet unrounded >=4.5:1 small-text contrast.
 
 ## Recommendation and user decisions
 

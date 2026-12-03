@@ -293,6 +293,8 @@ export interface BucketedMetricsHistory {
       unknown_samples: number;
       spans_restart: boolean;
       changed_since_previous: boolean;
+      /** Strict uptime decrease in capture-ID order; inferred, never an event total. */
+      inferred_from_uptime?: boolean;
       first_boot_id: string | null;
       last_boot_id: string | null;
       earliest_daemon_started_at: string | null;
@@ -304,6 +306,11 @@ export interface BucketedMetricsHistory {
     status: 'partial' | 'observed' | 'empty' | 'unavailable';
     legacy_rows_pending: number;
     converted_this_request: number;
+    /** Selected range and its required predecessor chain only. Older daemons omit these. */
+    restart_evidence_pending?: number;
+    restart_evidence_unavailable?: number;
+    /** Shared conversion/evidence JSON-read budget, including predecessors. */
+    legacy_json_rows_examined?: number;
     samples: number;
     invalid_samples: number;
     earliest_observed_at: string | null;
