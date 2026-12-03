@@ -54,8 +54,11 @@ load/readers, settings Save and registration keep their previous reads.
 Eligible source-session delivery validates at most 32 notifications; consumption
 and receipt replay validate the whole page and exact consumed set without
 cancellation reservation. Source-outer publication validates its current-result
-batch. Source questions, journal sharing, history allowance and cap removal
-remain later work. The migration defaults to a write-free check;
+batch. Eligible per-meter journal data is shared by exact stored text inside
+one connection/transaction, with native control-row writer invalidation and
+fresh per-reference closure/identity checks. Unelected/compatibility readers
+remain independent; large-journal refusal and sticky unknown custody remain.
+Source questions, history allowance and cap removal remain later work. The migration defaults to a write-free check;
 startup never invokes it. This text grants no live operator action.
 
 Startup diagnostics measure the full ordinary interval without upgrade-time

@@ -139,8 +139,19 @@ reservation. Pending keys are checked against inbox and consumption before
 delivery; disagreement emits a source-specific workflow_pending_integrity log
 event and refuses that delivery. Source-outer publication validates only the
 current original result batch. Source questions still have their previous
-reads. Journal sharing, per-run history
-allowance and cap removal remain separate stages. No budget or reservation
+reads. Eligible SQL-meter scopes share native journal data by root and exact
+stored text on one connection and open transaction. Closure, ancestry, current
+native identity, receipts and owner checks still execute at each reference.
+The native control-row SQL writer invalidates all positive and negative copies
+before journal Save, control creation/update or release-marker update; the next
+reference acquires, decodes and charges again. Native editable rows receive a
+private copy. Scopes without an elected eligible meter retain independent reads;
+complete/retained readers keep their original accounting. Shared acquisition
+preserves type/length gates for every native control cell. A large journal can
+still refuse a cancel whole, with proofs and all rows preserved; only original
+clean closure can make that retry fit, and unknown entries may prevent it forever.
+Flat source questions, per-run history allowance and cap removal remain
+separate stages. No budget or reservation
 constant changes; run-owned writers retain the org-wide reservation until PR3.
 The explicit [offline operator migration](../../operations/workflow-pending-layout.md)
 checks without writing by default. Apply creates only the literal suffix and

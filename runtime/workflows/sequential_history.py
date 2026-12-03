@@ -244,7 +244,9 @@ def _sql_budget(conn: sqlite3.Connection, budget: _ReadBudget) -> Iterator[None]
     conn.set_progress_handler(budget.progress, 1000)
     token = _sql_budgets.set((*_sql_budgets.get(), (conn, budget)))
     try:
-        yield
+        from runtime.infrastructure.task_pause_journal import journal_read_scope
+        with journal_read_scope(conn, budget):
+            yield
         budget.check()
     except (ValueError, sqlite3.Error) as exc:
         if budget._sql_exhaustion is not None:

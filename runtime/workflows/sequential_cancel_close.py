@@ -137,15 +137,24 @@ def _journal(conn: sqlite3.Connection, org_slug: str, task: dict, budget: _ReadB
         parents = _engine_rows(conn, 'tasks', budget, 'id=?', (root['parent_task_id'],))
         require(len(parents) == 1, 'history_conflict')
         root = parents[0]
-    size = conn.execute('SELECT typeof(admission_journal_json),length(CAST(admission_journal_json AS BLOB)) '
-        'FROM task_pause_controls WHERE root_task_id=?', (root['id'],)).fetchone()
-    require(size is not None and size[0] == 'text' and size[1] <= MAX_JOURNAL_BYTES, 'evidence_unavailable', 503)
-    budget.reserve(48 * size[1] + 512)
-    raw, generation, held, version = conn.execute('SELECT admission_journal_json,generation,held,schema_version FROM task_pause_controls '
-        'WHERE root_task_id=?', (root['id'],)).fetchone()
+    from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
+    shared = sharing_journal(conn, budget)
+    if shared:
+        acquired = read_journal(conn, root['id'], budget)
+        require(acquired is not None, 'evidence_unavailable', 503)
+        raw, journal = acquired
+        generation, held, version = conn.execute('SELECT generation,held,schema_version '
+            'FROM task_pause_controls WHERE root_task_id=?', (root['id'],)).fetchone()
+    else:
+        size = conn.execute('SELECT typeof(admission_journal_json),length(CAST(admission_journal_json AS BLOB)) '
+            'FROM task_pause_controls WHERE root_task_id=?', (root['id'],)).fetchone()
+        require(size is not None and size[0] == 'text' and size[1] <= MAX_JOURNAL_BYTES, 'evidence_unavailable', 503)
+        budget.reserve(48 * size[1] + 512)
+        raw, generation, held, version = conn.execute('SELECT admission_journal_json,generation,held,schema_version FROM task_pause_controls '
+            'WHERE root_task_id=?', (root['id'],)).fetchone()
+        journal = decode_journal(raw)
     require(version == 1 and type(generation) is int and generation >= 0
         and held == generation % 2, 'evidence_unavailable', 503)
-    journal = decode_journal(raw)
     for entry in journal['entries']:
         budget.step()
         require(entry['org'] == org_slug and entry['root_task_id'] == root['id']

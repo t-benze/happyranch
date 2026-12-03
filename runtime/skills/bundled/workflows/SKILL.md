@@ -286,8 +286,13 @@ The explicit offline operator script defaults to a write-free check and requires
 `--apply --confirm-cooperative-offline` to install/backfill in one transaction;
 see docs/operations/workflow-pending-layout.md. Existing rows are preserved,
 both key differences and foreign keys checked, and reruns verify without writes.
-Flat source questions, shared journal reads, history allowance and cap removal
-remain separate work. No live migration, deployment
+Eligible SQL-meter scopes now share native journal data by root and exact stored
+text inside one connection/transaction. Native control-row writers invalidate
+positive and negative copies before every mutation. Every reference still
+checks its own current native identity, ancestry, receipts and closure; callers
+without an elected meter keep independent reads. Large journals can refuse a
+cancel whole and unknown entries may keep it refused; original proofs survive.
+Flat source questions, history allowance and cap removal remain separate work. No live migration, deployment
 or restart authority follows from this source delivery.
 
 Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.

@@ -55,6 +55,9 @@ def use_run_read_set(conn: sqlite3.Connection, pending: bool, budget: _ReadBudge
     _require(conn.in_transaction, 'task_history_requires_snapshot')
     scope = _choice.get()
     if scope is not None and scope.connection is conn and scope.selected is not None:
+        if scope.selected:
+            from runtime.infrastructure.task_pause_journal import enable_journal_sharing
+            enable_journal_sharing(conn)
         return scope.selected
     if not pending:
         return False
@@ -71,6 +74,9 @@ def use_run_read_set(conn: sqlite3.Connection, pending: bool, budget: _ReadBudge
     budget.step()
     unsupported = conn.execute('SELECT ' + ' OR '.join(terms)).fetchone()[0]
     selected = not engine1 and not unsupported
+    if selected:
+        from runtime.infrastructure.task_pause_journal import enable_journal_sharing
+        enable_journal_sharing(conn)
     if scope is not None and scope.connection is conn:
         scope.selected = selected
     return selected

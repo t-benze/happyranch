@@ -107,6 +107,21 @@ notification/event/definition damage, and a source-specific pending-integrity
 log event while another source continues. These reuse the private schema venue,
 not a new execution venue; no production test seam or cap change.
 
+PR2 shared native journal selectors in the same private schema venue are
+`--pr2-run=journal-once` (also an unchanged-main failing control),
+`journal-fresh`, `journal-fitting`, `journal-exhausted` and `journal-unknown`
+with the same `--pr2-run=` prefix. They observe unchanged product meters,
+native control-row creation/Save/update invalidation, fresh session and entry
+checks, a served fitting cancel through the 1 MiB journal maximum, genuine
+run-history exhaustion demonstrated by the acquisition counters before the
+route, original clean-close retry, and three unchanged unknown retry/sweep
+cycles. Native preparations and real workflow writers use synthetic private
+orgs and closure inputs; no provider/systemd launch occurs. Rollback probes
+abort only after a fitting real fence; they never inject exhaustion. Finished
+carrier repeat keeps unchanged main's 409 and exact storage. Source questions,
+the history allowance and the full 2B inventory remain separate work. Run the
+complete final selector union and local CI through the durable jobs contract.
+
 ## Focused OpenCode v2 transport
 
 ```bash
