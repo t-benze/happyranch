@@ -4416,10 +4416,18 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 org.db.execute("UPDATE tasks SET status='failed' WHERE id='TASK-terminal'")
                 org.db._conn.commit()
                 observed['before'] = snapshot()
+                from runtime.workflows.sequential_control import validate_control_write
                 def refuse(*args: Any, **kwargs: Any) -> None:
-                    observed['inside'] = snapshot()
-                    _require(False, 'digest_invalid')
-                stack.enter_context(patch('runtime.workflows.sequential_mixed_cancel.read_mixed_write_history_uncommitted',
+                    validate_control_write(*args, **kwargs)
+                    # The pure @2 path validates each fence instead of taking
+                    # the replaced whole-family target certificate. Refuse at
+                    # the same post-DML boundary, never at its initial read.
+                    fenced = org.db.execute("SELECT 1 FROM workflow_seq_runs WHERE progress='cancelling' "
+                        "OR terminal_outcome='cancelled' LIMIT 1").fetchone()
+                    if fenced is not None:
+                        observed['inside'] = snapshot()
+                        _require(False, 'digest_invalid')
+                stack.enter_context(patch('runtime.workflows.sequential_control.validate_control_write',
                     side_effect=refuse))
             elif phase == 'settled':
                 observed['after'] = snapshot()

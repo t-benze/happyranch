@@ -5452,6 +5452,11 @@ named keeper, then be restored byte-exactly. The walk uses targeted ownership
 and selected native rows; it no longer certifies unrelated family history.
 Per-run fences remain source-history replays until PR2. Several independent
 fence deadlines may hold one atomic request's writer beyond five seconds.
+`--s6b=targeted_source` pins failed/cancelled/superseded source fencing in
+ordinary and original-settlement modes: exact member stamps, source cause and
+proof bytes retained, and idempotent replay. NativeTerminalSettlementTests owns
+proof-before-fence order, typed-only containment, raw propagation and Pause
+acknowledgment; those keepers remain required on the final head.
 
 ## Org secrets focused checks
 

@@ -135,7 +135,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'selection_terminal_path', 'selection_retained', 'selection_cycle',
     'selection_missing', 'selection_cross_root', 'targeted_planning',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic',
-    'targeted_size600', 'targeted_size5000', 'targeted_damage')
+    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     s6b_case = sys.argv[1].split('=', 1)[1]
@@ -6180,7 +6180,29 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     for case in (S6B_CASES if s6b_case or not sys.argv[1:] else ()):
         if s6b_case not in (None, 'all', case):
             continue
-        if case in ('targeted_size600', 'targeted_size5000'):
+        if case == 'targeted_source':
+            from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
+            for status, settlement in product(('failed', 'cancelled', 'superseded'), (False, True)):
+                with s6fixture() as f:
+                    # Existing native source-outcome fixture, no provider or
+                    # source proof is fabricated by the cancellation owner.
+                    f.conn.execute('UPDATE tasks SET status=?,block_kind=NULL WHERE id=?', (status, f.source.id))
+                    f.conn.commit()
+                    source = f.db.get_task(f.source.id)
+                    before_tasks = {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM tasks')}
+                    proofs = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id'))
+                    assert fence_terminal_source(f.org, f.source.id, settlement=settlement)
+                    assert f.db.get_task(f.source.id) == source
+                    changed = {key for key, prior in before_tasks.items() if
+                        dict(f.conn.execute('SELECT * FROM tasks WHERE id=?', (key,)).fetchone()) != prior}
+                    assert changed == {f.batch_ids[0].carrier_task_id, f.batch_ids[1].carrier_task_id, f.batch_ids[1].visit_task_id}
+                    for ids in f.batch_ids: s6bfenced(f, ids)
+                    assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id')) == proofs
+                    stable = tuple(f.conn.iterdump())
+                    assert fence_terminal_source(f.org, f.source.id, settlement=settlement)
+                    assert tuple(f.conn.iterdump()) == stable
+                    print('PASS targeted source ' + status + ' settlement=' + str(settlement) + ' exact native set/proofs/replay', flush=True)
+        elif case in ('targeted_size600', 'targeted_size5000'):
             import runtime.workflows.sequential_cancel_selection as selection_owner
             from fastapi import HTTPException
             size = 600 if case == 'targeted_size600' else 5000
