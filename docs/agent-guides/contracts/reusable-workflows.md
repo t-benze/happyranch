@@ -132,8 +132,14 @@ Each own inbox row has point consumption/pending equivalence checks; source
 delivery, consumption and receipt history is outside run replay. Other runs'
 events and old settings generations no longer veto that run's write. Complete
 org/task/mixed readers and settings SAVE/registration retain their existing
-validators. Source-session writers and source questions still have their
-previous reads at this core checkpoint. Journal sharing, per-run history
+validators. Eligible source delivery validates its complete page of at most 32
+notifications; consumption and receipt replay validate the complete delivered
+page and consumed set by exact keys, across runs. They have no cancellation
+reservation. Pending keys are checked against inbox and consumption before
+delivery; disagreement emits a source-specific workflow_pending_integrity log
+event and refuses that delivery. Source-outer publication validates only the
+current original result batch. Source questions still have their previous
+reads. Journal sharing, per-run history
 allowance and cap removal remain separate stages. No budget or reservation
 constant changes; run-owned writers retain the org-wide reservation until PR3.
 The explicit [offline operator migration](../../operations/workflow-pending-layout.md)
@@ -2287,7 +2293,7 @@ For a genuinely bound visit, the existing completion file's summary is a STRING
 containing canonical `workflow-sequential-callback@1`, exactly `format`, `outcome`,
 `content_base64`, `findings` and `capability_claims`. Sorted compact UTF8 JSON,
 strict padded standard base64, no duplicate/extra keys, floats or trailing newline.
-Findings are at most32 own nonblank UTF8 strings; at most8 distinct declared-order
+Findings are at most 32 own nonblank UTF8 strings; at most8 distinct declared-order
 check/digest claims are unsigned references. No agent identity/recipient/OutputRef
 or operation key is admitted inside the carrier. Metadata with empty base64 is
 at most16384 bytes; summary at most1414488 bytes; other native metadata in
@@ -3031,8 +3037,8 @@ This gives up the whole-family integrity check on unrelated rows and the single
 five-second deadline for a family request. Unrelated damage is no longer found
 by that cancel, and a multi-run request can hold the writer longer than five
 seconds. Eligible run fences now replay the addressed run and its own batch;
-source-session operations and journal acquisition still need their later PR2
-work. The unfinished-run cap, native journal bounds and compatibility
+source-session page/receipt writers and current-result publication are bounded.
+Source questions and journal acquisition still need their later PR2 work. The unfinished-run cap, native journal bounds and compatibility
 readers remain unchanged. Member-only capture uses the same selected-task owner
 lookup for exactly its carrier and visits, excluding the source, siblings and
 ordinary descendants from its captured native set.

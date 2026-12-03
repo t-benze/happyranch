@@ -96,6 +96,17 @@ and same-batch versus other-batch definition/settings/receipt damage.
 Eight unfinished runs still refuse the unchanged reservation on main and this
 branch; a successful eight-run cancellation is deferred until PR3's cap change.
 
+`--pr2-run=source-forty` finishes and consumes40 real runs through the existing
+private writers, then compares start, advance, native cancellation, source
+settlement, delivery and consumption at 1/40. Bytes/work/rows must match exactly;
+the same 10k SQL tolerance remains. The classic layout still refuses at its
+original finite ceiling; that is a separate negative compatibility result.
+`--pr2-run=source-pages` covers a full 32-run delivered page, partial/default
+consumption, exact receipt replay, complete consumed-set damage, owned
+notification/event/definition damage, and a source-specific pending-integrity
+log event while another source continues. These reuse the private schema venue,
+not a new execution venue; no production test seam or cap change.
+
 ## Focused OpenCode v2 transport
 
 ```bash
@@ -2594,7 +2605,7 @@ _timer_sync/publish_end, action/SQL admission, THREE publishers, capture/prepare
 close/evidence and C/E rules remain unchanged. New raising interruptions stop
 optional work through the existing handlers; no status recomputation masks them.
 
-Map at most32 saved TB nodes and16 actual phases through reviewed code objects
+Map at most 32 saved TB nodes and16 actual phases through reviewed code objects
 and immediate require caller only. Missing/unrecognized/overflow origin is UN,
 not a guessed ancestor. The exact23-byte `HRD2:S:SS:OO:BB:TT:R:F\n` closed grammar
 exports only stage/origin/actual owner/timer-tie/restoration/first-minimum labels.

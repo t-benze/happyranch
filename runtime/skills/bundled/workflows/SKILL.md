@@ -276,13 +276,17 @@ notification list and query indexes, recognized as a complete second layout
 under marker 2. Installed readers accept both exact shapes; existing org startup
 never upgrades. Pending keys have no authority; immutable inbox/consumption
 receipts keep custody. Eligible run-owned writers now use that core; complete
-readers, source-session writers, settings Save and registration retain their
-previous reads. The run cap, org-wide reservation and all budgets stay.
+readers, settings Save and registration retain their previous reads. Source
+delivery validates its complete page (at most 32), and consumption/receipt
+replay validate that entire page and exact consumed set across runs. These
+source-session writes have no cancellation reservation; original source-outer
+publication validates only its current-result batch. The run cap, run-writer
+org-wide reservation and all budgets stay.
 The explicit offline operator script defaults to a write-free check and requires
 `--apply --confirm-cooperative-offline` to install/backfill in one transaction;
 see docs/operations/workflow-pending-layout.md. Existing rows are preserved,
 both key differences and foreign keys checked, and reruns verify without writes.
-Source-session narrowing, shared journal reads, history allowance and cap removal
+Flat source questions, shared journal reads, history allowance and cap removal
 remain separate work. No live migration, deployment
 or restart authority follows from this source delivery.
 

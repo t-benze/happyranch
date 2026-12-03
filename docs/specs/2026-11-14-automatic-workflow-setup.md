@@ -50,9 +50,12 @@ recognition, trigger maintenance and an explicit stopped-daemon
 [operator migration script](../operations/workflow-pending-layout.md); per-run
 reading is now selected for explicit run-owned writers only when indexed
 operational checks exclude engine-1 and retained/unsupported work. Complete
-load/readers, source-session writers, settings Save and registration keep their
-previous reads. Source-session narrowing, journal sharing, the history allowance
-and cap removal remain later work. The migration defaults to a write-free check;
+load/readers, settings Save and registration keep their previous reads.
+Eligible source-session delivery validates at most 32 notifications; consumption
+and receipt replay validate the whole page and exact consumed set without
+cancellation reservation. Source-outer publication validates its current-result
+batch. Source questions, journal sharing, history allowance and cap removal
+remain later work. The migration defaults to a write-free check;
 startup never invokes it. This text grants no live operator action.
 
 Startup diagnostics measure the full ordinary interval without upgrade-time

@@ -574,8 +574,152 @@ def _mixed_pins(ns: dict[str, Any], *, lifecycle: bool = False, width: int = 2, 
                     print('PASS PR2 other batch pin isolated clause c', table, flush=True)
 
 
+def _source_pages(ns: dict[str, Any]) -> None:
+    from scripts.workflow_run_baseline import _batch, _finish, _source
+    from runtime.workflows.sequential_initiator import consume_decision_uncommitted, snapshot_delivery
+    from unittest import TestCase
+    with ns['s5fixture'](admitted=False, recoveries=2) as f:
+        for count in range(32):
+            _batch(ns, f, 'page-history-%04d' % count)
+            _finish(ns, f)
+        sid = 'source-page-32'
+        ns['s5newsession'](f, sid)
+        page = ns['s5page'](f, sid, write=True)
+        keys = [row['notification_id'] for row in page['notifications']]
+        assert keys == sorted(keys) and len(keys) == 32
+        assert len({row['run_id'] for row in page['notifications']}) == 32
+        assert page['cursor'] == keys[-1]
+        with sqlite3.connect(':memory:') as saved:
+            f.conn.backup(saved)
+            last = page['notifications'][-1]
+            definition_id = ns['s4row'](f, 'workflow_seq_runs', last['run_id'])['definition_id']
+            for table, column, key_column, key in (
+                    ('workflow_seq_events', 'event_digest', 'id', last['event_id']),
+                    ('workflow_seq_inbox', 'notification_digest', 'notification_id', last['notification_id']),
+                    ('workflow_seq_definitions', 'definition_digest', 'id', definition_id)):
+                saved.backup(f.conn)
+                _damage(f.conn, table, f'UPDATE {table} SET {column}=? WHERE {key_column}=?', ('0' * 64, key))
+                before = tuple(f.conn.iterdump())
+                _refused(lambda: ns['s5page'](f, sid), 'workflow_seq_digest_invalid')
+                assert tuple(f.conn.iterdump()) == before
+            saved.backup(f.conn)
+        decision = dict(action='workflow_wait', consume_notifications=[keys[0], keys[-1]])
+        result_id, receipt = ns['s5consume'](f, sid, decision, lambda: dict(wait=True))
+        assert ns['s5page'](f, sid) == page, 'stored page must survive partial consumption'
+        def replay() -> bytes:
+            with f.org.workflow_authority.admission_writer(f.org.workflow_authority.capture_admission()) as conn:
+                return consume_decision_uncommitted(conn, initiator_task_id=f.source.id,
+                    principal=f.source.assigned_agent, session_id=sid, result_id=result_id,
+                    decision=ns['s4bytes'](decision), apply=lambda: (_ for _ in ()).throw(AssertionError('receipt reapplied')))
+        assert replay() == receipt
+        with sqlite3.connect(':memory:') as saved:
+            f.conn.backup(saved)
+            _damage(f.conn, 'workflow_seq_consumed_notifications',
+                'DELETE FROM workflow_seq_consumed_notifications WHERE initiator_task_id=? AND notification_id=?',
+                (f.source.id, keys[-1]))
+            before = tuple(f.conn.iterdump())
+            _refused(replay, 'workflow_seq_initiator_consumption_conflict')
+            assert tuple(f.conn.iterdump()) == before
+            saved.backup(f.conn)
+        ns['s5newsession'](f, 'source-page-next')
+        later = ns['s5page'](f, 'source-page-next', write=True)
+        assert [row['notification_id'] for row in later['notifications']] == keys[1:-1]
+        ns['s5consume'](f, 'source-page-next', dict(action='workflow_wait'), lambda: dict(wait=True))
+        assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == 32
+        print('PASS PR2 full32-run page, partial/default consumption, replay and complete-set damage', flush=True)
+
+        bad_source = f.source.id
+        bad_principal = f.source.assigned_agent
+        # A synthetic stale pending key has a genuine consumed inbox parent.
+        _damage(f.conn, 'workflow_seq_pending', 'INSERT INTO workflow_seq_pending VALUES (?,?)', (bad_source, keys[0]))
+        ns['s5newsession'](f, 'source-bad-pending')
+        before = tuple(f.conn.iterdump())
+        def refused_page() -> None:
+            f.conn.execute('BEGIN')
+            try:
+                snapshot_delivery(f.conn, bad_source, bad_principal, 'source-bad-pending')
+            finally:
+                f.conn.rollback()
+        with TestCase().assertLogs('happyranch.workflows.sequential_settlement', level='WARNING') as events:
+            _refused(refused_page, 'workflow_seq_initiator_pending_conflict')
+        assert any('workflow_pending_integrity' in line and bad_source in line for line in events.output)
+        assert tuple(f.conn.iterdump()) == before
+        _source(f, 'source-unaffected')
+        _batch(ns, f, 'page-other-source')
+        _finish(ns, f)
+        ns['s5newsession'](f, 'source-good-pending')
+        good = ns['s5page'](f, 'source-good-pending', write=True)
+        assert len(good['notifications']) == 1 and good['notifications'][0]['initiator_task_id'] == f.source.id
+        print('PASS PR2 pending integrity event and refusal isolated to its source', flush=True)
+
+
+def _source_forty(ns: dict[str, Any]) -> None:
+    from scripts.workflow_run_baseline import _batch, _finish, _measure, _operations
+    results = []
+    with ns['s5fixture'](admitted=False, recoveries=2) as f:
+        # INTEGER width is owned callback data, not unrelated history cost.
+        f.conn.execute('INSERT INTO task_results(id,task_id,agent,session_id,status,created_at) '
+            'VALUES (1000000,?,?,?,?,?)', (f.source.id, f.source.assigned_agent,
+                'flat-source-anchor', 'completed', '2026-12-03T00:00:00+00:00'))
+        f.conn.commit()
+        for count in range(1, 41):
+            try:
+                _batch(ns, f, 'source-history-%04d' % count)
+                _finish(ns, f)
+            except ValueError as exc:
+                print('SOURCE40_SEED_REFUSED', count, str(exc), flush=True)
+                raise
+            sid = 'source-consume-%04d' % count
+            ns['s5newsession'](f, sid)
+            page = ns['s5page'](f, sid, write=True)
+            assert len(page['notifications']) == 1
+            ns['s5consume'](f, sid, dict(action='workflow_wait'), lambda: dict(wait=True))
+            assert not f.conn.execute('SELECT 1 FROM workflow_seq_inbox i WHERE NOT EXISTS '
+                '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
+                'c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id)').fetchone()
+            if f.conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_pending'").fetchone():
+                assert not f.conn.execute('SELECT 1 FROM workflow_seq_pending').fetchone()
+            assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state='finished'").fetchone()[0] == count
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == count
+            if count not in (1, 40):
+                continue
+            with sqlite3.connect(':memory:') as history:
+                f.conn.backup(history)
+                _batch(ns, f, 'target')
+                with sqlite3.connect(':memory:') as saved:
+                    f.conn.backup(saved)
+                    original = f.ids, f.source, f.actor, f.batch_ids, f.decision
+                    for operation, prepare, call in _operations(ns, f):
+                        if operation not in ('start', 'advance', 'single_run_cancel', 'source_settlement',
+                                'notification_delivery', 'notification_consumption_default_page'):
+                            continue
+                        saved.backup(f.conn)
+                        f.ids, f.source, f.actor, f.batch_ids, f.decision = original
+                        f.queue = ns['TaskQueue']()
+                        f.org.orchestrator._queue = f.queue
+                        prepare()
+                        measured = _measure('finished_consumed_source_runs', count, operation, call)
+                        assert measured['status'] == 'returned', measured
+                        results.append(measured)
+                history.backup(f.conn)
+            print('PASS PR2 finished and consumed source checkpoint', count, flush=True)
+    for operation in {row['operation'] for row in results}:
+        pair = [row for row in results if row['operation'] == operation]
+        assert len(pair) == 2
+        for counter in ('consumed', 'traversed', 'accepted_rows'):
+            values = [row['totals'][counter] for row in pair]
+            assert min(values) == max(values), (operation, counter, values)
+        sql = [row['totals']['sql_steps'] for row in pair]
+        assert max(sql) - min(sql) <= 10000, (operation, 'sql_steps', sql)
+    print('PASS PR2 forty real finished/consumed runs; all six operations flat', flush=True)
+
+
 def run_write_cases(ns: dict[str, Any], selected: str) -> None:
-    if selected == 'damage':
+    if selected == 'source-pages':
+        _source_pages(ns)
+    elif selected == 'source-forty':
+        _source_forty(ns)
+    elif selected == 'damage':
         _damage_cases(ns)
     elif selected in ('flat', 'flat-source'):
         _flat_cases(ns, source_only=selected == 'flat-source')

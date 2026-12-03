@@ -173,7 +173,7 @@ pr2_layout_case = None
 pr2_run_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-run='):
     pr2_run_case = sys.argv[1].split('=', 1)[1]
-    assert pr2_run_case in ('damage', 'damage-core', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width')
+    assert pr2_run_case in ('damage', 'damage-core', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages')
     if pr2_run_case == 'choice':
         s7a_case = 'read_set_choice'
     else:
@@ -9908,6 +9908,12 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     expected = dict(source_outer_sibling='digest', source_outer_earlier='digest',
                         source_outer_receipt='digest', source_outer_capacity='read_bytes_exhausted',
                         source_outer_rollback='group-a-after-proof-fault')
+                    # Clauses c/d: older batches/receipts and source H are
+                    # outside this publication's current-result read set.
+                    scoped_outer = not pr2_classic and case in (
+                        'source_outer_earlier', 'source_outer_receipt', 'source_outer_capacity')
+                    if scoped_outer:
+                        expected.pop(case)
                     real_validate = sequential_initiator._validate_write
                     def after_proof(*args, **kwargs):
                         assert f.conn.execute("SELECT count(*) FROM workflow_seq_evidence WHERE visit_id IS NULL AND kind='outer'").fetchone()[0] == 2
@@ -9977,6 +9983,21 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         assert case not in expected, 'Group A accepted '+case
                         if case == 'source_outer_stale':
                             assert s5snap(f) == before and f.queue._queue.qsize() == queued, 'Group A no-member SID changed state'
+                        elif scoped_outer:
+                            current = [ids for ids in f.batch_ids if s4row(f, 'workflow_seq_runs', ids.run_id)['source_result_id'] == f.actor.result_row_id]
+                            assert len(current) == 1
+                            proof = _evidence(f.conn, current[0].run_id, None, 'outer')
+                            assert proof['positive'] is True and proof['result_id'] == f.actor.result_row_id
+                            assert proof['session_id'] == f.source.current_session_id
+                            assert f.queue._queue.qsize() == queued + 1
+                            assert f.dispatcher.queue_admission_allowed(current[0].visit_task_id)
+                            after = s5snap(f)
+                            for table in before:
+                                if table != 'workflow_seq_evidence':
+                                    assert after[table] == before[table], (case, table)
+                            earlier_ids = {ids.run_id for ids in f.batch_ids} - {current[0].run_id}
+                            assert tuple(row for row in after['workflow_seq_evidence'] if row[1] in earlier_ids) == tuple(
+                                row for row in before['workflow_seq_evidence'] if row[1] in earlier_ids)
                         else:
                             proofs = [_evidence(f.conn, ids.run_id, None, 'outer') for ids in f.batch_ids]
                             assert all(body['positive'] is (not failed) for body in proofs), 'Group A changed original outer polarity'
@@ -10653,6 +10674,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 damage(f, 'workflow_seq_consumption_receipts',
                                     'UPDATE workflow_seq_consumption_receipts SET receipt_digest=?', ('0'*64,))
                             before = s5snap(f)
+                            refused_damage = defect in ('sibling_event', 'receipt') and (pr2_classic or stage == 'dependencies')
                             try:
                                 if stage == 'dependencies':
                                     with s5reopen(f) as conn:
@@ -10676,10 +10698,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                             apply=lambda: (_ for _ in ()).throw(AssertionError('receipt replay reapplied')))
                                     assert replay == raw and s5snap(f) == saved
                             except (ValueError, RuntimeError) as exc:
-                                assert defect in ('sibling_event', 'receipt') and 'digest' in str(exc), (stage, defect, str(exc))
+                                assert refused_damage and 'digest' in str(exc), (stage, defect, str(exc))
                                 assert s5snap(f) == before, (stage, defect, 'refusal leaked rows')
                             else:
-                                assert defect in ('valid', 'unrelated'), (stage, defect, 'affected corruption accepted')
+                                assert not refused_damage, (stage, defect, 'affected corruption accepted')
                             print('PASS S7a initiator_scope', stage, defect, flush=True)
             if case in ('dispatch_scope', 'hold_scope'):
                 for defect in ('valid', 'unrelated', 'sibling_event'):
