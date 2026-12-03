@@ -4289,11 +4289,20 @@ post-commit reply loss reconciles the committed set without another generation.
 Failed compensation retains undo and closed admission for the same freshly
 authorized method to recover; it never restores an old invite.
 
-After positive original-holder settlement, a nonterminal journal selects only
-the recorded rollback and returns `rolled_back`, without starting new work.
-A durable `rolled_back` journal with closed, pending, missing-while-expected or
-recoverably corrupt admission verifies the prior generation and reopens it,
+After positive original-holder settlement and caller checks, a nonterminal journal
+selects only the recorded rollback and returns `rolled_back`, without starting new work.
+Terminal recovery first requires the exact current receipt bytes to equal the
+recorded result: `new` for `committed`, `old` for `rolled_back`. Capture and run
+share this decision; history never selects verification, reopening or an outcome
+for a later activation.
+A current durable `rolled_back` journal with closed, pending, missing-while-expected
+or recoverably corrupt admission verifies the prior generation and reopens it,
 returning `rolled_back` without replaying units, firewall, renewal or cancellation.
+Recovery precedes unchanged-address admission, including when the kernel selects
+the prior receipt address again. A current committed record with admission not
+cleanly open likewise verifies and reopens its result when the kernel selects
+that receipt's own address, even if interface index, prefixes or other selection
+details changed. Other selected addresses retain ordinary new-operation checks.
 Durable `rolled_back` plus strict OPEN admission with no pending publication is
 the completed recovery boundary: the next freshly authorized call deliberately
 starts a new operation through ordinary `_begin` checks, with a new operation ID
@@ -4314,10 +4323,17 @@ Disable retains this evidence while its existing B6 owner retires live state;
 post-Disable unit publication still proves its ordinary inert prerequisites.
 Active unit publication keeps its existing enabled-alias refusal.
 After a later ordinary Enable creates a different ready activation, historical
-terminal refresh members confer no issuer lineage or capture-reuse authority.
+terminal refresh members confer no issuer lineage, capture-reuse or recovery
+authority.
 The current activation uses its ordinary issuer binding and unchanged-address
-refusal; a later changed address starts its own refresh. Unsettled historical
-custody still refuses, and no historical record is deleted by recognition.
+refusal; a later changed address, including a historical prior or attempted
+address, starts its own refresh. Clean Disable/Enable requires a strict OPEN
+terminal fence through inventory and cannot create history with closed admission.
+If admission is damaged afterward, historical evidence cannot reopen it: unchanged
+current address still refuses without effects; a changed address may start a new
+operation that verifies the current activation before opening admission.
+Unsettled historical custody still refuses, and no historical record is deleted
+by recognition.
 
 The fixed `.home-refresh-txn.json.pending` file is never a decision or an
 authority for effects. Journal replacement recovery follows the strict final

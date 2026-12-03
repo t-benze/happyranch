@@ -570,6 +570,26 @@ class HomeAddressRefresh:
                     prefixes=list(interface.prefix_lengths), addresses=list(interface.addresses), subnet=subnet)
 
     @staticmethod
+    def _terminal_outcome(io: ManagedInstaller, record: dict | None,
+                          receipt: HomeActivationReceipt | None, selection: dict) -> str | None:
+        """History never selects recovery; only the current result can reopen."""
+        if record is None or record['phase'] not in _TERMINAL or receipt is None:
+            return None
+        committed = record['phase'] == 'committed'
+        target = 'new' if committed else 'old'
+        if receipt.to_bytes() != _bytes(record['members'][ACTIVATION_PATH][target]):
+            return None
+        if committed and selection == record['selection']:
+            return 'complete'
+        try:
+            fence = home_refresh_fence.CeremonyFence(root=io.root, root_owner=io.root_owner).read()
+        except home_refresh_fence.FenceRefused:
+            fence = None
+        if (fence is None or fence['state'] != 'open') and (not committed or selection['address'] == receipt.dial_ip):
+            return 'complete' if committed else 'rolled_back'
+        return None
+
+    @staticmethod
     def capture(io: ManagedInstaller, uid: int) -> str:
         from runtime.remote_access.home_activation import HomeActivationStore
         record = read_record(io)
@@ -582,9 +602,7 @@ class HomeAddressRefresh:
         if receipt is None or receipt.phase != 'ready' or receipt.release_uid != uid:
             raise RefreshRefused()
         selection = HomeAddressRefresh._selection()
-        target = 'new' if record is not None and record['phase'] == 'committed' else 'old'
-        if (record is not None and selection == record['selection']
-                and receipt.to_bytes() == _bytes(record['members'][ACTIVATION_PATH][target])):
+        if HomeAddressRefresh._terminal_outcome(io, record, receipt, selection) is not None:
             # Stable across our own publication and outer terminal settlement.
             return record['capture']
         if selection['address'] == receipt.dial_ip:
@@ -1230,21 +1248,13 @@ class HomeAddressRefresh:
                     return dict(outcome='rolled_back')
                 finally:
                     self.io._active_home_refresh = None
-            if self.record is not None and self.record['phase'] == 'committed' and self._selection() == self.record['selection']:
-                current = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=True))
-                self._verify(current, old=False)
+            from runtime.remote_access.home_activation import HomeActivationStore
+            current = HomeActivationStore(root=self.io.root, root_owner=self.io.root_owner).current()
+            outcome = self._terminal_outcome(self.io, self.record, current, self._selection())
+            if outcome is not None:
+                self._verify(current, old=outcome == 'rolled_back')
                 self._fence(opening=True, receipt=current)
-                return dict(outcome='complete')
-            if self.record is not None and self.record['phase'] == 'rolled_back':
-                try:
-                    fence = home_refresh_fence.CeremonyFence(root=self.io.root, root_owner=self.io.root_owner).read()
-                except home_refresh_fence.FenceRefused:
-                    fence = None
-                if fence is None or fence['state'] != 'open':
-                    prior = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=False))
-                    self._verify(prior, old=True)
-                    self._fence(opening=True, receipt=prior)
-                    return dict(outcome='rolled_back')
+                return dict(outcome=outcome)
             self._begin(uid, expected)
             self.io._active_home_refresh = self.record['operation_id']
             old = HomeActivationReceipt.parse(self._member(ACTIVATION_PATH, new=False))

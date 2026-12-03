@@ -3830,7 +3830,8 @@ raise SystemExit(backend.helper_main())
 
 
 @pytest.mark.parametrize('cut', ['success', 'ordinary-error', 'producer-exit', 'lost-reply',
-    'disconnect', 'cancel', 'deadline', 'uid-drift', 'audit-outcome', 'terminal-signal', 'lost-cancel-reply', 'preexisting-uncertain', 'member-exit', 'rollback-exit'])
+    'disconnect', 'cancel', 'deadline', 'uid-drift', 'audit-outcome', 'terminal-signal', 'lost-cancel-reply', 'preexisting-uncertain', 'member-exit', 'rollback-exit',
+    'history-closed', 'history-rollback', 'history-rollback-closed'])
 def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any,
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str) -> None:
     """R7-I/L/S: actual generation and original custody compose with fresh auth.
@@ -3851,6 +3852,10 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     from scripts.test_invite_control import Peer
     from runtime.remote_access.home_activation import HomeActivationStore
     from runtime.remote_access.service_manager import SystemdServiceManager
+    history_closed = cut in ('history-closed', 'history-rollback-closed')
+    history_rollback = cut in ('history-rollback', 'history-rollback-closed')
+    if history_rollback: cut = 'ordinary-error'
+    elif history_closed: cut = 'success'
     host, v = refresh_composition, mount
     native_state, reached, diagnostic = (tmp_path / name for name in
         ('native-state.json', 'public-generation-cut', 'fork-diagnostic'))
@@ -3920,7 +3925,7 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
         return result
     def checking(self: Any, receipt: Any, *, old: bool) -> None:
         check(self, receipt, old=old)
-        if phase[0] == 'first' and cut in ('ordinary-error', 'rollback-exit') and not old:
+        if (phase[0] == 'first' or history_rollback) and cut in ('ordinary-error', 'rollback-exit') and not old:
             if cut == 'ordinary-error': reached.write_text(cut)
             raise OSError('synthetic reached verification failure')
     def publishing(self: Any, path: str, *, new: bool) -> None:
@@ -4124,15 +4129,15 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
         v.admit()
         assert v.helper.authority.call.call_count == 3
         assert all(call.args[0] == 'CheckAuthorization' for call in v.helper.authority.call.call_args_list)
-        assert v.helper.lifecycle_result == {'outcome': 'complete' if terminal else 'rolled_back'}
+        assert v.helper.lifecycle_result == {'outcome': 'complete' if terminal and not history_rollback else 'rolled_back'}
         assert v.helper.inflight is None and refresh.original_settled(host.io, os.getuid())
         final = refresh.read_record(host.io)
         if cut != 'ordinary-error': assert final['operation_id'] == original_id
         load_native()
         if committed: assert host.calls == calls_before_retry, 'committed retry replayed native effects'
-        address = '192.168.1.41' if terminal else '192.168.1.40'
+        address = '192.168.1.41' if terminal and not history_rollback else '192.168.1.40'
         receipt = host.receipts.current()
-        assert receipt.dial_ip == address and receipt.activation_generation == (1 if terminal else 0)
+        assert receipt.dial_ip == address and receipt.activation_generation == (1 if terminal and not history_rollback else 0)
         assert host.loaded['headscale']['listen_addr'] == address + ':28443'
         assert host.loaded['sidecar']['control_tls']['dial_ip'] == address
         assert json.loads(host.path('/etc/happyranch/invite-issuer.json').read_bytes())['dial_ip'] == address
@@ -4152,7 +4157,7 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
             assert hashlib.sha256(host.path(path).read_bytes()).hexdigest() == digest
         assert v.helper._reply.call_count == 2 and v.helper._error.call_count == 1
         assert {path: host.path(path).read_bytes() for path in host.native_authority} == host.native_authority
-        if cut == 'success':
+        if cut == 'success' or history_rollback:
             # R7-D6: the real original holder has settled. Same-generation
             # republish and the existing Disable path must understand retained
             # refresh records without acquiring authority from them.
@@ -4208,12 +4213,13 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
             host.io.publish_home_units()
             assert staged_inventory(host.fixture) == before_republish
             host.admin.users, host.admin.nodes = (), ()
+            host.head.dial_ip = '192.168.1.42'
             enabled = host.lifecycle.dispatch('Enable', os.getuid(), 'enable',
                 host.lifecycle.capture('Enable', os.getuid()), deadline=time.monotonic() + 480)
             assert enabled == {'outcome': 'ready', 'residue': []}
             current = host.receipts.current()
             assert current.phase == 'ready' and current.operation_id != receipt.operation_id
-            assert current.dial_ip == '192.168.1.41'
+            assert current.dial_ip == '192.168.1.42'
             assert {path: host.path(path).read_bytes() for path in retained} == retained
             from runtime.remote_access.helper_invite_backend import HelperInviteBackend
             invites = HelperInviteBackend(host.io)
@@ -4223,11 +4229,18 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
             details = decode(result['invite'], now=int(host.invite_clock().timestamp()))
             assert details.dial_ip == current.dial_ip and hashlib.sha256(details.ca_der).hexdigest() == current.ca_der_sha256
             assert host.manager.redeem(details.pair_secret, 'new-node', control, host.invite_clock()) is not None
+            if history_closed:
+                from runtime.remote_access import home_refresh_fence
+                # Damage after Enable: clean Disable/Enable itself requires OPEN.
+                home_refresh_fence.publish(host.io, operation_id=final['operation_id'],
+                    generation=receipt.activation_generation, state='closed')
+                assert host.io.inventory().state == 'manual-install-conflict'
             before_unchanged, calls = staged_inventory(host.fixture), list(host.calls)
             with pytest.raises(refresh.RefreshRefused):
                 host.lifecycle.capture('RefreshHomeAddress', os.getuid())
             assert staged_inventory(host.fixture) == before_unchanged and host.calls == calls
-            host.head.dial_ip = '192.168.1.42'
+            host.head.dial_ip = '192.168.1.41'
+            history_rollback = False  # The next activation's fresh operation may commit.
             begin = refresh.HomeAddressRefresh._begin
             intent_observation = tmp_path / 'new-activation-refresh-intent.json'
             def beginning(self: Any, uid: int, expected: str) -> None:
@@ -4238,11 +4251,11 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
             monkeypatch.setattr(refresh.HomeAddressRefresh, '_begin', beginning)
             v.renew()
             v.admit()
+            assert v.helper.lifecycle_result == {'outcome': 'complete'}, 'historical terminal record vetoed the current activation'
             assert json.loads(intent_observation.read_text()) == dict(inherited_issuer=False, new_operation=True)
-            assert v.helper.lifecycle_result == {'outcome': 'complete'}
             assert v.helper.inflight is None and refresh.original_settled(host.io, os.getuid())
             fresh = host.receipts.current()
-            assert fresh.dial_ip == '192.168.1.42' and fresh.activation_generation == current.activation_generation + 1
+            assert fresh.dial_ip == '192.168.1.41' and fresh.activation_generation == current.activation_generation + 1
             assert fresh.operation_id == current.operation_id and fresh.home_endpoint == current.home_endpoint
             assert fresh.ca_der_sha256 == current.ca_der_sha256
             assert refresh.read_record(host.io)['operation_id'] != final['operation_id']

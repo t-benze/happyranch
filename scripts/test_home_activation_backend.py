@@ -4974,6 +4974,76 @@ def test_refresh_rollback_waits_for_owned_job(refresh_composition: Any,
             assert not thread.is_alive(), 'refresh test worker did not settle'
 
 
+@pytest.mark.parametrize('phase,admission,kernel', [
+    ('committed', admission, kernel) for admission in ('open', 'closed')
+    for kernel in ('prior', 'third', 'interface')
+] + [('rolled_back', 'closed', kernel) for kernel in ('attempted', 'third', 'interface')]
+  + [('rolled_back', 'open', kernel) for kernel in ('prior', 'third', 'interface')])
+def test_refresh_terminal_selection_matrix(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, phase: str, admission: str, kernel: str) -> None:
+    """Terminal recovery uses current receipt, admission and host selection.
+
+    Boundary: same-call outcome, complete disk/loaded generation, strict fence
+    and zero native/renewal replay. Full-tuple matching strands closed recovery
+    after interface renumbering; unconditional terminal recovery blocks a later
+    deliberate changed-address operation. The fence IO table keeps the attempted
+    selection except restored-prior rollback; these are its missing branches.
+    Only existing native/IO fixture seams; no production test hook.
+    """
+    from dataclasses import replace
+    from runtime.remote_access import headscale_service, home_address_refresh as refresh
+    v = refresh_composition
+    publish, verify = refresh.HomeAddressRefresh._fence, refresh.HomeAddressRefresh._verify
+
+    def publishing(self: Any, *, opening: bool, receipt: Any) -> None:
+        if opening and self.record['phase'] == phase:
+            if admission == 'open': publish(self, opening=opening, receipt=receipt)
+            raise Crash()
+        publish(self, opening=opening, receipt=receipt)
+
+    def verifying(self: Any, receipt: Any, *, old: bool) -> None:
+        if phase == 'rolled_back' and not old:
+            raise OSError('synthetic forward refusal before terminal rollback')
+        verify(self, receipt, old=old)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(refresh.HomeAddressRefresh, '_fence', publishing)
+        fault.setattr(refresh.HomeAddressRefresh, '_verify', verifying)
+        with pytest.raises(Crash): v.refresh_call()
+    record, receipt = refresh.read_record(v.io), v.receipts.current()
+    assert record['phase'] == phase and v.fence.read()['state'] == admission
+    members = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    calls, renewals = list(v.calls), list(v.renewals)
+    v.head.dial_ip = {'prior': '192.168.1.40', 'attempted': '192.168.1.41',
+                      'third': '192.168.1.42', 'interface': receipt.dial_ip}[kernel]
+    if kernel == 'interface':
+        interfaces, routes = headscale_service.collect_lan_inventory()
+        monkeypatch.setattr(headscale_service, 'collect_lan_inventory', lambda: (
+            tuple(replace(i, index=i.index + 10) for i in interfaces),
+            tuple(replace(r, interface_index=r.interface_index + 10) for r in routes)))
+    unchanged = admission == 'open' and v.head.dial_ip == receipt.dial_ip
+    recovery = admission == 'closed' and (phase == 'rolled_back' or kernel == 'interface')
+    if unchanged:
+        with pytest.raises(refresh.RefreshRefused): v.refresh_call()
+    else:
+        expected = 'rolled_back' if recovery and phase == 'rolled_back' else 'complete'
+        assert v.refresh_call() == {'outcome': expected}, v.refresh_errors
+    final, current = refresh.read_record(v.io), v.receipts.current()
+    if unchanged or recovery:
+        assert final == record and current == receipt
+        assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == members
+        assert v.calls == calls and v.renewals == renewals, 'terminal recovery replayed effects'
+    else:
+        assert final['operation_id'] != record['operation_id'] and final['phase'] == 'committed'
+        assert current.activation_generation == receipt.activation_generation + 1
+        assert current.operation_id == receipt.operation_id
+        assert current.dial_ip == v.head.dial_ip
+    assert current.home_endpoint == receipt.home_endpoint and current.ca_der_sha256 == receipt.ca_der_sha256
+    assert v.loaded['headscale']['listen_addr'] == current.dial_ip + ':28443'
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == current.dial_ip
+    assert v.fence.read()['state'] == 'open'
+
+
 @pytest.mark.parametrize('stage,member,cut', [
     (stage, member, cut)
     for stage, member in [('initial-close', 'marker')] + [
@@ -5113,6 +5183,9 @@ def test_refresh_fence_cut_recovers_terminal_generation(refresh_composition: Any
     else:
         with pytest.raises(fence.FenceRefused): fresh_reader().require_open()
     new_attempt = record['phase'] == 'rolled_back' and terminal_open
+    if record['phase'] == 'rolled_back' and not terminal_open:
+        # Recovery precedes changed-address admission when the prior LAN returns.
+        v.head.dial_ip = v.initial.dial_ip
     if new_attempt:
         # Durable rollback + strict OPEN is the completed recovery boundary.
         # The next independently authorized invocation owns a fresh operation.
