@@ -497,9 +497,15 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       await closePage(page);
       const task = await openPage(base + '/orgs/' + org + '/tasks/TASK-terminal',
         { width, height: width === 390 ? 844 : 900, init: seedLocale(locale) });
-      await waitTrue(task, 'Boolean(' + BUTTON(tr(locale, 'tasks.detail.cancel')) + ')', 'cancel action');
-      await clickSrc(task, BUTTON(tr(locale, 'tasks.detail.cancel')));
-      await waitTrue(task, "Boolean(document.querySelector('[role=dialog] textarea'))", 'cancel dialog');
+      const cancelAction = BUTTON(tr(locale, 'tasks.detail.cancel'));
+      check('cancel action enabled', await waitTrue(task, 'Boolean(' + cancelAction + ') && !(' + cancelAction + ').disabled', 'cancel action'), true);
+      await evaluate(task, cancelAction + '.focus()');
+      check('original cancel action focused', await evaluate(task, 'document.activeElement === (' + cancelAction + ')'), true);
+      for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', {
+        type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+        ...(type === 'keyDown' ? { text: '\r' } : {}),
+      }, task.sessionId);
+      check('cancel dialog opened', await waitTrue(task, "Boolean(document.querySelector('[role=dialog] textarea'))", 'cancel dialog'), true);
       await clickSrc(task, "document.querySelector('[role=dialog] textarea')");
       await cdp.send('Input.insertText', { text: 'Synthetic preserved rationale' }, task.sessionId);
       const confirm = "Array.from(document.querySelectorAll('[role=dialog] button')).find(b => b.textContent.trim() === " + quote(tr(locale, 'tasks.dialog.cancel.confirm')) + ")";
