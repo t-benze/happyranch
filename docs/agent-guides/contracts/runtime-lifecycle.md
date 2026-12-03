@@ -1642,6 +1642,20 @@ missing-observation, foreign/stale-owner, paused/cancelled and continuation-enve
 states refuse before graph, native-action or journal writes. This admission check
 does not supply the separate original source-outer settlement proof.
 
+The terminal observation is a bounded JSON projection, not the stored receipt.
+Linux cleanup observations retain scalar safety facts, member counts, counts for
+all five process-check result classes, an explicit `summarized=true`, and SHA-256
+of the complete canonical observation (sorted keys, compact separators, ASCII JSON,
+no non-finite numbers). Individual identities and paths remain in the full model.
+Nonempty sample-gap, enforcement-event and survivor collections carry explicit
+count/digest summaries; `survivors == []` remains true only for an actually empty
+collection. The existing 16,384-byte native metadata ceiling is unchanged.
+Encoding errors clear any previous attempt's observation to `None` and are logged.
+They cannot interrupt failed-cleanup handling, reservation terminal settlement or
+the journal phase write: those use the actual full receipt. Missing encoding
+cannot provide positive source, visit or cancellation evidence. It does not
+change cleanup recovery's full-model inspection or repair earlier lost proofs.
+
 Run identity stays U3b's identity of org/source principal/operation key. Carrier
 and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
 `[run_id,"visit",1]` respectively; collisions refuse. The single business COMMIT

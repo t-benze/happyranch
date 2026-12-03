@@ -6,7 +6,12 @@ aware-time and GitHub-origin grammar; sequential Final imports that owner.
 Old operational models remain only until their remaining legacy consumers retire.
 
 The retained `runtime/workflows/coding_dispatch.py` provider now owns native
-terminal observation encoding used by current task invocation and Pause. Its
+terminal observation encoding used by current task invocation, Pause and
+sequential visit evidence. It summarizes growing receipt collections and Linux
+cleanup observations with explicit counts and canonical SHA-256 digests within
+the existing native metadata ceiling. The full receipt stays with the backend
+and cleanup recovery; encoding failure supplies no positive workflow proof and
+does not prevent native terminal settlement. Its
 old Coding dispatcher class and instruction producers are removed; retaining
 this provider does not restore old workflow execution.
 

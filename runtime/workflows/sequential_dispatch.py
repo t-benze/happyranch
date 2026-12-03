@@ -17,7 +17,6 @@ import re
 import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, get_args
 
@@ -459,7 +458,10 @@ class SequentialDispatcher:
         # D6: same original request/attempt gate and line-parallel safe predicate.
         _check(request is not None and outcome is not None and outcome.request is expected_request
                and expected_request is request and outcome.attempt == 0)
-        receipt = None if outcome.receipt is None else json.loads(_bytes(asdict(outcome.receipt)))
+        terminal = getattr(invocation, 'native_terminal_observation', None)
+        if type(terminal) is not dict:
+            return  # Encoding failure cannot produce visit terminal/outer proof.
+        receipt = terminal.get('receipt')
         _check(receipt is None or receipt['terminal_reason'] == outcome.terminal_reason.value)
         host = dict(handle_id=None if running is None else running.token,
                     backend=None if running is None else running.backend)
@@ -545,7 +547,7 @@ class SequentialDispatcher:
                 and not release_disposition['owner_live'] and not release_disposition['cleanup_failed']
                 and (not release_disposition['possible_launch'] or release_disposition['quiescent']))
         tracker_clear = self.org.sessions.get_active(invocation.task.id, invocation.agent) is None
-        safe = safe and tracker_clear
+        safe = safe and tracker_clear and type(getattr(invocation, 'native_terminal_observation', None)) is dict
         if not safe:
             return
         _check(native_entry['id'] == invocation.identity and native_entry['task_id'] == invocation.task.id

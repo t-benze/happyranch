@@ -648,7 +648,15 @@ class TaskInvocation:
 
     def host_terminal(self, outcome: Any) -> None:
         from runtime.workflows.coding_dispatch import terminal_observation
-        self.native_terminal_observation = terminal_observation(outcome)
+        # Encoding is fallible evidence, independent of actual native cleanup.
+        # Clear the previous attempt BEFORE trying; no stale positive proof.
+        self.native_terminal_observation = None
+        try:
+            self.native_terminal_observation = terminal_observation(outcome)
+        except Exception as exc:
+            logging.getLogger(__name__).error(
+                "task %s session %s terminal observation encoding failed (%s); workflow proof unavailable",
+                self.task.id, self.session_id, type(exc).__name__)
         if outcome is not None and outcome.cleanup_error is not None:
             # Failed native backend cleanup can precede first commitment. The
             # current backends' prepare methods only validate/reserve opaque
