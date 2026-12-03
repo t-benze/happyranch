@@ -5421,6 +5421,21 @@ fixtures; no mock inventory or production test seam is added. Prior group-1–7R
 keepers and exact clean-head local CI/OpenAPI remain required maker evidence;
 final serial-head full schema suites remain a separate root-owned gate.
 
+PR1 targeted-cancel baseline extends that same S6b venue with
+`--s6b=selection_visit`, `selection_carrier`, `selection_source`,
+`selection_parent`, `selection_retry`, `selection_batches`,
+`selection_descendant`, `selection_terminal_path`, `selection_retained`,
+`selection_cycle`, `selection_missing` and `selection_cross_root` (each with
+the `--s6b=` prefix). Each runs point stop and cascade with literal expected
+refusal codes, stamped tasks, fenced runs, published controls and queue IDs.
+They pin unchanged-main behavior below 512 tasks before the selection change.
+The fixtures reuse real admission, hold, retry and callback writers; no provider
+is launched. Cycle, missing parent, cross-root and retained terminal-carrier
+damage are explicitly adversarial native rows. The terminal-ancestor case
+uses the mixed writer because the public route rejects an already terminal
+addressed task before selection. Refusals require the exact original dump and
+an empty queue; successful selection preserves every unstamped native row.
+
 ## Org secrets focused checks
 
 Run the standalone unittest script with a task-private frozen runtime environment

@@ -129,7 +129,11 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--s7a='):
     assert s7a_case in ('all', *S7A_CASES)
     sys.argv[1:] = ['--assignments']
 S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
-    'initiator_unavailable', 'pause_resume', 'unknown_effect_kept')
+    'initiator_unavailable', 'pause_resume', 'unknown_effect_kept',
+    'selection_visit', 'selection_carrier', 'selection_source', 'selection_parent',
+    'selection_retry', 'selection_batches', 'selection_descendant',
+    'selection_terminal_path', 'selection_retained', 'selection_cycle',
+    'selection_missing', 'selection_cross_root')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     s6b_case = sys.argv[1].split('=', 1)[1]
@@ -6174,7 +6178,125 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     for case in (S6B_CASES if s6b_case or not sys.argv[1:] else ()):
         if s6b_case not in (None, 'all', case):
             continue
-        if case == 'cancel_source_all_runs':
+        if case.startswith('selection_'):
+            # Extend the S6b real-route keeper with the pre-selection contract.
+            # Generated IDs are renamed only for the literal observable oracle.
+            from fastapi import HTTPException
+            scenario = case.removeprefix('selection_')
+            for cascade in (False, True):
+                with s6fixture(hold=scenario not in ('visit', 'carrier', 'descendant'), recoveries=int(scenario == 'retry')) as f:
+                    aliases = {f.source.id: 'source', 's5-parent': 'parent'}
+                    run_aliases = {}
+                    def name_members():
+                        for label, ids in zip(('A', 'B', 'C'), f.batch_ids):
+                            aliases[ids.carrier_task_id] = 'carrier' + label
+                            aliases[ids.visit_task_id] = 'visit' + label
+                            run_aliases[ids.run_id] = label
+                    name_members()
+                    target = f.ids.visit_task_id if scenario == 'visit' else (
+                        f.ids.carrier_task_id if scenario == 'carrier' else (
+                        's5-parent' if scenario in ('parent', 'terminal_path', 'retained') else f.source.id))
+                    if scenario == 'retry':
+                        s6land(f, 'selection-retry', dict(action='workflow_control', workflow=s4command(f, 'retry')))
+                        replacement = json.loads(f.conn.execute('SELECT receipt_bytes FROM workflow_seq_controls').fetchone()[0])['new_task_id']
+                        aliases[replacement] = 'retryA'
+                        target = replacement
+                    elif scenario == 'batches':
+                        s6land(f, 'selection-close-A', dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+                        s6badditional(f)
+                        name_members()
+                    elif scenario == 'descendant':
+                        target = f.ids.visit_task_id
+                        s6ordinary(f, parent=f.ids.carrier_task_id, task_id='selection-child')
+                        aliases['selection-child'] = 'child'
+                    elif scenario == 'terminal_path':
+                        # Native writer can terminate an ancestor while its
+                        # source is still live. The helper must retain refusal.
+                        f.db.update_task('s5-parent', status='failed')
+                        # The public route rejects a terminal addressed task;
+                        # directly exercise the existing mixed writer as well.
+                    elif scenario == 'retained':
+                        old = s7legacy(f)
+                        aliases.update({'s7-source': 'oldSource', 's7-carrier': 'oldCarrier', 's7-task': 'oldVisit'})
+                        run_aliases[old.run_id] = 'old'
+                        f.conn.execute("UPDATE tasks SET parent_task_id='s5-parent' WHERE id='s7-source'")
+                        # Adversarial retained terminal carrier/live visit.
+                        f.conn.execute("UPDATE tasks SET status='completed' WHERE id='s7-carrier'")
+                        f.conn.commit()
+                    elif scenario in ('cycle', 'missing', 'cross_root'):
+                        # Deliberately corrupt native ancestry, never an
+                        # authorized transition. Restore FK enforcement before
+                        # presenting this adversarial fixture to the route.
+                        f.conn.execute('PRAGMA foreign_keys=OFF')
+                        if scenario == 'cycle':
+                            f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', (f.source.id, 's5-parent'))
+                        elif scenario == 'missing':
+                            f.conn.execute("UPDATE tasks SET parent_task_id='missing-parent' WHERE id='s5-parent'")
+                        else:
+                            s6ordinary(f, task_id='other-root')
+                            f.db.update_task('other-root', parent_task_id=None)
+                            f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', ('other-root', f.ids.visit_task_id))
+                        f.conn.commit()
+                        f.conn.execute('PRAGMA foreign_keys=ON')
+                    while not f.queue._queue.empty(): f.queue._queue.get_nowait()
+                    controls = []
+                    # Opaque original task control; it asserts the committed
+                    # view, and records exactly what the public route publishes.
+                    def stop_source():
+                        assert not f.conn.in_transaction and not f.org.db_lock.locked()
+                        assert f.db.get_task(f.source.id).status == 'cancelled'
+                        controls.append('source')
+                    f.org.sessions.set_active(f.source.id, f.source.assigned_agent, f.db.get_task(f.source.id).current_session_id, org_slug='scratch')
+                    f.org.sessions.set_cancel_control(f.source.id, f.source.assigned_agent, f.db.get_task(f.source.id).current_session_id, stop_source)
+                    before = tuple(f.conn.iterdump())
+                    before_tasks = {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM tasks')}
+                    before_events = {row['id'] for row in f.conn.execute('SELECT id FROM workflow_seq_events')}
+                    code = None
+                    if scenario == 'terminal_path':
+                        from runtime.orchestrator.run_step import _RootWorktreeTransitions
+                        from runtime.workflows.sequential_mixed_cancel import cancel_mixed
+                        try:
+                            asyncio.run(cancel_mixed(f.org, target, cascade=cascade, actor='founder', rationale='selection baseline', transitions=_RootWorktreeTransitions()))
+                        except ValueError as exc:
+                            code = str(exc)
+                    else:
+                        try:
+                            asyncio.run(founder_cancel_task(target, CancelBody(cascade=cascade, rationale='selection baseline'), f.org))
+                        except HTTPException as exc:
+                            assert exc.status_code == 409
+                            code = exc.detail['code']
+                    stamped = sorted(aliases[row['id']] for row in f.conn.execute('SELECT * FROM tasks')
+                        if row['status'] == 'cancelled' and before_tasks[row['id']]['status'] != 'cancelled')
+                    fenced = sorted({run_aliases[row['run_id']] for row in f.conn.execute(
+                        "SELECT id,run_id FROM workflow_seq_events WHERE kind IN ('cancelled','cancellation_finished')") if row['id'] not in before_events})
+                    queued = sorted(aliases.get(key, key) for key in s6queue(f))
+                    observed = dict(case=scenario, cascade=cascade, code=code, stamped=stamped, fenced=fenced, controls=controls, queued=queued)
+                    print('SELECTION_BASELINE ' + json.dumps(observed, sort_keys=True), flush=True)
+                    refusal = 'sequential_cancellation_reconciliation_required'
+                    # Literal contract, never derived from the planner.
+                    expected = dict(
+                        visit=(None, ['carrierA', 'visitA'], ['A'], []),
+                        carrier=(None, ['carrierA', 'visitA'], ['A'], []) if cascade else (refusal, [], [], []),
+                        source=(None, ['carrierA', 'carrierB', 'source', 'visitB'], ['A', 'B'], ['source']),
+                        parent=(None, ['carrierA', 'carrierB', 'parent', 'source', 'visitB'], ['A', 'B'], ['source']) if cascade else (refusal, [], [], []),
+                        retry=(None, ['carrierA', 'retryA'], ['A'], []),
+                        batches=(None, ['carrierB', 'carrierC', 'source', 'visitB', 'visitC'], ['B', 'C'], ['source']),
+                        descendant=(None, ['carrierA', 'child', 'visitA'], ['A'], []) if cascade else (refusal, [], [], []),
+                        terminal_path=(refusal, [], [], []), retained=(refusal, [], [], []),
+                        cycle=(refusal, [], [], []), missing=(refusal, [], [], []),
+                        cross_root=(refusal, [], [], []))[scenario]
+                    assert (code, stamped, fenced, controls) == expected, observed
+                    if code is not None:
+                        assert tuple(f.conn.iterdump()) == before and s6queue(f) == [], 'selection refusal changed rows or queue'
+                    else:
+                        expected_queue = [] if scenario == 'parent' else ['parent'] if scenario in ('source', 'batches') else ['source']
+                        assert queued == expected_queue, ('selection queue differs from main', observed)
+                        for key, prior in before_tasks.items():
+                            current = dict(f.conn.execute('SELECT * FROM tasks WHERE id=?', (key,)).fetchone())
+                            if aliases.get(key) not in stamped:
+                                assert current == prior, ('selection changed unstamped task', aliases.get(key))
+            print('PASS S6b ' + case + ' literal route answer/stamps/fences/controls and rollback', flush=True)
+        elif case == 'cancel_source_all_runs':
             with s6fixture() as f:
                 old = s7legacy(f)
                 s6bdamage(f, 'workflow_seq_events',
