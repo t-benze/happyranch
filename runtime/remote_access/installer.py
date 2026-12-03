@@ -307,6 +307,11 @@ class ManagedInstaller:
                 with os.scandir(parent) as entries:
                     for index, entry in enumerate(entries):
                         path = str(self.root / relative / entry.name)
+                        if index < 64 and relative == 'etc/happyranch' and entry.name in (
+                                'home-refresh', 'home-refresh.required'):
+                            from runtime.remote_access.home_refresh_fence import require_inventory
+                            require_inventory(self)
+                            continue
                         if index < 64 and entry.name in (directories or set()):
                             with self._directory(relative + "/" + entry.name):
                                 pass
@@ -2345,7 +2350,7 @@ class ManagedInstaller:
                 names.add(entry.name)
                 if len(names) > 2 or entry.name not in {"invite-issuer.json", "invite-issuer.lock"}:
                     raise InstallerError("issuer residue")
-        if names and names != {"invite-issuer.json", "invite-issuer.lock"}:
+        if names not in (set(), {"invite-issuer.lock"}, {"invite-issuer.json", "invite-issuer.lock"}):
             raise InstallerError("issuer residue")
         members = {}
         for name in sorted(names):
@@ -2942,6 +2947,10 @@ class ManagedInstaller:
                         for index, item in enumerate(entries):
                             if index >= 64:
                                 raise InstallerError("cleanup evidence inventory")
+                            if item.name in ('home-refresh-txn.json', 'home-refresh-custody.json'):
+                                from runtime.remote_access.home_refresh_fence import require_inventory
+                                require_inventory(self)
+                                continue
                             if item.name not in {Path(activation.ACTIVATION_PATH).name,
                                                  headscale.RECEIPT, headscale.PUBLICATION, "home-ca",
                                                  "home-issuer", _ISSUER_RECEIPT,
@@ -4289,6 +4298,8 @@ class ManagedInstaller:
 
     def _refuse_install_transaction(self) -> None:
         """Any transaction inventory is inert until its recovery owner ships."""
+        from runtime.remote_access.home_address_refresh import refuse_unsettled
+        refuse_unsettled(self)
         try:
             with self._directory("etc/happyranch") as parent:
                 self._refuse_provision_entry(parent, "install-transaction.json")
@@ -4566,6 +4577,9 @@ class ManagedInstaller:
     def _home_activation_lock(self, directory_fd: int | None) -> Iterator[int]:
         """Use the existing flock, borrowing its open description in Enable."""
         from runtime.remote_access.home_activation_txn import HomeActivationTransactionStore, TRANSACTION_PATH
+        from runtime.remote_access.home_address_refresh import refuse_unsettled
+
+        refuse_unsettled(self)
 
         store = HomeActivationTransactionStore(root=self.root, root_owner=self.root_owner)
         if directory_fd is None:
@@ -4865,6 +4879,11 @@ class ManagedInstaller:
                 # other names (including minter/B7/pending evidence) veto admission.
                 with os.scandir(parent) as entries:
                     for index, item in enumerate(entries):
+                        if index < 64 and not clean and item.name in (
+                                'home-refresh-txn.json', 'home-refresh-custody.json'):
+                            from runtime.remote_access.home_refresh_fence import require_inventory
+                            require_inventory(self)
+                            continue
                         if index >= 64 or item.name not in {
                                 headscale.RECEIPT, headscale.PUBLICATION, "home-ca", "home-issuer",
                                 _ISSUER_RECEIPT, "home-audit.jsonl", "home-audit.jsonl.1"}:

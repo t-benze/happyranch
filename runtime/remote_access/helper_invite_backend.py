@@ -23,6 +23,31 @@ class HelperInviteBackend:
         self.io = io
         self.store = HomeActivationStore(root=io.root, root_owner=io.root_owner)
 
+    def _lineage(self) -> dict | None:
+        from runtime.remote_access.home_address_refresh import read_record
+        record = read_record(self.io)
+        if record is None or record['issuer'] is None:
+            return None
+        import base64
+        receipt = self.store.current()
+        from runtime.remote_access.home_activation import ACTIVATION_PATH
+        members = record['members'][ACTIVATION_PATH]
+        if receipt is None:
+            raise ValueError('refused')
+        if receipt.to_bytes() not in tuple(
+                base64.b64decode(members[key], validate=True) for key in ('old', 'new') if members[key] is not None):
+            if record['phase'] in ('committed', 'rolled_back'):
+                from runtime.remote_access.home_address_refresh import refuse_unsettled
+                refuse_unsettled(self.io)
+                return None  # A later Enable owns its ordinary issuer binding.
+            raise ValueError('refused')
+        _, config = self._config(record['uid'])
+        issuer = HomeInviteIssuer(config=config, minter=None, pairing=None, state_dir=self.io.root / HOME_ISSUER)
+        # Protected refresh evidence admits exactly the permanently cancelled
+        # entry. It never changes that entry's digest/window or admits arbitrary
+        # address mismatches. A later issue writes its ordinary current binding.
+        return dict(binding=issuer._binding(), record=record['issuer'])
+
     def _config(self, uid: int) -> tuple[dict, HomeInviteConfig]:
         receipt = self.store.current()
         if receipt is None or receipt.phase != "ready" or receipt.release_uid != uid:
@@ -73,7 +98,7 @@ class HelperInviteBackend:
             # observe() uses only its existing protected journal reader. No
             # admin/minter, serving pairing owner, lock, commit or repair.
             issuer = HomeInviteIssuer(config=config, minter=None, pairing=None,
-                                      state_dir=self.io.root / HOME_ISSUER)
+                                      state_dir=self.io.root / HOME_ISSUER, refresh_lineage=self._lineage())
             observed = issuer.observe()
             if self._config(uid)[0] != token or time.monotonic() >= deadline:
                 raise ValueError('refused')
@@ -97,6 +122,8 @@ class HelperInviteBackend:
             raise ValueError('refused')
 
         def revalidate() -> None:
+            from runtime.remote_access.home_refresh_fence import CeremonyFence
+            CeremonyFence(root=self.io.root, root_owner=self.io.root_owner).require_open()
             invite_recovery._check_deadline(deadline)
             before_commit()
             if self.capture(uid) != expected:
@@ -123,7 +150,7 @@ class HelperInviteBackend:
             minter = HeadscaleJoinKeyMinter(admin=_IssueAdmin(locked._admin, deadline, revalidate),
                 invite_user=locked._user, now_fn=locked._now_fn, records=locked._records)
             issuer = HomeInviteIssuer(config=config, minter=minter, pairing=pairing,
-                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn)
+                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn, refresh_lineage=self._lineage())
             try:
                 issued = issuer.issue()
             except IssuerError as error:
@@ -166,7 +193,7 @@ class HelperInviteBackend:
             minter = invite_recovery.HeadscaleRecoveryMinter(admin=locked._admin,
                 invite_user=locked._user, now_fn=locked._now_fn, records=locked._records)
             issuer = HomeInviteIssuer(config=config, minter=locked, pairing=None,
-                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn)
+                state_dir=self.io.root / HOME_ISSUER, now_fn=locked._now_fn, refresh_lineage=self._lineage())
             # Safely absent current state needs no connector or key-cleanup
             # availability. Release this short read before the serving IPC.
             with issuer._recovery_record() as (_, current):
