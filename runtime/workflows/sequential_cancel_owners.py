@@ -68,7 +68,9 @@ class CancelOwners:
         if store is not None:
             for root in roots:
                 for pause in _engine_rows(conn, 'task_pause_controls', budget, 'root_task_id=?', (root,)):
-                    budget.reserve(24 * len(pause['admission_journal_json'].encode('utf8')) + 512)
+                    from runtime.workflows._read_exhaustion import journal_charge
+                    with journal_charge(budget):
+                        budget.reserve(24 * len(pause['admission_journal_json'].encode('utf8')) + 512)
                     for entry in decode_journal(pause['admission_journal_json'])['entries']:
                         budget.step()
                         if entry['task_id'] in tasks:

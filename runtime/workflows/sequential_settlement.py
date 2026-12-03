@@ -122,7 +122,9 @@ def _require_no_obligation(conn: Any, task_id: str) -> None:
                 'FROM task_pause_controls WHERE root_task_id=?', (MAX_JOURNAL_BYTES, current)).fetchone()
             if pause is not None:
                 _require(type(pause[0]) is str, 'settlement_native_conflict')
-                budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
+                from runtime.workflows._read_exhaustion import journal_charge
+                with journal_charge(budget):
+                    budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
                 _require(not any(entry['task_id'] == task_id for entry in decode_journal(pause[0])['entries']),
                     'settlement_native_unsettled')
             parent = conn.execute("SELECT CASE WHEN typeof(parent_task_id)='text' AND "
@@ -184,8 +186,11 @@ async def settle_closed_visits(org: Any, queue: Any) -> None:
                 await joined_thread(dispatcher.notify_queued, new_task, queue)
         except Exception as exc:
             # Exception text can include arbitrary callback/authority content.
-            logger.warning('sweep_failed org=%s run=%s visit=%s task=%s reason=%s',
-                org.slug, row['run_id'], row['visit_id'], row['task_id'], type(exc).__name__)
+            from runtime.workflows.sequential_refusals import diagnostic
+            cause = diagnostic(exc)
+            logger.warning('sweep_failed org=%s run=%s visit=%s task=%s cause=%s journal_bytes=%d',
+                org.slug, row['run_id'], row['visit_id'], row['task_id'],
+                'unclassified' if cause is None else cause.cause.value, 0 if cause is None else cause.journal_bytes)
 
 
 def observe_stalls(org: Any) -> None:

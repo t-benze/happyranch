@@ -528,13 +528,21 @@ class WorkflowContinuation:
 
     def settled(self, task_id: str) -> None:
         """Retry publication after the actual native close/release boundary."""
-        if not self.member_event(task_id):
-            self.wake(task_id)
+        from runtime.workflows.sequential_refusals import RolledBackRefusal, report
+        try:
+            if not self.member_event(task_id, settlement=True):
+                self.wake(task_id, settlement=True)
+        except RolledBackRefusal as exc:
+            report(exc)
 
-    def member_event(self, task_id: str, *, queue: Any = None) -> bool:
+    def member_event(self, task_id: str, *, queue: Any = None, settlement: bool = False) -> bool:
         """Postcommit native visit/carrier tail, without ordinary chain effects."""
         from runtime.infrastructure.workflow_task_ownership import selected_owner
-        with self.db.coherent_read_view() as conn:
+        from runtime.workflows.sequential_refusals import rollback_refusals
+        reader = self.db.coherent_read_view()
+        if settlement:
+            reader = rollback_refusals(self.db, reader)
+        with reader as conn:
             owner = selected_owner(conn, task_id, self.org.slug)
             if owner[0] not in ('seq_visit', 'seq_carrier'):
                 return False
@@ -550,14 +558,14 @@ class WorkflowContinuation:
             if row is None:
                 return False
             source_id = row[0]
-        return bool(self.wake(source_id, queue=queue))
+        return bool(self.wake(source_id, queue=queue, settlement=settlement))
 
-    def wake(self, task_id: str, *, queue: Any = None) -> bool | None:
+    def wake(self, task_id: str, *, queue: Any = None, settlement: bool = False) -> bool | None:
         """Return delivery, refusal, or None when no publication is needed."""
         from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
-        terminal = fence_terminal_source(self.org, task_id)
-        drain_source_cancellations(self.org, task_id)
+        terminal = fence_terminal_source(self.org, task_id, settlement=settlement)
+        drain_source_cancellations(self.org, task_id, settlement=settlement)
         if terminal:
             return None
         task = self.db.get_task(task_id)

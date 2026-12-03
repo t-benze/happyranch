@@ -17,7 +17,7 @@ from runtime.workflows.sequential_history import _ReadBudget, _bytes, _require, 
 from runtime.workflows.sequential_mixed_history import MixedSequentialHistory, read_mixed_write_history_uncommitted
 
 
-def drain_source_cancellations(org: Any, source_task_id: str) -> None:
+def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: bool = False) -> None:
     """Rediscover committed original closure after a cancellation won the tail.
 
     Missing proofs retain the outstanding owner. The existing finish writer
@@ -27,8 +27,12 @@ def drain_source_cancellations(org: Any, source_task_id: str) -> None:
     from runtime.workflows.sequential_definition import compile_generic_definition
     from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
 
+    from runtime.workflows.sequential_refusals import rollback_refusals, capture_admission
     budget = _ReadBudget()
-    with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+    reader = org.db.coherent_read_view()
+    if settlement:
+        reader = rollback_refusals(org.db, reader)
+    with reader as conn, _sql_budget(conn, budget):
         layout = read_sequential_layout(conn)
         if not layout.sequential or layout.schema_version != 2:
             return
@@ -36,8 +40,12 @@ def drain_source_cancellations(org: Any, source_task_id: str) -> None:
             "source_task_id=? AND engine_version=2 AND state='running' AND progress='cancelling'", (source_task_id,))
     if not runs:
         return
-    capture = org.workflow_authority.capture_admission()
-    with org.workflow_authority.admission_writer(capture) as conn, _sql_budget(conn, budget):
+    capture = (capture_admission(org.workflow_authority) if settlement else
+        org.workflow_authority.capture_admission())
+    writer = org.workflow_authority.admission_writer(capture)
+    if settlement:
+        writer = rollback_refusals(org.db, writer)
+    with writer as conn, _sql_budget(conn, budget):
         for observed in runs:
             run = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (observed['id'],))[0]
             if run['state'] != 'running' or run['progress'] != 'cancelling':

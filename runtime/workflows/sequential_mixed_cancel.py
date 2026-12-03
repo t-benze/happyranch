@@ -126,15 +126,20 @@ async def cancel_mixed(org: Any, task_id: str, *, cascade: bool, actor: str,
 
 
 def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, rationale: str,
-                     transitions: Any, capture: Any, budget: _ReadBudget, source_terminal: bool = False) -> dict:
+                     transitions: Any, capture: Any, budget: _ReadBudget, source_terminal: bool = False,
+                     settlement: bool = False) -> dict:
     """One shared native writer for Founder and terminal-source observations."""
     from runtime.orchestrator.run_step import _capture_root_worktree_transition
     _check(type(cascade) is bool and type(actor) is str and bool(actor) and type(rationale) is str)
     before_budget, after_budget = _Budget(), _Budget()
     budget.reserve(24 * (len(actor.encode('utf8')) + len(rationale.encode('utf8'))) + 512)
     authority = org.workflow_authority
+    from runtime.workflows.sequential_refusals import rollback_refusals
+    writer = authority.admission_writer(capture)
+    if source_terminal and settlement:
+        writer = rollback_refusals(org.db, writer)
     with ExitStack() as captures:
-        with authority.admission_writer(capture) as conn, ExitStack() as lookup:
+        with writer as conn, ExitStack() as lookup:
             from runtime.workflows.sequential_legacy_cancel import _mixed_lookup_scope
             before = lookup.enter_context(_mixed_lookup_scope(conn, org_slug=org.slug,
                 task_id=task_id, retained_budget=before_budget, budget=budget))
@@ -251,7 +256,7 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
         sequential_tasks=sorted(key for key, kind, _, _ in history.owners if key in live and kind in _KINDS))
 
 
-def fence_terminal_source(org: Any, task_id: str) -> bool:
+def fence_terminal_source(org: Any, task_id: str, *, settlement: bool = False) -> bool:
     """Existing settlement/startup hooks observe loss; no task revival or wake.
 
     Sync callers use the same non-awaiting authority writer. Native controls are
@@ -271,9 +276,11 @@ def fence_terminal_source(org: Any, task_id: str) -> bool:
         if outstanding is None:
             return True
     budget = _ReadBudget()
-    capture = org.workflow_authority.capture_admission()
+    from runtime.workflows.sequential_refusals import capture_admission
+    capture = (capture_admission(org.workflow_authority) if settlement else
+        org.workflow_authority.capture_admission())
     result = _cancel_captured(org, task_id, cascade=True, actor=task.assigned_agent,
-        rationale='initiator_terminal', transitions=_RootWorktreeTransitions(), capture=capture, budget=budget, source_terminal=True)
+        rationale='initiator_terminal', transitions=_RootWorktreeTransitions(), capture=capture, budget=budget, source_terminal=True, settlement=settlement)
     failed = False
     try:
         for _, _, control in result['controls']:

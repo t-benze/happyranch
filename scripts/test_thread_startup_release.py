@@ -3857,7 +3857,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                        visit_unsafe: str = '', diagnostic_payload: bool = False,
                        visit_diagnostic_payload: bool = False, visit_inspect: Any = None,
                        visit_callback: str | None = None, source_inspect: Any = None,
-                       batches: int = 1, visit_producer: bool = False, visit_outcome: str = '') -> Any:
+                       batches: int = 1, visit_producer: bool = False, visit_outcome: str = '',
+                       visit_sweep: bool = False) -> Any:
         import asyncio
         from runtime.platform.linux_systemd import _LaunchState
         from runtime.models import TaskRecord
@@ -4071,6 +4072,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                                     if visit_inspect is None:
                                         raise
                                     visit_errors.append(exc)
+                                if visit_sweep:
+                                    from runtime.workflows.sequential_settlement import settle_closed_visits
+                                    await settle_closed_visits(org, org.orchestrator._queue)
                                 if visit_producer and visit_inspect is not None:
                                     visit_inspect('settled', org, visit, None, snapshot, stack)
                                 visit_after = snapshot()
@@ -4218,12 +4222,155 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(observed.get('error'), 'settlement repeat after Held/Finished owes no new proof')
                 self.assertEqual(observed['before'], observed['after'])
 
+    async def test_rolled_back_business_refusal_is_named_and_keeps_original_proofs(self) -> None:
+        import logging
+        from runtime.workflows.sequential_history import _ReadBudget, _require
+        from runtime.workflows.authority import WorkflowAuthorityError
+        for kind, cause in (('history', 'history_invalid'), ('budget', 'call_budget_exhausted'),
+                ('deadline', 'call_deadline_exceeded'), ('authority', 'authority_unavailable'),
+                ('journal', 'root_journal_exhausted'), ('native', 'native_obligation_unsettled'),
+                ('capacity', 'history_allowance_exhausted')):
+            with self.subTest(cause=cause):
+                logs = []
+                def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+                    if phase != 'before':
+                        return
+                    def refuse(conn: Any, **kwargs: Any) -> None:
+                        # Real business writer must undo its DML before the
+                        # typed cause can be contained at original settlement.
+                        conn.execute('UPDATE workflow_seq_runs SET event_count=event_count+1 WHERE id='
+                            '(SELECT run_id FROM workflow_seq_visits WHERE task_id=?)', (visit.task.id,))
+                        if kind == 'history':
+                            _require(False, 'digest_invalid')
+                        elif kind == 'budget':
+                            _ReadBudget().reserve(64 * 1048576 + 1)
+                        elif kind == 'deadline':
+                            _ReadBudget(deadline=0).check()
+                        elif kind == 'journal':
+                            from runtime.workflows import _read_exhaustion
+                            budget = _ReadBudget()
+                            with (getattr(_read_exhaustion, 'journal_charge', lambda _: nullcontext()))(budget):
+                                budget.reserve(64 * 1048576 + 1)
+                        elif kind == 'native':
+                            _require(False, 'hold_unsettled')
+                        elif kind == 'capacity':
+                            from runtime.workflows.sequential_reducer import GenericStorageCapacityError
+                            raise GenericStorageCapacityError(4095, 4094, 1)
+                        else:
+                            raise WorkflowAuthorityError('authority_pointer_not_ready')
+                    stack.enter_context(patch.object(org.workflow_sequential_dispatch,
+                        '_accept_generic_uncommitted', side_effect=refuse))
+                    stack.enter_context(patch.object(logging.getLogger('happyranch.workflows.sequential_settlement'),
+                        'warning', side_effect=lambda message, *args: logs.append(message % args)))
+                result = await self.scenario(workflow=True, visit_fault=False, visit_producer=True, visit_inspect=inspect, visit_sweep=True)
+                self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'}, 'business refusal keeps both original proofs')
+                self.assertEqual(result.visit_errors, [], 'rolled-back typed business refusal must not escape the original tail')
+                self.assertEqual(result.hook_errors, [])
+                self.assertTrue(any('proof_seam_refused' in line and 'cause=' + cause in line for line in logs), logs)
+                self.assertTrue(any('sweep_failed' in line and 'cause=' + cause in line for line in logs), logs)
+                self.assertTrue(all(line.endswith('journal_bytes=' + str(64 * 1048576 + 1 if kind == 'journal' else 0))
+                    for line in logs), logs)
+                for table in ('workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_inbox', 'task_results'):
+                    self.assertEqual(result.visit_before[table], result.visit_after[table], table)
+                columns = result.visit_after['columns']['workflow_seq_runs']
+                for before, after in zip(result.visit_before['workflow_seq_runs'], result.visit_after['workflow_seq_runs'], strict=True):
+                    before, after = dict(zip(columns, before, strict=True)), dict(zip(columns, after, strict=True))
+                    self.assertEqual(before.pop('progress'), 'executing')
+                    self.assertEqual(after.pop('progress'), 'result_pending_settlement')
+                    self.assertEqual(before, after, 'business DML must have rolled back')
+                self.assertEqual(result.visit_after['journal']['entries'], [])
+
+    async def test_unclassified_and_postcommit_errors_still_escape(self) -> None:
+        import sqlite3
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        for original, postcommit in ((RuntimeError('secret-like-synthetic'), False),
+                (ValueError('workflow_seq_digest_invalid'), False),
+                (sqlite3.OperationalError('secret-like-synthetic'), False),
+                (SequentialRefusal('synthetic delivery failure'), True)):
+            with self.subTest(error=type(original).__name__, postcommit=postcommit):
+                reports = []
+                def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+                    if phase != 'before':
+                        return
+                    import logging
+                    stack.enter_context(patch.object(logging.getLogger('happyranch.workflows.sequential_settlement'),
+                        'warning', side_effect=lambda message, *args: reports.append(message % args)))
+                    dispatcher = org.workflow_sequential_dispatch
+                    if postcommit:
+                        advance = dispatcher._advance_generic
+                        def delivered(*args: Any, **kwargs: Any) -> Any:
+                            advance(*args, **kwargs)
+                            raise original
+                        stack.enter_context(patch.object(dispatcher, '_advance_generic', side_effect=delivered))
+                    else:
+                        stack.enter_context(patch.object(dispatcher, '_accept_generic_uncommitted', side_effect=original))
+                result = await self.scenario(workflow=True, visit_fault=False, visit_producer=True, visit_inspect=inspect, visit_sweep=True)
+                self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+                self.assertEqual(result.visit_errors, [original], 'unexpected and post-commit failures must retain handling')
+                if not postcommit:
+                    self.assertTrue(any('cause=unclassified journal_bytes=0' in line for line in reports), reports)
+                    self.assertTrue(all('secret-like' not in line and 'workflow_seq_digest_invalid' not in line for line in reports))
+                count = result.visit_after['columns']['workflow_seq_runs'].index('event_count')
+                self.assertEqual(result.visit_after['workflow_seq_runs'][0][count], 2 if postcommit else 1)
+
+    async def test_refused_source_fence_rolls_back_without_publishing_controls(self) -> None:
+        from runtime.workflows.sequential_history import _require
+        observed, stops, siblings = {}, [], []
+        def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+            if phase == 'before':
+                dispatcher = org.workflow_sequential_dispatch
+                sibling = org.db.execute('SELECT task_id FROM workflow_seq_visits WHERE task_id!=?', (visit.task.id,)).fetchone()[0]
+                owner = dispatcher.queue_started(sibling)
+                self.assertIsNotNone(owner['invocation'])
+                owner['invocation'].cancel_control = lambda: stops.append(sibling)
+                siblings.append((sibling, owner))
+                observed['control'] = owner['invocation'].cancel_control
+                from runtime.workflows.sequential_mixed_cancel import _controls
+                observed['controls'] = []
+                def controls(*args: Any, **kwargs: Any) -> Any:
+                    value = _controls(*args, **kwargs)
+                    observed['controls'].extend(value[0])
+                    return value
+                stack.enter_context(patch('runtime.workflows.sequential_mixed_cancel._controls', side_effect=controls))
+                org.db.execute("UPDATE tasks SET status='failed' WHERE id='TASK-terminal'")
+                org.db._conn.commit()
+                observed['before'] = snapshot()
+                def refuse(*args: Any, **kwargs: Any) -> None:
+                    observed['inside'] = snapshot()
+                    _require(False, 'digest_invalid')
+                stack.enter_context(patch('runtime.workflows.sequential_mixed_cancel.read_mixed_write_history_uncommitted',
+                    side_effect=refuse))
+            elif phase == 'settled':
+                observed['after'] = snapshot()
+                observed['cleanup_failed'] = visit.move_reservation.cleanup_failed
+                observed['sibling_errors'] = []
+                for sibling, owner in siblings:
+                    try:
+                        org.workflow_sequential_dispatch.queue_finished(sibling, owner)
+                    except Exception as exc:
+                        observed['sibling_errors'].append(exc)
+        result = await self.scenario(workflow=True, batches=2, visit_fault=False, visit_producer=True, visit_inspect=inspect)
+        self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'}, 'refused fence must retain both proofs')
+        self.assertEqual(result.visit_errors, [])
+        self.assertFalse(observed['cleanup_failed'])
+        self.assertEqual(observed['sibling_errors'], [])
+        self.assertEqual(stops, [], 'rollback must precede containment and no Stop may be published')
+        self.assertTrue(any(item[2] is observed['control'] for item in observed['controls']),
+            'the original prepared sibling control must actually reach fence discovery')
+        for table in ('workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_inbox', 'task_results'):
+            self.assertEqual(observed['before'][table], observed['after'][table], table)
+        self.assertIn('inside', observed, 'the real fence must reach its post-DML validation')
+        columns = observed['after']['columns']['workflow_seq_runs']
+        self.assertEqual({dict(zip(columns, row, strict=True))['progress'] for row in observed['after']['workflow_seq_runs']},
+            {'queued', 'result_pending_settlement'})
+        self.assertEqual(len(observed['after']['workflow_seq_events']), 2, 'neither cancellation fence may commit')
+
     async def test_source_proofs_precede_refused_publication(self) -> None:
         from runtime.workflows.sequential_engine import SequentialRefusal
         for batches in (1, 3):
             for seam in ('fence', 'validation'):
                 with self.subTest(batches=batches, seam=seam):
-                    observed = []
+                    observed, reports = [], []
 
                     def inspect(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
                         def refuse(*args: Any, **kwargs: Any) -> None:
@@ -4232,6 +4379,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         target = ('runtime.workflows.sequential_mixed_cancel.fence_terminal_source' if seam == 'fence'
                             else 'runtime.workflows.sequential_initiator._validate_write')
                         stack.enter_context(patch(target, side_effect=refuse))
+                        import logging
+                        stack.enter_context(patch.object(logging.getLogger('happyranch.workflows.sequential_settlement'),
+                            'warning', side_effect=lambda message, *args: reports.append(message % args)))
 
                     result = await self.scenario(workflow=True, batches=batches, source_inspect=inspect)
                     self.assertEqual(len(result.ids), batches, 'the genuine source batch must be admitted')
@@ -4240,7 +4390,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(all(proof['positive'] for proof in result.evidence))
                     self.assertEqual(result.queued, [], 'a refused publication emits no queue item')
                     self.assertEqual([str(exc) for exc in result.source_errors],
-                        ['synthetic_source_' + seam + '_refusal'])
+                        ['synthetic_source_fence_refusal'] if seam == 'fence' else [])
+                    self.assertEqual(reports, [] if seam == 'fence' else
+                        ['proof_seam_refused cause=history_invalid journal_bytes=0'])
                     self.assertEqual(result.entries, [])
                     self.assertEqual(observed[0]['workflow_seq_evidence'], result.source_after['workflow_seq_evidence'],
                         'proofs commit before entering the refusable step')
@@ -4359,10 +4511,13 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         from runtime.workflows.sequential_engine import SequentialRefusal
         for seam in ('fence', 'definition'):
             with self.subTest(seam=seam):
-                terminal_rows = []
+                terminal_rows, reports = [], []
 
                 def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
                     if phase == 'before':
+                        import logging
+                        stack.enter_context(patch.object(logging.getLogger('happyranch.workflows.sequential_settlement'),
+                            'warning', side_effect=lambda message, *args: reports.append(message % args)))
                         if seam == 'fence':
                             stack.enter_context(patch('runtime.workflows.sequential_mixed_cancel.fence_terminal_source',
                                 side_effect=SequentialRefusal('synthetic_fence_refusal')))
@@ -4385,7 +4540,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(evidence['outer']['positive'])
                 self.assertEqual(len(terminal_rows[0]), len(result.visit_before['workflow_seq_evidence']) + 1,
                     'terminal evidence commits before diagnostic encoding')
-                self.assertEqual([str(exc) for exc in result.visit_errors], ['synthetic_' + seam + '_refusal'])
+                self.assertEqual([str(exc) for exc in result.visit_errors], ['synthetic_fence_refusal'] if seam == 'fence' else [])
+                self.assertEqual(reports, [] if seam == 'fence' else
+                    ['proof_seam_refused cause=history_invalid journal_bytes=0'])
                 self.assertEqual(result.entries, [])
                 for table in ('workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_inbox'):
                     self.assertEqual(result.visit_before[table], result.visit_after[table], table)

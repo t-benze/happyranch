@@ -9382,13 +9382,26 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         assert f.conn.execute("SELECT count(*) FROM workflow_seq_evidence WHERE visit_id IS NULL AND kind='outer'").fetchone()[0] == 2
                         real_validate(*args, **kwargs)
                         raise RuntimeError('group-a-after-proof-fault')
+                    error, refusal_reports = None, []
                     try:
                         with ExitStack() as stack:
+                            import logging
+                            stack.enter_context(patch.object(logging.getLogger('happyranch.workflows.sequential_settlement'),
+                                'warning', side_effect=lambda message, *args: refusal_reports.append(message % args)))
                             if case == 'source_outer_rollback':
                                 stack.enter_context(patch.object(sequential_initiator, '_validate_write', after_proof))
                             s5release(f, failed=failed)
                     except (ValueError, RuntimeError) as exc:
-                        assert case in expected and expected[case] in str(exc), ('Group A wrong refusal', case, str(exc))
+                        error = exc
+                    if case in expected:
+                        if case == 'source_outer_rollback':
+                            assert type(error) is RuntimeError and str(error) == expected[case], ('Group A wrong refusal', case, error)
+                            assert refusal_reports == [], 'unexpected failure was contained'
+                        else:
+                            assert error is None, ('Group A typed refusal escaped rollback owner', case, error)
+                            cause = 'call_budget_exhausted' if case == 'source_outer_capacity' else 'history_invalid'
+                            assert len(refusal_reports) == 1 and refusal_reports[0].startswith(
+                                'proof_seam_refused cause=' + cause + ' journal_bytes='), ('Group A wrong typed cause', case, refusal_reports)
                         # Independent byte/key oracle for only this original
                         # result's rows. Earlier batches remain byte-identical.
                         kept = []
@@ -9413,7 +9426,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 assert after[table] == before[table], ('Group A refusal changed native/business rows', case, table)
                         assert f.queue._queue.qsize() == queued, 'Group A refused publication entered queue'
                         if case == 'source_outer_rollback':
-                            assert type(exc) is RuntimeError, 'unexpected validation failure must propagate'
+                            assert type(error) is RuntimeError, 'unexpected validation failure must propagate'
                             # Fault remains after proof visibility in later
                             # validation. The original owner can retry it, then
                             # replay with no extra proof or queue insertion.
@@ -9427,6 +9440,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             assert s5snap(f) == after and list(f.queue._queue._queue) == queued_items, \
                                 'retry replay changed rows or published a visit twice'
                     else:
+                        assert error is None, ('Group A unexpected refusal', case, error)
+                        assert refusal_reports == [], ('Group A unexpected contained refusal', case, refusal_reports)
                         assert case not in expected, 'Group A accepted '+case
                         if case == 'source_outer_stale':
                             assert s5snap(f) == before and f.queue._queue.qsize() == queued, 'Group A no-member SID changed state'

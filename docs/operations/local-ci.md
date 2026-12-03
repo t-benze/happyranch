@@ -438,6 +438,14 @@ terminal/outer evidence when the later fence or definition read is faulted, plus
 same-byte repeat and conflicting-byte rollback through the genuine invocation.
 Those injected refusals establish ingress isolation; they do not establish the
 separate real history/journal exhaustion acceptance cases.
+The same private selection covers typed post-proof rollback with each of the
+seven named causes, no escaping settlement error, unchanged business rows and
+both proofs retained. The real terminal-source fence discovers a genuine
+prepared sibling control, reaches post-DML validation, then rolls back without
+publishing that control. Unexpected RuntimeError, naked ValueError, database
+errors and typed post-commit failures still escape. These finite injected
+transaction faults and direct meter charges are not acceptance evidence for
+genuine large shared journals/history; that remains a separate Stage 1A task.
 The same selection checks maximum legal cleanup-observation cardinalities and
 paths plus large receipt collections against the unchanged native metadata cap.
 The retired Python unit suite, general integration suite, full workflow schema

@@ -1,7 +1,8 @@
 """Private causal attribution for a failed reservation on an original allowance."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import NoReturn
 
 
@@ -16,6 +17,11 @@ class ReadExhaustion(ValueError):
         self.dimension = dimension
         self.requested = requested
         self.remaining = remaining
+        self.journal_charge = bool(getattr(allowance, '_journal_charge', False))
+        self.journal_bytes = int(getattr(allowance, '_journal_bytes', 0))
+        if self.journal_charge:
+            self.journal_bytes += max(0, int(getattr(allowance, 'consumed', 0))
+                - int(getattr(allowance, '_journal_start', 0)))
 
 
 def refuse(error: ValueError, allowance: object, dimension: str,
@@ -44,3 +50,19 @@ def exhausted(error: BaseException) -> bool:
             return True
         pending.extend(item for item in (current.__cause__, current.__context__) if item is not None)
     return False
+
+
+@contextmanager
+def journal_charge(allowance: object) -> Iterator[None]:
+    """Attribute existing charges without changing or granting any allowance."""
+    nested = bool(getattr(allowance, '_journal_charge', False))
+    start = getattr(allowance, 'consumed', 0)
+    if not nested:
+        allowance._journal_charge = True
+        allowance._journal_start = start
+    try:
+        yield
+    finally:
+        if not nested:
+            allowance._journal_bytes = getattr(allowance, '_journal_bytes', 0) + max(0, allowance.consumed - start)
+            allowance._journal_charge = False

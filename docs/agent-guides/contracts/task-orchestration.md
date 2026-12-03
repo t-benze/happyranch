@@ -655,6 +655,24 @@ selected running visit, including prelaunch Held refusals. Active visits retain
 strict native task/principal/session and original terminal-proof identity checks;
 an exact repeated settlement keeps the first proof bytes.
 
+After the original proofs commit, engine-2 settlement contains only typed
+refusals certified by the business transaction owner after rollback, before any
+Stop publication. This applies to source fencing, finish/accept, source release
+validation and the original continuation tail. The cause vocabulary is owned by
+`runtime/workflows/sequential_refusals.py`: `root_journal_exhausted`,
+`call_budget_exhausted`, `call_deadline_exceeded`, `native_obligation_unsettled`,
+`history_allowance_exhausted`, `history_invalid`, `authority_unavailable`.
+Meter causes use typed causal attribution, including the journal's existing
+charged bytes; history damage is distinct from exhaustion. The proof-seam and
+sweep diagnostics emit a closed cause and integer journal charge, never exception
+text. Unlisted exceptions report `unclassified` and gain no containment authority.
+A contained refusal keeps both proofs and this original session's clean close;
+it cannot accept, finish, launch or clear somebody else's native obligation.
+Database failures without typed meter attribution, unexpected errors and failures
+at/after COMMIT, control delivery or owner sealing retain their prior handling.
+The proof writer itself is always outside containment. Other refusal surfaces
+and targeted cancel selection remain Stage 1B work.
+
 Run identity stays U3b's identity of org/source principal/operation key. Carrier
 and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
 `[run_id,"visit",1]` respectively; collisions refuse. The single business COMMIT
