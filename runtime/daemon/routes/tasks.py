@@ -1814,7 +1814,9 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
         if continuation is None:
             raise
         from runtime.workflows.sequential_assignments import AssignmentRefusal
+        from runtime.workflows.sequential_refusals import HistoryRefusal
         code = ('sequential_assignment_' + exc.cause if isinstance(exc, AssignmentRefusal)
+            else 'workflow_seq_' + exc.code if isinstance(exc, HistoryRefusal)
             else getattr(exc, 'code', str(exc)))
         # Preserve categorical causes; arbitrary exception text is not a wire code.
         if not code.startswith(('workflow_', 'sequential_', 'coding_')) or not all(

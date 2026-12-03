@@ -500,7 +500,8 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       await waitTrue(task, 'Boolean(' + BUTTON(tr(locale, 'tasks.detail.cancel')) + ')', 'cancel action');
       await clickSrc(task, BUTTON(tr(locale, 'tasks.detail.cancel')));
       await waitTrue(task, "Boolean(document.querySelector('[role=dialog] textarea'))", 'cancel dialog');
-      await evaluate(task, "(() => { const el = document.querySelector('[role=dialog] textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'Synthetic preserved rationale'); el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); })()");
+      await clickSrc(task, "document.querySelector('[role=dialog] textarea')");
+      await cdp.send('Input.insertText', { text: 'Synthetic preserved rationale' }, task.sessionId);
       const confirm = "Array.from(document.querySelectorAll('[role=dialog] button')).find(b => b.textContent.trim() === " + quote(tr(locale, 'tasks.dialog.cancel.confirm')) + ")";
       const from = ledger.length;
       await clickSrc(task, confirm);
