@@ -1694,8 +1694,22 @@ A contained refusal keeps both proofs and this original session's clean close;
 it cannot accept, finish, launch or clear somebody else's native obligation.
 Database failures without typed meter attribution, unexpected errors and failures
 at/after COMMIT, control delivery or owner sealing retain their prior handling.
-The proof writer itself is always outside containment. Other refusal surfaces
-and targeted cancel selection remain Stage 1B work.
+The proof writer itself is always outside containment. Founder cancellation,
+member control, terminal-source fencing and cancellation-tail refusals expose
+the same closed causes. Pure engine-2 cancellation uses targeted selection,
+including the cancelled original's settlement: its own native row and ownership,
+run, visit or source binding, and real ancestry to the root. Cycle, missing-parent
+and cross-root checks remain, with no 512-task family or ancestry limit on this
+path. The shared selection helpers run on the caller's original meter and
+deadline under the pinned savepoint, query-only, total-change and schema-cookie
+protections. Every original identity, terminal status, cancellation stamp,
+journal, fingerprint, receipt, close and release predicate still applies.
+The captured request retains its compatibility choice through owner observation:
+an engine-1 or retained member that selected the complete reader keeps that
+reader even if the original's narrower ancestry contains only engine-2 rows.
+Old layouts also keep the complete reader; a refused targeted read never falls
+back. Positive observation still covers only that original, and aggregation,
+unknown ownership and root-worktree protections remain independent.
 A state/selection/observation change is not damaged history: only explicitly
 classified SequentialRefusal codes gain containment. A cancelled run's committed
 finish invokes the continuation in original-settlement mode, including other

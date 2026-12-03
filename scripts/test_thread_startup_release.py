@@ -5172,41 +5172,126 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(native['status'], 'pending')
         self.assertIsNone(native['current_session_id'])
 
-    async def test_member_stop_keeps_original_proofs_and_other_members(self) -> None:
+    async def stopped_original(self, *, siblings: int, callback_first: bool = True,
+                               mode: str = 'member', damage: str = '') -> tuple[Any, dict]:
+        """Existing native fixture through request, original close and owner drain."""
         import asyncio
         import base64
         from runtime.daemon.routes.tasks import cancel_task, CancelBody
         summary = json.dumps(dict(format='workflow-sequential-callback@2', outcome='done',
             content_base64=base64.b64encode(b'{"report":"original"}').decode('ascii'), findings=[]),
             sort_keys=True, separators=(',', ':'))
-        for callback_first in (False, True):
-            with self.subTest(callback_first=callback_first):
-                observed = {}
-                def source_inspect(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
-                    original = org.db.admit_task_completion_callback
-                    def callback(**kwargs: Any) -> Any:
-                        if kwargs['task_id'] == 'TASK-terminal':
-                            return original(**kwargs)
-                        observed['before'] = snapshot()
-                        value = original(**kwargs) if callback_first else None
-                        # The existing synthetic provider is still inside its
-                        # body: the original terminal/outer hooks have not run.
-                        future = asyncio.run_coroutine_threadsafe(cancel_task(kwargs['task_id'],
-                            CancelBody(cascade=True), org), org.orchestrator._main_loop)
-                        observed['cancel'] = future.result(timeout=20)
-                        if not callback_first:
-                            value = original(**kwargs)
-                        observed['cancelled'] = snapshot()
-                        return value
-                    stack.enter_context(patch.object(org.db, 'admit_task_completion_callback', side_effect=callback))
-                def visit_inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
-                    if phase == 'before':
-                        observed['before_proof'] = snapshot()
-                result = await self.scenario(workflow=True, batches=2, visit_fault=False, visit_producer=True,
-                    visit_callback=summary, source_inspect=source_inspect, visit_inspect=visit_inspect, visit_sweep=True)
+        observed = {}
+        def source_inspect(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+            from runtime.models import TaskRecord
+            from runtime.workflows import sequential_cancellation_tail as tail
+            from runtime.orchestrator import run_step
+            for index in range(siblings):
+                org.db.insert_task(TaskRecord(id=f'TASK-finished-{index}', parent_task_id='TASK-terminal',
+                    status='completed', completed_at='2026-12-03T00:00:00+00:00', brief='Unrelated finished sibling'))
+            if damage == 'planning_write':
+                import sqlite3
+                from runtime.workflows import sequential_cancel_selection as selection
+                read_original = selection.select_original
+                def writing(conn: Any, **kwargs: Any) -> Any:
+                    before = conn.total_changes
+                    self.assertEqual(conn.execute('PRAGMA query_only').fetchone()[0], 1)
+                    with self.assertRaisesRegex(sqlite3.OperationalError, 'readonly'):
+                        conn.execute("UPDATE tasks SET note='forbidden planning write' WHERE id='TASK-terminal'")
+                    self.assertEqual(conn.total_changes, before)
+                    return read_original(conn, **kwargs)
+                stack.enter_context(patch.object(selection, 'select_original', side_effect=writing))
+            selected = tail._selected
+            def measured(conn: Any, org: Any, original: Any, budget: Any, *args: Any, **kwargs: Any) -> Any:
+                if damage in ('wrong_session', 'ancestry', 'unrelated'):
+                    if damage == 'wrong_session':
+                        conn.execute('UPDATE tasks SET current_session_id=? WHERE id=?', ('foreign-session', original.task.id))
+                    else:
+                        key = 'TASK-finished-0' if damage == 'unrelated' else original.task.parent_task_id
+                        conn.execute('UPDATE workflow_task_ownership SET org_slug=? WHERE task_id=?', ('foreign-org', key))
+                if damage == 'missing_receipt':
+                    original.native_terminal_observation['receipt'] = None
+                if damage == 'unsafe_receipt':
+                    original.native_terminal_observation['receipt']['quiescent'] = False
+                if damage in ('cycle', 'missing_parent', 'cross_root'):
+                    if damage == 'missing_parent':
+                        conn.execute('PRAGMA defer_foreign_keys=ON')
+                    key = original.task.id if damage == 'cross_root' else 'TASK-terminal'
+                    parent = {'cycle': 'TASK-terminal', 'missing_parent': 'missing-parent',
+                        'cross_root': 'TASK-finished-0'}[damage]
+                    conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', (parent, key))
+                value = selected(conn, org, original, budget, *args, **kwargs)
+                observed['counters'] = (budget.consumed, budget.accepted_rows,
+                    budget.traversed, budget.sql_steps)
+                return value
+            stack.enter_context(patch.object(tail, '_selected', side_effect=measured))
+            qualify = tail.cancelled_owner_disposition_uncommitted
+            def qualified(*args: Any, **kwargs: Any) -> Any:
+                value = qualify(*args, **kwargs)
+                budget = kwargs['budget']
+                observed['tail_counters'] = (budget.consumed, budget.accepted_rows,
+                    budget.traversed, budget.sql_steps)
+                return value
+            stack.enter_context(patch.object(tail, 'cancelled_owner_disposition_uncommitted', side_effect=qualified))
+            batch = run_step._root_worktree_batch
+            def finished(*args: Any, **kwargs: Any) -> Any:
+                value = batch(*args, **kwargs)
+                observed.setdefault('batches', []).append(value)
+                return value
+            stack.enter_context(patch.object(run_step, '_root_worktree_batch', side_effect=finished))
+            original = org.db.admit_task_completion_callback
+            def callback(**kwargs: Any) -> Any:
+                if kwargs['task_id'] == 'TASK-terminal':
+                    return original(**kwargs)
+                observed['before'] = snapshot()
+                value = original(**kwargs) if callback_first else None
+                # The existing synthetic provider is still inside its
+                # body: the original terminal/outer hooks have not run.
+                if mode == 'source_fence':
+                    from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
+                    org.db.update_task('TASK-terminal', status='failed', block_kind=None)
+                    observed['cancel'] = fence_terminal_source(org, 'TASK-terminal')
+                else:
+                    key = kwargs['task_id']
+                    if mode == 'cascade':
+                        key = org.db.get_task(key).parent_task_id
+                    future = asyncio.run_coroutine_threadsafe(cancel_task(key,
+                        CancelBody(cascade=mode != 'point'), org), org.orchestrator._main_loop)
+                    observed['cancel'] = future.result(timeout=20)
+                if not callback_first:
+                    value = original(**kwargs)
+                observed['cancelled'] = snapshot()
+                return value
+            stack.enter_context(patch.object(org.db, 'admit_task_completion_callback', side_effect=callback))
+        def visit_inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+            if phase == 'before':
+                observed['before_proof'] = snapshot()
+                observed['owners'] = visit._sequential_cancel_owners
+                if damage == 'replaced_original':
+                    from copy import copy
+                    for owner in observed['owners']:
+                        kind, original = owner.originals[visit.identity]
+                        owner.originals[visit.identity] = (kind, copy(original))
+        result = await self.scenario(workflow=True, batches=2, visit_fault=False, visit_producer=True,
+            visit_callback=summary, source_inspect=source_inspect, visit_inspect=visit_inspect, visit_sweep=True)
+        return result, observed
+
+    async def test_member_stop_keeps_original_proofs_and_other_members(self) -> None:
+        counters = {}
+        for siblings, callback_first in ((0, False), (0, True), (600, False), (600, True)):
+            with self.subTest(siblings=siblings, callback_first=callback_first):
+                result, observed = await self.stopped_original(siblings=siblings, callback_first=callback_first)
                 self.assertEqual(result.visit_errors, [])
+                counters[siblings, callback_first] = observed['tail_counters']
                 self.assertEqual(result.producer_errors, [])
                 self.assertEqual(result.hook_errors, [])
+                self.assertEqual(len(observed['owners']), 1)
+                owner = observed['owners'][0]
+                self.assertEqual(list(owner.observations.values()), [True])
+                self.assertFalse(owner.incomplete)
+                self.assertTrue(owner.consumed)
+                self.assertTrue(observed['batches'])
+                self.assertTrue(all(batch.kind == 'safe' for batch in observed['batches']))
                 self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
                 self.assertTrue(dict(result.visit_evidence)['outer']['positive'])
                 if callback_first:
@@ -5228,6 +5313,61 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.visit_after['task_results'], observed['cancelled']['task_results'],
                     'proof, finish and duplicate sweep must preserve the callback bytes')
                 self.assertEqual(result.visit_after['workflow_seq_controls'], observed['cancelled']['workflow_seq_controls'])
+                self.assertEqual(sum(row[columns['workflow_seq_events'].index('kind')] == 'cancellation_finished'
+                    for row in result.visit_after['workflow_seq_events']), 1)
+        self.assertEqual(set(counters), {(0, False), (0, True), (600, False), (600, True)})
+        for callback_first in (False, True):
+            self.assertEqual(counters[600, callback_first], counters[0, callback_first],
+                'unrelated finished siblings must not spend the original tail allowance')
+        print('ORIGINAL_TAIL_COUNTERS', counters, flush=True)
+
+    async def test_targeted_stops_settle_large_original(self) -> None:
+        for mode in ('point', 'cascade', 'source_fence'):
+            with self.subTest(mode=mode):
+                result, observed = await self.stopped_original(siblings=600, mode=mode)
+                self.assertEqual(result.visit_errors, [])
+                self.assertEqual(result.producer_errors, [])
+                self.assertEqual(result.hook_errors, [])
+                self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+                self.assertTrue(dict(result.visit_evidence)['outer']['positive'])
+                self.assertEqual(len(observed['owners']), 1)
+                owner = observed['owners'][0]
+                self.assertEqual(list(owner.observations.values()), [True])
+                self.assertFalse(owner.incomplete)
+                self.assertTrue(owner.consumed)
+                self.assertTrue(observed['batches'])
+                self.assertTrue(all(batch.kind == 'safe' for batch in observed['batches']))
+                columns = result.visit_after['columns']
+                runs = [dict(zip(columns['workflow_seq_runs'], row, strict=True))
+                    for row in result.visit_after['workflow_seq_runs']]
+                target = next(run for run in runs if run['id'] == result.ids[0].run_id)
+                self.assertEqual((target['state'], target['terminal_outcome']), ('finished', 'cancelled'))
+                events = [dict(zip(columns['workflow_seq_events'], row, strict=True))
+                    for row in result.visit_after['workflow_seq_events']]
+                self.assertEqual(sum(event['run_id'] == target['id'] and event['kind'] == 'cancellation_finished'
+                    for event in events), 1)
+
+    async def test_targeted_original_keeps_unknown_and_ancestry_checks(self) -> None:
+        for damage in ('wrong_session', 'replaced_original', 'missing_receipt', 'unsafe_receipt', 'ancestry',
+                       'cycle', 'missing_parent', 'cross_root', 'unrelated', 'planning_write'):
+            with self.subTest(damage=damage):
+                result, observed = await self.stopped_original(siblings=600, damage=damage)
+                self.assertEqual(result.producer_errors, [])
+                self.assertEqual(result.hook_errors, [])
+                self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+                self.assertTrue(dict(result.visit_evidence)['outer']['positive'])
+                owner = observed['owners'][0]
+                positive = damage in ('unrelated', 'planning_write')
+                self.assertEqual(list(owner.observations.values()), [positive])
+                self.assertEqual(owner.incomplete, not positive)
+                self.assertTrue(owner.consumed)
+                self.assertTrue(observed['batches'])
+                self.assertEqual([batch.kind for batch in observed['batches']], ['safe', 'safe' if positive else 'unknown'])
+                if damage not in ('missing_receipt', 'unsafe_receipt', 'unrelated', 'planning_write'):
+                    self.assertEqual(len(result.visit_errors), 1)
+                else:
+                    self.assertEqual(result.visit_errors, [])
+                print('ORIGINAL_TAIL_CASE', damage, owner.observations, owner.incomplete, flush=True)
 
     async def test_source_proofs_precede_refused_publication(self) -> None:
         from runtime.workflows.sequential_engine import SequentialRefusal

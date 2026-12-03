@@ -6264,6 +6264,51 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 store.remove_live(originals[0])
                 assert store.live_for_task(originals[0].task.id) == () and store.live_for_task(originals[1].task.id) == ((originals[1].identity, originals[1]),)
                 print('PASS targeted member exact original/control; source/sibling excluded; indexed lookup and rollback', flush=True)
+            with s6fixture(hold=False) as f:
+                from runtime.workflows import sequential_cancellation_tail as tail
+                from runtime.workflows.sequential_cancel_selection import planning_scope, select_original
+                from runtime.workflows.sequential_history import _ReadBudget
+                old = s7legacy(f)
+                f.conn.execute("UPDATE tasks SET parent_task_id='s5-parent' WHERE id='s7-source'")
+                f.conn.commit()
+                task = f.db.get_task(f.ids.visit_task_id)
+                original = TaskInvocation(f.org.orchestrator, task, task.assigned_agent,
+                    's6b-original-' + f.ids.visit_id, owner='sequential', workflow_dispatcher=f.dispatcher)
+                original.prepare()
+                s6blaunch(f, index=0)
+                s6bcancel(f, 's5-parent')
+                owners, = original._sequential_cancel_owners
+                assert owners.committed and not owners.targeted, 'mixed engine1 request lost compatibility path'
+                with f.db.coherent_read_view() as conn:
+                    budget = _ReadBudget()
+                    with planning_scope(conn, budget):
+                        narrow = select_original(conn, org_slug=f.org.slug, task_id=task.id, budget=budget)
+                    assert narrow is not None and all(instance != old.run_id for _, _, _, instance in narrow.owners)
+                f.org.orchestrator._sessions = f.org.sessions
+                with patch.object(tail, 'read_mixed_write_history_uncommitted', wraps=tail.read_mixed_write_history_uncommitted) as complete, \
+                        patch('runtime.workflows.sequential_cancel_selection.select_original', side_effect=AssertionError('compatibility tail switched readers')):
+                    owners.observe(original, failed=False, cleanup=None, native_entry=None,
+                        close_disposition=None, release_disposition=None)
+                    assert complete.call_count == 1, 'compatibility tail omitted original complete reader'
+                assert owners.observations == {original.identity: False} and owners.incomplete
+                print('PASS engine1 sibling selects compatibility request and same complete original tail despite pure2 narrow ancestry; missing receipt stays unknown', flush=True)
+            with s6fixture(hold=False) as f:
+                # Adversarial post-admission ancestry extension: cancellation
+                # readers must not inherit Start's separate depth restriction.
+                parent = 's5-parent'
+                for index in range(600):
+                    task = TaskRecord(id='tail-ancestor-' + str(index), parent_task_id=parent,
+                        status='completed', completed_at='2026-12-03T00:00:00+00:00', brief='Private ancestor')
+                    f.db.insert_task(task)
+                    parent = task.id
+                f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', (parent, f.source.id))
+                f.conn.commit()
+                with f.db.coherent_read_view() as conn:
+                    budget = _ReadBudget()
+                    with planning_scope(conn, budget):
+                        selected = select_original(conn, org_slug=f.org.slug, task_id=f.ids.visit_task_id, budget=budget)
+                    assert selected.root_task_ids == ('s5-parent',) and len(selected.tasks) == 604
+                print('PASS original selection authenticates600 real ancestors to original root without512 depth limit', flush=True)
         elif case == 'targeted_source':
             from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
             for status, settlement in product(('failed', 'cancelled', 'superseded'), (False, True)):

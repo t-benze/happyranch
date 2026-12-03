@@ -221,13 +221,21 @@ def adopt_sequential_wait_set_uncommitted(db: Any, task_id: str, wait_set_id: st
         raise ValueError('workflow_task_ownership_source_conflict:' + task_id)
 
 
-def selected_owner(conn: sqlite3.Connection, task_id: str, org_slug: str | None) -> tuple[str, str | None, str | None]:
+def selected_binding_predicate(conn: sqlite3.Connection) -> str:
+    """Exclude a provably empty view branch on targeted, pinned reads only."""
+    if conn.execute('SELECT 1 FROM workflow_coding_runs LIMIT 1').fetchone() is None:
+        return "task_id=? AND relation!='coding_source_waiting'"
+    return 'task_id=?'
+
+
+def selected_owner(conn: sqlite3.Connection, task_id: str, org_slug: str | None, *,
+                   targeted: bool = False) -> tuple[str, str | None, str | None]:
     """Indexed selected mark plus scalar consistency, inside the caller snapshot."""
     row = conn.execute('SELECT o.org_slug,o.version,o.kind,o.owner_id,t.assigned_agent,t.parent_task_id,'
         't.status,t.current_session_id FROM workflow_task_ownership o JOIN tasks t ON t.id=o.task_id '
         'WHERE o.task_id=?', (task_id,)).fetchone()
     if row is not None and type(row[1]) is int and row[1] in (2, 3):
-        return _selected_sequential_owner(conn, task_id, org_slug)
+        return _selected_sequential_owner(conn, task_id, org_slug, targeted=targeted)
     if row is None or org_slug is None or row[0] != org_slug or type(row[1]) is not int or row[1] != 1:
         raise ValueError('workflow_task_ownership_missing_or_unsupported')
     org, _, kind, owner, agent, parent, status, session = row
@@ -291,7 +299,7 @@ def selected_owner(conn: sqlite3.Connection, task_id: str, org_slug: str | None)
 
 
 def _selected_sequential_owner(conn: sqlite3.Connection, task_id: str,
-                                org_slug: str | None) -> tuple[str, str | None, str | None]:
+                                org_slug: str | None, *, targeted: bool = False) -> tuple[str, str | None, str | None]:
     """Selected v2 scalar consistency, never history or execution authority.
 
     Complete layout validation belongs to the caller's compatibility boundary.
@@ -308,8 +316,9 @@ def _selected_sequential_owner(conn: sqlite3.Connection, task_id: str,
                     or (mark[1] == 3 and mark[2] == 'seq_source_wait_set'))
             or type(mark[3]) is not str or not mark[3] or '\x00' in mark[3]):
         raise ValueError('workflow_seq_ownership_missing_or_unsupported')
+    predicate = selected_binding_predicate(conn) if targeted else 'task_id=?'
     bindings = [tuple(row) for row in conn.execute(
-        'SELECT relation,owner_id,instance_id FROM workflow_task_owner_bindings WHERE task_id=? LIMIT 4', (task_id,))]
+        'SELECT relation,owner_id,instance_id FROM workflow_task_owner_bindings WHERE ' + predicate + ' LIMIT 4', (task_id,))]
     if any(type(value) is not str or not value or '\x00' in value
            for row in bindings for value in row):
         raise ValueError('workflow_seq_ownership_invalid_binding')

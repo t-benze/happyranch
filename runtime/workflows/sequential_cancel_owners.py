@@ -66,6 +66,9 @@ class CancelOwners:
     committed: bool = False
     sealed: bool = False
     consumed: bool = False
+    # A retained/engine-1 member can select compatibility outside the original's
+    # narrower ancestry. Never let its later tail silently switch readers.
+    targeted: bool = False
 
     @classmethod
     def capture(cls, org: Any, conn: sqlite3.Connection, tasks: dict, history: Any,
@@ -168,7 +171,7 @@ class CancelOwners:
                                 owned = state['claim'] is not None or state.get('queue_owner') is not None or state['host'] is not None
                                 unknown |= owned and not (state['cleanup_recorded'] and state['cleanup']) and key not in bound_tasks
         budget.reserve(1024 * (len(originals) + len(journals)))
-        return cls(org, originals, bool(unknown))
+        return cls(org, originals, bool(unknown), targeted=targeted)
 
     @property
     def incomplete(self) -> bool:
@@ -206,7 +209,7 @@ class CancelOwners:
                     positive = cancelled_owner_disposition_uncommitted(conn, self.org, invocation,
                         failed=failed, cleanup=cleanup, native_entry=native_entry,
                         close_disposition=close_disposition, release_disposition=release_disposition,
-                        budget=budget, retained_budget=retained).settled
+                        budget=budget, retained_budget=retained, targeted=self.targeted).settled
             # Ordinary/document families expose no existing positive family
             # cancellation outer owner. The manager's Option B fallback keeps
             # these captured invocations UNSETTLED rather than inventing one.

@@ -4,10 +4,10 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from runtime.infrastructure.workflow_schema import _structure_cells
-from runtime.infrastructure.workflow_task_ownership import selected_owner
+from runtime.infrastructure.workflow_task_ownership import selected_binding_predicate, selected_owner
 from runtime.models import BlockKind, TaskStatus
 from runtime.workflows.coding_source_history import _TASK_COLUMNS, _TASK_TYPES
 from runtime.workflows.sequential_cancel import _check, _closure, _KINDS, _TERMINAL
@@ -45,6 +45,133 @@ class CancelSelection:
     roots: dict[str, str]
 
 
+@dataclass
+class CancelRead:
+    """Shared keyed ownership/native/ancestry reads, on the caller's ledger."""
+
+    conn: sqlite3.Connection
+    org_slug: str
+    budget: _ReadBudget
+    bindings: dict = field(default_factory=dict)
+    runs: dict = field(default_factory=dict)
+    roots: dict = field(default_factory=dict)
+    native: dict = field(default_factory=dict)
+    compatible: bool = False
+
+    def owner(self, key: str) -> tuple[str, str | None, str | None]:
+        if key not in self.bindings:
+            self.budget.step()
+            # The binding view's Coding-source branch joins children of this
+            # task. With no retained run it is provably empty; excluding that
+            # branch avoids walking unrelated ordinary siblings of an ancestor.
+            # Keep the original authenticator for every other case, including
+            # malformed marks and any actual or possible retained binding.
+            marks = _rows(self.conn, 'workflow_task_ownership',
+                ('org_slug', 'version', 'kind', 'owner_id'),
+                (('text',), ('integer',), ('text',), ('text', 'null')), self.budget,
+                where='task_id=?', args=(key,), maximum=1)
+            ordinary = marks == [(self.org_slug, 1, 'legacy', None)]
+            if ordinary and self.conn.execute('SELECT 1 FROM workflow_coding_runs LIMIT 1').fetchone() is None and \
+                    self.conn.execute("SELECT 1 FROM workflow_task_owner_bindings WHERE task_id=? "
+                        "AND relation!='coding_source_waiting' LIMIT 1", (key,)).fetchone() is None:
+                kind, identity = 'legacy', None
+            else:
+                # Bound every binding cell before the existing scalar
+                # authenticator re-reads it in this same read-only snapshot.
+                predicate = selected_binding_predicate(self.conn)
+                found = _structure_cells(self.conn,
+                    'SELECT row_number() OVER (ORDER BY relation,owner_id,instance_id) AS ordinal,'
+                    'relation,owner_id,instance_id FROM workflow_task_owner_bindings WHERE ' + predicate + ' LIMIT 5',
+                    ('relation', 'owner_id', 'instance_id'), ('ordinal',), self.budget, (key,))
+                _check(len(found) <= 3)
+                kind, identity, _ = selected_owner(self.conn, key, self.org_slug, targeted=True)
+            instance = None
+            if kind in ('seq_carrier', 'seq_source_waiting', 'seq_visit'):
+                if kind == 'seq_visit':
+                    visits = _engine_rows(self.conn, 'workflow_seq_visits', self.budget, 'id=?', (identity,),
+                        omit=('result_bytes', 'verified_checks_bytes'))
+                    _check(len(visits) == 1 and visits[0]['task_id'] == key)
+                    instance = visits[0]['run_id']
+                else:
+                    instance = identity
+                if instance not in self.runs:
+                    found = _engine_rows(self.conn, 'workflow_seq_runs', self.budget, 'id=?', (instance,))
+                    _check(len(found) == 1 and found[0]['org_slug'] == self.org_slug)
+                    self.runs[instance] = found[0]
+                self.compatible |= self.runs[instance].get('engine_version', 1) != 2
+            elif kind != 'legacy' and kind != 'seq_source_wait_set':
+                self.compatible = True
+            self.bindings[key] = (kind, identity, instance)
+        return self.bindings[key]
+
+    def full(self, key: str) -> dict:
+        if key not in self.native:
+            found = _rows(self.conn, 'tasks', _TASK_COLUMNS, _TASK_TYPES, self.budget,
+                where='id=?', args=(key,), maximum=1)
+            _check(len(found) == 1)
+            self.native[key] = dict(zip(_TASK_COLUMNS, found[0], strict=True))
+            TaskStatus(self.native[key]['status'])
+            if self.native[key]['block_kind'] is not None:
+                BlockKind(self.native[key]['block_kind'])
+            self.owner(key)
+        return self.native[key]
+
+    def ancestry(self, key: str) -> str:
+        path = set()
+        current = key
+        while current not in self.roots:
+            self.budget.step()
+            _check(current not in path)
+            path.add(current)
+            parent = self.full(current)['parent_task_id']
+            if parent is None:
+                root = current
+                break
+            current = parent
+        else:
+            root = self.roots[current]
+        for member in path:
+            self.roots[member] = root
+        return root
+
+
+def select_original(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
+                    budget: _ReadBudget) -> MixedTaskHistory | None:
+    """Authenticate one original and its real ancestry, without family closure.
+
+    Compatibility is selected from layout/ownership, never a caught refusal.
+    The capture owner must also retain an earlier compatibility-path choice.
+    """
+    layout = read_sequential_layout(conn, deadline=budget.deadline)
+    if not (layout.sequential and layout.schema_version == 2 and layout.ownership == 2
+            and layout.document == 'J' and layout.coding):
+        return None
+    reader = CancelRead(conn, org_slug, budget)
+    reader.full(task_id)
+    kind, _, run_id = reader.owner(task_id)
+    if reader.compatible:
+        return None
+    _check(kind in ('seq_source_waiting', 'seq_visit') and run_id in reader.runs)
+    run = reader.runs[run_id]
+    root = reader.ancestry(task_id)
+    _check(reader.ancestry(run['source_task_id']) == root
+        and reader.ancestry(run['carrier_task_id']) == root)
+    _check(reader.owner(run['carrier_task_id']) == ('seq_carrier', run_id, run_id))
+    source_kind, source_owner, _ = reader.owner(run['source_task_id'])
+    if source_kind == 'seq_source_wait_set':
+        members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (run_id,))
+        _check(len(members) == 1 and (members[0]['wait_set_id'], members[0]['source_task_id'],
+            members[0]['source_result_id'], members[0]['start_operation_key']) ==
+            (source_owner, run['source_task_id'], run['source_result_id'], run['start_operation_key']))
+    else:
+        _check((source_kind, source_owner) == ('seq_source_waiting', run_id))
+    if reader.compatible:
+        return None
+    return MixedTaskHistory(task_id, (root,), _TASK_COLUMNS,
+        tuple(tuple(reader.native[key][column] for column in _TASK_COLUMNS) for key in sorted(reader.native)),
+        tuple((key, *reader.bindings[key]) for key in sorted(reader.native)), (), ())
+
+
 def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
                   cascade: bool, budget: _ReadBudget) -> CancelSelection | None:
     """None selects compatibility positively, never as recovery from refusal.
@@ -57,84 +184,10 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
     if not (layout.sequential and layout.schema_version == 2 and layout.ownership == 2
             and layout.document == 'J' and layout.coding):
         return None
-    nodes, bindings, runs, roots, native = {}, {}, {}, {}, {}
-    compatible = False
 
-    def owner(key: str) -> tuple[str, str | None, str | None]:
-        nonlocal compatible
-        if key not in bindings:
-            budget.step()
-            # The binding view's Coding-source branch joins children of this
-            # task. With no retained run it is provably empty; excluding that
-            # branch avoids walking unrelated ordinary siblings of an ancestor.
-            # Keep the original authenticator for every other case, including
-            # malformed marks and any actual or possible retained binding.
-            marks = _rows(conn, 'workflow_task_ownership',
-                ('org_slug', 'version', 'kind', 'owner_id'),
-                (('text',), ('integer',), ('text',), ('text', 'null')), budget,
-                where='task_id=?', args=(key,), maximum=1)
-            ordinary = marks == [(org_slug, 1, 'legacy', None)]
-            if ordinary and conn.execute('SELECT 1 FROM workflow_coding_runs LIMIT 1').fetchone() is None and \
-                    conn.execute("SELECT 1 FROM workflow_task_owner_bindings WHERE task_id=? "
-                        "AND relation!='coding_source_waiting' LIMIT 1", (key,)).fetchone() is None:
-                kind, identity = 'legacy', None
-            else:
-                # Bound every binding cell before the existing scalar
-                # authenticator re-reads it in this same read-only snapshot.
-                found = _structure_cells(conn,
-                    'SELECT row_number() OVER (ORDER BY relation,owner_id,instance_id) AS ordinal,'
-                    'relation,owner_id,instance_id FROM workflow_task_owner_bindings WHERE task_id=? LIMIT 5',
-                    ('relation', 'owner_id', 'instance_id'), ('ordinal',), budget, (key,))
-                _check(len(found) <= 3)
-                kind, identity, _ = selected_owner(conn, key, org_slug)
-            instance = None
-            if kind in ('seq_carrier', 'seq_source_waiting', 'seq_visit'):
-                if kind == 'seq_visit':
-                    visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (identity,),
-                        omit=('result_bytes', 'verified_checks_bytes'))
-                    _check(len(visits) == 1 and visits[0]['task_id'] == key)
-                    instance = visits[0]['run_id']
-                else:
-                    instance = identity
-                if instance not in runs:
-                    found = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (instance,))
-                    _check(len(found) == 1 and found[0]['org_slug'] == org_slug)
-                    runs[instance] = found[0]
-                compatible |= runs[instance].get('engine_version', 1) != 2
-            elif kind != 'legacy' and kind != 'seq_source_wait_set':
-                compatible = True
-            bindings[key] = (kind, identity, instance)
-        return bindings[key]
-
-    def full(key: str) -> dict:
-        if key not in native:
-            found = _rows(conn, 'tasks', _TASK_COLUMNS, _TASK_TYPES, budget,
-                where='id=?', args=(key,), maximum=1)
-            _check(len(found) == 1)
-            native[key] = dict(zip(_TASK_COLUMNS, found[0], strict=True))
-            TaskStatus(native[key]['status'])
-            if native[key]['block_kind'] is not None:
-                BlockKind(native[key]['block_kind'])
-            owner(key)
-        return native[key]
-
-    def ancestry(key: str) -> str:
-        path = set()
-        current = key
-        while current not in roots:
-            budget.step()
-            _check(current not in path)
-            path.add(current)
-            parent = full(current)['parent_task_id']
-            if parent is None:
-                root = current
-                break
-            current = parent
-        else:
-            root = roots[current]
-        for member in path:
-            roots[member] = root
-        return root
+    reader = CancelRead(conn, org_slug, budget)
+    nodes, bindings, runs = {}, reader.bindings, reader.runs
+    owner, full, ancestry = reader.owner, reader.full, reader.ancestry
 
     def discover(key: str) -> None:
         if key in nodes:
@@ -157,7 +210,7 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
             if binding[0] == 'seq_source_wait_set' and key in nodes and key not in expanded]
         if not pending and not sources:
             break
-        if compatible:
+        if reader.compatible:
             return None
         for source in sources:
             expanded.add(source)
@@ -179,7 +232,7 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
                 discover(visit['task_id'])
                 _check(owner(visit['task_id']) == ('seq_visit', visit['id'], run_id))
             _check(owner(run['carrier_task_id']) == ('seq_carrier', run_id, run_id))
-    if compatible:
+    if reader.compatible:
         return None
     children, families, dependencies = {}, {}, set()
     for key, task in nodes.items():
@@ -195,7 +248,7 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
                 budget.step()
                 dependencies.add(parent)
                 parent = full(parent)['parent_task_id']
-    if compatible:
+    if reader.compatible:
         return None
     _check(cascade or owner(task_id)[0] in _KINDS or task_id not in dependencies)
     pending, selected, selected_runs, retaining, expanded_runs = [task_id], {}, set(), set(), set()

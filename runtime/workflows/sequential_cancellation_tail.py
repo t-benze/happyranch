@@ -77,13 +77,19 @@ class CancelledOwnerDisposition:
 
 
 def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _ReadBudget,
-              retained_budget: _Budget) -> tuple[str, str]:
-    history = read_mixed_write_history_uncommitted(conn, org_slug=org.slug,
-        task_id=invocation.task.id, budget=_ReadBudget(deadline=budget.deadline),
-        retained_budget=retained_budget)
-    _require(isinstance(history, MixedSequentialHistory) and history.task_history is not None,
-             'cancelled_owner_history_required')
-    native = history.task_history
+              retained_budget: _Budget, *, targeted: bool = True) -> tuple[str, str]:
+    native = None
+    if targeted:
+        from runtime.workflows.sequential_cancel_selection import planning_scope, select_original
+        with _sql_budget(conn, budget), planning_scope(conn, budget):
+            native = select_original(conn, org_slug=org.slug, task_id=invocation.task.id, budget=budget)
+    if native is None:
+        history = read_mixed_write_history_uncommitted(conn, org_slug=org.slug,
+            task_id=invocation.task.id, budget=_ReadBudget(deadline=budget.deadline),
+            retained_budget=retained_budget)
+        _require(isinstance(history, MixedSequentialHistory) and history.task_history is not None,
+                 'cancelled_owner_history_required')
+        native = history.task_history
     budget.reserve(512 * len(native.owners))
     budget.work(len(native.owners))
     owners = [owner for owner in native.owners if owner[0] == invocation.task.id]
@@ -129,14 +135,15 @@ def _selected(conn: sqlite3.Connection, org: Any, invocation: Any, budget: _Read
 
 def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, invocation: Any, *,
         failed: bool, cleanup: Any, native_entry: dict | None, close_disposition: dict | None,
-        release_disposition: dict | None, budget: _ReadBudget, retained_budget: _Budget) -> CancelledOwnerDisposition:
+        release_disposition: dict | None, budget: _ReadBudget, retained_budget: _Budget,
+        targeted: bool = True) -> CancelledOwnerDisposition:
     """Qualify original native settlement without writing or removing ownership.
 
     Caller owns the original DB lock/snapshot and passes its original allowances.
     Missing observations yield unsettled; malformed identity/history refuses.
     A positive result MUST NOT clear a batch's teardown-incomplete flag: other
     captured owners, controls, uncertainty and root protections still apply.
-    No production caller is attached in U6b2a.
+    The captured request's compatibility choice persists through this tail.
     """
     from runtime.orchestrator.task_pause import TaskInvocation, fingerprint
     from runtime.workflows.sequential_dispatch import _native_metadata
@@ -150,7 +157,7 @@ def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, 
              and org.workflow_sequential_dispatch is org.orchestrator._workflow_sequential_dispatch
              and org.sessions is org.orchestrator._sessions and type(failed) is bool,
              'cancelled_owner_snapshot_required')
-    run_id, root = _selected(conn, org, invocation, budget, retained_budget)
+    run_id, root = _selected(conn, org, invocation, budget, retained_budget, targeted=targeted)
 
     def disposition(settled: bool) -> CancelledOwnerDisposition:
         budget.check()

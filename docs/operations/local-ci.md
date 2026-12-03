@@ -495,9 +495,21 @@ A cause-only regression on the preceding head reports the old
 The cost keeper compares identical callback bytes at one/three admitted runs,
 one/256 native entries and one/eight visits: terminal 32 statements/10,100
 expanded SQL bytes, outer 16/5,866; original visit evidence 1,729 bytes. A
-history-dependent proof lookup mutation fails the visit comparison. The 64-visit
-measurement remains unverified until its durable job is read. Eight runs/200
-workflow siblings await PR3.
+history-dependent proof lookup mutation fails the visit comparison. The closed
+measurement is 1 versus 23 visits, the same statements (32 terminal, 16 outer),
+5 and 2 bytes more; the 64-visit comparison was not reachable because the
+read-work meter ran out; largest admitted count not established. Cause not
+checked. Eight runs/200 workflow siblings await PR3.
+The member-stop keeper also composes 600 valid finished siblings with both
+callback orders through the real original settlement, requiring both proofs,
+one cancellation finish, positive owner observation and a safe batch. Its full
+original-disposition byte/row/work/SQL counters equal the zero-sibling cases.
+Adjacent native cases cover point stop, cascade and a terminal-source fence
+with a running visit, plus wrong/replaced originals, missing/unsafe receipts,
+damaged own ancestry, ignored unrelated damage and query-only planning.
+The focused `--s6b=targeted_member` selector additionally keeps a mixed engine-1
+request on its complete-reader tail even when the original's narrow read sees
+only engine-2 ownership, and checks 600 real ancestors without a 512 depth cap.
 Source failure is exercised immediately before terminal write, between the two
 proof writes and after outer COMMIT before acceptance. The first two native
 setups fail on unchanged main at missing proof rows; main has no independent
