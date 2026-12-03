@@ -146,7 +146,7 @@ these readers never change rows, kill, adopt, clear holds or release descriptors
 
 For a retained running job with no live registration, the existing online
 `happyranch jobs stop JOB-NNN` can settle **already-dead** processes on Linux.
-It requires a readable valid identity sidecar for that exact job, including
+When a process record is present, it requires a readable valid identity sidecar for that exact job, including
 positive integer PID/PGID/SID/start ticks, the original session-leader equality,
 an aware timestamp and a valid boot UUID. A different current boot proves the
 recorded processes dead. On the same boot, the leader must be absent or have
@@ -158,13 +158,39 @@ fence observation must additionally be `observed` with no matching holder;
 records cannot hold current-boot descriptors; a reused leader outside the original
 group/session no longer hides an otherwise available advisory observation.
 
-The proof runs once before admission and again immediately before the existing
+When the process record is genuinely absent, Stop instead requires the unique
+authenticated start audit id S and a later native `task_scratch_report` audit W
+with a canonical kernel `boot_id` different from the current kernel boot UUID.
+The start audit precedes launch; a running row is never relaunched after reboot.
+The report collects its boot UUID afresh before insertion, so a later witness
+from another boot proves that execution and all descendants are dead. Its task
+and report decision (including `unavailable`) do not affect the boot evidence.
+No clock, age, task-terminal condition, process census or fence scan is used by
+this branch. Only the first 64 reports after S, in ascending audit id order, are
+eligible; the indexed candidate limit applies before JSON/UUID filtering. Each
+payload is limited to 64 KiB in SQL before decoding and charged to the shared
+16 MiB/two-second proof envelope. Evidence outside that window grants nothing.
+SQL/read errors, oversized payloads, exhausted budgets and late results refuse;
+an admitted blocking OS/SQLite read may itself return after the deadline, but
+its late result cannot grant settlement.
+
+Only leaf ENOENT beneath verified real, unchanged parents selects this proof.
+Malformed, unreadable, unsafe, dangling or nonregular records never fall through.
+Missing or only-current-boot witnesses preserve409, even for a known dead process;
+daemon UUIDs and `origin_boot_id` are not kernel evidence. Both branches trust
+local recorded history and the genuine kernel proc source; forged history or a
+database moved between hosts has the existing recorded-identity exposure.
+
+The selected proof runs once before admission and again immediately before the existing
 running-only CAS in the root/DB terminal transaction. Each pass allows two seconds,
 65536 proc entries and 16 MiB of stat/boot reads; the existing fence observation
-keeps its own smaller bounds. Read errors, exhaustion, missing/invalid identity,
+keeps its own smaller bounds. The absent-record branch repeats authenticated S,
+selected W, both boot UUIDs and verified parent/absence identity; any change or
+source switch refuses. Read errors, exhaustion, invalid required evidence,
 unsupported platforms or surviving members preserve409 `job_liveness_unknown`
 and the running row. This path sends **no signals**. It records `failed` with
-`reason=orphaned_process_dead`, NULL exit code/duration and a genuine finish time,
+`reason=orphaned_process_dead` for a recorded identity or
+`reason=prior_boot_process_dead` for audit boot evidence, NULL exit code/duration and a genuine finish time,
 never script success. It atomically adds the existing `job_run_failed` audit
 (actual owner task scope, `script_request_id` job ID). Its actor is the original
 run initiator: `reviewed_by` must agree with exactly one original start audit,
@@ -175,14 +201,14 @@ After commit it emits the terminal hint and invokes the existing
 all-blocking-jobs-terminal owner wake path. A racing terminal winner owns the
 audit and wake. Unknown producer/Pause journals and all holds remain intact;
 terminal status grants no fence release,
-setup retry or cleanup authority. Legacy rows without the sidecar remain refused.
+setup retry or cleanup authority. Same-boot rows without the sidecar remain refused.
 
 ### Operator stop with the daemon down
 
 There is no offline settlement CLI. Once the daemon is online, use the existing
 Stop path above to settle a positively proven dead retained job; live or unproven
-retained jobs remain refused without signalling. Legacy jobs lack the required
-identity and remain refused. An operator with separate stop authority can use
+retained jobs remain refused without signalling. Missing-record jobs require
+the positive audit boot proof above. An operator with separate stop authority can use
 the following manual Linux procedure while the daemon is down:
 
 1. Read the exact job's `.err.process.json`; compare its `boot_id` with

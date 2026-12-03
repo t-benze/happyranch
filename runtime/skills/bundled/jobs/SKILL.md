@@ -222,7 +222,8 @@ unavailable attribution returns `job_owner_unavailable`. Signal/audit 503 report
 Startup retains unproven running rows as `job_liveness_unknown`. Missing PID,
 daemon death, timeout, empty/unavailable advisory fence observations or terminal
 status alone never prove process-tree quiescence or release authority. Only the
-existing exact-job identity/death/fence checks may settle a dead retained job;
+existing exact-job identity/death/fence checks, or the bounded native audit
+kernel-boot proof for a genuinely absent process record, may settle a dead retained job;
 that path sends no signals and grants no cleanup, setup retry or hold release.
 Offline operator stopping needs separate authority. Never unlink daemon locks
 or fences, unlock inherited custody, or edit job/hold rows to force progress.

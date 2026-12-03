@@ -13,12 +13,13 @@ import asyncio
 import hashlib
 import os
 import sqlite3
+import time
 import json as _json
 from collections import deque
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -850,8 +851,8 @@ async def stop_job(
     return {'ok': True, 'id': job_id}
 
 
-def _retained_job_run_actor(db, record: JobRecord) -> str | None:
-    """Authenticate the fixed run initiator against its original start audit."""
+def _retained_job_run_actor(db, record: JobRecord) -> tuple[int, str] | None:
+    """Authenticate the fixed run initiator and its unique original start id."""
     actor = record.reviewed_by
     if actor not in (record.agent_name, 'founder'):
         return None
@@ -862,7 +863,7 @@ def _retained_job_run_actor(db, record: JobRecord) -> str | None:
             return None
         # Task-scoped indexed history; a malformed start or multiple matching
         # starts is uncertainty, never authority to choose an actor.
-        starts = db.execute("""SELECT agent,action,payload FROM audit_log WHERE task_id=?
+        starts = db.execute("""SELECT id,agent,action,payload FROM audit_log WHERE task_id=?
             AND action IN ('job_auto_started','job_run_started')
             AND CASE WHEN json_valid(payload) AND json_type(payload)='object'
                 AND json_type(payload,'$.script_request_id')='text'
@@ -886,14 +887,30 @@ def _retained_job_run_actor(db, record: JobRecord) -> str | None:
                 and isinstance(payload['cwd_resolved'], str) and payload['cwd_resolved']
                 and (payload['timeout_seconds'] is None or type(payload['timeout_seconds']) is int)
                 and (start['action'] != 'job_auto_started' or type(payload['persistent']) is bool)):
-            return actor
-    except (ValueError, TypeError, sqlite3.Error):
+            return start['id'], actor
+    except (ValueError, TypeError, sqlite3.Error, RecursionError):
         pass
     return None
 
 
+def _retained_job_death_proof(db: Any, home: Path, root: Path, record: JobRecord) -> dict | None:
+    from runtime.daemon.job_death import prove_job_dead, prove_prior_boot_job_dead
+
+    deadline = time.monotonic() + 2
+    try:
+        (root / 'jobs' / f'{record.id}.err.process.json').lstat()
+    except FileNotFoundError:
+        start = _retained_job_run_actor(db, record)
+        return (prove_prior_boot_job_dead(db, root, record.id, start, deadline=deadline)
+                if start is not None else None)
+    except OSError:
+        return None
+    # Present, dangling, unreadable or malformed records never fall through.
+    identity = prove_job_dead(home, root, record.id)
+    return dict(source='process_record', identity=identity) if identity is not None else None
+
+
 async def _stop_dead_retained_job(org: OrgDep, record: JobRecord, *, refusal: HTTPException) -> dict:
-    from runtime.daemon.job_death import prove_job_dead
     from runtime.daemon.jobs_runner import _RUNNER_TASKS, _require_job_attachment
     from runtime.runtime import daemon_home
 
@@ -901,9 +918,10 @@ async def _stop_dead_retained_job(org: OrgDep, record: JobRecord, *, refusal: HT
     store = getattr(db, '_task_pause_store', None)
     if store is None or (db, record.id) in _RUNNER_TASKS:
         raise refusal
-    identity = await asyncio.to_thread(prove_job_dead, home, root, record.id)
+    identity = await asyncio.to_thread(_retained_job_death_proof, db, home, root, record)
     if identity is None:
         raise refusal
+    reason = 'prior_boot_process_dead' if identity['source'] == 'audit_prior_boot' else 'orphaned_process_dead'
     # The existing root/DB terminal writer serializes against finalizers and
     # Pause. Unknown producer/journal/hold evidence is deliberately untouched.
     with store.writer(record.task_id):
@@ -919,26 +937,26 @@ async def _stop_dead_retained_job(org: OrgDep, record: JobRecord, *, refusal: HT
             raise refusal  # A newly registered owner keeps its existing path.
         if (db, record.id) in _RUNNER_TASKS or db.get_job(record.id) != record:
             raise refusal
-        actor = _retained_job_run_actor(db, record)
-        if actor is None:
+        start = _retained_job_run_actor(db, record)
+        if start is None:
             raise refusal
         # Final bounded synchronous proof is immediately adjacent to the CAS;
         # no await or saved success can cross the write boundary.
-        if prove_job_dead(home, root, record.id) != identity:
+        if _retained_job_death_proof(db, home, root, record) != identity:
             raise refusal
         if not db._transition_job_to_terminal_uncommitted(record.id, status=JobStatus.FAILED,
                 exit_code=None, finished_at=_now_iso(), duration_ms=None,
                 stdout_head=record.stdout_head, stderr_head=record.stderr_head,
-                reason='orphaned_process_dead'):
+                reason=reason):
             raise refusal  # A racing winner owns all terminal side effects.
-        db.insert_audit_log_uncommitted(record.task_id, actor, 'job_run_failed',
+        db.insert_audit_log_uncommitted(record.task_id, start[1], 'job_run_failed',
             dict(script_request_id=record.id, exit_code=None, duration_ms=None,
-                 reason='orphaned_process_dead'))
+                 reason=reason))
     logging.getLogger(__name__).warning(
-        'Job %s failed: orphaned_process_dead; exit_code unknown; no signal issued', record.id)
+        'Job %s failed: %s; exit_code unknown; no signal issued', record.id, reason)
     try:
         await org.event_bus.publish(job_topic(record.id), dict(kind='terminal', status='failed',
-            exit_code=None, duration_ms=None, reason='orphaned_process_dead'))
+            exit_code=None, duration_ms=None, reason=reason))
     except Exception:
         logging.getLogger(__name__).exception('Committed job terminal hint unavailable')
     try:
