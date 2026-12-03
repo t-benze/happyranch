@@ -4663,7 +4663,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         from runtime.workflows.sequential_engine import SequentialRefusal
         from runtime.workflows.sequential_refusals import diagnostic, rollback_refusals
         cases = ('sequential_repository_observation_changed', 'sequential_repository_selection_changed',
-            'sequential_repository_hold_conflict', 'sequential_queue_unavailable', 'future_unknown_refusal')
+            'sequential_repository_hold_conflict', 'sequential_queue_unavailable',
+            'sequential_result_conflict', 'sequential_operation_conflict',
+            'sequential_carrier_storage_unavailable', 'future_unknown_refusal')
         with tempfile.TemporaryDirectory() as scratch:
             async with fixture(Path(scratch)/'org') as (org, _):
                 for code in cases:

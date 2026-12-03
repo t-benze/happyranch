@@ -64,7 +64,7 @@ _AUTHORITY_HISTORY = frozenset(('assignment_authority_invalid', 'authority_activ
     'authority_worker_incoherent'))
 _ASSIGNMENT_HISTORY = frozenset(('independence', 'node_key', 'retry_target', 'role_required'))
 _SEQUENTIAL_HISTORY = frozenset(('sequential_carrier_identity_conflict', 'sequential_carrier_invalid',
-    'sequential_evidence_limit_exceeded', 'sequential_result_conflict', 'sequential_operation_conflict',
+    'sequential_evidence_limit_exceeded',
     'sequential_output_limit_exceeded', 'sequential_carrier_limit_exceeded'))
 
 
