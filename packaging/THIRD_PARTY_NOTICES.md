@@ -1,6 +1,14 @@
 # Packaging notice index and unresolved dispositions
 
 This index supplements the original texts bundled by `manifest_notices.py`.
+
+`@napi-rs/canvas-darwin-arm64` 1.2.1 publishes no license file. Its exact pinned
+identity uses the complete installed `@napi-rs/canvas` 1.2.1 LICENSE (MIT and
+Chromium terms), verified against the published parent tarball and
+[upstream revision 040880ce4d72e7353319657d816536878fd478f8](https://github.com/Brooooooklyn/canvas/blob/040880ce4d72e7353319657d816536878fd478f8/LICENSE).
+SHA256: `0b8e3b4f0042f33677406344854c1dcce3a2878eb3a3f6baee58c6f5752655ce`.
+The child remains a separate included manifest owner; only `web/dist` is bundled,
+not this native npm helper. See [the exact association](manifest-notices.md).
 THR104seq260/266 selects dependency-manifest notices, not per-byte/linker closure
 or legal certification. `licenses/manifest-notices.json` names every resolved
 owner, selection and original/destination digest; `resolved-inventory.json`
