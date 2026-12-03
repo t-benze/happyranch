@@ -485,48 +485,36 @@ def source_released(conn: sqlite3.Connection, run: dict) -> bool:
 def settle_source_runs(dispatcher: Any, invocation: Any, *, failed: bool, cleanup: Any,
                        native_entry: dict | None, close_disposition: dict | None,
                        release_disposition: dict | None) -> None:
-    """One original source settlement releases every authenticated batch member."""
+    """Commit original batch proofs, then validate and publish separately."""
     from runtime.workflows.sequential_dispatch import _evidence
-    from runtime.workflows.sequential_start import _source_outer_positive
-    org, budget = dispatcher.org, _ReadBudget()
+    from runtime.workflows.sequential_proof import source_outer_proofs
+    org = dispatcher.org
+    selected = source_outer_proofs(dispatcher, invocation, failed=failed, cleanup=cleanup,
+        native_entry=native_entry, close_disposition=close_disposition, release_disposition=release_disposition)
     from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
     if fence_terminal_source(org, invocation.task.id):
         return
+    if not selected:
+        return
+    budget = _ReadBudget()
     ready = []
     with dispatcher._writer() as conn, _sql_budget(conn, budget):
-        wait = _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=False)
-        members = _rows(conn, 'workflow_seq_source_memberships', budget, 'wait_set_id=?', (wait['id'],))
-        selected = []
-        for member in members:
-            runs = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (member['run_id'],))
+        _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=False)
+        positive = False
+        for run_id in selected:
+            runs = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))
             _require(len(runs) == 1, 'initiator_source_outer_conflict')
             run = runs[0]
-            _require((run['org_slug'], run['source_task_id'], run['source_principal'],
-                run['source_result_id'], run['start_operation_key']) == (org.slug, invocation.task.id,
-                invocation.agent, member['source_result_id'], member['start_operation_key'])
-                and member['source_task_id'] == invocation.task.id, 'initiator_source_outer_conflict')
-            if run['source_session_id'] != invocation.session_id:
-                continue  # Earlier batches keep their original settlement.
             _result(conn, run['source_result_id'], invocation.task.id, invocation.agent, invocation.session_id, budget)
-            selected.append(run)
-        if not selected:
-            return  # A later ordinary SID has no source batch to release.
-        positive = _source_outer_positive(dispatcher, invocation, failed=failed, cleanup=cleanup,
-            native_entry=native_entry, close_disposition=close_disposition, release_disposition=release_disposition,
-            use_capture=True)
-        if positive:
-            _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=True)
-        for run in selected:
-            prior = _evidence(conn, run['id'], None, 'outer')
-            body = dict(format='workflow-sequential-source-outer@2', invocation_id=invocation.identity,
-                task_id=invocation.task.id, principal=invocation.agent, session_id=invocation.session_id,
-                result_id=run['source_result_id'], positive=positive,
-                cause=None if positive else 'source_outer_unsettled')
-            _evidence(conn, run['id'], None, 'outer', body)
-            if prior is None and positive and run['state'] == 'running' and run['progress'] == 'queued':
+            proof = _evidence(conn, run_id, None, 'outer')
+            _require(proof is not None, 'initiator_source_outer_conflict')
+            positive = positive or proof['positive']
+            if proof['positive'] and run['state'] == 'running' and run['progress'] == 'queued':
                 visit = _rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
                 _require(visit['state'] == 'queued' and visit['session_id'] is None, 'initiator_source_outer_conflict')
                 ready.append(visit['task_id'])
+        if positive:
+            _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=True)
         _validate_write(conn, org.slug, budget, source_id=invocation.task.id)
     # Every proof commits before publication. Recovery replays the durable outbox;
     # queue insertion never acknowledges the source's inbox.

@@ -4239,6 +4239,14 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     agent_id=f.source.assigned_agent, retry_attempt=0),
                 receipt=dict(backend='linux-systemd-cgroup-v2', terminal_reason='success', quiescent=True,
                     survivors=[], cleanup_status='clean')))
+        observation = invocation.native_terminal_observation
+        receipt = observation['receipt']
+        invocation.native_terminal_capture = dict(request=dict(observation['request']),
+            terminal_reason=observation['terminal_reason'], attempt=observation['attempt'],
+            cleanup_error=None if observation['cleanup_error'] is None else True,
+            receipt=dict(backend=receipt['backend'], terminal_reason=receipt['terminal_reason'],
+                quiescent=receipt['quiescent'], survivors=[] if not receipt['survivors'] else [dict(count=len(receipt['survivors']))],
+                cleanup_status=receipt['cleanup_status']))
         entry = dict(id=invocation.identity, org='scratch', task_id=f.source.id, agent=invocation.agent,
             session_id=invocation.session_id, owner=invocation.owner, phase='result_processing', context=dict(execution_unknown=False))
         f.dispatcher.outer_settled(invocation, failed=failed, cleanup=SimpleNamespace(kind='safe', processes=[]),
@@ -9381,7 +9389,43 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             s5release(f, failed=failed)
                     except (ValueError, RuntimeError) as exc:
                         assert case in expected and expected[case] in str(exc), ('Group A wrong refusal', case, str(exc))
-                        assert s5snap(f) == before and f.queue._queue.qsize() == queued, 'Group A refusal leaked proofs/native rows/publication'
+                        # Independent byte/key oracle for only this original
+                        # result's rows. Earlier batches remain byte-identical.
+                        kept = []
+                        for ids in sorted(f.batch_ids, key=lambda item: item.run_id):
+                            run = s4row(f, 'workflow_seq_runs', ids.run_id)
+                            if run['source_result_id'] != f.actor.result_row_id:
+                                continue
+                            raw = s4bytes(dict(format='workflow-sequential-source-outer@2',
+                                invocation_id='s5-source-invocation-' + f.source.current_session_id,
+                                task_id=f.source.id, principal=f.source.assigned_agent,
+                                session_id=f.source.current_session_id, result_id=f.actor.result_row_id,
+                                positive=not failed, cause='source_outer_unsettled' if failed else None))
+                            key = hashlib.sha256(s4bytes(dict(format='workflow-sequential-evidence-id@1',
+                                run_id=run['id'], visit_id=None, kind='outer'))).hexdigest()
+                            kept.append((key, run['id'], None, 'outer', raw, hashlib.sha256(raw).hexdigest(),
+                                None, None, None, None))
+                        after = s5snap(f)
+                        assert after['workflow_seq_evidence'] == before['workflow_seq_evidence'] + tuple(kept), \
+                            ('Group A lost or changed original proof rows', case)
+                        for table in before:
+                            if table != 'workflow_seq_evidence':
+                                assert after[table] == before[table], ('Group A refusal changed native/business rows', case, table)
+                        assert f.queue._queue.qsize() == queued, 'Group A refused publication entered queue'
+                        if case == 'source_outer_rollback':
+                            assert type(exc) is RuntimeError, 'unexpected validation failure must propagate'
+                            # Fault remains after proof visibility in later
+                            # validation. The original owner can retry it, then
+                            # replay with no extra proof or queue insertion.
+                            s5release(f, failed=failed)
+                            assert s5snap(f) == after, 'retry rewrote kept proofs or business rows'
+                            first_visits = [item.visit_task_id for item in f.batch_ids]
+                            queued_items = list(f.queue._queue._queue)
+                            assert sorted(item[1] for item in queued_items) == sorted(first_visits), queued_items
+                            assert f.queue._queue.qsize() == queued + len(first_visits)
+                            s5release(f, failed=failed)
+                            assert s5snap(f) == after and list(f.queue._queue._queue) == queued_items, \
+                                'retry replay changed rows or published a visit twice'
                     else:
                         assert case not in expected, 'Group A accepted '+case
                         if case == 'source_outer_stale':

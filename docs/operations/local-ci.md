@@ -5186,8 +5186,13 @@ THR-404 Group A adds `--s7a=source_outer_positive`, `source_outer_negative`,
 `--s7a=` prefix), on Python3.12/3.14. They drive the original @2 source outer
 writer, persisted proof polarity/identity and first-visit queue eligibility;
 same-source earlier-SID/batch/receipt refusal, unrelated-run isolation,
-all-unfinished H exhaustion, byte-exact replay and post-proof rollback before
-publication. The capacity fixture suppresses reservation only while constructing
+all-unfinished H exhaustion, byte-exact replay and post-proof validation rollback
+before publication. Refusal keeps exactly the original result's source-outer rows
+(original bytes, digest, key, identity and polarity); every prior row, every other
+snapshot table and the queue remain unchanged. The injected later-validation
+RuntimeError still propagates; a legitimate retry publishes each first visit
+once from the kept proofs. The source fixture derives the small terminal capture
+from its own receipt. The capacity fixture suppresses reservation only while constructing
 four private unfinished runs, then restores it before the actual settlement.
 Native containment/close/release observations are simulated by the existing S5
 fixture; these are not live provider or contended-lock acceptance. S5

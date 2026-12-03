@@ -736,6 +736,14 @@ A genuine executable team manager may use its own final completion decision `wor
 
 Admission alone cannot publish the first visit. After the original native invocation settles, the source producer reselects the retained source/run/current first visit and actual completed INTEGER result, authenticates the saved command and checks cancellation inside the existing evidence writer. It uses the existing null-visit outer identity and exact source callback identity. One positive evidence COMMIT precedes the existing notify_queued port; exact replay is a no-op and conflicts roll back. Carrier and source gain no result/SID. Existing visit settlement is unchanged; report-completion remains FINAL.
 
+That paragraph describes retained engine-1 sources. Engine-2 wait-set sources
+commit their original result's indexed source-outer batch independently, using
+keyed ownership/result/membership checks and the small native terminal capture.
+The source fence and full source validation follow in separate transactions;
+their refusal delays publication while retaining the proofs. Terminal
+failed/cancelled/superseded sources record no row. Existing permanent negatives
+and exact evidence bytes/keys are preserved; no later owner rebuilds a lost proof.
+
 
 ## U3f document-only task evidence and disclosure
 

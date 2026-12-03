@@ -632,21 +632,30 @@ release the first visits. Negative or uncertain settlement retains the bounded
 `source_outer_unsettled` cause and releases none. Every proof commits before
 queue publication; outbox recovery may publish later. Exact settlement replay
 writes and publishes nothing. No singleton first-match selection releases a batch.
-Settlement authenticates the source wait set and member identities before selecting
-the invocation's SID. A SID with no admitted batch returns without writes or queue
+Settlement authenticates the original result and selects only its 1–8 runs through
+the source/result index, checking the source wait set and each membership by key.
+A SID with no admitted batch returns without writes or queue
 publication, including a later ordinary `done` whose native source is already
 completed. Positive release of an actual batch still requires its current,
 in-progress, uncancelled source with no completion timestamp.
 
+The independent engine-2 source proof transaction precedes the source fence and
+uses only bounded scalar projections, the original small receipt capture and
+today's evidence bytes/keys. It reads no definition, history or journal and uses
+no shared call meter. A terminal failed/cancelled/superseded source records no
+row. Existing negative rows remain permanent; conflicting repeats cannot replace
+them. No proof is reconstructed after loss of the original observation.
+
 THR-404 Group A supplies that actual source ID to the existing scoped write
-validator after writing the matching-SID proofs. Validation replays every
+validator in a separate transaction after the matching-result proofs commit.
+Validation replays every
 same-source run and the entire wait set, including earlier SIDs/batches and
 original consumption receipts, then reserves all-unfinished scalar cancellation
 headroom H on the resulting reader's original ledger and absolute deadline.
-Affected sibling/receipt damage or capacity exhaustion refuses and rolls back
-the new proofs before any queue publication. Disconnected run payload damage
-does not veto this settlement. The original positive/negative proof semantics,
-no-member SID return, exact replay, locks/order and transaction remain unchanged.
+Affected sibling/receipt damage or capacity exhaustion refuses publication and
+rolls back that transaction, retaining the committed proofs. Disconnected run
+payload damage does not veto this settlement. Positive/negative proof semantics,
+no-member SID return and exact replay remain unchanged.
 Historical @1 source settlement and STOP-1 global certificates keep their
 existing validation paths.
 
@@ -919,8 +928,9 @@ row. Callback identity retains the original LIMIT-2 ambiguity check and hashes
 one bounded carrier in 64 KiB pieces. Terminal retains only its native task and
 run-progress projections; outer adds only evidence. Acceptance, finish and the
 fence keep their full replay and authority checks. Retained engine-1 proof
-writers and source-outer batch selection/publication retain their existing
-transactions. Typed rollback-refusal containment and sweep refinements are
+writers retain their existing transactions. Engine-2 source-outer proofs use the
+same narrow module for only the original result's indexed batch, then fence and
+validate publication separately as described above. Typed rollback-refusal containment and sweep refinements are
 pending in PR1 Stage1A; this checkpoint does not claim them.
 Consumption still requires actual SID delivery; held/returned wakes and original
 receipt/result replay remain unchanged. The native start callback now stays on

@@ -3795,7 +3795,7 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
 class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
     """Real Linux finish -> host hook -> native close and @2 source release."""
 
-    def start_source(self, org: Any, invocation: Any) -> Any:
+    def start_source(self, org: Any, invocation: Any, *, batches: int = 1) -> Any:
         """Use real @2 admission with the existing isolated org/authority fixture."""
         from runtime.infrastructure.db.tasks import RetryClaim
         from runtime.workflows.sequential_assignments import assignment_bytes, assignment_digest
@@ -3836,7 +3836,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
             definition=pin.model_dump(mode='json'), settings=dict(generation=1, snapshot_digest=assignment_digest(saved)),
             request='Native terminal proof', inputs=[], role_overrides=[dict(role='author', principal='worker')],
             step_overrides=[], lower_limits=compiled.definition.limits.model_dump(mode='json', exclude_unset=True))
-        decision = assignment_bytes(dict(action='workflow_start', workflows=[command]))
+        commands = [dict(command, operation_key=command['operation_key'] if index == 0 else
+            command['operation_key'] + str(index)) for index in range(batches)]
+        decision = assignment_bytes(dict(action='workflow_start', workflows=commands))
         task = org.db.get_task(invocation.task.id)
         result = conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) '
             'VALUES(?,?,?,?,?,?)', (task.id, invocation.agent, invocation.session_id, 'completed',
@@ -3847,13 +3849,15 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         with org.workflow_authority.admission_writer(captures[0].authority) as writer:
             return admit_batch_uncommitted(writer, org.db, org_slug=org.slug, source=claim,
                 decision=decision, captures=captures, authority=org.workflow_authority,
-                remaining=compiled.definition.limits)[0]
+                remaining=compiled.definition.limits if batches == 1 else
+                    tuple(compiled.definition.limits for _ in commands))
 
     async def scenario(self, *, workflow: bool = False, fault: bool = False,
                        retry: bool = False, unsafe: str = '', visit_fault: bool | None = None,
                        visit_unsafe: str = '', diagnostic_payload: bool = False,
                        visit_diagnostic_payload: bool = False, visit_inspect: Any = None,
-                       visit_callback: str | None = None) -> Any:
+                       visit_callback: str | None = None, source_inspect: Any = None,
+                       batches: int = 1) -> Any:
         import asyncio
         from runtime.platform.linux_systemd import _LaunchState
         from runtime.models import TaskRecord
@@ -3871,7 +3875,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                     'terminal-session', final_prompt=lambda: spec)
                 invocation.prepare()
                 published, hooks, bodies, ids = [], [], [], []
-                source_before, visit_before, visit_errors, callbacks = [], [], [], []
+                source_before, source_errors, visit_before, visit_errors, callbacks = [], [], [], [], []
 
                 def snapshot() -> dict:
                     tables = ('workflow_seq_evidence', 'workflow_seq_runs', 'workflow_seq_visits',
@@ -3893,7 +3897,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 def body(running: Any) -> Any:
                     bodies.append(running)
                     if workflow:
-                        ids.append(self.start_source(org, invocation))
+                        ids.extend(self.start_source(org, invocation, batches=batches))
                     if unsafe == 'active':
                         native.terminal_at = 10000.0
                     elif unsafe == 'unreadable':
@@ -3947,7 +3951,14 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         launch_spec=spec, launch_body=body, final_prelaunch_validator=invocation, on_terminal=terminal)
                     self.assertIsNotNone(outcome.receipt.cleanup_observation, 'must use real Linux finish receipt')
                     self.assertIs(outcome.receipt, published[-1], 'the full published receipt must remain unchanged')
-                    await asyncio.to_thread(settle, invocation)
+                    if source_inspect is not None:
+                        source_inspect(org, invocation, snapshot, stack)
+                    try:
+                        await asyncio.to_thread(settle, invocation)
+                    except Exception as exc:
+                        if source_inspect is None:
+                            raise
+                        source_errors.append(exc)
                     source_after = snapshot()
                     visit_evidence = []
                     visit_after = None
@@ -4028,11 +4039,93 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 queued = list(org.orchestrator._queue._queue._queue)
                 return SimpleNamespace(entries=entries, evidence=evidence, queued=queued, ids=ids,
                     outcome=outcome, hooks=hooks, bodies=bodies, visit_evidence=visit_evidence,
-                    source_before=source_before[-1], source_after=source_after, visit_errors=visit_errors, callbacks=callbacks,
+                    source_before=source_before[-1], source_after=source_after, source_errors=source_errors,
+                    visit_errors=visit_errors, callbacks=callbacks,
                     visit_before=None if not visit_before else visit_before[-1], visit_after=visit_after,
                     observation=getattr(invocation, 'native_terminal_observation', None),
                     quiescent=invocation.move_reservation.quiescent,
                     cleanup_failed=invocation.move_reservation.cleanup_failed)
+
+    async def test_source_proofs_precede_refused_publication(self) -> None:
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        for batches in (1, 3):
+            for seam in ('fence', 'validation'):
+                with self.subTest(batches=batches, seam=seam):
+                    observed = []
+
+                    def inspect(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+                        def refuse(*args: Any, **kwargs: Any) -> None:
+                            observed.append(snapshot())
+                            raise SequentialRefusal('synthetic_source_' + seam + '_refusal')
+                        target = ('runtime.workflows.sequential_mixed_cancel.fence_terminal_source' if seam == 'fence'
+                            else 'runtime.workflows.sequential_initiator._validate_write')
+                        stack.enter_context(patch(target, side_effect=refuse))
+
+                    result = await self.scenario(workflow=True, batches=batches, source_inspect=inspect)
+                    self.assertEqual(len(result.ids), batches, 'the genuine source batch must be admitted')
+                    self.assertEqual(len(result.evidence), batches,
+                        'publication refusal must not lose any original source-outer proof')
+                    self.assertTrue(all(proof['positive'] for proof in result.evidence))
+                    self.assertEqual(result.queued, [], 'a refused publication emits no queue item')
+                    self.assertEqual([str(exc) for exc in result.source_errors],
+                        ['synthetic_source_' + seam + '_refusal'])
+                    self.assertEqual(result.entries, [])
+                    self.assertEqual(observed[0]['workflow_seq_evidence'], result.source_after['workflow_seq_evidence'],
+                        'proofs commit before entering the refusable step')
+                    for table in ('workflow_seq_runs', 'workflow_seq_visits', 'tasks', 'task_results',
+                                  'workflow_seq_events', 'workflow_seq_inbox'):
+                        self.assertEqual(result.source_before[table], result.source_after[table], table)
+
+    async def test_source_proof_repeat_and_conflict_keep_first_bytes(self) -> None:
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        from runtime.workflows.sequential_proof import source_outer_proofs
+        observed = []
+
+        def inspect(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+            def record(dispatcher: Any, owner: Any, **kwargs: Any) -> Any:
+                selected = source_outer_proofs(dispatcher, owner, **kwargs)
+                first = snapshot()
+                repeated = source_outer_proofs(dispatcher, owner, **kwargs)
+                after_repeat = snapshot()
+                refused = False
+                try:
+                    source_outer_proofs(dispatcher, owner, **dict(kwargs, failed=True))
+                except SequentialRefusal:
+                    refused = True
+                observed.append((selected, repeated, first, after_repeat, snapshot(), refused))
+                return selected
+            stack.enter_context(patch('runtime.workflows.sequential_proof.source_outer_proofs', side_effect=record))
+
+        result = await self.scenario(workflow=True, batches=3, source_inspect=inspect)
+        self.assertEqual(len(result.ids), 3, 'the genuine source batch must be admitted')
+        self.assertEqual(result.source_errors, [])
+        selected, repeated, first, after_repeat, after_conflict, refused = observed[0]
+        self.assertEqual(set(selected), {item.run_id for item in result.ids})
+        self.assertEqual(repeated, selected)
+        self.assertEqual(first, after_repeat, 'same source proof bytes must be a no-op')
+        self.assertTrue(refused, 'a negative repeat must refuse instead of replacing the first positive')
+        self.assertEqual(first, after_conflict, 'conflict rollback must keep every original proof and projection')
+        self.assertEqual(len(result.queued), 3)
+
+    async def test_terminal_source_writes_no_source_proof(self) -> None:
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        observed = []
+
+        def inspect(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+            org.db.update_task(invocation.task.id, status='failed')
+            observed.append(snapshot())
+            stack.enter_context(patch('runtime.workflows.sequential_mixed_cancel.fence_terminal_source',
+                side_effect=SequentialRefusal('synthetic_terminal_source_fence_refusal')))
+
+        result = await self.scenario(workflow=True, batches=3, source_inspect=inspect)
+        self.assertEqual(len(result.ids), 3, 'the genuine source batch must be admitted')
+        self.assertEqual(result.evidence, [])
+        self.assertEqual(result.queued, [])
+        self.assertEqual([str(exc) for exc in result.source_errors], ['synthetic_terminal_source_fence_refusal'])
+        for table in ('workflow_seq_evidence', 'workflow_seq_runs', 'workflow_seq_visits', 'tasks',
+                      'task_results', 'workflow_seq_events', 'workflow_seq_inbox'):
+            self.assertEqual(observed[0][table], result.source_after[table], table)
+        self.assertEqual(result.entries, [])
 
     async def test_ordinary_linux_session_closes_journal(self) -> None:
         result = await self.scenario()

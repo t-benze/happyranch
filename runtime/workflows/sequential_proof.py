@@ -14,7 +14,7 @@ from runtime.platform.session_backend import CleanupStatus, TerminalReason
 from runtime.workflows.sequential_history import _bytes
 
 
-def _row(conn: Any, table: str, key: str, identity: str, columns: tuple[str, ...]) -> dict:
+def _row(conn: Any, table: str, key: str, identity: str | int, columns: tuple[str, ...]) -> dict:
     from runtime.workflows.sequential_dispatch import _check
     # Internal literal projections only. Preflight widths before materializing
     # any scalar; no definition, history, source state or journal is acquired.
@@ -88,7 +88,7 @@ def _callback(conn: Any, visit: dict) -> dict | None:
         status=row[3], carrier_digest=digest.hexdigest())
 
 
-def _proof_evidence(conn: Any, run_id: str, visit_id: str, kind: str, body: dict | None = None) -> dict | None:
+def _proof_evidence(conn: Any, run_id: str, visit_id: str | None, kind: str, body: dict | None = None) -> dict | None:
     from runtime.workflows.sequential_dispatch import _check, _evidence, _evidence_id
     columns = ('run_id', 'visit_id', 'kind', 'task_id', 'principal', 'session_id', 'result_id', 'evidence_digest')
     sizes = conn.execute('SELECT ' + ','.join(
@@ -182,3 +182,74 @@ def outer_proof(dispatcher: Any, invocation: Any, native_entry: dict, tracker_cl
             tracker_clear=tracker_clear, native_phase=native_entry['phase'], close_removed=True,
             release_removed=True, release_owner=invocation.identity, execution_unknown=False))
         return run, visit
+
+
+def source_outer_proofs(dispatcher: Any, invocation: Any, *, failed: bool, cleanup: Any,
+                        native_entry: dict | None, close_disposition: dict | None,
+                        release_disposition: dict | None) -> tuple[str, ...]:
+    """Commit only this original source result's batch, before business reads.
+
+    Source proofs retain their permanent negative form. No diagnostic, history,
+    definition, journal or authority capture participates in this transaction.
+    """
+    from runtime.workflows.sequential_dispatch import _check
+    from runtime.workflows.sequential_start import _source_outer_positive
+    from runtime.workflows.sequential_history import _require
+    _check(invocation.orch is dispatcher.org.orchestrator
+        and invocation.store is dispatcher.org.db._task_pause_store
+        and invocation.owner in ('ordinary', 'v2'))
+    with dispatcher._writer() as conn:
+        mark = _row(conn, 'workflow_task_ownership', 'task_id', invocation.task.id,
+            ('org_slug', 'version', 'kind', 'owner_id'))
+        _check((mark['org_slug'], mark['version'], mark['kind']) ==
+            (dispatcher.org.slug, 3, 'seq_source_wait_set'))
+        wait = _row(conn, 'workflow_seq_source_wait_sets', 'id', mark['owner_id'],
+            ('id', 'org_slug', 'source_task_id', 'source_principal'))
+        _check((wait['org_slug'], wait['source_task_id'], wait['source_principal']) ==
+            (dispatcher.org.slug, invocation.task.id, invocation.agent))
+        source = _row(conn, 'tasks', 'id', invocation.task.id,
+            ('assigned_agent', 'current_session_id', 'status', 'cancelled_at', 'completed_at'))
+        _check(source['assigned_agent'] == invocation.agent)
+        if source['status'] in ('failed', 'cancelled', 'superseded'):
+            return ()  # Keep today's terminal-source rule, without fencing first.
+        # Existing task/agent/id index selects one scalar; authenticate its SID
+        # before using the source/result index. Never scan historical batches.
+        latest = conn.execute('SELECT id FROM task_results WHERE task_id=? AND agent=? '
+            'ORDER BY id DESC LIMIT 1', (invocation.task.id, invocation.agent)).fetchone()
+        if latest is None:
+            return ()
+        result = _row(conn, 'task_results', 'id', latest[0], ('id', 'task_id', 'agent', 'session_id'))
+        _check((result['task_id'], result['agent']) == (invocation.task.id, invocation.agent))
+        if result['session_id'] != invocation.session_id:
+            return ()  # A later ordinary SID has no original batch to release.
+        ids = conn.execute('SELECT substr(id,1,16385) FROM workflow_seq_runs '
+            'WHERE source_task_id=? AND source_result_id=? ORDER BY id LIMIT 9',
+            (invocation.task.id, result['id'])).fetchall()
+        _check(len(ids) <= 8 and all(type(row[0]) is str and len(row[0].encode('utf8')) <= 16384 for row in ids))
+        if not ids:
+            return ()
+        positive = _source_outer_positive(dispatcher, invocation, failed=failed, cleanup=cleanup,
+            native_entry=native_entry, close_disposition=close_disposition,
+            release_disposition=release_disposition, use_capture=True)
+        if positive:
+            _require(source['current_session_id'] == invocation.session_id and source['status'] == 'in_progress'
+                and source['cancelled_at'] is None and source['completed_at'] is None, 'initiator_session_conflict')
+        selected = []
+        for (run_id,) in ids:
+            run = _row(conn, 'workflow_seq_runs', 'id', run_id,
+                ('id', 'org_slug', 'engine_version', 'source_task_id', 'source_principal',
+                 'source_session_id', 'source_result_id', 'start_operation_key'))
+            member = _row(conn, 'workflow_seq_source_memberships', 'run_id', run_id,
+                ('wait_set_id', 'run_id', 'source_task_id', 'source_result_id', 'start_operation_key'))
+            _check(run['engine_version'] == 2 and run['org_slug'] == dispatcher.org.slug
+                and (run['source_task_id'], run['source_principal'], run['source_session_id'], run['source_result_id']) ==
+                    (invocation.task.id, invocation.agent, invocation.session_id, result['id'])
+                and (member['wait_set_id'], member['run_id'], member['source_task_id'],
+                     member['source_result_id'], member['start_operation_key']) ==
+                    (wait['id'], run_id, invocation.task.id, result['id'], run['start_operation_key']))
+            _proof_evidence(conn, run_id, None, 'outer', dict(format='workflow-sequential-source-outer@2',
+                invocation_id=invocation.identity, task_id=invocation.task.id, principal=invocation.agent,
+                session_id=invocation.session_id, result_id=result['id'], positive=positive,
+                cause=None if positive else 'source_outer_unsettled'))
+            selected.append(run_id)
+        return tuple(selected)
