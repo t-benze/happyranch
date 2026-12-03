@@ -1042,7 +1042,9 @@ class ConnectionCLITests(unittest.TestCase):
                     self.bus.calls.clear()
                     code, result, _ = self.run_native(action, "yes\n")
                     self.assertEqual((code, result.get("code"), result["effect"]), (1, "outcomeUnknown", "unknown"))
-                    self.assertEqual(len(self.bus.calls), 1)
+                    self.assertEqual([call[3] for call in self.bus.calls],
+                                     [LIFECYCLE[action][0]] +
+                                     (["Status", "StatusV2"] if action == "refresh-home-address" else []))
         self.bus.error = None
         for action in LIFECYCLE:
             if action == "create-invite":
@@ -1054,14 +1056,18 @@ class ConnectionCLITests(unittest.TestCase):
                 with self.subTest(action=action, terminal_shape=reply[:8]):
                     code, result, _ = self.run_native(action, "yes\n")
                     self.assertEqual((code, result.get("code"), result["effect"]), (1, "outcomeUnknown", "unknown"))
-                    self.assertEqual(len(self.bus.calls), 1)
+                    self.assertEqual([call[3] for call in self.bus.calls],
+                                     [LIFECYCLE[action][0]] +
+                                     (["Status", "StatusV2"] if action == "refresh-home-address" else []))
         self.bus.ack = None
         for action in LIFECYCLE:
             self.bus.calls.clear()
             with self.subTest(late=action), patch.object(time, "monotonic", side_effect=[0, 1000]):
                 code, result, _ = self.run_native(action, "yes\n")
             self.assertEqual((code, result.get("code"), result["effect"]), (1, "outcomeUnknown", "unknown"))
-            self.assertEqual(len(self.bus.calls), 1)
+            self.assertEqual([call[3] for call in self.bus.calls],
+                             [LIFECYCLE[action][0]] +
+                             (["Status", "StatusV2"] if action == "refresh-home-address" else []))
             self.assertNotIn(INVITE, self.tty_output)
 
     def test_revoke_selection_cancellation_and_bounds(self) -> None:

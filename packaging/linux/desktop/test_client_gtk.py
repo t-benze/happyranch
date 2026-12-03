@@ -26,13 +26,15 @@ import client_ui as client_owner
 import host_bridge as connection_owner
 from client_ui import ClientUI
 from test_client_model import Session
+from test_connection_cli import Bus as LifecycleBus
 
 INVITE = "hrinvite2:synthetic_bridge_invite_canary"
 
 
-class HostBus:
+class HostBus(LifecycleBus):
     """Test-side system-bus stub; production keeps its fixed system address."""
     def __init__(self):
+        super().__init__()
         device = {"label": "Synthetic &amp; device", "fingerprint": "a" * 24,
                   "comparison_phrase": "synthetic comparison"}
         self.snapshot = dict(phase="ready", ready=True, devices=[device], pending=device, selected=device)
@@ -71,6 +73,26 @@ class HostBus:
             raise error
         return GLib.Variant("(s)", (raw,))
 
+    def send_message_with_reply(self, message: object, flags: object, timeout: int,
+                                cancel: object, callback: object, data: object) -> int:
+        serial = self.next_serial
+        self.next_serial += 1
+        message.set_serial(serial)
+        def reply(_bus: object, result: tuple, _data: object) -> None:
+            raw, error = result
+            incoming = (message.new_method_error_literal(Gio.DBusError.get_remote_error(error), "synthetic")
+                        if error else message.new_method_reply())
+            incoming.set_sender(self.reply_owner)
+            incoming.set_destination(self.get_unique_name())
+            if not error:
+                incoming.set_body(GLib.Variant("(s)", (raw,)))
+            self.incoming(incoming)
+            callback(self, incoming, data)
+        self.call(message.get_destination(), message.get_path(), message.get_interface(), message.get_member(),
+                  None, GLib.VariantType.new("(s)"), Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
+                  timeout, cancel, reply, data)
+        return serial
+
 
 class NativeHostTests(unittest.TestCase):
     """Real admission/transport/projection without requiring a display server.
@@ -98,6 +120,8 @@ class NativeHostTests(unittest.TestCase):
         window.show_invite = lambda *args: self.displayed.append(args)
         window.operation_owner = window.cancel_request = None
         window.host_timer, window.host_snapshot = None, None
+        window.host_epoch = 0
+        window.enable_subscribers, window.enable_owner, window.enable_observer = {}, None, None
         generation = window.generation
         current = lambda: window.active and not window.closed and window.generation == generation
         subscriber = dict(current=current, visible=lambda: True, emit=self.events.append, window=window.window)
@@ -125,7 +149,7 @@ class NativeHostTests(unittest.TestCase):
         return self.outcomes[0]
 
     def test_lifecycle_mapping_admission_and_observation(self) -> None:
-        for command, method, timeout in (("host.enable", "Enable", 482000),
+        for command, method, timeout in (("host.enable", "Enable", 122000),
                                          ("host.turnOff", "Disable", 302000),
                                          ("host.createInvite", "IssueInvite", 122000)):
             with self.subTest(command=command):
@@ -137,6 +161,10 @@ class NativeHostTests(unittest.TestCase):
                 self.assertEqual(call, ("ai.happyranch.RemoteAccess1", "/ai/happyranch/RemoteAccess1",
                     "ai.happyranch.RemoteAccess1", method, None, "(s)",
                     Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, timeout))
+                if method == "Enable":
+                    observer = self.window.enable_observer
+                    self.assertEqual(observer.deadline - observer.started, 482)
+                    self.assertEqual(observer.cutoff - observer.started, 480)
                 self.assertFalse(self.bus.closed)
                 if method != "IssueInvite":
                     self.assertEqual(result, dict(effect="unknown", hostDenial="unknown", hostCleanup="unknown",
