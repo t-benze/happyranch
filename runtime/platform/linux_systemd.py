@@ -457,8 +457,10 @@ class LinuxSystemdBackend:
         systemd derives parent slices by splitting the unit name on ``-``
         (``a-b.slice`` sits under ``a.slice``). Only names at or below the
         root derived from ``_PROBE_UNIT_PREFIX`` are eligible; unrelated
-        names and parents above that root are never stopped, regardless of
-        the configured backend slice, which is also never stopped."""
+        names and parents above that root are never stopped. End before the
+        first candidate that is the configured backend slice or contains it:
+        the configured name's dash-separated parts start with the candidate's
+        whole parts. Neither the configured slice nor its ancestors are stopped."""
         if not slice_name.endswith(".slice"):
             return
         parts = slice_name[: -len(".slice")].split("-")
@@ -467,7 +469,7 @@ class LinuxSystemdBackend:
             return
         for i in range(len(parts), len(probe_parts) - 1, -1):
             name = "-".join(parts[:i]) + ".slice"
-            if name == self._slice_name:
+            if self._slice_name.removesuffix(".slice").split("-")[:i] == parts[:i]:
                 break
             self._systemctl("stop", name, timeout=5)
 

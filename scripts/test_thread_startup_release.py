@@ -53,6 +53,14 @@ class ProbeSliceCleanupTests(unittest.TestCase):
             ("own_leaf", {"slice_name": leaf}, leaf, []),
             ("own_parent", {"slice_name": parent}, leaf, [leaf]),
             ("own_root", {"slice_name": root}, leaf, [leaf, parent]),
+            ("configured_under_root", {"slice_name": "happyranch-probe-live.slice"},
+             leaf, [leaf, parent]),
+            ("configured_under_parent", {"slice_name": "happyranch-probe-123-live.slice"},
+             leaf, [leaf]),
+            ("configured_under_leaf", {"slice_name": "happyranch-probe-123-abcd-live.slice"},
+             leaf, []),
+            ("configured_part_lookalike", {"slice_name": "happyranch-probe-12-live.slice"},
+             leaf, [leaf, parent]),
         )
         for case, config, target, expected in cases:
             with self.subTest(case=case), patch(

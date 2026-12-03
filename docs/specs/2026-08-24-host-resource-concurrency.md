@@ -208,8 +208,10 @@ concurrency (1 worker) and row lifecycle.
   counters, then stops the scope, verifies cgroup emptiness, and removes the
   probe-owned slice chain from leaf through `happyranch-probe.slice`, deriving
   that boundary from `_PROBE_UNIT_PREFIX`. Cleanup never stops a parent above
-  that prefix or the configured backend slice, even when a custom slice is
-  configured; non-probe inputs stop nothing. `launch` runs the target into a
+  that prefix. It ends before the first candidate that is the configured backend
+  slice or contains it, comparing whole dash-separated name parts; neither the
+  configured slice nor any containing ancestor is stopped, including with custom
+  slices. Non-probe inputs stop nothing. `launch` runs the target into a
   per-session transient scope under the aggregate `happyranch.slice` and verifies membership;
   `finish` **explicitly stops the whole scope on every terminal path, clean
   success included**, waits within the measured grace, escalates to `KILL`,

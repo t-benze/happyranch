@@ -38,9 +38,11 @@ materialization, leaving old packages untouched. See the executor guide's
 
 Linux probe-slice cleanup stops only its own chain, leaf through
 `happyranch-probe.slice`, with the boundary derived from `_PROBE_UNIT_PREFIX`.
-It never crosses above that prefix or stops the configured backend slice;
-non-probe inputs stop nothing. This boundary holds for custom backend slices
-as well as the default `happyranch.slice`.
+It never crosses above that prefix. The walk ends before the first candidate
+that is the configured backend slice or contains it, so neither that slice nor
+any containing ancestor is stopped. Containment compares whole dash-separated
+name parts; non-probe inputs stop nothing. This boundary holds for custom
+backend slices as well as the default `happyranch.slice`.
 
 Linux cleanup requires both complete empty hierarchical membership and a
 positively terminal exact unit; active-empty scopes keep polling within the

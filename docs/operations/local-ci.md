@@ -447,6 +447,9 @@ uv run --frozen python -B -m unittest scripts.test_thread_startup_release.ProbeS
 
 It records exact systemctl argv and ordering for default, custom and unrelated
 backend slices, non-probe names, probe parents/root and configured-slice stops.
+The walk ends before the configured slice or any candidate containing it;
+neither the configured slice nor its containing ancestors are ever stopped.
+Nested configured slices and a whole-dash-part lookalike cover this boundary.
 `subprocess.run` is fully faked and `Popen` is forbidden before construction and
 helper execution. It calls neither `probe()` nor `launch()` and cannot issue
 real systemd commands. On the shared live host, never run a real backend probe,
