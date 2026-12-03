@@ -83,7 +83,8 @@ def prove_prior_boot_job_dead(db: Any, org_root: Path, job_id: str,
             FROM audit_log INDEXED BY idx_audit_log_action
             WHERE action='task_scratch_report' AND id>? ORDER BY id LIMIT 64""", (start[0],)).fetchall()
         charge(0)  # Never accept a late SQLite result.
-        witness = None
+        # fetchall has returned the entire bounded batch. Charge and validate
+        # every payload even when its first row already supplies a witness.
         for row in rows:
             size = row['payload_bytes']
             if size is None:  # A report without payload is an unusable candidate.
@@ -91,6 +92,8 @@ def prove_prior_boot_job_dead(db: Any, org_root: Path, job_id: str,
             if type(size) is not int or size > 65536:
                 return None
             charge(size)
+        witness = None
+        for row in rows:
             try:
                 payload = json.loads(row['payload'])
                 value = payload.get('boot_id') if isinstance(payload, dict) else None

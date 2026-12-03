@@ -710,6 +710,12 @@ asyncio.run(main())
                 # Shared json module also serves ASGI and actor validation;
                 # count only these known witness payloads.
                 self.assertEqual(sum(call.args[0] == json.dumps(dict(boot_id=boot)) for call in decoded.call_args_list), 64)
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (old, candidates[0]['id']))
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', ('x' * 65537, candidates[63]['id']))
+            org.db._conn.commit()
+            await self.stop(org, client, accepted=False)  # Charge/validate the whole returned batch.
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id IN (?,?)',
+                           (json.dumps(dict(boot_id=boot)), candidates[0]['id'], candidates[63]['id']))
             org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (old, candidates[64]['id']))
             org.db._conn.commit()
             await self.stop(org, client, accepted=False)  # candidate 65 grants nothing
