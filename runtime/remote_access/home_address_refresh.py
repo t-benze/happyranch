@@ -582,7 +582,9 @@ class HomeAddressRefresh:
         if receipt is None or receipt.phase != 'ready' or receipt.release_uid != uid:
             raise RefreshRefused()
         selection = HomeAddressRefresh._selection()
-        if record is not None and selection == record['selection']:
+        target = 'new' if record is not None and record['phase'] == 'committed' else 'old'
+        if (record is not None and selection == record['selection']
+                and receipt.to_bytes() == _bytes(record['members'][ACTIVATION_PATH][target])):
             # Stable across our own publication and outer terminal settlement.
             return record['capture']
         if selection['address'] == receipt.dial_ip:
@@ -804,7 +806,8 @@ class HomeAddressRefresh:
             state_dir=self.io.root / HOME_ISSUER, refresh_lineage=invite_backend._lineage())
         if issuer.observe().phase in ('minting', 'uncertain'):
             raise RefreshRefused()
-        previous_issuer = None if self.record is None else self.record['issuer']
+        previous_issuer = (self.record['issuer'] if self.record is not None and receipt.to_bytes() in (
+            _bytes(self.record['members'][ACTIVATION_PATH][key]) for key in ('old', 'new')) else None)
         self.record = dict(format='home-refresh-txn@1', operation_id=secrets.token_hex(16), capture=expected,
             uid=uid, phase='owned', selection=selection, members=self._capture_members(receipt),
             units=self._units(), renewal=status['renewal_due'],

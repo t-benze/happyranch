@@ -4313,6 +4313,11 @@ records or unsafe custody refuse. Recognition grants no deletion authority.
 Disable retains this evidence while its existing B6 owner retires live state;
 post-Disable unit publication still proves its ordinary inert prerequisites.
 Active unit publication keeps its existing enabled-alias refusal.
+After a later ordinary Enable creates a different ready activation, historical
+terminal refresh members confer no issuer lineage or capture-reuse authority.
+The current activation uses its ordinary issuer binding and unchanged-address
+refusal; a later changed address starts its own refresh. Unsettled historical
+custody still refuses, and no historical record is deleted by recognition.
 
 The fixed `.home-refresh-txn.json.pending` file is never a decision or an
 authority for effects. Journal replacement recovery follows the strict final

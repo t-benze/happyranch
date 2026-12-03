@@ -32,8 +32,14 @@ class HelperInviteBackend:
         receipt = self.store.current()
         from runtime.remote_access.home_activation import ACTIVATION_PATH
         members = record['members'][ACTIVATION_PATH]
-        if receipt is None or receipt.to_bytes() not in tuple(
+        if receipt is None:
+            raise ValueError('refused')
+        if receipt.to_bytes() not in tuple(
                 base64.b64decode(members[key], validate=True) for key in ('old', 'new') if members[key] is not None):
+            if record['phase'] in ('committed', 'rolled_back'):
+                from runtime.remote_access.home_address_refresh import refuse_unsettled
+                refuse_unsettled(self.io)
+                return None  # A later Enable owns its ordinary issuer binding.
             raise ValueError('refused')
         _, config = self._config(record['uid'])
         issuer = HomeInviteIssuer(config=config, minter=None, pairing=None, state_dir=self.io.root / HOME_ISSUER)

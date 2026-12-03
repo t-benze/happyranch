@@ -66,6 +66,10 @@ Committed same-address reconciliation still never repeats effects. All require
 positive original-holder settlement. The concrete fence table covers the three
 open rename/fsync cuts and a failed fresh attempt rolling back again; these
 successive operations are outside this model's single Capture.
+Ordinary Disable/Enable and retained terminal-record recognition are also
+outside that Capture. The mounted success row exercises their composition:
+the new ready activation owns its issuer and fresh address selection; historical
+terminal members grant no capture or issuer binding to it.
 `authority`, `rate`, approved-device access and foreign rules are frozen inputs;
 their preservation is a specification constraint, not proof of real trust/HTTP,
 rate-window or UFW implementation. Concrete tests must verify those boundaries.

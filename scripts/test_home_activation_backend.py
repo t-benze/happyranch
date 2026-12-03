@@ -2537,12 +2537,23 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch,
     native_run = v.io._run
     def systemd(args: list[str], **kw: Any) -> tuple[int, str]:
         if args[:3] == ['systemctl', 'start', 'happyranch-headscale.service']:
+            if not v.path('/var/lib/happyranch-headscale/db.sqlite').exists():
+                result = native_run(args, **kw)
+                load(args[2])
+                return result
             assert_locked(v)
             v.calls.append(args[1:])
             v.states[args[2]] = 'active'
             load(args[2])
             return 0, ''
         if args[:3] == ['systemctl', 'start', 'happyranch-managed.target']:
+            if not v.path('/var/lib/happyranch-tsnet-sidecar/tailscaled.state').exists():
+                v.path('/var/lib/happyranch-tsnet-sidecar').mkdir(mode=0o700, parents=True, exist_ok=True)
+                put(v.path('/var/lib/happyranch-tsnet-sidecar/tailscaled.state'), json.dumps(dict(
+                    stable_id='self-stable', node_key_sha256='c' * 64,
+                    tailnet_addresses=['100.64.0.10'])).encode())
+                load('happyranch-tsnet-sidecar.service')
+                return native_run(args, **kw)
             # Re-serving the target loads its dependency configs. It neither
             # re-enrolls the existing node nor creates a second observer socket.
             assert_locked(v)
@@ -3505,7 +3516,7 @@ def test_refresh_late_kernel_drift_restores_prior_generation(refresh_composition
     assert {path: v.path(path).read_bytes() for path in v.native_authority} == v.native_authority
 
 
-@pytest.mark.parametrize('stale', ['headscale', 'sidecar'])
+@pytest.mark.parametrize('stale', ['headscale', 'sidecar', 'certificate'])
 def test_refresh_stale_loaded_state_cannot_commit(refresh_composition: Any,
         monkeypatch: pytest.MonkeyPatch, stale: str) -> None:
     """R4/D8: matching disk receipts cannot substitute for loaded observation.
@@ -3516,6 +3527,8 @@ def test_refresh_stale_loaded_state_cannot_commit(refresh_composition: Any,
     """
     from runtime.remote_access import home_address_refresh as refresh
     v = refresh_composition
+    if stale == 'certificate':
+        v.head.materializer_due = True
     baseline = {path: v.path(path).read_bytes() for path in refresh.MEMBERS}
     verify, reached = refresh.HomeAddressRefresh._verify, []
     def checking(self: Any, receipt: Any, *, old: bool) -> None:
@@ -3525,8 +3538,11 @@ def test_refresh_stale_loaded_state_cannot_commit(refresh_composition: Any,
             assert v.loaded['sidecar']['home_binding']['activation_generation'] == 1
             if stale == 'headscale':
                 v.loaded['headscale']['listen_addr'] = '192.168.1.40:28443'
-            else:
+            elif stale == 'sidecar':
                 v.loaded['sidecar']['home_binding']['activation_generation'] = 0
+            else:
+                assert v.loaded['cert'] != baseline['/etc/happyranch/headscale/server.crt']
+                v.loaded['cert'] = baseline['/etc/happyranch/headscale/server.crt']
             reached.append(stale)
         verify(self, receipt, old=old)
     monkeypatch.setattr(refresh.HomeAddressRefresh, '_verify', checking)
@@ -3537,6 +3553,7 @@ def test_refresh_stale_loaded_state_cannot_commit(refresh_composition: Any,
     assert v.fence.read()['state'] == 'open'
     assert v.loaded['headscale']['listen_addr'] == '192.168.1.40:28443'
     assert v.loaded['sidecar']['home_binding']['activation_generation'] == 0
+    assert v.loaded['cert'] == baseline['/etc/happyranch/headscale/server.crt']
 
 
 @pytest.mark.parametrize('drift', ['member-bytes', 'member-mode', 'parent-mode',
@@ -3897,9 +3914,9 @@ def test_refresh_due_leaf_keeps_ca_and_usable_rollback(refresh_composition: Any,
         assert getattr(current, name) == getattr(v.initial, name)
 
 
-@pytest.mark.parametrize('source', ['ca.pem', 'leaf.pem', 'leaf.key'])
+@pytest.mark.parametrize('source', ['ca.pem', 'leaf.pem', 'leaf.key', 'status-ca', 'served-pair'])
 def test_refresh_refuses_unusable_rollback_certificate_before_effects(refresh_composition: Any,
-        source: str) -> None:
+        monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     """R8c: unusable protected staging cannot become a refresh rollback pair.
 
     Observe zero publication/cancellation/restart and the unchanged served pair.
@@ -3916,12 +3933,29 @@ def test_refresh_refuses_unusable_rollback_certificate_before_effects(refresh_co
     data = (ed25519.Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.PEM,
         serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
         if source == 'leaf.key' else b'invalid synthetic certificate')
-    (stage / source).write_bytes(data)
+    if source == 'status-ca':
+        native = v.io._run
+        def run(args: list[str], **kw: Any) -> tuple[int, str]:
+            code, output = native(args, **kw)
+            if args[0].endswith('happyranch-home-ca') and args[1] == 'status':
+                value = json.loads(output)
+                value['ca_fingerprint'] = 'f' * 64
+                output = json.dumps(value) + '\n'
+            return code, output
+        monkeypatch.setattr(v.io, '_run', run)
+    elif source == 'served-pair':
+        # A completed native renewal leaves valid same-CA staged sources;
+        # until their served copies agree there is no usable complete base.
+        from runtime.remote_access.headscale_service import MATERIALIZER
+        assert v.head.run(['/' + MATERIALIZER, 'renew-leaf'])[0] == 0
+    else:
+        (stage / source).write_bytes(data)
     before, calls, grants = staged_inventory(v.fixture), list(v.calls), v.trust.load()
+    renewals = list(v.renewals)
     with pytest.raises(ValueError): v.refresh_call()
     assert staged_inventory(v.fixture) == before
     assert refresh.read_record(v.io) is None and v.fence.read() is None
-    assert v.calls == calls and not v.renewals and v.trust.load() == grants
+    assert v.calls == calls and v.renewals == renewals and v.trust.load() == grants
     assert v.receipts.current() == v.initial
     assert v.loaded['cert'] == v.path('/etc/happyranch/headscale/server.crt').read_bytes()
     assert v.loaded['key'] == v.path('/etc/happyranch/headscale/server.key').read_bytes()

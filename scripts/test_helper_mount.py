@@ -3830,7 +3830,7 @@ raise SystemExit(backend.helper_main())
 
 
 @pytest.mark.parametrize('cut', ['success', 'ordinary-error', 'producer-exit', 'lost-reply',
-    'disconnect', 'cancel', 'deadline', 'audit-outcome', 'terminal-signal', 'lost-cancel-reply', 'preexisting-uncertain', 'member-exit', 'rollback-exit'])
+    'disconnect', 'cancel', 'deadline', 'uid-drift', 'audit-outcome', 'terminal-signal', 'lost-cancel-reply', 'preexisting-uncertain', 'member-exit', 'rollback-exit'])
 def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any,
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str) -> None:
     """R7-I/L/S: actual generation and original custody compose with fresh auth.
@@ -3913,7 +3913,7 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     publish = refresh.HomeAddressRefresh._publish_member
     def rendering(self: Any) -> Any:
         result = render(self)
-        if phase[0] == 'first' and cut in ('producer-exit', 'disconnect', 'cancel', 'deadline'):
+        if phase[0] == 'first' and cut in ('producer-exit', 'disconnect', 'cancel', 'deadline', 'uid-drift'):
             reached.write_text(cut)
             if cut == 'producer-exit': os._exit(23)
             self._live()
@@ -3998,6 +3998,8 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
                         Variant('', (':1.42', ':1.42', '')), None)
                 if cut == 'cancel': v.helper._cancel('unavailable')
                 if cut == 'deadline': clock_offset[0] = deadline - time.monotonic() + 1
+                if cut == 'uid-drift':
+                    v.helper.connection.call_sync.return_value = Variant('', (os.getuid() + 1,))
             commit()
         return helper_invite.effect(('fixture-refresh-holder',), dict(method='RefreshHomeAddress',
             expected=expected, deadline=deadline), live)
@@ -4102,6 +4104,7 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
         if cut == 'audit-outcome': monkeypatch.setattr(v.helper.audit, 'outcome', outcome)
         v.helper.connection.emit_signal.side_effect = None
         clock_offset[0] = 0.0
+        v.helper.connection.call_sync.return_value = Variant('', (os.getuid(),))
         phase[0] = 'recovery'
         # A replacement namespace must authenticate even with a positive original
         # receipt. Denial has zero effect, then a distinct fresh check may recover.
@@ -4204,6 +4207,46 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
             before_republish = staged_inventory(host.fixture)
             host.io.publish_home_units()
             assert staged_inventory(host.fixture) == before_republish
+            host.admin.users, host.admin.nodes = (), ()
+            enabled = host.lifecycle.dispatch('Enable', os.getuid(), 'enable',
+                host.lifecycle.capture('Enable', os.getuid()), deadline=time.monotonic() + 480)
+            assert enabled == {'outcome': 'ready', 'residue': []}
+            current = host.receipts.current()
+            assert current.phase == 'ready' and current.operation_id != receipt.operation_id
+            assert current.dial_ip == '192.168.1.41'
+            assert {path: host.path(path).read_bytes() for path in retained} == retained
+            from runtime.remote_access.helper_invite_backend import HelperInviteBackend
+            invites = HelperInviteBackend(host.io)
+            result = invites.dispatch('IssueInvite', os.getuid(), 'issue', invites.capture(os.getuid()),
+                deadline=time.monotonic() + 60, before_commit=lambda: None)
+            assert result['result'] == 'complete', 'historical refresh lineage blocked current issuance'
+            details = decode(result['invite'], now=int(host.invite_clock().timestamp()))
+            assert details.dial_ip == current.dial_ip and hashlib.sha256(details.ca_der).hexdigest() == current.ca_der_sha256
+            assert host.manager.redeem(details.pair_secret, 'new-node', control, host.invite_clock()) is not None
+            before_unchanged, calls = staged_inventory(host.fixture), list(host.calls)
+            with pytest.raises(refresh.RefreshRefused):
+                host.lifecycle.capture('RefreshHomeAddress', os.getuid())
+            assert staged_inventory(host.fixture) == before_unchanged and host.calls == calls
+            host.head.dial_ip = '192.168.1.42'
+            begin = refresh.HomeAddressRefresh._begin
+            intent_observation = tmp_path / 'new-activation-refresh-intent.json'
+            def beginning(self: Any, uid: int, expected: str) -> None:
+                begin(self, uid, expected)
+                intent = refresh.read_record(host.io)
+                intent_observation.write_text(json.dumps(dict(inherited_issuer=intent['issuer'] is not None,
+                    new_operation=intent['operation_id'] != final['operation_id'])))
+            monkeypatch.setattr(refresh.HomeAddressRefresh, '_begin', beginning)
+            v.renew()
+            v.admit()
+            assert json.loads(intent_observation.read_text()) == dict(inherited_issuer=False, new_operation=True)
+            assert v.helper.lifecycle_result == {'outcome': 'complete'}
+            assert v.helper.inflight is None and refresh.original_settled(host.io, os.getuid())
+            fresh = host.receipts.current()
+            assert fresh.dial_ip == '192.168.1.42' and fresh.activation_generation == current.activation_generation + 1
+            assert fresh.operation_id == current.operation_id and fresh.home_endpoint == current.home_endpoint
+            assert fresh.ca_der_sha256 == current.ca_der_sha256
+            assert refresh.read_record(host.io)['operation_id'] != final['operation_id']
+            assert host.manager.redeem(details.pair_secret, 'late-node', control, host.invite_clock()) is None
     finally:
         for process in processes:
             if process.poll() is None: process.terminate()
