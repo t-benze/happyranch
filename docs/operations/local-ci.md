@@ -5757,3 +5757,56 @@ Run expected-over-one-minute checks and `scripts/local_ci.sh all` as durable
 jobs under the existing jobs contract. General integration stays SKIPPED
 (THR243), retired Python units and Product E2E are not run here; required CI
 checks and independent reviewer/QA/manager gates do not change.
+
+## Shared payload hardlinks (THR307 seq448)
+
+Use only the existing standalone disposable driver, from its guarded worktree.
+Select the documented Python 3.14 environment with `uv run --frozen --python 3.14`
+when the worktree environment uses another interpreter, then run:
+
+```bash
+uv run --frozen python -B scripts/verify_disk_sweeper.py --cases 1 2 5 6 7 8 10 11 12 13 24 40
+uv run --frozen python -B scripts/verify_disk_sweeper.py --cases 19 20 21 27 34 41 42 44 48 53 54 56 58 63 64 67 68 69 70 71 72 74
+uv run --frozen python -B scripts/verify_disk_sweeper.py --correction-cases 9 10 12
+uv run --frozen python -B scripts/verify_disk_sweeper.py --candidate-baseline c680208fa91c67f691d8ff2683bbdc7a23afb234 --cases 1
+uv run --frozen python -B scripts/verify_disk_sweeper.py --candidate-baseline c680208fa91c67f691d8ff2683bbdc7a23afb234 --cases 40
+uv run --frozen python -B scripts/verify_disk_sweeper.py --candidate-benchmark --benchmark-baseline c680208fa91c67f691d8ff2683bbdc7a23afb234 --worktrees 4 --deletes 2 --payload-entries 2000
+python3 scripts/mac_native/probe.py --suite disk-sweep --output "$TMPDIR/hardlink-native.json"
+```
+
+The two pre-change policy probes intentionally fail their new removal assertions.
+`candidate_baseline` loads **both** source modules at the same immutable revision
+and reports their SHA-256 hashes; it never mixes baseline sweeper/current fs code.
+The existing benchmark's `--payload-entries` variant accepts 2..24 worktrees,
+1..(worktrees-1) deletes and 1000..10000 files per removed tree. Per tree it adds
+25% internal duplicate names and, in the shared run, outside names for 50% of the
+files, with real ignored uv/node_modules-shaped directories. It runs baseline
+unshared, current unshared, current shared, and a 0.01-second current deadline.
+Record whole-sweep time (including discovery), seconds and peak traced Python
+allocation per payload entry, counters and remaining scope. Tracemalloc is a
+Python allocation measure, not RSS; these sequential small runs establish no
+600-folder runtime or physical-release guarantee. Setup and outside-oracle reads
+are excluded from sweep timing. The shortened run must stop incomplete before
+any removal, with explicit unknown/unreached scope. There is no production
+budget, scheduling or trigger change.
+
+c1 owns uv/node_modules/local-clone survivor bytes/mode/owner/size/mtime and
+current-sharing A/B credit across orgs, including last-name aging, surviving C
+and post-A unshared chmod. c5 checks outside invariants around actual scratch/Git
+removal, genuine partial permission failure, directory repair and one retry.
+c11 keeps recent writes/unshared chmod/directory activity and observes the
+accepted shared metadata/backdated-mtime age limits. c40 keeps its historical
+refusal controls and tests witnessed link appearance/disappearance at snapshots,
+sibling visits, post-unlink capture and final O_PATH stat, including N1's ordinary
+writer race and the unshared invisible roundtrip. c12 observes the actual
+returned admission snapshots under the original deadline. c24 separately asserts
+the shipped socket process scope and private temp advisory before comparing
+legacy report/audit bytes. Existing controls remain keepers; shared sentinels
+are added without bypassing ownership/job/stop/dirty/kept-commit/symlink gates.
+
+The native table retains Darwin's distinct no-leaf-open/final-stat and internal
+own-unlink risks; outside-link churn now permits removal with a survivor oracle,
+while mode/size/mtime and unshared ctime changes still refuse. Linux native-probe
+skip and namespace exit77 are NOT RUN/PARTIAL, never Darwin/mount PASS. No retired
+Python units, general integration or Product E2E are added to this venue. Long
+runs, local_ci all and long-hook pushes retain the durable-job boundary.

@@ -43,7 +43,7 @@ from runtime.orchestrator.task_scratch import SEQUENTIAL_TASK_ID_PATTERN
 
 from runtime.daemon._disk_sweep_fs import (
     Expired, Retain, allocated, check, directory, identity, mutate, names,
-    signature, snapshot, trees_equal, socket_snapshot, socket_liveness, unlink_socket,
+    signature, snapshot, trees_equal, population, socket_snapshot, socket_liveness, unlink_socket,
     _observer, measurement_clock, measurement_elapsed, observe, observed, observing,
 )
 
@@ -1846,7 +1846,27 @@ def _admit_socket(candidate: dict, evidence: Evidence, deadline: float, now: flo
     return tree
 
 
-def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | None = None, repairs: dict | None = None, retained: dict | None = None, topology: dict | None = None) -> dict:
+def _payload_age(tree: dict, deadline: float, cutoff: float, repairs: dict | None) -> None:
+    links = population(tree, deadline)
+    for relative, observed in tree.items():
+        check(deadline)
+        age_stat = observed
+        if (Path(relative).name in ('.git', '.worktree-guard.json') and not stat.S_ISDIR(observed.st_mode)
+                and observed.st_nlink > links[identity(observed)]):
+            raise Retain('unknown_external_hardlinks')  # Strict metadata; historical reports keep this reason too.
+        if repairs and relative in repairs:
+            repaired_signature, previous = repairs[relative]
+            if not stat.S_ISDIR(observed.st_mode) or signature(observed) != repaired_signature:
+                raise Retain('tree_changed_after_owned_repair')
+            age_stat = previous
+        shared = (not stat.S_ISDIR(observed.st_mode) and observed.st_nlink > links[identity(observed)]
+                  and Path(relative).name not in ('.git', '.worktree-guard.json'))
+        age = age_stat.st_mtime if shared else max(age_stat.st_mtime, age_stat.st_ctime)
+        if age > cutoff:
+            raise Retain('changed_within_hour')
+
+
+def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | None = None, repairs: dict | None = None, retained: dict | None = None, topology: dict | None = None, uncertain: set | None = None) -> dict:
     """Fresh common gates before each candidate mutation/retry admission."""
     path, workspace = Path(candidate['path']), Path(candidate['workspace'])
     task_id = path.name
@@ -1882,22 +1902,8 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
             check(deadline)
             if relative != '.git' and Path(relative).name == '.git':
                 raise Retain(f'possible_nested_worktree:{path / relative}')
-    import stat
-    links = Counter(identity(s) for s in tree.values())
-    if any(not stat.S_ISDIR(s.st_mode) and s.st_nlink > links[identity(s)] for s in tree.values()):
-        raise Retain('unknown_external_hardlinks')
     cutoff = (time.time() if now is None else now) - 3600
-    for relative, observed in tree.items():
-        age_stat = observed
-        if repairs and relative in repairs:
-            repaired_signature, previous = repairs[relative]
-            if signature(observed) != repaired_signature:
-                raise Retain('tree_changed_after_owned_repair')
-            # Only the precisely observed own chmod's ctime/mode is excluded;
-            # file writes, additions and unknown directory changes still refuse.
-            age_stat = previous
-        if max(age_stat.st_mtime, age_stat.st_ctime) > cutoff:
-            raise Retain('changed_within_hour')
+    _payload_age(tree, deadline, cutoff, repairs)
     # Re-read durable state after slow filesystem/Git observations.
     evidence.ownership(path, workspace, task_id)
     if candidate['phase'] == 'worktree':
@@ -1918,7 +1924,8 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
             check(deadline)
             if relative != '.git' and Path(relative).name == '.git':
                 raise Retain(f'possible_nested_worktree:{path / relative}')
-    if not trees_equal(latest, tree, deadline):
+    _payload_age(latest, deadline, cutoff, repairs)
+    if not trees_equal(latest, tree, deadline, payload=True, uncertain=uncertain):
         raise Retain('tree_changed_during_admission')
     check(deadline)
     # Re-open without following ancestors; bind complete observed root identity.
@@ -1932,7 +1939,7 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
     # Both the final recursive snapshot and Git gate can be slow. Their
     # successful observations cannot carry an earlier ownership answer forward.
     evidence.ownership(path, workspace, task_id)
-    return tree
+    return latest
 
 
 @contextmanager
@@ -2176,6 +2183,7 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
             report_checkpoint()
             phase = result['phases'][candidate['phase']]
             mutation_started = False
+            uncertain = set()
             try:
                 if result.get('org_hold'):
                     raise Retain(result['org_hold'])
@@ -2190,7 +2198,7 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
                 if candidate['phase'] == 'worktree':
                     refusal = worktree_inventory(candidate, topology, deadline)
                     if refusal is not None: raise refusal
-                tree = admit(candidate, evidence, deadline, now=now, retained=retained, topology=topology)
+                tree = admit(candidate, evidence, deadline, now=now, retained=retained, topology=topology, uncertain=uncertain)
                 amount, _ = allocated(tree, measured_inodes)
                 phase['measured_allocated_bytes'] += amount
                 candidate['allocated_bytes'] = amount
@@ -2205,8 +2213,8 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
                 candidate['state'] = 'mutation_in_flight'
                 phase['attribution_unknown'] = True
                 report_checkpoint()
-                fresh = admit(candidate, evidence, deadline, now=now, retained=retained, topology=topology)
-                if not trees_equal(tree, fresh, deadline):
+                fresh = admit(candidate, evidence, deadline, now=now, retained=retained, topology=topology, uncertain=uncertain)
+                if not trees_equal(tree, fresh, deadline, payload=candidate.get('kind') != 'stray_socket', uncertain=uncertain):
                     raise Retain('tree_changed_before_mutation')
                 if candidate['phase'] == 'scratch':
                     if candidate.get('kind') == 'stray_socket':
@@ -2220,7 +2228,7 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
                     else:
                         evidence.ownership(Path(candidate['path']), Path(candidate['workspace']), Path(candidate['path']).name)
                         mutation_started = True
-                        mutate(Path(candidate['path']), fresh, deadline, remove=True, scratch=True)
+                        mutate(Path(candidate['path']), fresh, deadline, remove=True, scratch=True, uncertain=uncertain)
                 else:
                     repo, path = Path(candidate['repo']), Path(candidate['path'])
                     # Last local metadata check after fresh tree comparisons;
@@ -2232,8 +2240,11 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
                     # Topology enumeration can be slow and mount evidence may
                     # arrive during it. Refresh the recursive tree afterwards,
                     # then ownership, before each actual effect boundary.
-                    if not trees_equal(fresh, snapshot(path, deadline), deadline):
+                    latest = snapshot(path, deadline)
+                    if not trees_equal(fresh, latest, deadline, payload=True, uncertain=uncertain):
                         raise Retain('tree_changed_before_mutation')
+                    _payload_age(latest, deadline, (time.time() if now is None else now) - 3600, None)
+                    fresh = latest
                     evidence.ownership(path, Path(candidate['workspace']), path.name)
                     mutation_started = True
                     try:
@@ -2244,16 +2255,22 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
                         # contained repair AND again before Git retry. Own
                         # permission/partial changes count as recent and may
                         # conservatively refuse that retry.
-                        retry_tree = admit(candidate, evidence, deadline, now=now, retained=retained, topology=topology)
+                        retry_tree = admit(candidate, evidence, deadline, now=now, retained=retained, topology=topology, uncertain=uncertain)
                         _candidate_registration(repo, path, deadline, retained=retained, inventory=topology[str(repo)]).require(path, deadline)
-                        if not trees_equal(retry_tree, snapshot(path, deadline), deadline):
+                        latest = snapshot(path, deadline)
+                        if not trees_equal(retry_tree, latest, deadline, payload=True, uncertain=uncertain):
                             raise Retain('tree_changed_before_mutation')
+                        _payload_age(latest, deadline, (time.time() if now is None else now) - 3600, None)
+                        retry_tree = latest
                         evidence.ownership(path, Path(candidate['workspace']), path.name)
-                        repairs = mutate(path, retry_tree, deadline, remove=False)
-                        retry_tree = admit(candidate, evidence, deadline, now=now, repairs=repairs, retained=retained, topology=topology)
+                        repairs = mutate(path, retry_tree, deadline, remove=False, uncertain=uncertain)
+                        retry_tree = admit(candidate, evidence, deadline, now=now, repairs=repairs, retained=retained, topology=topology, uncertain=uncertain)
                         _candidate_registration(repo, path, deadline, retained=retained, inventory=topology[str(repo)]).require(path, deadline)
-                        if not trees_equal(retry_tree, snapshot(path, deadline), deadline):
+                        latest = snapshot(path, deadline)
+                        if not trees_equal(retry_tree, latest, deadline, payload=True, uncertain=uncertain):
                             raise Retain('tree_changed_before_mutation')
+                        _payload_age(latest, deadline, (time.time() if now is None else now) - 3600, repairs)
+                        fresh = latest
                         evidence.ownership(path, Path(candidate['workspace']), path.name)
                         candidate['retry_count'] = 1
                         git(repo, deadline, 'worktree', 'remove', str(path))
@@ -2273,7 +2290,7 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
                         raise Retain('git_branch_changed_after_remove')
                 if candidate['phase'] == 'worktree':
                     topology[str(repo)] = remaining_inventory
-                _, attributable = allocated(fresh, removed_inodes)
+                _, attributable = allocated(fresh, removed_inodes, credit=True, excluded=uncertain)
                 phase['removed_attributable_bytes'] += attributable
                 candidate.update(state='removed', removed_attributable_bytes=attributable)
                 # Earlier partial operations remain unknown.
