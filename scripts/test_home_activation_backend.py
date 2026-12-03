@@ -3018,6 +3018,34 @@ def test_refresh_complete_generation_and_stable_authority(refresh_composition: A
                    and effects[i+1]['outcome'] == 'succeeded' for i in range(0, len(effects), 2))
 
 
+@pytest.mark.parametrize('case', ['unchanged', 'no-route', 'ecmp', 'down', 'unknown-interface', 'non-private'])
+def test_refresh_requires_changed_unique_kernel_address(refresh_composition: Any, case: str) -> None:
+    """R2: refresh rejects unusable or unchanged host inventory before effects.
+
+    The actual PR1 kernel collector/selector runs against the existing UAPI
+    fixture. Observe complete protected inventory, no journal/fence, no unit,
+    certificate or invite effect. A cached address replacing fresh selection
+    would start an operation. The PR1 selector table alone does not compose
+    with refresh capture/dispatch; this table adds no native or production seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh, headscale_service
+    v = refresh_composition
+    expected = v.lifecycle.capture('RefreshHomeAddress', os.getuid())
+    if case == 'unchanged': v.head.dial_ip = v.initial.dial_ip
+    elif case == 'non-private': v.head.dial_ip = '203.0.113.41'
+    else: v.head.kernel_case = case
+    before, calls, grants = staged_inventory(v.fixture), list(v.calls), v.trust.load()
+    with pytest.raises((ValueError, InstallerError, headscale_service.HeadscaleServiceError)):
+        v.lifecycle.dispatch('RefreshHomeAddress', os.getuid(), 'refresh', expected,
+            deadline=time.monotonic() + 480, before_commit=lambda: None)
+    assert staged_inventory(v.fixture) == before
+    assert refresh.read_record(v.io) is None and v.fence.read() is None
+    assert v.calls == calls and not v.renewals and v.trust.load() == grants
+    assert v.receipts.current() == v.initial
+    assert v.loaded['headscale']['listen_addr'] == v.initial.dial_ip + ':28443'
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == v.initial.dial_ip
+
+
 @pytest.mark.parametrize('point', ['_fence', '_ack', '_cancel', '_quiesce', '_renew',
                                   '_firewall', '_restart', '_verify'])
 @pytest.mark.parametrize('edge', ['before', 'after'])
@@ -3283,6 +3311,80 @@ def test_refresh_due_leaf_keeps_ca_and_usable_rollback(refresh_composition: Any,
     assert all(hashlib.sha256(v.path(p).read_bytes()).hexdigest() == digest for p, digest in current.member_digests.items())
     for name in ('home_id', 'control_plane_id', 'connector_id', 'operation_id', 'ca_der_sha256', 'home_endpoint', 'local_node_stable_id'):
         assert getattr(current, name) == getattr(v.initial, name)
+
+
+@pytest.mark.parametrize('source', ['ca.pem', 'leaf.pem', 'leaf.key'])
+def test_refresh_refuses_unusable_rollback_certificate_before_effects(refresh_composition: Any,
+        source: str) -> None:
+    """R8c: unusable protected staging cannot become a refresh rollback pair.
+
+    Observe zero publication/cancellation/restart and the unchanged served pair.
+    Omitting refresh's independent crypto preflight lets invalid staging cross
+    the first write boundary. Native materializer/installer tables own missing
+    and unsafe-custody source shapes; this composes valid custody with invalid
+    crypto or a mismatched private key. No production seam.
+    """
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    stage = v.path('/var/lib/happyranch-remote-access/home-ca')
+    data = (ed25519.Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        if source == 'leaf.key' else b'invalid synthetic certificate')
+    (stage / source).write_bytes(data)
+    before, calls, grants = staged_inventory(v.fixture), list(v.calls), v.trust.load()
+    with pytest.raises(ValueError): v.refresh_call()
+    assert staged_inventory(v.fixture) == before
+    assert refresh.read_record(v.io) is None and v.fence.read() is None
+    assert v.calls == calls and not v.renewals and v.trust.load() == grants
+    assert v.receipts.current() == v.initial
+    assert v.loaded['cert'] == v.path('/etc/happyranch/headscale/server.crt').read_bytes()
+    assert v.loaded['key'] == v.path('/etc/happyranch/headscale/server.key').read_bytes()
+
+
+@pytest.mark.parametrize('refresh_composition', [{'remaining': 89 * 86400, 'due': True}], indirect=True)
+@pytest.mark.parametrize('failure', ['before-effect', 'lost-success-reply', 'still-due', 'other-ca', 'invalid-leaf'])
+def test_refresh_materializer_failure_restores_usable_prior_pair(refresh_composition: Any,
+        monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    """R8b/U: native refusal or unusable renewal rolls back the complete pair.
+
+    Observe independently loaded old TLS, complete member bytes, fixed CA inode,
+    generation and OPEN terminal. Dropping compensation's final reopen strands
+    these failures. Staging rename tables own interrupted IO; they do not own
+    an ordinary native failure/result after completed staging. Native command
+    results/file bytes use the existing fixture; no production seam.
+    """
+    from runtime.remote_access import home_address_refresh as refresh
+    v = refresh_composition
+    baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+    stage = v.path('/var/lib/happyranch-remote-access/home-ca')
+    ca_before = {name: ((stage / name).read_bytes(), (stage / name).stat()) for name in ('ca.pem', 'ca.key')}
+    native, reached = v.io._run, []
+    def run(args: list[str], **kw: Any) -> tuple[int, str]:
+        if not (args[0].endswith('happyranch-home-ca') and args[1] == 'renew-leaf'):
+            return native(args, **kw)
+        reached.append(True)
+        if failure == 'before-effect': return 1, '{}\n'
+        code, output = native(args, **kw)
+        assert code == 0
+        if failure == 'lost-success-reply': return 1, '{}\n'
+        value = json.loads(output)
+        if failure == 'still-due': value['renewal_due'] = True
+        if failure == 'other-ca': value['ca_fingerprint'] = 'f' * 64
+        if failure == 'invalid-leaf': (stage / 'leaf.pem').write_bytes(b'invalid synthetic leaf')
+        return 0, json.dumps(value) + '\n'
+    monkeypatch.setattr(v.io, '_run', run)
+    assert v.refresh_call() == {'outcome': 'rolled_back'}, v.refresh_errors
+    assert reached == [True] and len(v.renewals) == int(failure != 'before-effect')
+    assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == baseline
+    assert {name: ((stage / name).read_bytes(), (stage / name).stat()) for name in ('ca.pem', 'ca.key')} == ca_before
+    assert v.loaded['cert'] == baseline['/etc/happyranch/headscale/server.crt']
+    assert v.loaded['key'] == baseline['/etc/happyranch/headscale/server.key']
+    assert v.loaded['headscale']['listen_addr'] == v.initial.dial_ip + ':28443'
+    assert v.loaded['sidecar']['control_tls']['dial_ip'] == v.initial.dial_ip
+    assert v.receipts.current() == v.initial and refresh.read_record(v.io)['phase'] == 'rolled_back'
+    assert v.fence.read()['state'] == 'open'
 
 
 @pytest.mark.parametrize('member', ['leaf.key', 'leaf.pem'])

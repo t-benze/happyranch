@@ -3150,7 +3150,10 @@ def test_replace_failed_status_survives_unrecognized_path(
     ('backend-kill', 'Job'), ('deadline', 'ControlPID'),
     ('caller-refusal', 'MainPID'), ('successful-reply', 'ControlGroup'),
     ('parent-kill', 'Job'), ('settlement-file-fsync', 'Job'),
-    ('settlement-rename', 'Job'), ('settlement-directory-fsync', 'Job')])
+    ('settlement-rename', 'Job'), ('settlement-directory-fsync', 'Job'),
+    ('settlement-create', 'Job'), ('settlement-chown', 'Job'), ('settlement-chmod', 'Job'),
+    ('settlement-partial-write', 'Job'), ('settlement-after-file-fsync', 'Job'),
+    ('settlement-after-rename', 'Job'), ('settlement-after-directory-fsync', 'Job')])
 def test_refresh_public_holder_custody(refresh_composition: Any, mount: Any,
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str, pending_property: str) -> None:
     """R7-W/D10: mounted slot and flock outlive real producers and PID-1 work.
@@ -3204,6 +3207,7 @@ request=json.loads(sys.stdin.buffer.readline())
 root=pathlib.Path({str(host.root)!r})
 if {cut!r}.startswith('settlement-'):
     original_fsync,original_replace,failed=os.fsync,os.replace,[]
+    original_open,original_chown,original_chmod,original_fdopen=os.open,os.fchown,os.fchmod,os.fdopen
     proof=root/'var/lib/happyranch-remote-access/home-refresh-custody.json'
     pending=proof.with_name('.'+proof.name+'.pending')
     def state(path):
@@ -3214,17 +3218,47 @@ if {cut!r}.startswith('settlement-'):
         with open({str(proof_gate)!r},'w') as gate:
             fcntl.lockf(gate,fcntl.LOCK_EX)
         raise OSError(errno.EIO,'synthetic settlement receipt IO failure')
+    def running():
+        return proof.exists() and b'"state":"running"' in proof.read_bytes()
+    def is_pending(fd):
+        return pathlib.Path(os.readlink('/proc/self/fd/'+str(fd)))==pending
+    def open_file(path,flags,*args,**kw):
+        if not failed and {cut!r}=='settlement-create' and path==pending.name and flags & os.O_CREAT and running(): fault()
+        return original_open(path,flags,*args,**kw)
+    def chown(fd,*args):
+        if not failed and {cut!r}=='settlement-chown' and is_pending(fd) and running(): fault()
+        return original_chown(fd,*args)
+    def chmod(fd,*args):
+        if not failed and {cut!r}=='settlement-chmod' and is_pending(fd) and running(): fault()
+        return original_chmod(fd,*args)
+    class Partial:
+        def __init__(self,stream): self.stream=stream
+        def __enter__(self): return self
+        def __exit__(self,*args): return self.stream.__exit__(*args)
+        def __getattr__(self,name): return getattr(self.stream,name)
+        def write(self,data):
+            if not failed and b'"state":"settled"' in data:
+                self.stream.write(data[:len(data)//2]); self.stream.flush(); fault()
+            return self.stream.write(data)
+    def fdopen(fd,*args,**kw):
+        stream=original_fdopen(fd,*args,**kw)
+        return Partial(stream) if {cut!r}=='settlement-partial-write' and is_pending(fd) else stream
     def fsync(fd):
         directory=stat.S_ISDIR(os.fstat(fd).st_mode)
         if not failed and (({cut!r}=='settlement-file-fsync' and not directory and state(pending))
                 or ({cut!r}=='settlement-directory-fsync' and directory and state(proof))): fault()
         result=original_fsync(fd)
+        if not failed and (({cut!r}=='settlement-after-file-fsync' and not directory and state(pending))
+                or ({cut!r}=='settlement-after-directory-fsync' and directory and state(proof))): fault()
         if failed and directory and state(proof):
             pathlib.Path({str(proof_durable)!r}).write_text('settled receipt parent fsynced after retry')
         return result
     def replace(src,dst,**kw):
         if not failed and {cut!r}=='settlement-rename' and dst==proof.name and state(pending): fault()
-        return original_replace(src,dst,**kw)
+        result=original_replace(src,dst,**kw)
+        if not failed and {cut!r}=='settlement-after-rename' and dst==proof.name and state(proof): fault()
+        return result
+    os.open,os.fchown,os.fchmod,os.fdopen=open_file,chown,chmod,fdopen
     os.fsync,os.replace=fsync,replace
 def properties(name,keys):
     values=dict(LoadState='loaded',FragmentPath=str(root/'etc/systemd/system'/name),
@@ -3331,6 +3365,7 @@ print(json.dumps(dict(result='settled',outcome=value['outcome'])),flush=True)
             assert v.helper.lifecycle_result == dict(outcome='complete' if
                 cut == 'successful-reply' or cut.startswith('settlement-') else 'uncertain')
             if cut.startswith('settlement-'):
+                assert proof_durable.exists(), 'slot released before settlement record durability'
                 assert proof_durable.read_text() == 'settled receipt parent fsynced after retry'
             if cut == 'parent-kill':
                 # Positively reap this exact adopted holder; a PID's absence
@@ -3426,7 +3461,10 @@ def test_refresh_settlement_frame_controls_public_slot(mount: Any, case: str) ->
 
 
 @pytest.mark.parametrize('cut', ['custody', 'lock', 'first-pipe', 'second-pipe', 'fork',
-    'receipt-file-fsync', 'receipt-rename', 'receipt-directory-fsync'])
+    'receipt-create', 'receipt-chown', 'receipt-chmod', 'receipt-partial-write',
+    'receipt-file-fsync', 'receipt-after-file-fsync', 'receipt-rename', 'receipt-after-rename',
+    'receipt-directory-fsync', 'receipt-after-directory-fsync',
+    'receipt-pending-unlink', 'receipt-pending-fsync'])
 def test_refresh_pre_fork_refusal_releases_only_its_invocation(
         refresh_composition: Any, mount: Any, tmp_path: Path, cut: str) -> None:
     """D0/R3: a positively unstarted producer returns refusal without effects.
@@ -3460,18 +3498,52 @@ if {cut!r} in ('first-pipe','second-pipe'):
     os.pipe2=pipe
 if {cut!r}.startswith('receipt-'):
     original_fsync,original_replace,failed=os.fsync,os.replace,[]
+    original_open,original_chown,original_chmod,original_fdopen,original_unlink=os.open,os.fchown,os.fchmod,os.fdopen,os.unlink
+    pending='.home-refresh-custody.json.pending'
+    def fault():
+        failed.append(True)
+        raise OSError(errno.EIO,'synthetic receipt persistence failure')
+    def is_pending(fd):
+        return pathlib.Path(os.readlink('/proc/self/fd/'+str(fd))).name==pending
+    def open_file(path,flags,*args,**kw):
+        if not failed and {cut!r}=='receipt-create' and path==pending and flags & os.O_CREAT: fault()
+        return original_open(path,flags,*args,**kw)
+    def chown(fd,*args):
+        if not failed and {cut!r}=='receipt-chown' and is_pending(fd): fault()
+        return original_chown(fd,*args)
+    def chmod(fd,*args):
+        if not failed and {cut!r}=='receipt-chmod' and is_pending(fd): fault()
+        return original_chmod(fd,*args)
+    class Partial:
+        def __init__(self,stream): self.stream=stream
+        def __enter__(self): return self
+        def __exit__(self,*args): return self.stream.__exit__(*args)
+        def __getattr__(self,name): return getattr(self.stream,name)
+        def write(self,data):
+            self.stream.write(data[:len(data)//2]); self.stream.flush(); fault()
+    def fdopen(fd,*args,**kw):
+        stream=original_fdopen(fd,*args,**kw)
+        return Partial(stream) if not failed and {cut!r}=='receipt-partial-write' and is_pending(fd) else stream
+    def unlink(path,**kw):
+        if not failed and {cut!r}=='receipt-pending-unlink' and path==pending: fault()
+        return original_unlink(path,**kw)
     def fsync(fd):
         is_directory=__import__('stat').S_ISDIR(os.fstat(fd).st_mode)
-        if not failed and {cut!r}==('receipt-directory-fsync' if is_directory else 'receipt-file-fsync'):
-            failed.append(True)
-            raise OSError(errno.EIO,'synthetic receipt persistence failure')
-        return original_fsync(fd)
+        point='directory-fsync' if is_directory else 'file-fsync'
+        if not failed and {cut!r} in ('receipt-'+point, 'receipt-pending-fsync' if is_directory else ''): fault()
+        result=original_fsync(fd)
+        if not failed and {cut!r}=='receipt-after-'+point: fault()
+        return result
     def replace(src,dst,**kw):
-        if not failed and {cut!r}=='receipt-rename' and dst=='home-refresh-custody.json':
-            failed.append(True)
-            raise OSError(errno.EIO,'synthetic receipt rename failure')
-        return original_replace(src,dst,**kw)
+        if not failed and {cut!r}=='receipt-rename' and dst=='home-refresh-custody.json': fault()
+        result=original_replace(src,dst,**kw)
+        if not failed and {cut!r}=='receipt-after-rename' and dst=='home-refresh-custody.json': fault()
+        return result
+    os.open,os.fchown,os.fchmod,os.fdopen,os.unlink=open_file,chown,chmod,fdopen,unlink
     os.fsync,os.replace=fsync,replace
+    if {cut!r}.startswith('receipt-pending-'):
+        path=root/'var/lib/happyranch-remote-access'/pending
+        path.write_bytes(b'{{"format":'); path.chmod(0o600)
 io=ManagedInstaller(root=root,root_owner={(os.getuid(),os.getgid())!r},layout='deb')
 def dispatch():
     pathlib.Path({str(marker)!r}).write_text('producer was created')
