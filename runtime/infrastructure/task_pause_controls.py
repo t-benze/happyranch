@@ -292,6 +292,30 @@ class TaskPauseStore:
         self._gates_lock = threading.Lock()
         self._gates: dict[str, threading.RLock] = {}
         self._live: dict[str, Any] = {}
+        self._live_tasks: dict[str, dict[str, Any]] = {}
+
+    def register_live(self, invocation: Any) -> None:
+        """Maintain the selected-task lookup beside the original identity map."""
+        with self.db._lock:
+            self._live[invocation.identity] = invocation
+            self._live_tasks.setdefault(invocation.task.id, {})[invocation.identity] = invocation
+
+    def remove_live(self, invocation: Any) -> None:
+        with self.db._lock:
+            self._live.pop(invocation.identity, None)
+            selected = self._live_tasks.get(invocation.task.id)
+            if selected is not None:
+                selected.pop(invocation.identity, None)
+                if not selected:
+                    self._live_tasks.pop(invocation.task.id)
+
+    def live_for_task(self, task_id: str) -> tuple[tuple[str, Any], ...]:
+        with self.db._lock:
+            selected = tuple(self._live_tasks.get(task_id, {}).items())
+            if any(inv.task.id != task_id or inv.identity != identity or self._live.get(identity) is not inv
+                   for identity, inv in selected):
+                raise PauseControlError('pause_control_unavailable')
+            return selected
 
     def root_uncommitted(self, task_id: str) -> dict:
         seen: set[str] = set()

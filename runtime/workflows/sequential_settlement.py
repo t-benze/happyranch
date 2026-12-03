@@ -11,6 +11,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from enum import StrEnum
 from typing import Any
 
 from runtime.infrastructure.async_work import joined_thread
@@ -21,6 +22,10 @@ logger = logging.getLogger('happyranch.workflows.sequential_settlement')
 PAGE_SIZE = 32
 STALL_SECONDS = 300
 MAX_OBSERVATIONS = 4096
+
+
+class _SettlementWait(StrEnum):
+    SOURCE_FENCE = 'waiting for source fence'
 
 
 @dataclass
@@ -122,7 +127,9 @@ def _require_no_obligation(conn: Any, task_id: str) -> None:
                 'FROM task_pause_controls WHERE root_task_id=?', (MAX_JOURNAL_BYTES, current)).fetchone()
             if pause is not None:
                 _require(type(pause[0]) is str, 'settlement_native_conflict')
-                budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
+                from runtime.workflows._read_exhaustion import journal_charge
+                with journal_charge(budget):
+                    budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
                 _require(not any(entry['task_id'] == task_id for entry in decode_journal(pause[0])['entries']),
                     'settlement_native_unsettled')
             parent = conn.execute("SELECT CASE WHEN typeof(parent_task_id)='text' AND "
@@ -150,6 +157,12 @@ def _settle_candidate(org: Any, row: dict, capture: Any) -> str | None:
                 run=run, compiled=compiled, authority=org.workflow_authority, capture=capture)
             new_task = None
         else:
+            source = conn.execute("SELECT status IN ('failed','cancelled','superseded') FROM tasks WHERE id=?",
+                (run['source_task_id'],)).fetchone()
+            if source is not None and source[0] == 1:
+                from runtime.workflows.sequential_business_hold import generic_closed_visit
+                if generic_closed_visit(conn, run=run, visit=visit, budget=_ReadBudget(), cancellation=True)['kind'] == 'settled':
+                    return _SettlementWait.SOURCE_FENCE
             new_task = dispatcher._accept_generic_uncommitted(conn,
                 run_id=run['id'], visit_id=visit['id'], capture=capture)
     return new_task
@@ -180,12 +193,18 @@ async def settle_closed_visits(org: Any, queue: Any) -> None:
             capture = await joined_thread(org.workflow_authority.capture_admission)
             async with org.workflow_authority._async_writer_lock, org.teams_lock, org.db_lock:
                 new_task = await joined_thread(_settle_candidate, org, row, capture)
-            if new_task is not None:
+            if new_task is _SettlementWait.SOURCE_FENCE:
+                logger.info('waiting for source fence org=%s run=%s visit=%s', org.slug, row['run_id'], row['visit_id'])
+            elif new_task is not None:
                 await joined_thread(dispatcher.notify_queued, new_task, queue)
         except Exception as exc:
             # Exception text can include arbitrary callback/authority content.
-            logger.warning('sweep_failed org=%s run=%s visit=%s task=%s reason=%s',
-                org.slug, row['run_id'], row['visit_id'], row['task_id'], type(exc).__name__)
+            from runtime.workflows.sequential_refusals import diagnostic, remember
+            remember(org.db, exc, (row['run_id'],))
+            cause = diagnostic(exc)
+            logger.warning('sweep_failed org=%s run=%s visit=%s task=%s cause=%s journal_bytes=%d',
+                org.slug, row['run_id'], row['visit_id'], row['task_id'],
+                'unclassified' if cause is None else cause.cause.value, 0 if cause is None else cause.journal_bytes)
 
 
 def observe_stalls(org: Any) -> None:

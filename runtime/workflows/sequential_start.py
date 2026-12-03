@@ -438,18 +438,19 @@ def source_callback_replay(org: Any, run_id: str, prior: dict) -> bool:
 
 def _source_outer_positive(dispatcher: Any, invocation: Any, *, failed: bool, cleanup: Any,
                            native_entry: dict | None, close_disposition: dict | None,
-                           release_disposition: dict | None) -> bool:
+                           release_disposition: dict | None, use_capture: bool = False) -> bool:
     """Read the original native observations; absence never proves removal."""
     from runtime.workflows.sequential_dispatch import _native_metadata
 
     org = dispatcher.org
-    terminal = getattr(invocation, 'native_terminal_observation', None)
+    terminal = getattr(invocation, 'native_terminal_capture' if use_capture else 'native_terminal_observation', None)
     if not (failed is False and cleanup is not None and cleanup.kind == 'safe'
             and not cleanup.processes and invocation.unsettled is False
             and type(terminal) is dict and type(native_entry) is dict
             and type(close_disposition) is dict and type(release_disposition) is dict):
         return False
-    # Bound native terminal encoding BEFORE projecting/copying any of its data.
+    # Engine-2 reads only the small original receipt capture. Engine-1 retains
+    # its existing bounded diagnostic requirement.
     _native_metadata(invocation.task.id, invocation.agent, invocation.session_id, terminal)
     request, receipt = terminal.get('request'), terminal.get('receipt')
     context = native_entry.get('context')

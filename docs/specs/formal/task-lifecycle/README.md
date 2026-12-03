@@ -8,6 +8,52 @@ or merge gate is added.
 
 New risky lifecycle changes must update a model per the [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md).
 
+## Independent sequential visit proofs (PR1 Stage1A)
+
+`SequentialProof.tla` composes the original visit lifecycle with
+`SequentialSourceProof.tla`. The source's own result owns a two-run batch; a third
+run represents an earlier batch whose proof cannot change. Source ingress is
+atomic and precedes refusable publication. Unsafe source ends record permanent
+negative rows; a terminal source records none. Publication requires every own
+positive proof and a live source, and replay publishes no second durable batch.
+
+The visit model retains separate terminal/outer commits, source failure at every
+boundary, arbitrary repeated fence/accept/finish refusals and loss of the original
+owner at every boundary. Launched acceptance/finish requires both proofs;
+pristine and Held never-launched cancellation retains its existing closure (N2).
+Restart cannot reconstruct a missing visit or source proof. Launch and acceptance
+require a live source at that operation. Source and visit owner loss are modelled
+independently; this is not a simulation of an OS process restart.
+
+| Model action | Production boundary |
+| --- | --- |
+| TerminalIngress | Original host hook → `sequential_proof.terminal_proof`, before diagnostics and the native journal phase write |
+| NativeCloseRelease / OuterIngress | Original native close/release/tracker gate → `sequential_proof.outer_proof` |
+| Fence / Accept / Finish | Separate business transactions with existing checks |
+| BatchModel!Ingress | Indexed own-result source batch → `source_outer_proofs` transaction |
+| BatchModel!Refuse | Certified typed refusal after rollback, no Stop publication; original cleanup remains clean |
+| ObligationCloses / BatchModel!Publish | The shared journal obligation's original close makes the later retry fit; existing rediscovery publishes from kept proofs |
+| Restart / BatchModel!Restart | Original visit/source owner loss; committed rows remain, missing rows cannot be rebuilt |
+
+Using the pinned [TLC recipe](#run-tlc), module `SequentialProof`, on
+2026-12-03 13:59 Asia/Shanghai (TLC2.19, Java21.0.13.1):
+
+| Configuration | Exit | Generated / distinct | Depth | Result |
+| --- | --- | --- | --- | --- |
+| `sequential-proof.cfg` | 0 | 22,336 / 3,968 | 15 | All visit and source safety/persistence properties pass |
+| `sequential-proof-bug.cfg` | 12 | 54 / 52 | 2 | `SourceIngressRetained`: old order loses the original batch at a refused preflight |
+| `sequential-proof-retry-witness.cfg` | 12 expected | 4,106 / 1,228 | 5 | `NoRetryWitness` counterexample demonstrates ingress → contained refusal → original obligation closes → one publication |
+
+The safe config checks the retained visit properties and source batch membership,
+positive publication, terminal-source exclusion, negative permanence, proof
+persistence, no reconstruction and clean contained refusal. The witness config
+is a reachability query, not a product failure or eventual-success guarantee.
+Persistent refusal may prevent progress forever. These finite abstractions do
+not authenticate Python exceptions, DB availability, native cleanup owners or
+all actual meter charges. Author logs and exact absolute commands are retained
+in `dev_agent/output/TASK-20407/handoff.md` and `tlc-final-{0,1,2}.log`.
+No CI gate or runtime dependency is added.
+
 <a id="sequential-closed-outcome-settlement-u1"></a>
 
 ## Sequential closed-outcome settlement (U1/U2)
@@ -348,15 +394,20 @@ source/visit outer evidence and the supervisor retry continuation. `safe`
 stands for the unchanged full-receipt cleanup/quiescence/survivor predicate;
 other outer prerequisites are assumed satisfied, never inferred from the model.
 `encoded` includes the existing native metadata byte bound. The model covers
-previous-attempt clearing, unsafe retention, no positive proof without current
-encoding, settlement independent of encoding and a safe retry's continuation.
+previous-attempt clearing, unsafe retention, no positive proof without the current
+clean receipt capture, proof and settlement independent of diagnostic encoding,
+and a safe retry's continuation.
 It abstracts receipt contents, native I/O, SQL atomicity and other retry vetoes;
 the focused Linux-finish tests cover the concrete serialization and hook path.
 
 Use the pinned TLC recipe above with module `TerminalObservation` and configs
 `terminal-observation.cfg` and `terminal-observation-bug.cfg`, separate task-temp
-metadirs. The bug config captures main's early encoding exception and must
-violate `SettlementIndependent`; the fixed config must complete without errors.
+metadirs. The bug config retains the early encoding exception and must violate
+`SettlementIndependent`. The added `terminal-observation-proof-bug.cfg` restores
+PR2000's diagnostic gate and must violate `ProofIndependent`; the safe config
+must complete without errors. This small
+model isolates diagnostic independence; it does not model separate proof commits,
+source-fence refusals or the full proof-first order.
 These results are review evidence under coding-practice-rules §2, not a CI gate.
 
 Author TLC result (2026-12-03 10:05 Asia/Shanghai): pinned TLC 2.19 / Java
@@ -364,3 +415,15 @@ Author TLC result (2026-12-03 10:05 Asia/Shanghai): pinned TLC 2.19 / Java
 no errors; bug config exit 12, `SettlementIndependent` violation after the
 encoding failure of a clean actual receipt (25 generated / 25 distinct states).
 Logs: `dev_agent/output/TASK-20377/tlc-current.log` and `tlc-bug.log`.
+
+TASK-20393 capture checkpoint (2026-12-03 11:19 Asia/Shanghai): pinned TLC 2.19 /
+Java 21.0.13.1; safe config exit 0, 48 generated / 48 distinct states, depth 3;
+PR2000 proof-gate config exit 12, `ProofIndependent` violation with a clean current
+capture and failed encoding (43 generated / 43 distinct states). Logs:
+`dev_agent/output/TASK-20393/tlc-observation-safe-final.log` and
+`tlc-observation-proof-bug.log`. The retained early-throw bug config still
+violates `SettlementIndependent` (exit 12, 25 distinct states); its log is
+`tlc-observation-bug-final.log`. The separate proof-first lifecycle model above
+now includes the source batch, contained refusal and later retry. These capture
+results describe the earlier observation-model revision; they do not replace
+the outstanding native acceptance cases.

@@ -58,12 +58,19 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       if (!match || ![org, OTHER].includes(match[1])) return false;
       const [, slug, leaf] = match;
       if (leaf === 'agents') { json(res, 200, { agents: seed.agents.map(agent => ({ ...baseAgent, ...agent })) }); return true; }
+      if (seed.refusal_task && leaf === 'tasks/TASK-terminal') {
+        json(res, 200, seed.refusal_task); return true;
+      }
+      if (seed.refusal_task && leaf === 'tasks/TASK-terminal/cancel' && req.method === 'POST') {
+        json(res, 409, { detail: { code: 'sequential_cancellation_reconciliation_required',
+          cause: 'root_journal_exhausted', journal_bytes: 579 } }); return true;
+      }
       if (!leaf.startsWith('workflows/sequential/')) return false;
       if (leaf.endsWith('/definitions')) {
         if (definitionMode === 'loading') return 'hang';
         if (definitionMode === 'denied') { fail(res, 403, 'synthetic_denied'); return true; }
         if (definitionMode === 'error') { fail(res, 503, 'synthetic_read_error'); return true; }
-        const data = copy(seed.definitions);
+        const data = copy(seed.definitions ?? { format: 'workflow-sequential-definitions-view@2', storage: 'storage readable', definitions: [] });
         if (definitionMode === 'reverse') data.definitions.reverse();
         if (definitionMode === 'legacy') data.definitions = data.definitions.filter(d => d.pin.version === 2);
         if (definitionMode === 'empty') data.definitions = [];
@@ -135,7 +142,8 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
         });
         return true;
       }
-      const run = seed.history?.find(d => leaf.endsWith('/runs/'+d.run.id));
+      const run = seed.history?.find(detail => leaf.endsWith('/runs/' + detail.run.id))
+        ?? (seed.refusal_run && leaf.endsWith('/runs/' + seed.refusal_run.run.id) ? seed.refusal_run : null);
       // The private exporter uses its own org slug; address this controlled
       // response to the browser org.
       if (run) {
@@ -476,9 +484,66 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       await closePage(page); endCase();
     }
   }
+  if (want('W07')) {
+    for (const locale of ['en', 'zh-CN']) for (const width of [1440, 390]) {
+      beginCase('W07-' + locale + '-' + width, 'temporary run refusal and cancel cause in existing views');
+      f.reset();
+      const page = await openPage(base + '/orgs/' + org + '/workflows/runs/' + f.seed.refusal_run.run.id,
+        { width, height: width === 390 ? 844 : 900, init: seedLocale(locale) });
+      check('latest diagnostic shown', await waitTrue(page, text(tr(locale, 'seqwf.refusal.latest')), 'run diagnostic'), true);
+      check('closed cause shown', await evaluate(page, text(tr(locale, 'seqwf.refusal.historyInvalid'))), true);
+      check('run has no horizontal overflow', await evaluate(page, 'document.documentElement.scrollWidth <= innerWidth+1'), true);
+      await shot(page, 'run-refusal-' + locale + '-' + width, { locale, width });
+      await closePage(page);
+      const task = await openPage(base + '/orgs/' + org + '/tasks/TASK-terminal',
+        { width, height: width === 390 ? 844 : 900, init: seedLocale(locale) });
+      const cancelAction = BUTTON(tr(locale, 'tasks.detail.cancel'));
+      check('cancel action enabled', await waitTrue(task, 'Boolean(' + cancelAction + ') && !(' + cancelAction + ').disabled', 'cancel action'), true);
+      await evaluate(task, cancelAction + '.focus()');
+      check('original cancel action focused', await evaluate(task, 'document.activeElement === (' + cancelAction + ')'), true);
+      for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', {
+        type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+        ...(type === 'keyDown' ? { text: '\r' } : {}),
+      }, task.sessionId);
+      check('cancel dialog opened', await waitTrue(task, "Boolean(document.querySelector('[role=dialog] textarea'))", 'cancel dialog'), true);
+      check('cancel dialog animation finished', await waitTrue(task,
+        "Array.from(document.querySelector('[role=dialog]').getAnimations({subtree:true})).every(a => a.playState === 'finished')", 'cancel dialog animation'), true);
+      await evaluate(task, "document.querySelector('[role=dialog] textarea').focus()");
+      check('rationale field focused', await evaluate(task, "document.activeElement === document.querySelector('[role=dialog] textarea')"), true);
+      await cdp.send('Input.insertText', { text: 'Synthetic preserved rationale' }, task.sessionId);
+      check('rationale entered', await waitTrue(task,
+        "document.querySelector('[role=dialog] textarea').value === 'Synthetic preserved rationale'", 'typed rationale'), true);
+      const confirm = "Array.from(document.querySelectorAll('[role=dialog] button')).find(b => b.textContent.trim() === " + quote(tr(locale, 'tasks.dialog.cancel.confirm')) + ")";
+      await evaluate(task, confirm + '.focus()');
+      check('cancel confirmation focused', await evaluate(task, 'document.activeElement === (' + confirm + ')'), true);
+      const from = ledger.length;
+      for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', {
+        type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+        ...(type === 'keyDown' ? { text: '\r' } : {}),
+      }, task.sessionId);
+      await waitTrue(task, text(tr(locale, 'seqwf.refusal.rootJournal')), 'cancel cause');
+      check('one original cancel request', ledger.slice(from).filter(r => r.method === 'POST' && r.path.endsWith('/cancel')).length, 1);
+      check('cancel byte count shown', await evaluate(task, text('579')), true);
+      check('rationale preserved', await evaluate(task, "document.querySelector('[role=dialog] textarea').value"), 'Synthetic preserved rationale');
+      check('task has no horizontal overflow', await evaluate(task, 'document.documentElement.scrollWidth <= innerWidth+1'), true);
+      await shot(task, 'cancel-refusal-' + locale + '-' + width, { locale, width });
+      await evaluate(task, "(() => { window.__refusalDraft = document.querySelector('[role=dialog] textarea'); window.__refusalDialog = document.querySelector('[role=dialog]'); window.__refusalDraft.focus(); window.__refusalDraft.setSelectionRange(2,9); })()");
+      for (const next of [locale === 'en' ? 'zh-CN' : 'en', locale]) {
+        const switchFrom = ledger.length;
+        await crossTabSwitch(task, next, { background: true });
+        await waitTrue(task, text(tr(next, 'seqwf.refusal.rootJournal')), 'translated cancel cause');
+        check('locale creates no API request', ledger.slice(switchFrom).length, 0);
+        check('locale preserves dialog, draft, focus and selection', await evaluate(task,
+          "document.querySelector('[role=dialog]') === window.__refusalDialog && document.querySelector('[role=dialog] textarea') === window.__refusalDraft && document.activeElement === window.__refusalDraft && window.__refusalDraft.value === 'Synthetic preserved rationale' && window.__refusalDraft.selectionStart === 2 && window.__refusalDraft.selectionEnd === 9"), true);
+      }
+
+      await closePage(task); endCase();
+    }
+  }
   beginCase('P01-browser-boundary','setup never sends a Start or domain registration mutation');
   check('no workflow Start/Draft registration request',ledger.filter(r => r.method !== 'GET' && /\/workflows\//.test(r.path) && !/\/settings(?:\/v2|\/admission)?$/.test(r.path)),[]);
-  if (selected === 'W06') check('real run detail GET exercised',ledger.some(r=>r.method==='GET'&&r.path.includes('/views/v2/runs/')),true);
+  if (selected === 'W07') check('real cancel POST exercised', ledger.some(r => r.method === 'POST' && r.path.endsWith('/cancel')), true);
+  else if (selected === 'W06') check('real run detail GET exercised',ledger.some(r=>r.method==='GET'&&r.path.includes('/views/v2/runs/')),true);
   else check('real setup GET and mutation paths exercised',ledger.some(r=>r.path.endsWith('/views/v2/definitions'))&&ledger.some(r=>r.method==='PUT'),true);
   endCase();
 }

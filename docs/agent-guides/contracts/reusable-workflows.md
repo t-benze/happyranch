@@ -13,6 +13,34 @@ unchanged database, no wake and one categorical log without private bytes or a
 traceback. Malformed definition validation belongs to current sequential owners;
 the retired Coding guard and its error code are removed.
 
+Founder cancellation keeps that HTTP409 code and adds `cause` and the integer
+`journal_bytes` charge at all four reconciliation catches (descendant discovery,
+mixed cancellation, selected sequential cancellation and the ordinary ancestor
+guard). Causes use `sequential_refusals`' closed list: `root_journal_exhausted`,
+`call_budget_exhausted`, `call_deadline_exceeded`, `native_obligation_unsettled`,
+`history_allowance_exhausted`, `history_invalid`, `authority_unavailable`; anything
+unlisted is `unclassified`. The same safe fields appear in the categorical log
+and the existing CLI error display. No exception text, exception class name or
+authority code is emitted. This diagnostic changes no catch, rollback, control
+publication or containment permission. Code-only clients remain compatible.
+
+Result-owned control HTTP409 responses also add the same safe fields while
+preserving their existing code and status. The terminal-source fence,
+cancellation tail, original proof settlement and sweep report the same closed
+cause/count without changing which exceptions propagate or are contained.
+Each engine-2 cancellation-tail run rechecks and finishes in its own admission
+transaction, with fresh counters and a deadline started after its writer locks
+are held. A later run's refusal preserves earlier committed finishes and their
+inbox entries. Run-owned history replay remains complete.
+unclassified never enables containment. The existing task cancel error and
+run-state detail display these diagnostics in English and Simplified Chinese.
+
+Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
+It is process memory only, bounded to256 run entries per org/DB object, lost
+on restart, and superseded when CAS/state/progress/active visit changes.
+It creates no workflow row or event and is never consulted by a decision.
+A diagnostic evicted from memory is absent; it is never reconstructed as proof.
+
 The bundled [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md)
 owns agent operating procedure: choosing workflows versus chains, discovery,
 explicit launch assignments, composition/submission, node reports and initiator
@@ -632,21 +660,30 @@ release the first visits. Negative or uncertain settlement retains the bounded
 `source_outer_unsettled` cause and releases none. Every proof commits before
 queue publication; outbox recovery may publish later. Exact settlement replay
 writes and publishes nothing. No singleton first-match selection releases a batch.
-Settlement authenticates the source wait set and member identities before selecting
-the invocation's SID. A SID with no admitted batch returns without writes or queue
+Settlement authenticates the original result and selects only its 1–8 runs through
+the source/result index, checking the source wait set and each membership by key.
+A SID with no admitted batch returns without writes or queue
 publication, including a later ordinary `done` whose native source is already
 completed. Positive release of an actual batch still requires its current,
 in-progress, uncancelled source with no completion timestamp.
 
+The independent engine-2 source proof transaction precedes the source fence and
+uses only bounded scalar projections, the original small receipt capture and
+today's evidence bytes/keys. It reads no definition, history or journal and uses
+no shared call meter. A terminal failed/cancelled/superseded source records no
+row. Existing negative rows remain permanent; conflicting repeats cannot replace
+them. No proof is reconstructed after loss of the original observation.
+
 THR-404 Group A supplies that actual source ID to the existing scoped write
-validator after writing the matching-SID proofs. Validation replays every
+validator in a separate transaction after the matching-result proofs commit.
+Validation replays every
 same-source run and the entire wait set, including earlier SIDs/batches and
 original consumption receipts, then reserves all-unfinished scalar cancellation
 headroom H on the resulting reader's original ledger and absolute deadline.
-Affected sibling/receipt damage or capacity exhaustion refuses and rolls back
-the new proofs before any queue publication. Disconnected run payload damage
-does not veto this settlement. The original positive/negative proof semantics,
-no-member SID return, exact replay, locks/order and transaction remain unchanged.
+Affected sibling/receipt damage or capacity exhaustion refuses publication and
+rolls back that transaction, retaining the committed proofs. Disconnected run
+payload damage does not veto this settlement. Positive/negative proof semantics,
+no-member SID return and exact replay remain unchanged.
 Historical @1 source settlement and STOP-1 global certificates keep their
 existing validation paths.
 
@@ -907,6 +944,42 @@ THR-404 group 3 scopes initiator dependency observation and delivery/consumption
 to the actual source and all owned runs/batches/wait members/notifications/receipts.
 Generic non-cancel dispatch (including replay) and business hold select the actual
 run/source; full affected sibling replay and all-unfinished scalar H remain.
+Original engine-2 terminal and outer evidence have a narrow exception: the
+keyed proof writer authenticates ownership, the selected running visit, native
+principal/SID and the original invocation, without reading source status,
+definition, history, ancestors or journal and without a shared call meter.
+Terminal proof commits before diagnostics and journal phase writes; outer proof
+commits after the original positive close/release/tracker predicate, before the
+terminal-source fence. Each proof keeps its deterministic key and 16 KiB body
+limit. Identical bytes are a no-op; conflicting bytes refuse and keep the first
+row. Callback identity retains the original LIMIT-2 ambiguity check and hashes
+one bounded carrier in 64 KiB pieces. Terminal retains only its native task and
+run-progress projections; outer adds only evidence. Acceptance, finish and the
+fence keep their full replay and authority checks. Retained engine-1 proof
+writers retain their existing transactions. Engine-2 source-outer proofs use the
+same narrow module for only the original result's indexed batch, then fence and
+validate publication separately as described above. Original proof/continuation
+settlement now contains only typed business refusals certified after rollback,
+with no Stop published; named causes and integer journal charges are diagnostic.
+The sweep reports a proved unfenced terminal-source run as waiting for its source
+fence, while the same wake can finish already-fenced runs. Non-success sessions
+keep their original proof path before definition reads; prelaunch unknowns keep
+uncertainty. The source-batch/contained-refusal model includes a later retry;
+native cases cover source-loss gaps, foreign/replaced owners, private cold-boot
+restoration, exact repeats/conflicts, unsafe diagnostic encoding and once-only
+source publication after refusal. Writer statement and byte costs are equal at
+one/three admitted runs, one/256 native journal entries and one/eight visits.
+Four genuine visits with three earlier original closed launch failures plus a
+native-written 1,046,786-byte shared journal exhaust replay and fence separately;
+both original proofs survive. Original closes shrink the journal, after which
+rediscovery and settlement accept or cancel exactly once. Both fixtures fail on
+unchanged main at missing terminal/outer rows. The larger eight-visit fixture's
+empty-journal fence still refuses; no eventual progress claim is made for it.
+The 64-visit cost comparison remains unverified. Closed-launch-failure native
+absence checks attribute their existing journal reservations to
+`root_journal_exhausted` with the integer charged bytes. The remaining refusal
+surfaces now carry the same categorical diagnostics. Targeted family cancellation
+is described below; run-owned replay remains source-wide until PR2.
 Consumption still requires actual SID delivery; held/returned wakes and original
 receipt/result replay remain unchanged. The native start callback now stays on
 scoped validation through its initiator tail. Earlier phase timings do not
@@ -2328,7 +2401,7 @@ audit or control effects. Changed target, actor, rationale or cascade after the
 stop refuses. A source/carrier point stop (`cascade=false`) refuses when other
 live owned work would remain; a current-visit point stop fences the whole run.
 
-The ordinary ancestor guard follows indexed task/parent reads, including
+The retained selected-run ancestor guard follows indexed task/parent reads, including
 terminal dependency paths, with one unchanged read allowance and at most 512
 distinct task rows. Any sequential descendant, malformed/cyclic/incomplete or
 exhausted acquisition refuses before Coding or ordinary mutation. A direct run
@@ -2876,6 +2949,49 @@ unchanged: terminal
 parents/children and complete workflow families, max512 tasks, original namespace,
 owner, cycle, orphan and INTEGER-result checks. Selected v2 runs use the group-1
 scoped replay and complete selected settings chains in the same snapshot.
+
+Founder cancellation of an ordinary task first walks only its descendant subtree,
+including terminal dependency paths, authenticating each walked ownership mark.
+That discovery and its post-lock ordinary recheck use the existing read meter
+without a 512-task ceiling. A reached sequential mark selects the atomic mixed
+workflow cancellation; no reached sequential mark retains ordinary stamping and
+post-commit delivery. The ordinary recheck validates the complete schema shape
+and sequential version marker without replaying unrelated workflow history.
+Damaged ownership outside that subtree does not refuse it; damaged walked
+ownership still refuses before any stamp or Stop. Retained selected cancellation
+and compatibility users of the mixed writer certificate retain their existing
+512-task ceilings.
+
+Pure engine-2 family cancellation now selects downward paths, expands each
+reached run to its carrier and every visit, and continues below those members.
+A selected wait-set source includes every original batch; a source read only
+for a selected visit's identity does not join the stamp set or select its sibling
+runs. Point-stop and terminal-path refusals are unchanged. Selected full native
+rows are compared, and each stamp checks the status read and affected row count.
+An immediate fence's existing carrier stamp is authenticated before the request
+stamp. Planning pins a savepoint, query_only, total_changes and both schema
+cookies without a whole-table copy. Owner capture uses selected-task original
+invocation lookups, genuine roots and indexed current-result/SID reads; unknown
+owners and journals retain their uncertainty.
+Native callback metadata on selected tasks still uses its existing discriminator
+and exact saved-Start recognition; an older selected-source result is included.
+
+The task walk begins after request locks. Every run's fence has separate counters
+and a fresh deadline outside the task walk scope. All fences, native stamps,
+audits and owner attachments still share one admission transaction; Stop follows
+COMMIT. A later fence or attachment refusal rolls the whole request back.
+Engine-1, retained and old-layout families select the existing path from observed
+layout/ownership before mutation; a refusal never switches paths. The task count
+ceiling is absent only on the pure engine-2 path; all finite meters remain.
+
+This gives up the whole-family integrity check on unrelated rows and the single
+five-second deadline for a family request. Unrelated damage is no longer found
+by that cancel, and a multi-run request can hold the writer longer than five
+seconds. Each run's fence still replays its source's history until PR2; fence
+cost is not flat. The unfinished-run cap, native journal bounds and compatibility
+readers remain unchanged. Member-only capture uses the same selected-task owner
+lookup for exactly its carrier and visits, excluding the source, siblings and
+ordinary descendants from its captured native set.
 
 Before returning a retained inventory it proves absence over every column of the
 matched retained Coding/document tables, including shared catalog/authority,

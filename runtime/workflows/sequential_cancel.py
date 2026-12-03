@@ -25,8 +25,9 @@ def _check(value: bool) -> None:
         raise SequentialRefusal('sequential_cancellation_reconciliation_required')
 
 
-def _closure(conn: sqlite3.Connection, task_id: str, budget: _ReadBudget) -> dict[str, dict]:
-    """Visit terminal dependency paths too; one allowance, 512 distinct rows."""
+def _closure(conn: sqlite3.Connection, task_id: str, budget: _ReadBudget, *,
+             maximum: int | None = 512) -> dict[str, dict]:
+    """Visit terminal dependency paths too; retained callers keep their ceiling."""
     metadata = tuple(_structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
         ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'), ('cid',), budget, ('tasks',)))
     columns = tuple(row[1] for row in metadata if row[1] in _TASK_COLUMNS)
@@ -39,22 +40,23 @@ def _closure(conn: sqlite3.Connection, task_id: str, budget: _ReadBudget) -> dic
         _check(key not in found)
         rows = list(_selected_rows(conn, 'tasks', metadata, budget, columns=columns,
                                    where='id=?', args=(key,)))
-        _check(len(rows) == 1 and len(found) < 512)
+        _check(len(rows) == 1 and (maximum is None or len(found) < maximum))
         found[key] = rows[0]
         # Refuse excess membership using a bounded scalar count BEFORE fetching
         # a 513th distinct task row. The parent index and original SQL budget
         # bound this observation too; it allocates no descendant task objects.
-        remaining = 512 - len(found) - len(pending)
-        budget.step()
-        count = conn.execute('SELECT count(*) FROM (SELECT 1 FROM tasks '
-            'WHERE parent_task_id=? LIMIT ?)', (key, remaining + 1)).fetchone()[0]
-        budget.candidate()
-        budget.reserve(32)
-        _check(count <= remaining)
+        if maximum is not None:
+            remaining = maximum - len(found) - len(pending)
+            budget.step()
+            count = conn.execute('SELECT count(*) FROM (SELECT 1 FROM tasks '
+                'WHERE parent_task_id=? LIMIT ?)', (key, remaining + 1)).fetchone()[0]
+            budget.candidate()
+            budget.reserve(32)
+            _check(count <= remaining)
         for child in _selected_rows(conn, 'tasks', metadata, budget, columns=columns,
                                     where='parent_task_id=?', args=(key,)):
             _check(child['id'] not in found and child['id'] not in pending
-                   and len(found) + len(pending) < 512)
+                   and (maximum is None or len(found) + len(pending) < maximum))
             pending.append(child['id'])
     return found
 
@@ -62,12 +64,19 @@ def _closure(conn: sqlite3.Connection, task_id: str, budget: _ReadBudget) -> dic
 def guard_ordinary_ancestor(org: Any, task_id: str) -> None:
     """Refuse sequential descendants before either Coding or ordinary mutation.
 
-    Called under org.db_lock. Point stops also inspect the complete bounded
+    Called under org.db_lock. Point stops also inspect the metered
     subtree; this is a refusal gate, never a mixed cancellation implementation.
     """
+    from runtime.workflows.sequential_history import _require, read_sequential_layout
+
     budget = _ReadBudget()
     with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-        for key in _closure(conn, task_id, budget):
+        layout = read_sequential_layout(conn)
+        if layout.sequential:
+            marker = _engine_rows(conn, 'workflow_seq_schema_versions', budget, '1=1', ())
+            _require([tuple(row.values()) for row in marker] == [(layout.schema_version,)],
+                     'schema_marker_invalid')
+        for key in _closure(conn, task_id, budget, maximum=None):
             budget.step()
             _check(selected_owner(conn, key, org.slug)[0] not in _KINDS)
 
@@ -122,7 +131,7 @@ def _selected(conn: sqlite3.Connection, org_slug: str, task_id: str,
 
 
 def _controls(org: Any, conn: sqlite3.Connection, source: str, tasks: dict[str, dict],
-              budget: _ReadBudget) -> tuple[list[tuple], bool]:
+              budget: _ReadBudget, *, targeted: bool = False) -> tuple[list[tuple], bool]:
     """Collect opaque controls only; never signal PIDs or clear native owners."""
     from runtime.orchestrator.task_pause import prepared_cancel_controls
     from runtime.infrastructure.task_pause_controls import decode_journal
@@ -134,7 +143,7 @@ def _controls(org: Any, conn: sqlite3.Connection, source: str, tasks: dict[str, 
     ancestors: set[str] = set()
     key = source
     while True:
-        _check(key not in ancestors and len(ancestors) < 512)
+        _check(key not in ancestors and (targeted or len(ancestors) < 512))
         ancestors.add(key)
         rows = _native_rows(conn, 'tasks', ('parent_task_id',), (('text', 'null'),), key, budget)
         _check(len(rows) == 1)
@@ -150,7 +159,13 @@ def _controls(org: Any, conn: sqlite3.Connection, source: str, tasks: dict[str, 
                 incomplete |= entry['task_id'] in tasks
     for key, task in tasks.items():
         by_agent = dict(org.sessions.iter_task_cancel_controls(key))
-        by_agent.update(prepared_cancel_controls(org.db, key))
+        if targeted:
+            store = getattr(org.db, '_task_pause_store', None)
+            if store is not None:
+                by_agent.update((inv.agent, inv.cancel_control) for _, inv in store.live_for_task(key)
+                    if getattr(inv, 'cancel_control', None) is not None)
+        else:
+            by_agent.update(prepared_cancel_controls(org.db, key))
         controls.extend((key, agent, control) for agent, control in by_agent.items())
         # An in-progress original owner has no positive close/release proof in
         # this stop operation. Even a successful control cannot establish it.

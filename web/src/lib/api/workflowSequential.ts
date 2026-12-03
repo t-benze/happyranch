@@ -1,3 +1,4 @@
+import type { WorkflowRefusal } from '../workflowRefusal';
 /** Sequential Founder reads/settings mirror; existing bearer, no start. */
 import { ApiError, request } from './client';
 import { getToken } from '../auth';
@@ -278,6 +279,7 @@ export interface SequentialControlRecord {
 export interface GenericSequentialRunDetail {
   format: 'workflow-sequential-run-view@2'; org_slug: string; run: GenericSequentialRun; definition_json: string; request: string;
   inputs: SequentialRunDetail['inputs']; assignments: SequentialAssignment[]; controls: SequentialControlRecord[];
+  latest_refusal?: WorkflowRefusal | null;
   native_cancellations: { event_id: string; event_sequence: number; kind: 'cancelled' | 'cancellation_finished';
     origin: 'founder_cancel' | 'source_terminal'; source_task_id: string;
     source_status: 'pending' | 'in_progress' | 'escalated' | 'completed' | 'failed' | 'cancelled' | 'superseded';

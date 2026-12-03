@@ -415,12 +415,126 @@ It starts no task executor, serving daemon or retired unit/integration suite.
 uv run --frozen python -B -m unittest scripts.test_thread_startup_release.NativeTerminalSettlementTests -v
 ```
 
+The focused `scripts/test_task_cancel.py` keepers drive all four Founder
+reconciliation catches with journal, other-read and unlisted failures, retaining
+the real malformed-definition and storage-corruption cases. They assert the
+exact closed cause/count, unchanged409/code and database dump, no Stop or queue
+publication, and no private exception bytes, class name, authority code or
+traceback. One separate check owns CLI error display and OpenAPI declaration.
+
+test_control_refusal_diagnostics drives actual callback HTTP409 transport;
+test_cancellation_seam_diagnostics drives the terminal fence and cancellation
+tail with exact unchanged database/no-Stop/propagating-exception assertions.
+NativeTerminalSettlementTests.test_refusal_diagnostics_preserve_handling_and_detail
+covers proof-settlement containment versus unlisted propagation, sweep logs,
+ASGI detail and clearing after a real cancellation. Its work-meter case names
+the real-writer `read_work_exhausted` refusal as `call_budget_exhausted` without
+changing containment. Every surface plants private
+exception bytes and requires closed cause/count only.
+For focused web diagnostics: node --experimental-transform-types --test
+web/scripts/workflow-refusal.test.mjs. No Vitest suite is restored.
+Set WORKFLOW_REFUSAL_BROWSER_FIXTURE to an absolute scratch JSON path during
+that native test, then use the existing browser runner:
+node web/scripts/w4a-browser-evidence.mjs --slice workflow-setup
+--workflow-fixture PATH --workflow-case W07 --dist DIST --out OUTPUT --head SHA.
+W07 covers existing run state and cancel errors at1440×900/390×844 in en/zh-CN;
+the API fixture is stimulus, not backend verification. It adds no E2E trigger.
+
 Reuses the Linux cleanup native-I/O fixture and synthetic-org ASGI fixture,
 without lifespan, a real provider, serving daemon or live storage. The production
 Linux `finish` receipt passes through the supervisor hook and `settle_live`/close:
 ordinary journal removal, generic @2 positive source/first queue publication,
 real first-visit terminal/outer evidence, active/survivor/unreadable negative
-evidence, source/visit encoding-fault settlement and retry.
+evidence, source/visit encoding-fault settlement and retry. Encoding failure alone
+preserves positive engine-2 visit and source-outer evidence for an actual clean
+receipt; encoding failure with active, surviving, unreadable or missing receipt
+facts produces no positive proof. These cases use the genuine invocation,
+supervisor terminal hook and original outer settlement, with native I/O faked.
+The real `_run_agent_launch_contained` producer is also exercised: proof identity,
+busy-database and BaseException errors, `None` outcomes, cleanup errors and later
+phase/root failures retain the original host error, refresh/clear captures, run
+native terminal handling/tracker clearing/root cleanup once and never produce a
+positive outer proof. A genuine conflicting repeat keeps its first terminal row.
+Exact outer repeats after real Held/Finished transitions quietly preserve every
+snapshot row and the journal. These tests use genuine invocations and write no
+proofs by hand.
+The selection also checks terminal-before-diagnostic and independently committed
+terminal/outer evidence when the later fence or definition read is faulted, plus
+same-byte repeat and conflicting-byte rollback through the genuine invocation.
+Those injected refusals establish ingress isolation; they do not establish the
+separate real history/journal exhaustion acceptance cases.
+The same private selection covers typed post-proof rollback with each of the
+seven named causes, no escaping settlement error, unchanged business rows and
+both proofs retained. The real terminal-source fence discovers a genuine
+prepared sibling control, reaches post-DML validation, then rolls back without
+publishing that control. Unexpected RuntimeError, naked ValueError, database
+errors and typed post-commit failures still escape. These finite injected
+transaction faults and direct meter charges are not acceptance evidence for
+genuine large shared journals/history. The earlier one-visit/three-run case
+reaches 256 native entries (260,514 bytes) and fits; entry 257 refuses and an
+original close permits preparation again. The shared-history regression adds
+three original prepared-but-unlaunched failures, each closed by its own native
+tail and retried through a genuine later source callback, then launches visit 4.
+Ordinary preparations with byte-wide identities fill the native journal to 163
+entries/1,046,786 bytes; the next original preparation refuses. Replay alone
+charges 86,407,785 bytes and the fence alone 87,292,747 bytes against 64 MiB.
+Each refusal is demonstrated before original terminal/outer settlement. Both
+proofs survive with business events/inbox/controls unchanged. Original closes
+shrink the journal to 26 bytes; publication rediscovery plus settlement then
+accept or cancel exactly once, preserving the exact proof rows. Both setups
+fail on unchanged main at the missing terminal and outer rows. No history/proof
+rows, exhaustion exception, meter or constant are manufactured.
+The initial eight-visit/seven-closed-failure measurement also exhausts but its
+empty-journal fence retry remains refused; that is retained measurement, not a
+successful-retry claim. The four-visit regression keeps the successful-retry
+assertions. Closed-launch-failure native-absence reads now attribute the same
+existing charge to the journal: the genuine exhaustion reports
+`root_journal_exhausted`, with 75,370,128 journal bytes across three acquisitions.
+A cause-only regression on the preceding head reports the old
+`call_budget_exhausted`/zero value; snapshots, read set and limits are unchanged.
+The cost keeper compares identical callback bytes at one/three admitted runs,
+one/256 native entries and one/eight visits: terminal 32 statements/10,100
+expanded SQL bytes, outer 16/5,866; original visit evidence 1,729 bytes. A
+history-dependent proof lookup mutation fails the visit comparison. The closed
+measurement is 1 versus 23 visits, the same statements (32 terminal, 16 outer),
+5 and 2 bytes more; the 64-visit comparison was not reachable because the
+read-work meter ran out; largest admitted count not established. Cause not
+checked. Eight runs/200 workflow siblings await PR3.
+The member-stop keeper also composes 600 valid finished siblings with both
+callback orders through the real original settlement, requiring both proofs,
+one cancellation finish, positive owner observation and a safe batch. Its full
+original-disposition byte/row/work/SQL counters equal the zero-sibling cases.
+Adjacent native cases cover point stop, cascade and a terminal-source fence
+with a running visit, plus wrong/replaced originals, missing/unsafe receipts,
+damaged own ancestry, ignored unrelated damage and query-only planning.
+The focused `--s6b=targeted_member` selector additionally keeps a mixed engine-1
+request on its complete-reader tail even when the original's narrow read sees
+only engine-2 ownership, and checks 600 real ancestors without a 512 depth cap.
+Source failure is exercised immediately before terminal write, between the two
+proof writes and after outer COMMIT before acceptance. The first two native
+setups fail on unchanged main at missing proof rows; main has no independent
+outer COMMIT on which to place the third boundary. Separate cases cover genuine
+foreign/replaced invocation identity and private cold-boot native restoration,
+no later reconstruction, visit outer repeat/conflict, actual unencodable receipt
+fields with unsafe ends, and once-only rediscovery of kept 1/3-run source batches.
+The cancellation-tail regression also uses two genuinely fenced runs: this
+original finish commits, the other run's drain refuses and this session remains
+clean. `test_cancellation_tail_commits_each_run_before_later_refusal` additionally
+drives both runs through one real tail call: the first finish/event/inbox stays
+committed after a later-run history refusal, proofs and the later run stay
+unchanged, the queue receives no new work, and each post-lock finish owns a
+different meter/deadline without a shared enclosing SQL scope. Pause rediscovery
+separately retains its release marker on a refused source fence. Retryable SequentialRefusal codes stay unclassified and escape.
+The e keeper authenticates both proofs and observes a waiting diagnostic without
+calling acceptance under a terminal source. Its adjacent case creates a genuine
+prior native cancel fence, refuses the full source fence and requires the same
+continuation wake (without a later sweep) to finish only that fenced run.
+The f cases drive the real `_run_agent` failure-finally wrapper around the native
+producer for synthetic nonzero, timeout and rc=-9 executor results. A definition
+read refusal installed after terminal COMMIT is first reached only after outer
+COMMIT; both proofs and the clean original close survive. A separate original
+prelaunch-unknown/build-failure case keeps an unknown journal entry with no visit
+terminal/outer proof, bound SID, callback result or completed native task.
 The same selection checks maximum legal cleanup-observation cardinalities and
 paths plus large receipt collections against the unchanged native metadata cap.
 The retired Python unit suite, general integration suite, full workflow schema
@@ -779,11 +893,17 @@ terminal races and mixed-owner delivery/refusal. Mixed-owner delivery is isolate
 at its existing return boundary; these checks do not prove workflow history or
 native containment. The reused fixture creates final-v2 storage with the real
 fresh-org initializer before attachment and checks the complete layout, foreign
-keys, marker and all three current registered definitions. The existing subtree
-table retains native status/audit outcomes for point/cascade cancellation. The
+keys, marker and all three current registered definitions. The subtree
+checks retain native status/audit outcomes for point/cascade cancellation and
+cover a 513-task ordinary subtree for both modes. An unrelated damaged owner
+outside the walked subtree no longer refuses ordinary cancellation; the matching
+inside-subtree case still refuses with an exact dump and empty queue.
+The complete schema shape and marker remain required without a whole-history
+read. Retained selected and mixed workflow paths keep their existing ceilings. The
 categorical log table includes a real malformed definition on a seeded current
 sequential owner: exact sequential 409/body,
-unchanged DB/task, one warning with exception classes, no private value,
+unchanged DB/task, one warning with a closed cause and integer journal charge,
+no exception class, authority code or private value,
 `input_value`, traceback or stack. Partial/foreign/altered storage and bad-marker
 cases retain complete-reader refusal and sequential route refusal with the
 entire database unchanged and no parent wake. The old Coding writer sub-assertion
@@ -5180,8 +5300,13 @@ THR-404 Group A adds `--s7a=source_outer_positive`, `source_outer_negative`,
 `--s7a=` prefix), on Python3.12/3.14. They drive the original @2 source outer
 writer, persisted proof polarity/identity and first-visit queue eligibility;
 same-source earlier-SID/batch/receipt refusal, unrelated-run isolation,
-all-unfinished H exhaustion, byte-exact replay and post-proof rollback before
-publication. The capacity fixture suppresses reservation only while constructing
+all-unfinished H exhaustion, byte-exact replay and post-proof validation rollback
+before publication. Refusal keeps exactly the original result's source-outer rows
+(original bytes, digest, key, identity and polarity); every prior row, every other
+snapshot table and the queue remain unchanged. The injected later-validation
+RuntimeError still propagates; a legitimate retry publishes each first visit
+once from the kept proofs. The source fixture derives the small terminal capture
+from its own receipt. The capacity fixture suppresses reservation only while constructing
 four private unfinished runs, then restores it before the actual settlement.
 Native containment/close/release observations are simulated by the existing S5
 fixture; these are not live provider or contended-lock acceptance. S5
@@ -5310,6 +5435,65 @@ refuse with exact rollback and context reset. These extend real SQLite/writer
 fixtures; no mock inventory or production test seam is added. Prior group-1–7R
 keepers and exact clean-head local CI/OpenAPI remain required maker evidence;
 final serial-head full schema suites remain a separate root-owned gate.
+
+PR1 targeted-cancel baseline extends that same S6b venue with
+`--s6b=selection_visit`, `selection_carrier`, `selection_source`,
+`selection_parent`, `selection_retry`, `selection_batches`,
+`selection_descendant`, `selection_terminal_path`, `selection_retained`,
+`selection_cycle`, `selection_missing` and `selection_cross_root` (each with
+the `--s6b=` prefix). Each runs point stop and cascade with literal expected
+refusal codes, stamped tasks, fenced runs, published controls and queue IDs.
+They pin unchanged-main behavior below 512 tasks before the selection change.
+The fixtures reuse real admission, hold, retry and callback writers; no provider
+is launched. Cycle, missing parent, cross-root and retained terminal-carrier
+damage are explicitly adversarial native rows. The terminal-ancestor case
+uses the mixed writer because the public route rejects an already terminal
+addressed task before selection. Refusals require the exact original dump and
+an empty queue; successful selection preserves every unstamped native row.
+
+The same S6b venue adds `targeted_planning` (DML, reverted DML, query_only,
+savepoint and both schema cookies), `targeted_deadlines` (six seconds waiting
+for locks, then four seconds per independent fence), `targeted_status` (a
+competing status change between read and stamp), `targeted_atomic` (last fence
+exhaustion and owner attachment failure), `targeted_size600`,
+`targeted_size5000` and `targeted_damage`. Use the `--s6b=` prefix and Python3.14.
+The size cases seed finished ordinary siblings through the native writer,
+exercise point stop, cascade and genuine Start@2, and compare task-walk bytes,
+rows, traversal and SQL steps with the same selected subtree and no siblings.
+The damage pair keeps an outside broken mark untouched and refuses the same
+broken mark inside the closure. Temporary mutations remove the stamp's status
+condition, share fence deadlines and remove query_only; each must fail its
+named keeper, then be restored byte-exactly. The walk uses targeted ownership
+and selected native rows; it no longer certifies unrelated family history.
+Per-run fences remain source-history replays until PR2. Several independent
+fence deadlines may hold one atomic request's writer beyond five seconds.
+`--s6b=targeted_source` pins failed/cancelled/superseded source fencing in
+ordinary and original-settlement modes: exact member stamps, source cause and
+proof bytes retained, and idempotent replay. NativeTerminalSettlementTests owns
+proof-before-fence order, typed-only containment, raw propagation and Pause
+acknowledgment; those keepers remain required on the final head.
+`--s6b=targeted_member` refuses global original-invocation enumeration, captures
+only the addressed run's genuine object/control, preserves source/sibling rows,
+and checks rollback and index removal.
+`NativeTerminalSettlementTests.test_member_stop_keeps_original_proofs_and_other_members`
+drives the real private provider body through the Founder member-stop route
+before native exit, with callback-before and callback-after cases. Original
+terminal/outer hooks and the sweep finish only that run; callback bytes, source
+and sibling remain unchanged.
+`--s6b=targeted_restart` uses three admitted runs (Held, originally proved,
+prepared-unbound), commits one family stop, then attaches a fresh dispatcher and
+Pause store and drives the real sweep twice. The proved member finishes, the
+prepared member remains cancelling with its exact journal and no invented proof,
+and duplicate sweep changes nothing. This is a private restart-shaped attachment,
+not a live daemon restart. It records uncontended writer-entry-through-COMMIT
+time on a fresh SQLite fixture with warm process/authority. `targeted_source`
+also checks EXPLAIN on the actual current-result/SID statement: existing run
+source/result and native task/agent/result indexes must both be used.
+`--s7a=mixed_fallback` retains its selected-source native registrar refusals,
+including older results. `--s6b=cancel_source_all_runs` reaches the owner-capture
+rollback fault despite disconnected retained damage, while its affected
+source/target damage cases still refuse. The native sweep refusal keeper faults
+the per-run fence, preserving the same waiting and already-fenced drain checks.
 
 ## Org secrets focused checks
 

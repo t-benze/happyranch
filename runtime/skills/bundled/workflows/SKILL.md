@@ -232,6 +232,48 @@ These spellings come from the audited source, including wire prefixes. CLI
 diagnostics can add status/role/node suffixes. A refusal is not permission to
 install, change admission, bypass eligibility, raise budgets or mutate history.
 
+Founder cancel HTTP409 keeps `sequential_cancellation_reconciliation_required`
+and adds `cause` plus integer `journal_bytes`, also visible in its categorical
+log and existing CLI error. The closed causes are `root_journal_exhausted`,
+`call_budget_exhausted`, `call_deadline_exceeded`, `native_obligation_unsettled`,
+`history_allowance_exhausted`, `history_invalid`, `authority_unavailable`.
+`unclassified` labels other failures and grants no permission to contain them.
+Keep the original refusal and obligations; these diagnostics never authorize
+raising a limit, rebuilding a proof or retrying an uncertain effect.
+
+Result-owned control HTTP409 responses also add the same safe fields while
+preserving their existing code and status. The terminal-source fence,
+cancellation tail, original proof settlement and sweep report the same closed
+cause/count without changing which exceptions propagate or are contained.
+unclassified never enables containment. The existing task cancel error and
+run-state detail display these diagnostics in English and Simplified Chinese.
+Cancellation-tail finishes use a separate transaction and post-lock allowance
+per run; a later refusal does not undo an earlier committed finish.
+
+Pure engine-2 family cancellation selects downward paths and the complete run
+families they reach. Selecting a visit includes its carrier and all its visits,
+but leaves the shared source and sibling runs unstamped. Selecting the wait-set
+source includes all its original batches. Point-stop and terminal-path refusals
+are retained. Selected full native rows and indexed original-owner lookups feed
+capture; native callback metadata on selected tasks still validates, including
+older source results. These selected tasks use
+the same atomic request: every run is fenced before request stamps and owner
+attachment, COMMIT precedes Stop. Planning cannot write, and stamps check the
+status read and row count. Each fence has its own post-lock counters/deadline;
+one request can therefore hold the writer beyond five seconds total.
+Unrelated whole-family damage is no longer discovered by this cancel. Each
+run's fence still reads its source's history until PR2, so fence cost still grows.
+The run cap and native journal limits stay. Retained/engine-1/old-layout families
+select their unchanged compatibility path before mutation; refusal never causes
+fallback. Member-only capture uses the same lookup for exactly its own carrier
+and visits; source, siblings and ordinary descendants stay outside its set.
+
+Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
+It is process memory only, bounded to256 run entries per org/DB object, lost
+on restart, and superseded when CAS/state/progress/active visit changes.
+It creates no workflow row or event and is never consulted by a decision.
+A diagnostic evicted from memory is absent; it is never reconstructed as proof.
+
 | Code(s) | Agent action |
 | --- | --- |
 | `sequential_task_session_required`, `sequential_start_context_invalid`, `sequential_source_paused` | Use only the eligible current ordinary binding and exact CLI GET; report a paused or unavailable context. Never borrow a SID. |

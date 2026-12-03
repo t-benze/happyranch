@@ -96,7 +96,9 @@ def closed_proof(conn: sqlite3.Connection, run: dict, visit: dict, budget: _Read
             'FROM task_pause_controls WHERE root_task_id=?', (MAX_JOURNAL_BYTES, current)).fetchone()
         if pause is not None:
             _require(type(pause[0]) is str, 'launch_failure_native_conflict')
-            budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
+            from runtime.workflows._read_exhaustion import journal_charge
+            with journal_charge(budget):
+                budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
             _require(not any(entry['task_id'] == visit['task_id'] for entry in decode_journal(pause[0])['entries']),
                 'launch_failure_unsettled')
         parent = conn.execute('SELECT parent_task_id FROM tasks WHERE id=?', (current,)).fetchone()
@@ -118,7 +120,12 @@ def observe_failure(invocation: Any) -> None:
     dispatcher = invocation.workflow_dispatcher
     try:
         with dispatcher._reader() as conn:
-            run, _, _ = dispatcher._entry(conn, invocation.task.id)
+            from runtime.workflows.sequential_proof import _visit
+            selected = _visit(conn, dispatcher, invocation, require_active=False)
+            if selected is None:
+                run, _, _ = dispatcher._entry(conn, invocation.task.id)
+            else:
+                run, _ = selected
             if run.get('engine_version', 1) != 2 or run['state'] != 'running' or run['progress'] == 'cancelling':
                 return  # Existing admission/cancellation disposition owns this return.
     except (ValueError, sqlite3.DatabaseError):
@@ -180,7 +187,7 @@ def _retained(invocation: Any, body: dict) -> None:
             # Preserve the original intent identity/boundary on a failed close.
             unresolved = dict(prior[0][1] if prior else body, stage='unsettled')
             _append(invocation.store.db._conn, unresolved)
-    invocation.store._live[invocation.identity] = invocation
+    invocation.store.register_live(invocation)
     invocation.sequential_failure_settled = True
 
 
@@ -196,15 +203,21 @@ def settle_failure(invocation: Any, *, cleanup: Any, failed: bool, prepare_frame
         return True
     dispatcher = invocation.workflow_dispatcher
     with dispatcher._reader() as conn:
+        # A real non-success execution already owns its terminal proof. Do not
+        # compile the definition before allowing its original native/outer tail.
+        if invocation.commit_entered and not failed and cleanup is not None and cleanup.kind == 'safe':
+            from runtime.workflows.sequential_proof import _visit, _proof_evidence
+            selected = _visit(conn, dispatcher, invocation, require_active=False)
+            if selected is not None:
+                run, visit = selected
+                terminal = _proof_evidence(conn, run['id'], visit['id'], 'terminal')
+                if terminal is not None:
+                    _require((terminal['invocation_id'], terminal['task_id'], terminal['principal'], terminal['session_id']) ==
+                        (invocation.identity, invocation.task.id, invocation.agent, invocation.session_id), 'launch_failure_terminal_conflict')
+                    return False
         run, visit, _ = dispatcher._entry(conn, invocation.task.id)
         if run.get('engine_version', 1) != 2:
             return False
-        # Started attempts may use only authentic T via the existing tail.
-        if invocation.commit_entered and not failed and cleanup is not None and cleanup.kind == 'safe':
-            terminal = conn.execute("SELECT 1 FROM workflow_seq_evidence WHERE run_id=? AND visit_id=? AND kind='terminal'",
-                (run['id'], visit['id'])).fetchone()
-            if terminal is not None:
-                return False
         body = _body(invocation, run, visit, 'intent')
     reservation = invocation.move_reservation
     positive = (not invocation.commit_entered and not invocation.preparation_effects_entered
@@ -259,7 +272,7 @@ def settle_failure(invocation: Any, *, cleanup: Any, failed: bool, prepare_frame
             closed_proof(conn, current_run, current_visit, _ReadBudget())
         invocation.sequential_failure_settled = True
         invocation.sequential_failure_closed = True
-        invocation.store._live.pop(invocation.identity, None)
+        invocation.store.remove_live(invocation)
         dispatcher._launch_failure_owners.pop(invocation.task.id, None)
         dispatcher._advance_generic(run['id'], visit_id=visit['id'])
         continuation = getattr(invocation.orch, '_workflow_continuation', None)

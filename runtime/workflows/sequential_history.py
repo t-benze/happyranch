@@ -141,7 +141,8 @@ class SequentialHistory:
 
 def _require(condition: bool, code: str) -> None:
     if not condition:
-        raise ValueError('workflow_seq_' + code)
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        raise HistoryRefusal(code)
 
 
 def _bytes(value: object) -> bytes:

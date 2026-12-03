@@ -134,67 +134,74 @@ class WorkflowContinuation:
     async def callback_admission(self, task_id: str, decision: dict | None,
                                  *, status: str = 'completed') -> AsyncIterator[None]:
         """File-backed control discovery happens before the native write fence."""
-        capture, starts = None, None
-        prior = self.db.get_latest_task_result(task_id, self.db.get_task(task_id).assigned_agent,
-            self.db.get_task(task_id).current_session_id)
-        if decision and decision.get('action') == 'workflow_start' and 'workflows' in decision and prior is None:
-            from runtime.infrastructure.db.tasks import RetryClaim
-            from runtime.workflows.sequential_start import prepare_generic_batch, _policy, _require_runtime
-            from runtime.workflows.sequential_release import generic_start_catalog
-            task = self.db.get_task(task_id)
-            _require(status == 'completed', 'workflow_start_completed_required')
-            from runtime.workflows.sequential_start_discovery import read_start_source_v2
-            from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
-            budget = _ReadBudget()
-            with self.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-                read_start_source_v2(conn, self.org, task_id=task_id, principal=task.assigned_agent,
-                    session_id=task.current_session_id, budget=budget)
-            _require_runtime(self.org)
-            for command in decision['workflows']:
-                pin = command['definition']
-                compiled, = generic_start_catalog(pin['identity'] + '@' + str(pin['version']))
-                _require(compiled.pin.model_dump(mode='json') == pin, 'workflow_start_pin_conflict')
-            source = RetryClaim.from_task(task)
-            starts = (prepare_generic_batch(self.org, decision=_bytes(decision), source=source),
-                _policy(self.org, source))
-        if status == 'completed' and decision and decision.get('action') == 'workflow_control':
-            from runtime.workflows.sequential_control import prepare_control
-            from runtime.workflows.sequential_definition import compile_generic_definition
-            command = decision['workflow']
-            with self.db.coherent_read_view() as conn:
-                row = conn.execute('SELECT d.definition_bytes,d.source_digest FROM workflow_seq_runs r '
-                    'JOIN workflow_seq_definitions d ON d.id=r.definition_id '
-                    'WHERE r.id=? AND r.source_task_id=? AND r.engine_version=2',
-                    (command['run_id'], task_id)).fetchone()
-                _require(row is not None, 'workflow_run_not_owned')
-                compiled = compile_generic_definition(row[0], source_digest=row[1])
-            from runtime.workflows.authority import WorkflowAuthorityError
-            try:
-                capture = (compiled, prepare_control(self.org, command_bytes=_bytes(command), compiled=compiled))
-            except WorkflowAuthorityError:
-                raise ValueError('workflow_seq_workflow_authority_unavailable') from None
-        # Originals are attached inside the callback transaction and rolled
-        # back on refusal. Only its successful COMMIT publishes this handoff.
-        with ExitStack() as captures:
-            cancellations = {}
-            token = _control_capture.set((capture, captures, cancellations))
-            start_token = _start_capture.set(starts)
-            try:
-                yield
-                with self.db._lock:
-                    for result_id, handoff in cancellations.items():
-                        committed = self.db._conn.execute('SELECT 1 FROM workflow_seq_consumption_receipts WHERE result_id=?', (result_id,)).fetchone()
-                        if committed is not None:
-                            handoff['owners'].committed = True
-                            self._cancel_publications[result_id] = handoff
-                # A result consumer can run after native COMMIT but before
-                # this context resumes. Complete its pending Stop here too;
-                # the shared locked pop lets only one publisher take it.
-                for result_id in cancellations:
-                    self._publish_cancellation(result_id)
-            finally:
-                _control_capture.reset(token)
-                _start_capture.reset(start_token)
+        from contextlib import nullcontext
+        from runtime.workflows.sequential_refusals import observe_refusals
+        control = decision is not None and decision.get('action') == 'workflow_control'
+        observer = (observe_refusals(self.db, 'control', run_id=decision['workflow']['run_id'])
+            if control else nullcontext())
+        with observer:
+            capture, starts = None, None
+            prior = self.db.get_latest_task_result(task_id, self.db.get_task(task_id).assigned_agent,
+                self.db.get_task(task_id).current_session_id)
+            if decision and decision.get('action') == 'workflow_start' and 'workflows' in decision and prior is None:
+                from runtime.infrastructure.db.tasks import RetryClaim
+                from runtime.workflows.sequential_start import prepare_generic_batch, _policy, _require_runtime
+                from runtime.workflows.sequential_release import generic_start_catalog
+                task = self.db.get_task(task_id)
+                _require(status == 'completed', 'workflow_start_completed_required')
+                from runtime.workflows.sequential_start_discovery import read_start_source_v2
+                from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+                budget = _ReadBudget()
+                with self.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+                    read_start_source_v2(conn, self.org, task_id=task_id, principal=task.assigned_agent,
+                        session_id=task.current_session_id, budget=budget)
+                _require_runtime(self.org)
+                for command in decision['workflows']:
+                    pin = command['definition']
+                    compiled, = generic_start_catalog(pin['identity'] + '@' + str(pin['version']))
+                    _require(compiled.pin.model_dump(mode='json') == pin, 'workflow_start_pin_conflict')
+                source = RetryClaim.from_task(task)
+                starts = (prepare_generic_batch(self.org, decision=_bytes(decision), source=source),
+                    _policy(self.org, source))
+            if status == 'completed' and decision and decision.get('action') == 'workflow_control':
+                from runtime.workflows.sequential_control import prepare_control
+                from runtime.workflows.sequential_definition import compile_generic_definition
+                command = decision['workflow']
+                with self.db.coherent_read_view() as conn:
+                    row = conn.execute('SELECT d.definition_bytes,d.source_digest FROM workflow_seq_runs r '
+                        'JOIN workflow_seq_definitions d ON d.id=r.definition_id '
+                        'WHERE r.id=? AND r.source_task_id=? AND r.engine_version=2',
+                        (command['run_id'], task_id)).fetchone()
+                    _require(row is not None, 'workflow_run_not_owned')
+                    compiled = compile_generic_definition(row[0], source_digest=row[1])
+                from runtime.workflows.authority import WorkflowAuthorityError
+                try:
+                    capture = (compiled, prepare_control(self.org, command_bytes=_bytes(command), compiled=compiled))
+                except WorkflowAuthorityError as exc:
+                    from runtime.workflows.sequential_refusals import ControlAuthorityRefusal
+                    raise ControlAuthorityRefusal(exc) from None
+            # Originals are attached inside the callback transaction and rolled
+            # back on refusal. Only its successful COMMIT publishes this handoff.
+            with ExitStack() as captures:
+                cancellations = {}
+                token = _control_capture.set((capture, captures, cancellations))
+                start_token = _start_capture.set(starts)
+                try:
+                    yield
+                    with self.db._lock:
+                        for result_id, handoff in cancellations.items():
+                            committed = self.db._conn.execute('SELECT 1 FROM workflow_seq_consumption_receipts WHERE result_id=?', (result_id,)).fetchone()
+                            if committed is not None:
+                                handoff['owners'].committed = True
+                                self._cancel_publications[result_id] = handoff
+                    # A result consumer can run after native COMMIT but before
+                    # this context resumes. Complete its pending Stop here too;
+                    # the shared locked pop lets only one publisher take it.
+                    for result_id in cancellations:
+                        self._publish_cancellation(result_id)
+                finally:
+                    _control_capture.reset(token)
+                    _start_capture.reset(start_token)
 
     @contextmanager
     def writer_ownership(self, task_id: str):
@@ -528,13 +535,21 @@ class WorkflowContinuation:
 
     def settled(self, task_id: str) -> None:
         """Retry publication after the actual native close/release boundary."""
-        if not self.member_event(task_id):
-            self.wake(task_id)
+        from runtime.workflows.sequential_refusals import RolledBackRefusal, report
+        try:
+            if not self.member_event(task_id, settlement=True):
+                self.wake(task_id, settlement=True)
+        except RolledBackRefusal as exc:
+            report(exc)
 
-    def member_event(self, task_id: str, *, queue: Any = None) -> bool:
+    def member_event(self, task_id: str, *, queue: Any = None, settlement: bool = False) -> bool:
         """Postcommit native visit/carrier tail, without ordinary chain effects."""
         from runtime.infrastructure.workflow_task_ownership import selected_owner
-        with self.db.coherent_read_view() as conn:
+        from runtime.workflows.sequential_refusals import rollback_refusals
+        reader = self.db.coherent_read_view()
+        if settlement:
+            reader = rollback_refusals(self.db, reader)
+        with reader as conn:
             owner = selected_owner(conn, task_id, self.org.slug)
             if owner[0] not in ('seq_visit', 'seq_carrier'):
                 return False
@@ -550,14 +565,29 @@ class WorkflowContinuation:
             if row is None:
                 return False
             source_id = row[0]
-        return bool(self.wake(source_id, queue=queue))
+        return bool(self.wake(source_id, queue=queue, settlement=settlement))
 
-    def wake(self, task_id: str, *, queue: Any = None) -> bool | None:
-        """Return delivery, refusal, or None when no publication is needed."""
+    def wake(self, task_id: str, *, queue: Any = None, settlement: bool = False) -> bool | None:
+        """Return delivery, or None when no publication can be attempted.
+
+        A contained fence refusal returns None only for original settlement.
+        Other callers retain the refusal, so Pause cannot acknowledge release.
+        False means a queue refused delivery (possibly an already pending item).
+        """
         from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
-        terminal = fence_terminal_source(self.org, task_id)
-        drain_source_cancellations(self.org, task_id)
+        from runtime.workflows.sequential_refusals import RolledBackRefusal, report
+        try:
+            terminal = fence_terminal_source(self.org, task_id, settlement=True)
+        except RolledBackRefusal as exc:
+            report(exc)
+            # A refused new fence owns no Stop. Existing committed fences can
+            # still consume their original proofs in this same wake.
+            drain_source_cancellations(self.org, task_id, settlement=settlement)
+            if not settlement:
+                raise
+            return None
+        drain_source_cancellations(self.org, task_id, settlement=settlement)
         if terminal:
             return None
         task = self.db.get_task(task_id)

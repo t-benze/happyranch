@@ -340,6 +340,20 @@ class SequentialDispatcher:
                and invocation is invocation.store._live.get(invocation.identity))
         return invocation
 
+    def _terminal_facts(self, invocation: Any) -> dict | None:
+        """Select engine-2 receipt capture; retained engine-1 keeps its observer.
+
+        This keyed lookup only routes the observation. The proof writers still
+        authenticate the original invocation and durable selected visit.
+        """
+        with self._reader() as conn:
+            kind, visit_id, _ = selected_owner(conn, invocation.task.id, self.org.slug)
+            _check(kind == 'seq_visit')
+            row = conn.execute('SELECT engine_version FROM workflow_seq_runs WHERE id='
+                '(SELECT run_id FROM workflow_seq_visits WHERE id=?)', (visit_id,)).fetchone()
+            _check(row is not None)
+        return getattr(invocation, 'native_terminal_capture' if row[0] == 2 else 'native_terminal_observation', None)
+
     @asynccontextmanager
     async def callback_admission(self, task_id: str) -> AsyncIterator[Any]:
         with self._reader() as conn:
@@ -450,17 +464,23 @@ class SequentialDispatcher:
             return bool(result is not None and (result['task_id'], result['agent'], result['session_id']) ==
                         (task_id, agent, session_id) and completion_result_payload_matches(result, **payload))
 
+    def terminal_proof_first(self, invocation: Any, outcome: Any, *, expected_request: Any) -> bool:
+        from runtime.workflows.sequential_proof import terminal_proof
+        return terminal_proof(self, invocation, outcome, expected_request=expected_request)
+
     def terminal(self, task_id: str, agent: str, session_id: str, outcome: Any, *, expected_request: Any = None) -> None:
         invocation = self._invocation(task_id, session_id)
         _check(invocation.agent == agent)
+        if self.terminal_proof_first(invocation, outcome, expected_request=expected_request):
+            return
         request = getattr(invocation, 'coding_request', None)
         running = getattr(invocation, 'coding_running', None)
         # D6: same original request/attempt gate and line-parallel safe predicate.
         _check(request is not None and outcome is not None and outcome.request is expected_request
                and expected_request is request and outcome.attempt == 0)
-        terminal = getattr(invocation, 'native_terminal_observation', None)
+        terminal = self._terminal_facts(invocation)
         if type(terminal) is not dict:
-            return  # Encoding failure cannot produce visit terminal/outer proof.
+            return  # An unobserved end cannot produce visit terminal/outer proof.
         receipt = terminal.get('receipt')
         _check(receipt is None or receipt['terminal_reason'] == outcome.terminal_reason.value)
         host = dict(handle_id=None if running is None else running.token,
@@ -477,15 +497,9 @@ class SequentialDispatcher:
             return  # D9: native owner retains uncertainty; never fabricate a held result.
         _check(running.request_id == request.logical_id and request.org == self.org.slug
                and request.agent_id == agent and request.retry_attempt == 0)
-        with self._reader() as conn:
-            observed, _, _ = self._entry(conn, task_id)
-        if observed.get('engine_version', 1) == 2:
-            from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
-            fence_terminal_source(self.org, observed['source_task_id'])
         with self._writer() as conn:
             run, visit, _ = self._entry(conn, task_id)
-            cancelling = run.get('engine_version', 1) == 2 and run['progress'] == 'cancelling'
-            if _cancelled(conn, run, visit) and not cancelling:
+            if _cancelled(conn, run, visit):
                 return
             _check((visit['principal'], visit['session_id']) == (agent, session_id))
             result = _discover_result(conn, visit)
@@ -503,17 +517,6 @@ class SequentialDispatcher:
             existing = _evidence(conn, run['id'], visit['id'], 'terminal')
             if existing is not None:
                 _check(existing == body)
-                return
-            if run.get('engine_version', 1) == 2:
-                now = datetime.now(timezone.utc).isoformat()
-                conn.execute('UPDATE tasks SET status=CASE WHEN status=\'cancelled\' THEN status ELSE ? END,'
-                    'completed_at=COALESCE(completed_at,?),updated_at=?,block_kind=NULL WHERE id=?',
-                    ('completed' if classification == 'success' else 'failed', now, now, task_id))
-                if not cancelling:
-                    conn.execute("UPDATE workflow_seq_runs SET progress='result_pending_settlement' WHERE id=?", (run['id'],))
-                _evidence(conn, run['id'], visit['id'], 'terminal', body)
-                validate_selected_run_uncommitted(conn, org_slug=self.org.slug, run_id=run['id'], scope='evidence',
-                    evidence_ids=(_evidence_id(run['id'], visit['id'], 'terminal'),))
                 return
             repository_blocked = classification == 'blocked' and self._repository_held(conn, run, visit)
             if classification in ('success', 'failed') or repository_blocked:
@@ -547,18 +550,21 @@ class SequentialDispatcher:
                 and not release_disposition['owner_live'] and not release_disposition['cleanup_failed']
                 and (not release_disposition['possible_launch'] or release_disposition['quiescent']))
         tracker_clear = self.org.sessions.get_active(invocation.task.id, invocation.agent) is None
-        safe = safe and tracker_clear and type(getattr(invocation, 'native_terminal_observation', None)) is dict
+        safe = safe and tracker_clear
         if not safe:
             return
         _check(native_entry['id'] == invocation.identity and native_entry['task_id'] == invocation.task.id
                and native_entry['agent'] == invocation.agent and native_entry['session_id'] == invocation.session_id
                and native_entry['owner'] == invocation.owner)
+        from runtime.workflows.sequential_proof import _visit
         with self._reader() as conn:
-            run, visit, compiled = self._entry(conn, invocation.task.id)
-        if run.get('engine_version', 1) == 2:
-            from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
-            fence_terminal_source(self.org, run['source_task_id'])
-            self._generic_outer_settled(invocation, run, visit, compiled, native_entry, tracker_clear)
+            selected = _visit(conn, self, invocation, require_active=False)
+        if selected is not None:
+            if type(getattr(invocation, 'native_terminal_capture', None)) is dict:
+                run, visit = selected
+                self._generic_outer_settled(invocation, run, visit, None, native_entry, tracker_clear)
+            return
+        if type(self._terminal_facts(invocation)) is not dict:
             return
         result_id = None
         with self._writer() as conn:
@@ -1379,43 +1385,53 @@ class SequentialDispatcher:
 
     def _generic_outer_settled(self, invocation: Any, run: dict, visit: dict, compiled: Any,
                                native_entry: dict, tracker_clear: bool) -> None:
-        with self._writer() as conn:
-            run, visit, compiled = self._entry(conn, invocation.task.id)
-            if run['state'] != 'running' or (_cancelled(conn, run, visit) and run['progress'] != 'cancelling'):
-                return
-            terminal = _evidence(conn, run['id'], visit['id'], 'terminal')
-            if terminal is None:
-                return
-            _check(terminal['invocation_id'] == invocation.identity
-                and (terminal['task_id'], terminal['principal'], terminal['session_id']) ==
-                    (invocation.task.id, invocation.agent, invocation.session_id))
-            _evidence(conn, run['id'], visit['id'], 'outer', dict(format='workflow-sequential-outer@1',
-                invocation_id=invocation.identity, task_id=invocation.task.id, principal=invocation.agent,
-                session_id=invocation.session_id, callback=terminal['callback'], positive=True,
-                tracker_clear=tracker_clear, native_phase=native_entry['phase'], close_removed=True,
-                release_removed=True, release_owner=invocation.identity, execution_unknown=False))
-            validate_selected_run_uncommitted(conn, org_slug=self.org.slug, run_id=run['id'], scope='evidence',
-                evidence_ids=(_evidence_id(run['id'], visit['id'], 'outer'),))
-        # Positive outer COMMIT precedes fresh authority and the finish writer.
-        if run['progress'] == 'cancelling':
-            from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
-            capture = self.org.workflow_authority.capture_admission()
-            with self.org.workflow_authority.admission_writer(capture) as conn:
-                run, _, compiled = self._entry(conn, invocation.task.id)
-                if run['state'] == 'running' and run['progress'] == 'cancelling':
-                    finish_cancel_and_wake_uncommitted(conn, self.org.db, org_slug=self.org.slug,
-                        run=run, compiled=compiled, authority=self.org.workflow_authority, capture=capture)
-            continuation = getattr(self.org.orchestrator, '_workflow_continuation', None)
-            if continuation is not None:
-                continuation.wake(run['source_task_id'])
+        from runtime.workflows.sequential_proof import outer_proof
+        selected = outer_proof(self, invocation, native_entry, tracker_clear)
+        if selected is None:
             return
-        self._advance_generic(run['id'], visit_id=visit['id'])
+        from runtime.workflows.sequential_refusals import RolledBackRefusal, report, rollback_refusals, capture_admission
+        from runtime.workflows.sequential_refusals import observe_refusals
+        with observe_refusals(self.org.db, 'proof_seam', run_id=selected[0]['id']):
+            try:
+                # The fence may refuse, but cannot roll back either original proof.
+                run, visit = selected
+                from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
+                fence_terminal_source(self.org, run['source_task_id'], settlement=True)
+                with rollback_refusals(self.org.db, self._reader()) as conn:
+                    run, visit, compiled = self._entry(conn, invocation.task.id)
+                # Positive outer COMMIT precedes fresh authority and the finish writer.
+                if run['progress'] == 'cancelling':
+                    from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
+                    capture = capture_admission(self.org.workflow_authority)
+                    with rollback_refusals(self.org.db, self.org.workflow_authority.admission_writer(capture)) as conn:
+                        run, _, compiled = self._entry(conn, invocation.task.id)
+                        if run['state'] == 'running' and run['progress'] == 'cancelling':
+                            finish_cancel_and_wake_uncommitted(conn, self.org.db, org_slug=self.org.slug,
+                                run=run, compiled=compiled, authority=self.org.workflow_authority, capture=capture)
+                    continuation = getattr(self.org.orchestrator, '_workflow_continuation', None)
+                    if continuation is not None:
+                        continuation.wake(run['source_task_id'], settlement=True)
+                    return
+                from runtime.workflows.sequential_refusals import _original_settlement
+                token = _original_settlement.set(True)
+                try:
+                    self._advance_generic(run['id'], visit_id=visit['id'])
+                finally:
+                    _original_settlement.reset(token)
+            except RolledBackRefusal as exc:
+                report(exc, db=self.org.db, run_ids=(run['id'],))
 
     def _advance_generic(self, run_id: str, *, visit_id: str) -> Any:
+        from runtime.workflows.sequential_refusals import rollback_refusals, capture_admission, _original_settlement
+        settlement = _original_settlement.get()
         async def advance() -> None:
-            capture = self.org.workflow_authority.capture_admission()
+            capture = (capture_admission(self.org.workflow_authority) if settlement else
+                self.org.workflow_authority.capture_admission())
             async with self.org.workflow_authority._async_writer_lock, self.org.teams_lock, self.org.db_lock:
-                with self.org.workflow_authority.admission_writer(capture) as conn:
+                writer = self.org.workflow_authority.admission_writer(capture)
+                if settlement:
+                    writer = rollback_refusals(self.org.db, writer)
+                with writer as conn:
                     result = self._accept_generic_uncommitted(conn, run_id=run_id, visit_id=visit_id, capture=capture)
                 if result is not None:
                     self.notify_queued(result, self.org.orchestrator._queue)

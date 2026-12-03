@@ -303,6 +303,10 @@ def _engine_rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,
     metadata = tuple(_structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
         ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'), ('cid',), budget, (table,)))
     columns = tuple(row[1] for row in metadata if row[1] not in omit)
+    if table == 'task_pause_controls':
+        from runtime.workflows._read_exhaustion import journal_charge
+        with journal_charge(budget):
+            return list(_selected_rows(conn, table, metadata, budget, columns=columns, where=where, args=args))
     return list(_selected_rows(conn, table, metadata, budget, columns=columns, where=where, args=args))
 
 

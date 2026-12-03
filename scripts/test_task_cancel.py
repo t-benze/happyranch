@@ -119,6 +119,55 @@ async def test_cancel_subtree_notifies_only_topmost_node(org_client: OrgClient, 
     wake.assert_called_once_with(org.orchestrator, "TASK-child")
 
 
+@pytest.mark.parametrize("cascade", [True, False])
+async def test_ordinary_cancel_walk_has_no_family_count_ceiling(org_client: OrgClient, cascade: bool) -> None:
+    org, client = org_client
+    seed(org)
+    descendants = {f"TASK-wide-{index:03d}" for index in range(512)}
+    for task_id in sorted(descendants):
+        org.db.insert_task(TaskRecord(id=task_id, parent_task_id="TASK-child", brief="Synthetic wide branch"))
+    parent = org.db.get_task("TASK-parent")
+    expected = {"TASK-child"} | (descendants if cascade else set())
+    response = await client.post(f"{PREFIX}/tasks/TASK-child/cancel", json={"cascade": cascade})
+    assert response.status_code == 200, response.text
+    assert set(response.json()["cancelled"]) == expected
+    assert org.db.get_task("TASK-parent") == parent
+    for task_id in descendants | {"TASK-child"}:
+        task = org.db.get_task(task_id)
+        assert task.status == (TaskStatus.CANCELLED if task_id in expected else TaskStatus.PENDING)
+        assert (task.cancelled_at is not None) == (task_id in expected)
+        assert [row["action"] for row in org.db.get_audit_logs(task_id)] == (
+            ["task_cancelled"] if task_id in expected else [])
+    assert queued(org) == [(org.slug, "TASK-parent", None)]
+
+
+@pytest.mark.parametrize("inside", [False, True])
+async def test_ordinary_cancel_authenticates_only_walked_owners(org_client: OrgClient, inside: bool) -> None:
+    org, client = org_client
+    seed(org)
+    org.db.insert_task(TaskRecord(id="TASK-damaged", parent_task_id="TASK-child" if inside else "TASK-parent",
+                                 brief="Synthetic damaged ownership"))
+    conn = org.db._conn
+    conn.execute("DELETE FROM workflow_task_ownership WHERE task_id='TASK-damaged'")
+    conn.commit()
+    before = tuple(conn.iterdump())
+    damaged = org.db.get_task("TASK-damaged")
+    response = await client.post(f"{PREFIX}/tasks/TASK-child/cancel", json={})
+    if inside:
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == dict(code="sequential_cancellation_reconciliation_required",
+                                                cause="unclassified", journal_bytes=0)
+        assert tuple(conn.iterdump()) == before
+        assert queued(org) == []
+    else:
+        assert response.status_code == 200, response.text
+        assert response.json()["cancelled"] == ["TASK-child"]
+        assert org.db.get_task("TASK-child").status == TaskStatus.CANCELLED
+        assert org.db.get_task("TASK-parent").status == TaskStatus.IN_PROGRESS
+        assert queued(org) == [], "the unselected live sibling still holds the parent"
+    assert org.db.get_task("TASK-damaged") == damaged
+
+
 async def test_cancel_root_never_notifies_descendant_parents(org_client: OrgClient) -> None:
     org, client = org_client
     seed(org)
@@ -247,9 +296,26 @@ async def test_refused_mixed_cancel_rolls_back_without_wake(org_client: OrgClien
     assert queued(org) == []
 
 
-@pytest.mark.parametrize('boundary', ['discovery', 'mixed', 'selected', 'ancestor', 'definition'])
+@pytest.mark.parametrize('boundary,kind,expected_cause,expected_bytes', [
+    ('discovery', 'journal', 'root_journal_exhausted', 579),
+    ('discovery', 'other_read', 'call_budget_exhausted', 123),
+    ('discovery', 'unlisted', 'unclassified', 0),
+    ('mixed', 'journal', 'root_journal_exhausted', 579),
+    ('mixed', 'other_read', 'call_budget_exhausted', 123),
+    ('mixed', 'unlisted', 'unclassified', 0),
+    ('mixed', 'authority', 'authority_unavailable', 0),
+    ('selected', 'journal', 'root_journal_exhausted', 579),
+    ('selected', 'other_read', 'call_budget_exhausted', 123),
+    ('selected', 'unlisted', 'unclassified', 0),
+    ('selected', 'authority', 'authority_unavailable', 0),
+    ('ancestor', 'journal', 'root_journal_exhausted', 579),
+    ('ancestor', 'other_read', 'call_budget_exhausted', 123),
+    ('ancestor', 'unlisted', 'unclassified', 0),
+    ('definition', 'definition', 'history_invalid', 0),
+])
 async def test_cancel_reconciliation_logs_cause(
     org_client: OrgClient, caplog: pytest.LogCaptureFixture, boundary: str,
+    kind: str, expected_cause: str, expected_bytes: int,
 ) -> None:
     org, client = org_client
     seed(org, child_status=TaskStatus.CANCELLED if boundary == 'selected' else TaskStatus.PENDING)
@@ -277,11 +343,20 @@ async def test_cancel_reconciliation_logs_cause(
         conn.commit()
     before = org.db.get_task(target)
     snapshot = tuple(conn.iterdump())
-    error = ValueError(private)
-    if boundary in ('mixed', 'selected'):
+    error = type(private, (ValueError,), {})(private)
+    if kind == 'authority':
         from runtime.workflows.authority import WorkflowAuthorityError
         error = WorkflowAuthorityError('synthetic_authority_refusal')
-    error.__cause__ = TypeError(private)
+    elif kind in ('journal', 'other_read'):
+        from runtime.workflows._read_exhaustion import ReadExhaustion
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        meter = SimpleNamespace(_journal_charge=kind == 'journal', _journal_bytes=123,
+            _journal_start=0, consumed=456)
+        error = HistoryRefusal('read_bytes_exhausted')
+        error.__cause__ = ReadExhaustion(private, meter, 'bytes', 1024, 1)
+        error.__cause__.__cause__ = TypeError(private)
+    else:
+        error.__cause__ = TypeError(private)
     targets = {
         'discovery': 'runtime.workflows.sequential_mixed_cancel.has_sequential_descendant',
         'mixed': 'runtime.workflows.sequential_mixed_cancel.cancel_mixed',
@@ -297,17 +372,22 @@ async def test_cancel_reconciliation_logs_cause(
                                       return_value=boundary == 'mixed'))
         if boundary != 'definition':
             stack.enter_context(patch(targets[boundary], side_effect=error))
+        stops = stack.enter_context(patch.object(org.sessions, 'iter_task_cancel_controls'))
+        kills = stack.enter_context(patch('runtime.orchestrator.run_step._kill_jobs_for_terminating_task'))
         response = await client.post(f'{PREFIX}/tasks/{target}/cancel', json={})
+    stops.assert_not_called()
+    kills.assert_not_called()
     code = 'sequential_cancellation_reconciliation_required'
-    assert response.status_code == 409 and response.json()['detail'] == {'code': code}
+    assert response.status_code == 409 and response.json()['detail'] == {
+        'code': code, 'cause': expected_cause, 'journal_bytes': expected_bytes}
     records = [record for record in caplog.records if code in record.getMessage()]
     assert len(records) == 1
     assert target in records[0].getMessage()
     assert private not in caplog.text and 'input_value=' not in caplog.text
-    categories = ('SequentialContractError', 'ValidationError') if boundary == 'definition' else (type(error).__name__, 'TypeError')
-    assert all(category in caplog.text for category in categories)
-    if boundary in ('mixed', 'selected'):
-        assert 'synthetic_authority_refusal' in caplog.text
+    assert f'cause={expected_cause} journal_bytes={expected_bytes}' in records[0].getMessage()
+    for category in (type(error).__name__, 'TypeError', 'SequentialContractError', 'ValidationError',
+                     'HistoryRefusal', 'ReadExhaustion', 'WorkflowAuthorityError', 'synthetic_authority_refusal'):
+        assert category not in caplog.text
     assert records[0].exc_info is None and records[0].stack_info is None
     assert 'Traceback' not in caplog.text
     assert org.db.get_task(target) == before
@@ -315,9 +395,15 @@ async def test_cancel_reconciliation_logs_cause(
     assert queued(org) == []
 
 
-@pytest.mark.parametrize('corruption', ['partial', 'foreign', 'layout', 'row'])
+@pytest.mark.parametrize('corruption,expected_cause,expected_bytes', [
+    ('partial', 'unclassified', 0),
+    ('foreign', 'unclassified', 0),
+    ('layout', 'unclassified', 0),
+    ('row', 'history_invalid', 0),
+])
 async def test_cancel_refuses_corrupt_final_storage(
     org_client: OrgClient, corruption: str, caplog: pytest.LogCaptureFixture,
+    expected_cause: str, expected_bytes: int,
 ) -> None:
     from runtime.infrastructure.workflow_schema import _read_workflow_schema, _coding_document_exclusions
 
@@ -348,11 +434,158 @@ async def test_cancel_refuses_corrupt_final_storage(
     assert tuple(conn.iterdump()) == before
     response = await client.post(f'{PREFIX}/tasks/TASK-child/cancel', json={})
     assert response.status_code == 409, response.text
-    assert response.json()['detail']['code'] == 'sequential_cancellation_reconciliation_required'
+    assert response.json()['detail'] == {'code': 'sequential_cancellation_reconciliation_required',
+        'cause': expected_cause, 'journal_bytes': expected_bytes}
     records = [record for record in caplog.records if 'sequential_cancellation_reconciliation_required' in record.getMessage()]
     assert len(records) == 1 and records[0].exc_info is None and records[0].stack_info is None
-    assert 'ValueError' in records[0].getMessage()
+    assert f'cause={expected_cause} journal_bytes={expected_bytes}' in records[0].getMessage()
+    assert 'ValueError' not in caplog.text and 'HistoryRefusal' not in caplog.text
+    assert 'authority_code=' not in caplog.text and cause not in caplog.text
+    assert 'input_value=' not in caplog.text
     assert 'TASK-child' in records[0].getMessage() and 'Traceback' not in caplog.text
     assert org.db.get_task('TASK-child') == task
     assert tuple(conn.iterdump()) == before
     assert queued(org) == []
+
+
+async def test_cancel_diagnostic_cli_and_openapi(org_client: OrgClient) -> None:
+    """Independent transport contracts: CLI shows fields and OpenAPI declares them."""
+    import argparse
+    import io
+    from contextlib import redirect_stdout
+    from cli.commands.tasks import cmd_cancel
+
+    _, client = org_client
+    detail = dict(code='sequential_cancellation_reconciliation_required',
+                  cause='root_journal_exhausted', journal_bytes=579)
+    response = httpx.Response(409, json={'detail': detail})
+    output = io.StringIO()
+    with patch('cli.commands.tasks.OpcClient.from_env') as connect, patch(
+            'cli.commands.tasks.resolve_org_slug', return_value='alpha'), patch(
+            'cli.commands.tasks._shared._fetch_available_orgs', return_value=['alpha']):
+        connect.return_value.post.return_value = response
+        with redirect_stdout(output), pytest.raises(SystemExit) as exit_status:
+            cmd_cancel(argparse.Namespace(org='alpha', task_id='TASK-child',
+                rationale='Synthetic diagnostic refusal', no_cascade=False, as_agent=None))
+        assert exit_status.value.code == 1
+        connect.return_value.post.assert_called_once()
+    assert 'root_journal_exhausted' in output.getvalue() and '579' in output.getvalue()
+    schema = (await client.get('/openapi.json')).json()
+    conflict = schema['paths']['/api/v1/orgs/{slug}/tasks/{task_id}/cancel']['post']['responses']['409']
+    assert conflict['content']['application/json']['schema']['$ref'] == '#/components/schemas/CancelConflictResponse'
+    models = schema['components']['schemas']
+    assert set(models['RefusalCause']['enum']) == {
+        'root_journal_exhausted', 'call_budget_exhausted', 'call_deadline_exceeded',
+        'native_obligation_unsettled', 'history_allowance_exhausted', 'history_invalid', 'authority_unavailable'}
+    assert 'cause' in models['CancelConflictDetail']['properties']
+    assert models['CancelConflictDetail']['properties']['journal_bytes']['anyOf'][0] == {
+        'minimum': 0, 'type': 'integer'}
+
+
+@pytest.mark.parametrize('kind,expected', [('history', 'history_invalid'), ('unlisted', 'unclassified'),
+    ('authority', 'authority_unavailable')])
+async def test_control_refusal_diagnostics(
+    org_client: OrgClient, caplog: pytest.LogCaptureFixture, kind: str, expected: str,
+) -> None:
+    from scripts.test_thread_startup_release import NativeTerminalSettlementTests
+    from runtime.orchestrator.task_pause import TaskInvocation
+    from runtime.workflows.sequential_refusals import HistoryRefusal
+
+    org, client = org_client
+    org.db.insert_task(TaskRecord(id='TASK-terminal', assigned_agent='manager', team='retiring', brief='Synthetic source'))
+    source = TaskInvocation(org.orchestrator, org.db.get_task('TASK-terminal'), 'manager', 'control-session')
+    source.prepare()
+    assert source.commit()
+    ids, = NativeTerminalSettlementTests().start_source(org, source)
+    org.sessions.set_active(source.task.id, source.agent, source.session_id)
+    run = org.db.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (ids.run_id,)).fetchone()
+    command = dict(format='workflow-sequential-control@2', run_id=ids.run_id,
+        operation_key='diagnostic-control', expected_cas=run['cas'], expected_held_event_id=None,
+        action='cancel', reason='Synthetic refusal')
+    private = 'workflow_synthetic_private_control_token'
+    error = HistoryRefusal('digest_invalid') if kind == 'history' else ValueError(private)
+    if kind == 'authority':
+        from runtime.workflows.authority import WorkflowAuthorityError
+        error = WorkflowAuthorityError('sequential_authority_denied')
+    error.__cause__ = RuntimeError(private)
+    before = tuple(org.db._conn.iterdump())
+    with patch('runtime.workflows.sequential_control.prepare_control', side_effect=error) as seam:
+        response = await client.post(f'{PREFIX}/tasks/TASK-terminal/completion', json=dict(
+            agent='manager', session_id='control-session', status='completed', output_summary='Synthetic', confidence=80,
+            decision=dict(action='workflow_control', workflow=command)))
+    assert seam.call_count == 1, response.text
+    assert response.status_code == 409, response.text
+    code = {'authority': 'workflow_seq_workflow_authority_unavailable',
+        'history': 'workflow_seq_digest_invalid', 'unlisted': 'workflow_callback_unavailable'}[kind]
+    # Existing typed code remains as emitted by this route.
+    assert response.json()['detail'] == {'code': code, 'cause': expected, 'journal_bytes': 0}
+    records = [r for r in caplog.records if r.getMessage().startswith('control_refused')]
+    assert len(records) == 1 and records[0].getMessage() == f'control_refused cause={expected} journal_bytes=0'
+    assert private not in response.text + caplog.text and 'Traceback' not in caplog.text
+    assert records[0].exc_info is None
+    assert tuple(org.db._conn.iterdump()) == before and queued(org) == []
+    # A projection reads process memory; a fresh process/DB object has no cache.
+    from runtime.workflows.sequential_refusals import latest
+    assert latest(org.db, dict(run)) == {'cause': expected, 'journal_bytes': 0}
+
+
+@pytest.mark.parametrize('surface', ['terminal_source_fence', 'cancellation_tail'])
+@pytest.mark.parametrize('kind,expected', [('history', 'history_invalid'), ('unlisted', 'unclassified')])
+async def test_cancellation_seam_diagnostics(
+    org_client: OrgClient, caplog: pytest.LogCaptureFixture, surface: str, kind: str, expected: str,
+) -> None:
+    from scripts.test_thread_startup_release import NativeTerminalSettlementTests
+    from runtime.orchestrator.task_pause import TaskInvocation
+    from runtime.workflows.sequential_refusals import HistoryRefusal, diagnostic
+    from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
+    from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+
+    org, client = org_client
+    org.db.insert_task(TaskRecord(id='TASK-terminal', assigned_agent='manager', team='retiring', brief='Synthetic source'))
+    source = TaskInvocation(org.orchestrator, org.db.get_task('TASK-terminal'), 'manager', 'seam-session')
+    source.prepare()
+    assert source.commit()
+    ids, = NativeTerminalSettlementTests().start_source(org, source)
+    private = 'synthetic-private-cancellation-seam-token'
+    error = HistoryRefusal('digest_invalid') if kind == 'history' else ValueError(private)
+    error.__cause__ = RuntimeError(private)
+    if surface == 'terminal_source_fence':
+        org.db.update_task(source.task.id, status=TaskStatus.FAILED)
+        path = 'runtime.workflows.sequential_mixed_cancel._cancel_captured'
+        invoke = fence_terminal_source
+    else:
+        path = 'runtime.workflows.sequential_cancellation_tail._engine_rows'
+        invoke = drain_source_cancellations
+    before = tuple(org.db._conn.iterdump())
+    with patch(path, side_effect=error) as seam, patch.object(org.sessions, 'iter_task_cancel_controls') as stops:
+        with pytest.raises(type(error)) as caught:
+            invoke(org, source.task.id)
+    assert caught.value is error, 'diagnostics must not swallow or replace a propagating refusal'
+    seam.assert_called_once()
+    stops.assert_not_called()
+    assert tuple(org.db._conn.iterdump()) == before and queued(org) == []
+    records = [r for r in caplog.records if r.getMessage().startswith(surface + '_refused')]
+    assert len(records) == 1 and records[0].getMessage() == f'{surface}_refused cause={expected} journal_bytes=0'
+    assert private not in caplog.text and 'Traceback' not in caplog.text and records[0].exc_info is None
+    row = dict(org.db.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (ids.run_id,)).fetchone())
+    from runtime.workflows.sequential_refusals import latest
+    assert latest(org.db, row) == {'cause': expected, 'journal_bytes': 0}
+    assert (diagnostic(error) is None) == (kind == 'unlisted')
+    response = await client.get(f'{PREFIX}/workflows/sequential/views/v2/runs/{ids.run_id}')
+    assert response.status_code == 200, response.text
+    assert response.json()['latest_refusal'] == {'cause': expected, 'journal_bytes': 0}
+    # Successful original per-run writer supersedes the observed version.
+    import time
+    from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+    from runtime.workflows.sequential_definition import compile_generic_definition
+    pin = org.db.execute('SELECT definition_bytes,source_digest FROM workflow_seq_definitions '
+        'WHERE id=?', (row['definition_id'],)).fetchone()
+    compiled = compile_generic_definition(pin[0], source_digest=pin[1])
+    capture = org.workflow_authority.capture_admission()
+    with org.workflow_authority.admission_writer(capture) as writer:
+        native_cancel_fence_uncommitted(writer, org.db, org_slug=org.slug, run_id=ids.run_id,
+            compiled=compiled, authority=org.workflow_authority, capture=capture,
+            origin='founder_cancel', deadline=time.monotonic() + 5, native_pending=False)
+    response = await client.get(f'{PREFIX}/workflows/sequential/views/v2/runs/{ids.run_id}')
+    assert response.status_code == 200, response.text
+    assert response.json()['latest_refusal'] is None

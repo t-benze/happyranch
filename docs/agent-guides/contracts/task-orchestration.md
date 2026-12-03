@@ -549,6 +549,9 @@ refusals before selection. `notify_returned` retains its complete validation.
 
 ## U3e-1a selected-run cancellation
 
+This section describes the retained engine-1 selected-run path. Pure engine-2
+family, source and member selection follows the targeted contract below.
+
 The existing authenticated task-cancel route retains unknown-task 404 ordering
 and its original post-COMMIT tail. A direct nonterminal sequential source,
 carrier or current visit uses the selected-run cancellation owner and never
@@ -628,9 +631,90 @@ count/digest summaries; `survivors == []` remains true only for an actually empt
 collection. The existing 16,384-byte native metadata ceiling is unchanged.
 Encoding errors clear any previous attempt's observation to `None` and are logged.
 They cannot interrupt failed-cleanup handling, reservation terminal settlement or
-the journal phase write: those use the actual full receipt. Missing encoding
-cannot provide positive source, visit or cancellation evidence. It does not
-change cleanup recovery's full-model inspection or repair earlier lost proofs.
+the journal phase write: those use the actual full receipt. Original engine-2
+visit terminal evidence commits before capture, diagnostic encoding or journal
+phase writes. It authenticates the live original request/attempt/handle and
+selected visit by key, and encodes only the five stored receipt fields. Its
+transaction reads no source status, ancestors, definition, history or journal;
+it retains the native task/progress projections and original evidence bytes.
+The source-outer predicate reads a separate small capture taken before encoding:
+the current request/attempt, terminal reason, cleanup-error presence and five
+receipt fields (backend, terminal reason, cleanup status, quiescence and survivor
+emptiness). A diagnostic failure alone therefore cannot prevent positive
+proof for a clean actual receipt. Unsafe or missing receipts still provide no
+positive proof, and both captures clear any previous attempt first. Retained
+engine-1 and cancellation evidence keep their diagnostic requirements. Cleanup
+recovery's full-model inspection and earlier lost proofs remain unchanged.
+
+A terminal-proof write failure still runs the current receipt capture, native
+failed-cleanup handling, move-reservation terminal step, journal phase, tracker
+clear and root worktree batch exactly once. The original proof exception reaches
+the host even if a later tail step raises; the host retains its failed-cleanup
+handling, including for `BaseException`. This error is not a contained business
+refusal, and cannot authorize a positive outer proof. An unobserved (`None`)
+outcome clears both captures. Outer settlement returns quietly without writing
+when the run is Held, Finished or cancelled, or the visit is no longer the active
+selected running visit, including prelaunch Held refusals. Active visits retain
+strict native task/principal/session and original terminal-proof identity checks;
+an exact repeated settlement keeps the first proof bytes.
+
+After the original proofs commit, engine-2 settlement contains only typed
+refusals certified by the business transaction owner after rollback, before any
+Stop publication. This applies to source fencing, finish/accept, source release
+validation and the original continuation tail. The cause vocabulary is owned by
+`runtime/workflows/sequential_refusals.py`: `root_journal_exhausted`,
+`call_budget_exhausted`, `call_deadline_exceeded`, `native_obligation_unsettled`,
+`history_allowance_exhausted`, `history_invalid`, `authority_unavailable`.
+Meter causes use typed causal attribution, including the journal's existing
+charged bytes; history damage is distinct from exhaustion. The proof-seam and
+sweep diagnostics emit a closed cause and integer journal charge, never exception
+text. Unlisted exceptions report `unclassified` and gain no containment authority.
+A contained refusal keeps both proofs and this original session's clean close;
+it cannot accept, finish, launch or clear somebody else's native obligation.
+Database failures without typed meter attribution, unexpected errors and failures
+at/after COMMIT, control delivery or owner sealing retain their prior handling.
+The proof writer itself is always outside containment. Other refusal surfaces
+now carry the same safe cause/count. Pure engine-2 family cancellation uses
+selected downward paths plus reached run families, preserving point-stop and
+terminal dependency refusals. A selected visit expands its carrier and sibling
+visits without stamping the shared source or other runs; a selected wait-set
+source includes all its batches. Full selected native rows feed original-owner
+capture; selected-task lookups replace global live-invocation scans.
+Selected native callback metadata, including older source results, still
+validates through its existing discriminator and saved-Start recognition.
+Planning is read-only under its original savepoint and schema/change guards.
+Status-conditional native stamps check row counts. Each run's fence owns a fresh
+post-lock deadline outside the task walk. Every fence precedes the request's
+stamps and owners in the same transaction; Stop is published after COMMIT.
+Retained, engine-1 and old-layout families keep the existing path, selected
+before mutation, with no error-triggered fallback. Unrelated whole-family damage
+is no longer certified by a pure engine-2 cancel, and several run fences may
+hold the writer beyond five seconds total. The run cap, native journals and
+run replay of the source's history remain unchanged until their later PRs.
+Member-only capture uses the same lookup for exactly its carrier and visits;
+source, sibling runs and ordinary descendants remain outside that native set.
+A state/selection/observation change is not damaged history: only explicitly
+classified SequentialRefusal codes gain containment. A cancelled run's committed
+finish invokes the continuation in original-settlement mode, including other
+already-fenced runs. Outside original settlement, a refused source fence escapes
+after that drain; Pause retains its pending release marker instead of treating
+the refusal as absent publication work.
+
+For an authenticated closed visit whose source is terminal and whose run has no
+cancel fence yet, the sweep reports `waiting for source fence` and enters no
+acceptance path. A certified refusal of a terminal-source fence still allows the
+same wake to drain that source's already-fenced runs from their original proofs.
+Unfenced members stay unfinished; no source wake or new acceptance follows that
+refusal. Unexpected and post-commit fence failures retain their handling.
+
+Non-success original executions (failed, timed out or killed executor results)
+use the same original terminal/outer proof path. Failure observation reads the
+engine-2 selection by key. For a committed attempt with safe outer cleanup,
+`settle_failure` authenticates its stored terminal proof before any definition
+read and lets the original native close/release and outer writer run. A missing
+or foreign terminal proof grants no fast path; prelaunch uncertainty keeps its
+original unknown disposition and creates no successful session or visit proof.
+Retained engine-1 failure handling and no-launch dispositions remain unchanged.
 
 Run identity stays U3b's identity of org/source principal/operation key. Carrier
 and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
@@ -724,6 +808,14 @@ settlement remain UNVERIFIED; labelled fixtures do not close those gaps.
 A genuine executable team manager may use its own final completion decision `workflow_start` with the unchanged `workflow-sequential-start@1` StartCommand, exact pins, stable key and actual remaining limits. Unavailable venue is a refusal, never setup authority. R1a permits otherwise eligible ordinary sources with thread-originated ancestry; genuine task-session authority and the existing manager, same-team, bounded ancestry and ownership guards remain required. Direct thread invocations still refuse.
 
 Admission alone cannot publish the first visit. After the original native invocation settles, the source producer reselects the retained source/run/current first visit and actual completed INTEGER result, authenticates the saved command and checks cancellation inside the existing evidence writer. It uses the existing null-visit outer identity and exact source callback identity. One positive evidence COMMIT precedes the existing notify_queued port; exact replay is a no-op and conflicts roll back. Carrier and source gain no result/SID. Existing visit settlement is unchanged; report-completion remains FINAL.
+
+That paragraph describes retained engine-1 sources. Engine-2 wait-set sources
+commit their original result's indexed source-outer batch independently, using
+keyed ownership/result/membership checks and the small native terminal capture.
+The source fence and full source validation follow in separate transactions;
+their refusal delays publication while retaining the proofs. Terminal
+failed/cancelled/superseded sources record no row. Existing permanent negatives
+and exact evidence bytes/keys are preserved; no later owner rebuilds a lost proof.
 
 
 ## U3f document-only task evidence and disclosure
