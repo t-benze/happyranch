@@ -3207,6 +3207,8 @@ request=json.loads(sys.stdin.buffer.readline())
 root=pathlib.Path({str(host.root)!r})
 if {cut!r}.startswith('settlement-'):
     original_fsync,original_replace,failed=os.fsync,os.replace,[]
+    # An older settled proof can exist during pre-publication temp retirement.
+    published=[]
     original_open,original_chown,original_chmod,original_fdopen=os.open,os.fchown,os.fchmod,os.fdopen
     proof=root/'var/lib/happyranch-remote-access/home-refresh-custody.json'
     pending=proof.with_name('.'+proof.name+'.pending')
@@ -3246,16 +3248,17 @@ if {cut!r}.startswith('settlement-'):
     def fsync(fd):
         directory=stat.S_ISDIR(os.fstat(fd).st_mode)
         if not failed and (({cut!r}=='settlement-file-fsync' and not directory and state(pending))
-                or ({cut!r}=='settlement-directory-fsync' and directory and state(proof))): fault()
+                or ({cut!r}=='settlement-directory-fsync' and directory and published and state(proof))): fault()
         result=original_fsync(fd)
         if not failed and (({cut!r}=='settlement-after-file-fsync' and not directory and state(pending))
-                or ({cut!r}=='settlement-after-directory-fsync' and directory and state(proof))): fault()
+                or ({cut!r}=='settlement-after-directory-fsync' and directory and published and state(proof))): fault()
         if failed and directory and state(proof):
             pathlib.Path({str(proof_durable)!r}).write_text('settled receipt parent fsynced after retry')
         return result
     def replace(src,dst,**kw):
         if not failed and {cut!r}=='settlement-rename' and dst==proof.name and state(pending): fault()
         result=original_replace(src,dst,**kw)
+        if dst==proof.name: published.append(True)
         if not failed and {cut!r}=='settlement-after-rename' and dst==proof.name and state(proof): fault()
         return result
     os.open,os.fchown,os.fchmod,os.fdopen=open_file,chown,chmod,fdopen
@@ -3475,10 +3478,12 @@ def test_refresh_pre_fork_refusal_releases_only_its_invocation(
     generic EOF would instead violate the existing missing-proof table. That
     table owns post-fork uncertainty, while the real-holder table owns lifetime.
     Only syscall failures/native custody in the harmless test child are replaced;
-    no production seam or real host service/firewall operation.
+    pending cleanup faults also prove an independent retry's no-producer receipt.
+    No production seam or real host service/firewall operation.
     """
     host, v = refresh_composition, mount
     marker = tmp_path / 'unexpected-producer'
+    injected = tmp_path / 'injected-fault'
     source = Path(__file__).resolve().parents[1]
     script = f'''
 import errno,json,os,pathlib,sys,time
@@ -3498,10 +3503,12 @@ if {cut!r} in ('first-pipe','second-pipe'):
     os.pipe2=pipe
 if {cut!r}.startswith('receipt-'):
     original_fsync,original_replace,failed=os.fsync,os.replace,[]
+    published=[]
     original_open,original_chown,original_chmod,original_fdopen,original_unlink=os.open,os.fchown,os.fchmod,os.fdopen,os.unlink
     pending='.home-refresh-custody.json.pending'
     def fault():
         failed.append(True)
+        pathlib.Path({str(injected)!r}).write_text({cut!r})
         raise OSError(errno.EIO,'synthetic receipt persistence failure')
     def is_pending(fd):
         return pathlib.Path(os.readlink('/proc/self/fd/'+str(fd))).name==pending
@@ -3530,13 +3537,16 @@ if {cut!r}.startswith('receipt-'):
     def fsync(fd):
         is_directory=__import__('stat').S_ISDIR(os.fstat(fd).st_mode)
         point='directory-fsync' if is_directory else 'file-fsync'
-        if not failed and {cut!r} in ('receipt-'+point, 'receipt-pending-fsync' if is_directory else ''): fault()
+        publishing=bool(published) if is_directory else is_pending(fd)
+        if not failed and ((publishing and {cut!r}=='receipt-'+point)
+                or ({cut!r}=='receipt-pending-fsync' and is_directory)): fault()
         result=original_fsync(fd)
-        if not failed and {cut!r}=='receipt-after-'+point: fault()
+        if not failed and publishing and {cut!r}=='receipt-after-'+point: fault()
         return result
     def replace(src,dst,**kw):
         if not failed and {cut!r}=='receipt-rename' and dst=='home-refresh-custody.json': fault()
         result=original_replace(src,dst,**kw)
+        if dst=='home-refresh-custody.json': published.append(True)
         if not failed and {cut!r}=='receipt-after-rename' and dst=='home-refresh-custody.json': fault()
         return result
     os.open,os.fchown,os.fchmod,os.fdopen,os.unlink=open_file,chown,chmod,fdopen,unlink
@@ -3566,14 +3576,31 @@ raise SystemExit(refresh.hold_refresh(io,request['deadline'],dispatch))
         assert v.helper.inflight is None, 'a positively unstarted invocation must not seal the slot'
         assert v.helper.lifecycle_result == {'outcome': 'refused'}
         assert not marker.exists()
+        if cut.startswith('receipt-'):
+            assert injected.read_text() == cut, 'intended IO fault was not reached'
         after = staged_inventory(host.fixture)
-        if cut == 'fork' or cut.startswith('receipt-'):
+        retiring = cut.startswith('receipt-pending-')
+        if retiring:
+            # Shared temp retirement now precedes creation of this holder.
+            # A failed unlink retains the exact temp; a failed fsync can have
+            # removed it. Neither path needs or may invent an original holder.
+            proof_path = 'var/lib/happyranch-remote-access/home-refresh-custody.json'
+            assert proof_path not in after
+            pending_path = 'var/lib/happyranch-remote-access/.home-refresh-custody.json.pending'
+            if cut == 'receipt-pending-unlink':
+                pending = after.pop(pending_path)
+                assert pending[-1] == b'{"format":' and stat.S_IMODE(pending[2]) == 0o600
+                assert pending[3:6] == (os.getuid(), os.getgid(), 1)
+            else:
+                assert pending_path not in after
+        if cut == 'fork' or (cut.startswith('receipt-') and not retiring):
             # A failed fork has no application effects. Its new durable
             # no-producer proof legitimately changes this file/parent only.
             proof_path = 'var/lib/happyranch-remote-access/home-refresh-custody.json'
             assert proof_path in after, 'no durable no-producer settlement'
             proof = host.io._json(after.pop(proof_path)[-1])
             assert proof['state'] == 'settled' and proof['record'] is None
+        if cut == 'fork' or cut.startswith('receipt-'):
             parent = 'var/lib/happyranch-remote-access'
             assert after[parent][:6] == before[parent][:6]
             after[parent] = before[parent]
@@ -3587,6 +3614,24 @@ raise SystemExit(refresh.hold_refresh(io,request['deadline'],dispatch))
         assert sent[:4] == (':1.42', v.h.OBJECT_PATH, v.h.INTERFACE, 'LifecycleCompleted')
         assert json.loads(sent[4].unpack()[0]) == dict(method='RefreshHomeAddress',
             correlation=dict(serial=17, owner=':1.100'), outcome='failed', category='refused')
+        if retiring:
+            # A fresh invocation retires either residue and proves its own
+            # failed fork durably. Run the same real holder with only the
+            # existing fork fault, without dispatching a native producer.
+            retry = subprocess.run([sys.executable, '-I', '-c', script.replace(repr(cut), repr('fork'))],
+                input=json.dumps(dict(deadline=time.monotonic()+2)).encode(),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5, check=False)
+            assert (retry.returncode, retry.stdout, retry.stderr) == (0, b'{"result":"not_started"}\n', b'')
+            proof = host.io._json(host.path('/' + proof_path).read_bytes())
+            assert proof['state'] == 'settled' and proof['record'] is None
+            assert not host.path('/' + pending_path).exists() and not marker.exists()
+            retried = staged_inventory(host.fixture)
+            retried.pop(proof_path)
+            assert retried[parent][:6] == before[parent][:6]
+            retried[parent] = before[parent]
+            assert retried == before
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(directory, fcntl.LOCK_UN)
     finally:
         os.close(directory)
 
