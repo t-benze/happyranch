@@ -445,18 +445,31 @@ prepared sibling control, reaches post-DML validation, then rolls back without
 publishing that control. Unexpected RuntimeError, naked ValueError, database
 errors and typed post-commit failures still escape. These finite injected
 transaction faults and direct meter charges are not acceptance evidence for
-genuine large shared journals/history. The admitted-size measurement uses three
-runs and 255 genuine prepared ordinary siblings, reaching the native journal's
-256-entry limit (260,514 bytes). The production fence and normal replay both fit;
-this is not the required exhausted replay with an earlier closed launch failure.
-Entry 257 is refused by the native writer; one original preparation's own close
-permits a legitimate retry. No row, proof, meter or constant is fabricated to
-claim exhaustion. Genuine 5a(i)/(ii) exhaustion/recovery and the 64-visit cost
-comparison remain unverified. Eight runs/200 workflow siblings await PR3.
-The cost keeper compares identical callback bytes with one/three admitted runs,
-one/256 native journal entries: terminal 32 statements/10,100 traced SQL bytes,
-outer 16/5,866; total original visit evidence 1,729 bytes in both configurations.
-This counts actual expanded SQL and evidence bytes, not an estimated complexity.
+genuine large shared journals/history. The earlier one-visit/three-run case
+reaches 256 native entries (260,514 bytes) and fits; entry 257 refuses and an
+original close permits preparation again. The shared-history regression adds
+three original prepared-but-unlaunched failures, each closed by its own native
+tail and retried through a genuine later source callback, then launches visit 4.
+Ordinary preparations with byte-wide identities fill the native journal to 163
+entries/1,046,786 bytes; the next original preparation refuses. Replay alone
+charges 86,407,785 bytes and the fence alone 87,292,747 bytes against 64 MiB.
+Each refusal is demonstrated before original terminal/outer settlement. Both
+proofs survive with business events/inbox/controls unchanged. Original closes
+shrink the journal to 26 bytes; publication rediscovery plus settlement then
+accept or cancel exactly once, preserving the exact proof rows. Both setups
+fail on unchanged main at the missing terminal and outer rows. No history/proof
+rows, exhaustion exception, meter or constant are manufactured.
+The initial eight-visit/seven-closed-failure measurement also exhausts but its
+empty-journal fence retry remains refused; that is retained measurement, not a
+successful-retry claim. The four-visit regression keeps the successful-retry
+assertions. Closed-launch-failure journal charge attribution is still missing
+from diagnostics and belongs to Stage1B's remaining cause work.
+The cost keeper compares identical callback bytes at one/three admitted runs,
+one/256 native entries and one/eight visits: terminal 32 statements/10,100
+expanded SQL bytes, outer 16/5,866; original visit evidence 1,729 bytes. A
+history-dependent proof lookup mutation fails the visit comparison. The 64-visit
+measurement remains unverified until its durable job is read. Eight runs/200
+workflow siblings await PR3.
 Source failure is exercised immediately before terminal write, between the two
 proof writes and after outer COMMIT before acceptance. The first two native
 setups fail on unchanged main at missing proof rows; main has no independent

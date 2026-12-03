@@ -940,11 +940,16 @@ uncertainty. The source-batch/contained-refusal model includes a later retry;
 native cases cover source-loss gaps, foreign/replaced owners, private cold-boot
 restoration, exact repeats/conflicts, unsafe diagnostic encoding and once-only
 source publication after refusal. Writer statement and byte costs are equal at
-one/three admitted runs and one/256 native journal entries. Genuine exhausted
-fence/replay with the specified earlier closed launch failure, and the 64-visit
-cost comparison, remain unverified Stage1A acceptance. These measurements do not
-certify those missing cases. Stage1B's other refusal surfaces and targeted cancel
-selection are still to come and have not started.
+one/three admitted runs, one/256 native journal entries and one/eight visits.
+Four genuine visits with three earlier original closed launch failures plus a
+native-written 1,046,786-byte shared journal exhaust replay and fence separately;
+both original proofs survive. Original closes shrink the journal, after which
+rediscovery and settlement accept or cancel exactly once. Both fixtures fail on
+unchanged main at missing terminal/outer rows. The larger eight-visit fixture's
+empty-journal fence still refuses; no eventual progress claim is made for it.
+The 64-visit cost comparison remains unverified. Closed-launch-failure journal
+charges still lack causal diagnostic attribution. Stage1B's remaining cause
+surfaces and targeted cancel selection are still to come and have not started.
 Consumption still requires actual SID delivery; held/returned wakes and original
 receipt/result replay remain unchanged. The native start callback now stays on
 scoped validation through its initiator tail. Earlier phase timings do not
