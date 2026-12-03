@@ -670,11 +670,19 @@ inventory (component set), quiescence (stopped services), timeout, or unknown.
 Legacy owner-binding errors map to owner; absent/malformed categories map to
 unknown. No host metadata or secret is included.
 
-The CLI's accepted-only ReplaceFailed call still reports `outcomeUnknown` at its
-original 482-second deadline even when closure completed earlier: the helper's
-private result and slot release are not a terminal client receipt. Inspect the
+The CLI's ReplaceFailed call first receives admission-only `accepted`, then
+waits on the original bus for its authenticated, method/serial/helper-owner
+correlated `LifecycleCompleted` receipt. Within the original 480-second cutoff
+(482-second caller fallback), a completed receipt returns
+`replaceFailedCompleted`, recovery `refresh`, exit 0; a known failed receipt
+returns `lifecycleFailed` with category `failed`, `refused` or `partial_cleanup`,
+recovery `nativeRecovery`, exit 1. An uncertain or category-free failure, or a
+lost, invalid or late receipt, retains `outcomeUnknown` / `nativeRecovery`, exit 1.
+All these results retain effect `unknown`; check status even after completion.
+No polling or automatic retry follows. After an unknown result, inspect the
 existing closure witness and then status; do not replay solely because the
-admission-only call ended unknown.
+call ended unknown. Private worker results and slot release alone are not a
+terminal client receipt.
 
 The root-owned socket is `/run/happyranch-release-verifier/control.sock`, mode
 0660 root:happyranch, under a root-owned 0755 directory. Only the closed

@@ -773,14 +773,15 @@ happyranch connection host cancel-invite
 happyranch connection host replace-failed
 happyranch connection host recover-invite
 happyranch connection host retry-policy-renewal
+happyranch connection host refresh-home-address
 ```
 
 Status reports closed nonsecret observations; the top-level status reports only
 platform/role availability. Every invocation owns one dedicated system-bus
 connection and the shared fixed zero-input transport and closed validation.
-Reads allow 3 seconds and device mutations 122 seconds. I5b's lifecycle
-calls allow 482 seconds for Enable/ReplaceFailed, 302 for Disable and 122 for
-invite/policy methods, covering the original helper budgets plus 2 seconds.
+Reads allow 3 seconds and device mutations 122 seconds. Lifecycle calls allow
+482 seconds for Enable/ReplaceFailed/RefreshHomeAddress, 302 for Disable and
+122 for invite/policy methods, covering the original helper budgets plus 2 seconds.
 Mutations require a reachable
 desktop and fresh interactive polkit authorization. No desktop returns
 `unavailable`, effect `none`, recovery `nativePermission`, before bus access.
@@ -804,13 +805,36 @@ invite display or redispatch. No terminal refuses before dispatch, effect `none`
 “Replace failed remote access; existing pairings will be lost”, followed by
 `Continue? [y/N] `. Only `y` or `yes` dispatches; no tty, EOF or any other answer
 dispatches nothing, effect `none`. `turn-off` adds no CLI prompt to fresh polkit
-authorization. Enable/Disable/ReplaceFailed/CancelInvite/RecoverInvite/
-RetryPolicyRenewal acknowledge `accepted` before effects. The CLI keeps its
-dedicated bus alive through the operation budget plus margin for the helper's
-live-caller revalidation, then reports
-`outcomeUnknown` / effect `unknown`, exit 1, rather than inventing completion,
-host denial or cleanup from admission. Private outcomes/residue are not a public
-terminal receipt. No polling or automatic retry follows. PR3 also dispatches `refresh-home-address` after default-No terminal confirmation and reads status after every result.
+authorization. Enable, Disable, ReplaceFailed, CancelInvite, RecoverInvite,
+RetryPolicyRenewal and RefreshHomeAddress acknowledge `accepted` before effects.
+The CLI subscribes before its single send and waits on that same dedicated bus
+for the authenticated `LifecycleCompleted` receipt of the original method,
+call serial and helper owner. It consumes a valid receipt within the original
+480/300/120-second operation cutoff; the two-second caller fallback margin
+adds no receipt grace. The terminal JSON and exit code are:
+
+| Method | Completed receipt (exit 0) | Failed receipt (exit 1) |
+| --- | --- | --- |
+| Enable | `enableCompleted` | `enablePreparationFailed` with a closed preparation/lifecycle category; without a category, `outcomeUnknown` |
+| Disable | `turnOffCompleted` | `turnOffFailed` with `partial_cleanup`, `failed` or `uncertain` (also the default when category is absent) |
+| ReplaceFailed | `replaceFailedCompleted` | `lifecycleFailed` with `failed`, `refused` or `partial_cleanup` |
+| CancelInvite | `cancelInviteCompleted` | `lifecycleFailed` with `failed`, `refused` or `partial_cleanup` |
+| RecoverInvite | `recoverInviteCompleted` | `lifecycleFailed` with `failed`, `refused` or `partial_cleanup` |
+| RetryPolicyRenewal | `policyRenewalCompleted` | `lifecycleFailed` with `failed`, `refused` or `partial_cleanup` |
+| RefreshHomeAddress | `refreshHomeAddressCompleted` | `lifecycleFailed` with `failed`, `refused`, `partial_cleanup` or `rolled_back` |
+
+Every result in this table retains effect `unknown`. Completed receipts use
+recovery `refresh`; failed receipts use `nativeRecovery`. For the five methods
+from ReplaceFailed through RefreshHomeAddress, an `uncertain` or category-free
+failed receipt projects as `outcomeUnknown`, exit 1. Lost, invalid or late
+receipts and transport loss also retain `outcomeUnknown`, exit 1. Admission,
+private outcomes and residue alone cannot establish completion, host denial
+or cleanup. Check current status; there is no polling or automatic retry.
+IssueInvite is different: its sole reply contains the validated invite, not
+`accepted`; successful terminal display returns nonsecret action JSON with
+effect `confirmed`, exit 0. PR3 dispatches `refresh-home-address` after default-No
+terminal confirmation and attempts a separate status read after every result,
+including cancellation and errors; that read never changes the action exit code.
 Linux foreground Client CLI is documented below. Mac host remains deferred/unavailable;
 the [Mac foreground client CLI](../../app/mac/README.md#thr-379-slice-5c-foreground-mac-client-cli) is separate. There is no connector, DIY, installer or admin fallback.
 
