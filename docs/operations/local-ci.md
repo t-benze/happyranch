@@ -422,6 +422,22 @@ exact closed cause/count, unchanged409/code and database dump, no Stop or queue
 publication, and no private exception bytes, class name, authority code or
 traceback. One separate check owns CLI error display and OpenAPI declaration.
 
+test_control_refusal_diagnostics drives actual callback HTTP409 transport;
+test_cancellation_seam_diagnostics drives the terminal fence and cancellation
+tail with exact unchanged database/no-Stop/propagating-exception assertions.
+NativeTerminalSettlementTests.test_refusal_diagnostics_preserve_handling_and_detail
+covers proof-settlement containment versus unlisted propagation, sweep logs,
+ASGI detail and clearing after a real cancellation. Every surface plants private
+exception bytes and requires closed cause/count only.
+For focused web diagnostics: node --experimental-transform-types --test
+web/scripts/workflow-refusal.test.mjs. No Vitest suite is restored.
+Set WORKFLOW_REFUSAL_BROWSER_FIXTURE to an absolute scratch JSON path during
+that native test, then use the existing browser runner:
+node web/scripts/w4a-browser-evidence.mjs --slice workflow-setup
+--workflow-fixture PATH --workflow-case W07 --dist DIST --out OUTPUT --head SHA.
+W07 covers existing run state and cancel errors at1440×900/390×844 in en/zh-CN;
+the API fixture is stimulus, not backend verification. It adds no E2E trigger.
+
 Reuses the Linux cleanup native-I/O fixture and synthetic-org ASGI fixture,
 without lifespan, a real provider, serving daemon or live storage. The production
 Linux `finish` receipt passes through the supervisor hook and `settle_live`/close:

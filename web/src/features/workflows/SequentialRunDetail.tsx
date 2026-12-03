@@ -1,3 +1,4 @@
+import { renderWorkflowRefusal } from '@/lib/workflowRefusal';
 /**
  * U8a run detail. Every statement comes from the recorded run projection and
  * its admitted definition version: visits/outcomes/findings verbatim, real
@@ -70,6 +71,9 @@ function GenericLoaded({ slug, detail }: { slug: string; detail: Generic }): JSX
     <section aria-labelledby="seqwf-v2-state" className="border-border-default bg-surface-raised mt-4 rounded-lg border p-4 text-sm wrap-anywhere">
       <h2 id="seqwf-v2-state" className="text-h2 text-text-primary">{t('seqwf.currentState')}</h2>
       <div className="mt-2"><GenericRunState run={run} /></div>
+      {detail.latest_refusal && <p role="status" className="text-warning mt-3">
+        {t('seqwf.refusal.latest')} {renderWorkflowRefusal(detail.latest_refusal, t)}
+      </p>}
       {run.state === 'held' && run.hold && <div className="mt-3"><HoldFacts hold={run.hold} /></div>}
       {run.active_visit_id && <p className="text-text-muted mt-2 text-xs">{t('seqwf.v2.activeVisit', { visit: run.active_visit_id })}</p>}
       <div className="mt-3"><RunTaskLinks tasks={run.tasks} base={base} /></div>

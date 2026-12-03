@@ -492,35 +492,37 @@ def settle_source_runs(dispatcher: Any, invocation: Any, *, failed: bool, cleanu
     selected = source_outer_proofs(dispatcher, invocation, failed=failed, cleanup=cleanup,
         native_entry=native_entry, close_disposition=close_disposition, release_disposition=release_disposition)
     from runtime.workflows.sequential_refusals import RolledBackRefusal, report, rollback_refusals
-    try:
-        from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
-        if fence_terminal_source(org, invocation.task.id, settlement=True):
+    from runtime.workflows.sequential_refusals import observe_refusals
+    with observe_refusals(org.db, 'proof_seam', source_task_id=invocation.task.id):
+        try:
+            from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
+            if fence_terminal_source(org, invocation.task.id, settlement=True):
+                return
+            if not selected:
+                return
+            budget = _ReadBudget()
+            ready = []
+            with rollback_refusals(org.db, dispatcher._writer()) as conn, _sql_budget(conn, budget):
+                _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=False)
+                positive = False
+                for run_id in selected:
+                    runs = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))
+                    _require(len(runs) == 1, 'initiator_source_outer_conflict')
+                    run = runs[0]
+                    _result(conn, run['source_result_id'], invocation.task.id, invocation.agent, invocation.session_id, budget)
+                    proof = _evidence(conn, run_id, None, 'outer')
+                    _require(proof is not None, 'initiator_source_outer_conflict')
+                    positive = positive or proof['positive']
+                    if proof['positive'] and run['state'] == 'running' and run['progress'] == 'queued':
+                        visit = _rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
+                        _require(visit['state'] == 'queued' and visit['session_id'] is None, 'initiator_source_outer_conflict')
+                        ready.append(visit['task_id'])
+                if positive:
+                    _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=True)
+                _validate_write(conn, org.slug, budget, source_id=invocation.task.id)
+        except RolledBackRefusal as exc:
+            report(exc, db=org.db, run_ids=selected)
             return
-        if not selected:
-            return
-        budget = _ReadBudget()
-        ready = []
-        with rollback_refusals(org.db, dispatcher._writer()) as conn, _sql_budget(conn, budget):
-            _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=False)
-            positive = False
-            for run_id in selected:
-                runs = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))
-                _require(len(runs) == 1, 'initiator_source_outer_conflict')
-                run = runs[0]
-                _result(conn, run['source_result_id'], invocation.task.id, invocation.agent, invocation.session_id, budget)
-                proof = _evidence(conn, run_id, None, 'outer')
-                _require(proof is not None, 'initiator_source_outer_conflict')
-                positive = positive or proof['positive']
-                if proof['positive'] and run['state'] == 'running' and run['progress'] == 'queued':
-                    visit = _rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
-                    _require(visit['state'] == 'queued' and visit['session_id'] is None, 'initiator_source_outer_conflict')
-                    ready.append(visit['task_id'])
-            if positive:
-                _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=True)
-            _validate_write(conn, org.slug, budget, source_id=invocation.task.id)
-    except RolledBackRefusal as exc:
-        report(exc)
-        return
     # Every proof commits before publication. Recovery replays the durable outbox;
     # queue insertion never acknowledges the source's inbox.
     for task_id in ready:

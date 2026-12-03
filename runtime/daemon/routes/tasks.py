@@ -1217,6 +1217,17 @@ def recall_task(
 from runtime.orchestrator.workflow_continuation import decision_schemas as continuation_decision_schemas
 
 
+class CancelConflictDetail(BaseModel):
+    code: str
+    cause: RefusalCause | Literal['unclassified'] | None = None
+    journal_bytes: int | None = Field(default=None, ge=0)
+    current_status: str | None = None
+
+
+class CancelConflictResponse(BaseModel):
+    detail: CancelConflictDetail
+
+
 class CompletionBody(BaseModel):
     session_id: str
     agent: str
@@ -1343,7 +1354,8 @@ async def task_events(task_id: str, org: OrgStreamDep, request: Request):
     return EventSourceResponse(gen())
 
 
-@router.post("/tasks/{task_id}/completion")
+@router.post("/tasks/{task_id}/completion", responses={409: {"model": CancelConflictResponse,
+    "description": "Existing conflict; result-owned workflow controls include safe refusal fields."}})
 async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, request: Request = None) -> dict:
     if org.db.get_task(task_id) is None:
         raise HTTPException(
@@ -1790,14 +1802,14 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
         if (continuation is not None and decision_payload is not None
                 and decision_payload.get('action') == 'workflow_control'
                 and str(exc) in {'control_cas_conflict', 'exhausted'}):
-            raise HTTPException(status_code=409, detail={'code': str(exc)}) from None
+            raise HTTPException(status_code=409, detail={'code': str(exc), **_control_refusal_fields(decision_payload, exc)}) from None
         if sequential_owner is None:
             raise
         raise HTTPException(status_code=422, detail={'code': 'workflow_sequential_callback_invalid'}) from None
     except SequentialRefusal as exc:
         if sequential_owner is None and continuation is None:
             raise
-        raise HTTPException(status_code=409, detail={'code': exc.code}) from None
+        raise HTTPException(status_code=409, detail={'code': exc.code, **_control_refusal_fields(decision_payload, exc)}) from None
     except (ValueError, sqlite3.Error) as exc:
         if continuation is None:
             raise
@@ -1808,7 +1820,10 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
         if not code.startswith(('workflow_', 'sequential_', 'coding_')) or not all(
                 char in 'abcdefghijklmnopqrstuvwxyz0123456789_' for char in code):
             code = 'sequential_history_unverified' if isinstance(exc, sqlite3.Error) else 'workflow_callback_unavailable'
-        raise HTTPException(status_code=409, detail={'code': code}) from None
+        refusal = _control_refusal_fields(decision_payload, exc)
+        if refusal.get('cause') == 'unclassified' and not isinstance(exc, sqlite3.Error):
+            code = 'workflow_callback_unavailable'
+        raise HTTPException(status_code=409, detail={'code': code, **refusal}) from None
     # Generation-owned cleanup preserves a newer invocation that may have
     # replaced this callback while the route was awaiting its DB lock.
     if not workflow_draft:
@@ -2741,21 +2756,18 @@ async def revisit_task(
     }
 
 
-class CancelConflictDetail(BaseModel):
-    code: str
-    cause: RefusalCause | Literal['unclassified'] | None = None
-    journal_bytes: int | None = Field(default=None, ge=0)
-    current_status: str | None = None
+def _control_refusal_fields(decision: dict | None, error: BaseException) -> dict:
+    from runtime.workflows.sequential_refusals import fields
+    return fields(error) if decision and decision.get('action') == 'workflow_control' else {}
 
 
-class CancelConflictResponse(BaseModel):
-    detail: CancelConflictDetail
-
-
-def _log_cancellation_refusal(task_id: str, code: str, exc: BaseException) -> dict:
+def _log_cancellation_refusal(task_id: str, code: str, exc: BaseException, *, db: Any = None) -> dict:
     """Keep diagnostics categorical: validation chains can contain stored input."""
     from runtime.workflows.sequential_refusals import diagnostic
 
+    if db is not None:
+        from runtime.workflows.sequential_refusals import remember_task
+        remember_task(db, exc, task_id)
     observed = diagnostic(exc)
     detail = dict(code=code, cause='unclassified' if observed is None else observed.cause.value,
         journal_bytes=0 if observed is None else observed.journal_bytes)
@@ -2827,7 +2839,7 @@ async def cancel_task(
                 try:
                     mixed = has_sequential_descendant(org, task_id)
                 except (ValueError, TypeError, KeyError, sqlite3.Error) as exc:
-                    detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
+                    detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc, db=org.db)
                     raise HTTPException(status_code=409, detail=detail) from None
         if mixed:
             from runtime.workflows.authority import WorkflowAuthorityError
@@ -2836,7 +2848,7 @@ async def cancel_task(
                 cancellation = await cancel_mixed(org, task_id, cascade=body.cascade,
                     rationale=rationale, actor=actor, transitions=root_transitions)
             except (ValueError, TypeError, KeyError, sqlite3.Error, WorkflowAuthorityError) as exc:
-                detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
+                detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc, db=org.db)
                 raise HTTPException(status_code=409, detail=detail) from None
             to_cancel = cancellation['tasks']
             prior_statuses = cancellation['prior']
@@ -2850,7 +2862,7 @@ async def cancel_task(
                 cancellation = await cancel_selected(org, task_id, cascade=body.cascade,
                     rationale=rationale, actor=actor, transitions=root_transitions)
             except (ValueError, TypeError, KeyError, sqlite3.Error, WorkflowAuthorityError) as exc:
-                detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
+                detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc, db=org.db)
                 raise HTTPException(status_code=409, detail=detail) from None
             to_cancel = cancellation['tasks']
             prior_statuses = cancellation['prior']
@@ -2866,7 +2878,7 @@ async def cancel_task(
                         _read_workflow_schema(conn, expected_org_slug=org.slug)
                     guard_ordinary_ancestor(org, task_id)
                 except (ValueError, TypeError, KeyError, sqlite3.Error) as exc:
-                    detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
+                    detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc, db=org.db)
                     raise HTTPException(status_code=409, detail=detail) from None
                 cancellation = None
                 # Rediscover ordinary membership after the actual lock wait too.

@@ -22,6 +22,7 @@ from runtime.workflows.sequential_repository_subject import read_repository_subj
 from runtime.workflows.sequential_coding_evidence import _current_authority
 from runtime.infrastructure.workflow_sequential_ownership import read_sequential_owner
 from runtime.workflows.sequential_run_validation import _prior_state
+from runtime.workflows.sequential_refusals import RefusalCause
 
 
 class ProjectionRefusal(ValueError):
@@ -668,6 +669,11 @@ class NativeCancellationView(Closed):
     held_event_id: str | None
 
 
+class RefusalView(Closed):
+    cause: RefusalCause | Literal['unclassified']
+    journal_bytes: int
+
+
 class GenericRunDetail(Closed):
     format: Literal['workflow-sequential-run-view@2'] = 'workflow-sequential-run-view@2'
     org_slug: str
@@ -679,6 +685,7 @@ class GenericRunDetail(Closed):
     visits: tuple[GenericVisitView, ...]
     controls: tuple[ControlView, ...]
     native_cancellations: tuple[NativeCancellationView, ...]
+    latest_refusal: RefusalView | None = None
     outputs: tuple[GenericOutputView, ...]
 
 
@@ -787,7 +794,12 @@ def _generic_detail(conn: sqlite3.Connection, org: Any, row: dict, start: Any,
     budget.work(len(assignments) * max(1, len(assignments).bit_length())
                 + len(controls) * max(1, len(controls).bit_length()))
     definition = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (row['definition_id'],))[0]
-    return GenericRunDetail(org_slug=org.slug, run=run, definition_json=definition['definition_bytes'].decode('utf8'),
+    from runtime.workflows.sequential_refusals import latest
+    refusal = latest(org.db, row)
+    if refusal is not None and refusal['cause'] != 'unclassified':
+        refusal['cause'] = RefusalCause(refusal['cause'])
+    return GenericRunDetail(latest_refusal=None if refusal is None else RefusalView(**refusal),
+        org_slug=org.slug, run=run, definition_json=definition['definition_bytes'].decode('utf8'),
         request=start.request, inputs=start.inputs, native_cancellations=tuple(cancellations),
         assignments=tuple(sorted(assignments, key=lambda item: (item.node_id, item.generation))),
         visits=tuple(visit_views), controls=tuple(sorted(controls, key=lambda item: item.event_sequence)), outputs=outputs)

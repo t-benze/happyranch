@@ -24,6 +24,19 @@ and the existing CLI error display. No exception text, exception class name or
 authority code is emitted. This diagnostic changes no catch, rollback, control
 publication or containment permission. Code-only clients remain compatible.
 
+Result-owned control HTTP409 responses also add the same safe fields while
+preserving their existing code and status. The terminal-source fence,
+cancellation tail, original proof settlement and sweep report the same closed
+cause/count without changing which exceptions propagate or are contained.
+unclassified never enables containment. The existing task cancel error and
+run-state detail display these diagnostics in English and Simplified Chinese.
+
+Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
+It is process memory only, bounded to256 run entries per org/DB object, lost
+on restart, and superseded when CAS/state/progress/active visit changes.
+It creates no workflow row or event and is never consulted by a decision.
+A diagnostic evicted from memory is absent; it is never reconstructed as proof.
+
 The bundled [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md)
 owns agent operating procedure: choosing workflows versus chains, discovery,
 explicit launch assignments, composition/submission, node reports and initiator

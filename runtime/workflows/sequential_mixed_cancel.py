@@ -262,25 +262,27 @@ def fence_terminal_source(org: Any, task_id: str, *, settlement: bool = False) -
     Sync callers use the same non-awaiting authority writer. Native controls are
     delivered only after its COMMIT, with original owner aggregation retained.
     """
-    from runtime.infrastructure.workflow_task_ownership import selected_owner
-    from runtime.orchestrator.run_step import _RootWorktreeTransitions
-    with org.db.coherent_read_view() as conn:
-        task = org.db.get_task(task_id)
-        if task is None or task.status not in ('failed', 'cancelled', 'superseded'):
-            return False
-        if selected_owner(conn, task_id, org.slug)[0] != 'seq_source_wait_set':
-            return False
-        outstanding = conn.execute("SELECT 1 FROM workflow_seq_runs r JOIN tasks c ON c.id=r.carrier_task_id "
-            "WHERE r.source_task_id=? AND r.engine_version=2 AND ((r.state!='finished' AND r.progress IS NOT 'cancelling') "
-            "OR (r.terminal_outcome='cancelled' AND c.status='pending')) LIMIT 1", (task_id,)).fetchone()
-        if outstanding is None:
-            return True
-    budget = _ReadBudget()
-    from runtime.workflows.sequential_refusals import capture_admission
-    capture = (capture_admission(org.workflow_authority) if settlement else
-        org.workflow_authority.capture_admission())
-    result = _cancel_captured(org, task_id, cascade=True, actor=task.assigned_agent,
-        rationale='initiator_terminal', transitions=_RootWorktreeTransitions(), capture=capture, budget=budget, source_terminal=True, settlement=settlement)
+    from runtime.workflows.sequential_refusals import observe_refusals
+    with observe_refusals(org.db, 'terminal_source_fence', source_task_id=task_id):
+        from runtime.infrastructure.workflow_task_ownership import selected_owner
+        from runtime.orchestrator.run_step import _RootWorktreeTransitions
+        with org.db.coherent_read_view() as conn:
+            task = org.db.get_task(task_id)
+            if task is None or task.status not in ('failed', 'cancelled', 'superseded'):
+                return False
+            if selected_owner(conn, task_id, org.slug)[0] != 'seq_source_wait_set':
+                return False
+            outstanding = conn.execute("SELECT 1 FROM workflow_seq_runs r JOIN tasks c ON c.id=r.carrier_task_id "
+                "WHERE r.source_task_id=? AND r.engine_version=2 AND ((r.state!='finished' AND r.progress IS NOT 'cancelling') "
+                "OR (r.terminal_outcome='cancelled' AND c.status='pending')) LIMIT 1", (task_id,)).fetchone()
+            if outstanding is None:
+                return True
+        budget = _ReadBudget()
+        from runtime.workflows.sequential_refusals import capture_admission
+        capture = (capture_admission(org.workflow_authority) if settlement else
+            org.workflow_authority.capture_admission())
+        result = _cancel_captured(org, task_id, cascade=True, actor=task.assigned_agent,
+            rationale='initiator_terminal', transitions=_RootWorktreeTransitions(), capture=capture, budget=budget, source_terminal=True, settlement=settlement)
     failed = False
     try:
         for _, _, control in result['controls']:

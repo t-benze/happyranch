@@ -5,8 +5,10 @@
  * `t` on every render, so a mapped message re-translates in place on a locale
  * switch while an unmapped daemon code stays byte-for-byte verbatim.
  */
-import type { MessageKey } from '@/lib/i18n';
+import type { MessageKey, MessageParams } from '@/lib/i18n';
 import { ORG_SECRET_CONTENT_REFUSED, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
+
+import { parseWorkflowRefusal, renderWorkflowRefusal, type WorkflowRefusal } from '@/lib/workflowRefusal';
 
 const TASKS_ERROR_KEYS: Record<string, MessageKey> = {
   [ORG_SECRET_CONTENT_REFUSED]: ORG_SECRET_CONTENT_REFUSED_KEY,
@@ -23,7 +25,7 @@ const TASKS_ERROR_KEYS: Record<string, MessageKey> = {
   not_found: 'tasks.error.notFound',
 };
 
-export type TaskErrorView = { kind: 'message'; key: MessageKey } | { kind: 'raw'; text: string };
+export type TaskErrorView = { kind: 'message'; key: MessageKey } | { kind: 'raw'; text: string } | { kind: 'workflowRefusal'; value: WorkflowRefusal };
 
 /**
  * Classify a thrown value as a descriptor instead of an English string:
@@ -39,6 +41,10 @@ export function classifyTaskError(err: unknown, fallback: MessageKey): TaskError
   if (status === 401) return { kind: 'message', key: 'tasks.pause.error.unauthorized' };
   if (status === 403) return { kind: 'message', key: 'tasks.pause.error.forbidden' };
   const code = (err as { code?: string } | null | undefined)?.code;
+  if (code === 'sequential_cancellation_reconciliation_required') {
+    const refusal = parseWorkflowRefusal((err as { detail?: unknown }).detail);
+    if (refusal) return { kind: 'workflowRefusal', value: refusal };
+  }
   if (code) {
     if (Object.prototype.hasOwnProperty.call(TASKS_ERROR_KEYS, code)) {
       return { kind: 'message', key: TASKS_ERROR_KEYS[code] };
@@ -57,6 +63,7 @@ function rawDiagnostic(err: unknown): string | null {
   return typeof text === 'string' && text.trim() !== '' ? text : null;
 }
 
-export function renderTaskError(view: TaskErrorView, t: (key: MessageKey) => string): string {
+export function renderTaskError(view: TaskErrorView, t: (key: MessageKey, params?: MessageParams) => string): string {
+  if (view.kind === 'workflowRefusal') return renderWorkflowRefusal(view.value, t);
   return view.kind === 'raw' ? view.text : t(view.key);
 }

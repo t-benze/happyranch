@@ -4,6 +4,7 @@ Proof ingress and post-commit publication never use the rollback adapter.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -147,8 +148,10 @@ def rollback_refusals(db: Any, writer: Any) -> Iterator[Any]:
         raise RolledBackRefusal(cause) from exc
 
 
-def report(error: RolledBackRefusal) -> None:
+def report(error: RolledBackRefusal, *, db: Any = None, run_ids: Any = ()) -> None:
     import logging
+    if db is not None:
+        remember(db, error, run_ids)
     logging.getLogger('happyranch.workflows.sequential_settlement').warning(
         'proof_seam_refused cause=%s journal_bytes=%d', error.diagnostic.cause.value, error.diagnostic.journal_bytes)
 
@@ -158,3 +161,96 @@ def capture_admission(authority: Any) -> Any:
     # before translation, and an ambient transaction refuses containment.
     with rollback_refusals(authority._db, nullcontext()):
         return authority.capture_admission()
+
+
+class ControlAuthorityRefusal(ValueError):
+    """Preserve the callback's original public code without enabling containment."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.observed = diagnostic(error)
+        super().__init__('workflow_seq_workflow_authority_unavailable')
+
+
+def fields(error: BaseException) -> dict:
+    """The diagnostic wire/log vocabulary is independent of exception text."""
+    observed = error.observed if isinstance(error, ControlAuthorityRefusal) else diagnostic(error)
+    return dict(cause='unclassified' if observed is None else observed.cause.value,
+                journal_bytes=0 if observed is None else observed.journal_bytes)
+
+
+def _version(row: Any) -> tuple:
+    return tuple(row[key] for key in ('cas', 'state', 'progress', 'active_visit_id'))
+
+
+def remember(db: Any, error: BaseException, run_ids: Any) -> None:
+    """Best-effort process memory only; never participate in a business decision."""
+    import sqlite3
+    value = fields(error)
+    with db._lock:
+        try:
+            if not hasattr(db, '_workflow_refusal_diagnostics'):
+                db._workflow_refusal_diagnostics = OrderedDict()
+            cache = db._workflow_refusal_diagnostics
+            for run_id in run_ids:
+                row = db._conn.execute('SELECT cas,state,progress,active_visit_id FROM workflow_seq_runs '
+                    'WHERE id=? AND engine_version=2', (run_id,)).fetchone()
+                if row is not None:
+                    cache[run_id] = (_version(row), value)
+                    cache.move_to_end(run_id)
+                    while len(cache) > 256:
+                        cache.popitem(last=False)
+        except sqlite3.Error:
+            # Observability cannot replace the original storage refusal.
+            pass
+
+
+def remember_task(db: Any, error: BaseException, task_id: str) -> None:
+    import sqlite3
+    with db._lock:
+        try:
+            ids = tuple(row[0] for row in db._conn.execute(
+                'SELECT id FROM workflow_seq_runs WHERE source_task_id=? '
+                'UNION ALL SELECT run_id FROM workflow_seq_visits WHERE task_id=? '
+                'UNION ALL SELECT id FROM workflow_seq_runs WHERE carrier_task_id=? LIMIT 256',
+                (task_id, task_id, task_id)))
+        except sqlite3.Error:
+            return
+    remember(db, error, ids)
+
+
+def latest(db: Any, row: dict) -> dict | None:
+    """Projection only; moving the run supersedes its previous diagnostic."""
+    with db._lock:
+        cache = getattr(db, '_workflow_refusal_diagnostics', {})
+        observed = cache.get(row['id'])
+        if observed is None:
+            return None
+        if observed[0] != _version(row):
+            cache.pop(row['id'], None)
+            return None
+        return dict(observed[1])
+
+
+@contextmanager
+def observe_refusals(db: Any, surface: str, *, run_id: str | None = None,
+                     source_task_id: str | None = None) -> Iterator[None]:
+    """Report, then re-raise the identical exception; this grants no containment."""
+    try:
+        yield
+    except Exception as error:
+        import logging
+        import sqlite3
+        value = fields(error)
+        logging.getLogger('happyranch.workflows.sequential_settlement').warning(
+            '%s_refused cause=%s journal_bytes=%d', surface, value['cause'], value['journal_bytes'])
+        ids = (run_id,) if run_id is not None else ()
+        if source_task_id is not None:
+            with db._lock:
+                try:
+                    ids = tuple(row[0] for row in db._conn.execute(
+                        'SELECT id FROM workflow_seq_runs WHERE source_task_id=? AND engine_version=2 LIMIT 256',
+                        (source_task_id,)))
+                except sqlite3.Error:
+                    pass
+        remember(db, error, ids)
+        raise

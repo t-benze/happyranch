@@ -241,6 +241,19 @@ log and existing CLI error. The closed causes are `root_journal_exhausted`,
 Keep the original refusal and obligations; these diagnostics never authorize
 raising a limit, rebuilding a proof or retrying an uncertain effect.
 
+Result-owned control HTTP409 responses also add the same safe fields while
+preserving their existing code and status. The terminal-source fence,
+cancellation tail, original proof settlement and sweep report the same closed
+cause/count without changing which exceptions propagate or are contained.
+unclassified never enables containment. The existing task cancel error and
+run-state detail display these diagnostics in English and Simplified Chinese.
+
+Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
+It is process memory only, bounded to256 run entries per org/DB object, lost
+on restart, and superseded when CAS/state/progress/active visit changes.
+It creates no workflow row or event and is never consulted by a decision.
+A diagnostic evicted from memory is absent; it is never reconstructed as proof.
+
 | Code(s) | Agent action |
 | --- | --- |
 | `sequential_task_session_required`, `sequential_start_context_invalid`, `sequential_source_paused` | Use only the eligible current ordinary binding and exact CLI GET; report a paused or unavailable context. Never borrow a SID. |

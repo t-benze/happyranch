@@ -18,6 +18,14 @@ import type {
   RetryVerificationResponse,
 } from './types';
 
+/** Additive HTTP409 fields; older code-only clients remain supported. */
+export interface CancelConflictDetail {
+  code: string;
+  cause?: import('../workflowRefusal').WorkflowRefusal['cause'] | null;
+  journal_bytes?: number | null;
+  current_status?: string | null;
+}
+
 /** Filtered roots rows (THR-390 PR5) also carry the filtered keys' current values. */
 export type TaskListItem = TaskRecord & { attribute_values?: AttributeValues };
 

@@ -1390,34 +1390,36 @@ class SequentialDispatcher:
         if selected is None:
             return
         from runtime.workflows.sequential_refusals import RolledBackRefusal, report, rollback_refusals, capture_admission
-        try:
-            # The fence may refuse, but cannot roll back either original proof.
-            run, visit = selected
-            from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
-            fence_terminal_source(self.org, run['source_task_id'], settlement=True)
-            with rollback_refusals(self.org.db, self._reader()) as conn:
-                run, visit, compiled = self._entry(conn, invocation.task.id)
-            # Positive outer COMMIT precedes fresh authority and the finish writer.
-            if run['progress'] == 'cancelling':
-                from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
-                capture = capture_admission(self.org.workflow_authority)
-                with rollback_refusals(self.org.db, self.org.workflow_authority.admission_writer(capture)) as conn:
-                    run, _, compiled = self._entry(conn, invocation.task.id)
-                    if run['state'] == 'running' and run['progress'] == 'cancelling':
-                        finish_cancel_and_wake_uncommitted(conn, self.org.db, org_slug=self.org.slug,
-                            run=run, compiled=compiled, authority=self.org.workflow_authority, capture=capture)
-                continuation = getattr(self.org.orchestrator, '_workflow_continuation', None)
-                if continuation is not None:
-                    continuation.wake(run['source_task_id'], settlement=True)
-                return
-            from runtime.workflows.sequential_refusals import _original_settlement
-            token = _original_settlement.set(True)
+        from runtime.workflows.sequential_refusals import observe_refusals
+        with observe_refusals(self.org.db, 'proof_seam', run_id=selected[0]['id']):
             try:
-                self._advance_generic(run['id'], visit_id=visit['id'])
-            finally:
-                _original_settlement.reset(token)
-        except RolledBackRefusal as exc:
-            report(exc)
+                # The fence may refuse, but cannot roll back either original proof.
+                run, visit = selected
+                from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
+                fence_terminal_source(self.org, run['source_task_id'], settlement=True)
+                with rollback_refusals(self.org.db, self._reader()) as conn:
+                    run, visit, compiled = self._entry(conn, invocation.task.id)
+                # Positive outer COMMIT precedes fresh authority and the finish writer.
+                if run['progress'] == 'cancelling':
+                    from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
+                    capture = capture_admission(self.org.workflow_authority)
+                    with rollback_refusals(self.org.db, self.org.workflow_authority.admission_writer(capture)) as conn:
+                        run, _, compiled = self._entry(conn, invocation.task.id)
+                        if run['state'] == 'running' and run['progress'] == 'cancelling':
+                            finish_cancel_and_wake_uncommitted(conn, self.org.db, org_slug=self.org.slug,
+                                run=run, compiled=compiled, authority=self.org.workflow_authority, capture=capture)
+                    continuation = getattr(self.org.orchestrator, '_workflow_continuation', None)
+                    if continuation is not None:
+                        continuation.wake(run['source_task_id'], settlement=True)
+                    return
+                from runtime.workflows.sequential_refusals import _original_settlement
+                token = _original_settlement.set(True)
+                try:
+                    self._advance_generic(run['id'], visit_id=visit['id'])
+                finally:
+                    _original_settlement.reset(token)
+            except RolledBackRefusal as exc:
+                report(exc, db=self.org.db, run_ids=(run['id'],))
 
     def _advance_generic(self, run_id: str, *, visit_id: str) -> Any:
         from runtime.workflows.sequential_refusals import rollback_refusals, capture_admission, _original_settlement

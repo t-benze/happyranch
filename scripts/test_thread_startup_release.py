@@ -4856,6 +4856,84 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
             for sample in measured[1:]:
                 self.assertEqual(measured[0][key], sample[key], key + ' must not grow with prior visits/history/journal')
 
+    async def test_refusal_diagnostics_preserve_handling_and_detail(self) -> None:
+        """Actual original tail + sweep + ASGI detail, with safe temporary diagnostics."""
+        import asyncio
+        import logging
+        import os
+        from contextlib import asynccontextmanager
+        from runtime.workflows.sequential_refusals import HistoryRefusal
+        original_fixture = fixture
+        clients = {}
+
+        @asynccontextmanager
+        async def observed_fixture(*args: Any, **kwargs: Any) -> Any:
+            async with original_fixture(*args, **kwargs) as (org, client):
+                clients[id(org)] = client
+                yield org, client
+
+        for kind, expected in (('history', 'history_invalid'), ('unlisted', 'unclassified')):
+            with self.subTest(kind=kind):
+                private = 'synthetic-private-proof-seam-token'
+                error = HistoryRefusal('digest_invalid') if kind == 'history' else ValueError(private)
+                error.__cause__ = RuntimeError(private)
+                observed, logs = {}, []
+
+                def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> Any:
+                    if phase == 'before':
+                        observed['before'] = snapshot()
+                        observed['fault'] = patch.object(org.workflow_sequential_dispatch,
+                            '_accept_generic_uncommitted', side_effect=error)
+                        observed['fault'].start()
+                        stack.callback(observed['fault'].stop)
+                        stack.enter_context(patch.object(logging.getLogger('happyranch.workflows.sequential_settlement'),
+                            'warning', side_effect=lambda message, *args: logs.append(message % args)))
+                    elif phase == 'settled':
+                        async def detail() -> None:
+                            client = clients[id(org)]
+                            run_id = org.db.execute('SELECT run_id FROM workflow_seq_visits WHERE task_id=?',
+                                (visit.task.id,)).fetchone()[0]
+                            response = await client.get('/api/v1/orgs/alpha' + '/workflows/sequential/views/v2/runs/' + run_id)
+                            self.assertEqual(response.status_code, 200, response.text)
+                            body = response.json()
+                            self.assertEqual(body['latest_refusal'], {'cause': expected, 'journal_bytes': 0})
+                            self.assertNotIn(private, response.text)
+                            observed['refused'] = snapshot()
+                            if kind == 'history' and os.environ.get('WORKFLOW_REFUSAL_BROWSER_FIXTURE'):
+                                task = await client.get('/api/v1/orgs/alpha' + '/tasks/TASK-terminal')
+                                Path(os.environ['WORKFLOW_REFUSAL_BROWSER_FIXTURE']).write_text(json.dumps(
+                                    dict(refusal_run=body, refusal_task=task.json(), agents=[],
+                                        saved=dict(original=dict(generation=1, snapshot={}))), sort_keys=True))
+                            observed['fault'].stop()
+                            import time
+                            from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+                            from runtime.workflows.sequential_definition import compile_generic_definition
+                            run = org.db.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (run_id,)).fetchone()
+                            pin = org.db.execute('SELECT definition_bytes,source_digest FROM workflow_seq_definitions '
+                                'WHERE id=?', (run['definition_id'],)).fetchone()
+                            compiled = compile_generic_definition(pin[0], source_digest=pin[1])
+                            capture = org.workflow_authority.capture_admission()
+                            with org.workflow_authority.admission_writer(capture) as writer:
+                                native_cancel_fence_uncommitted(writer, org.db, org_slug=org.slug, run_id=run_id,
+                                    compiled=compiled, authority=org.workflow_authority, capture=capture,
+                                    origin='founder_cancel', deadline=time.monotonic() + 5, native_pending=False)
+                            response = await client.get('/api/v1/orgs/alpha' + '/workflows/sequential/views/v2/runs/' + run_id)
+                            self.assertEqual(response.status_code, 200, response.text)
+                            self.assertIsNone(response.json()['latest_refusal'], 'a real cancellation supersedes the old refusal')
+                        return detail()
+                with patch('scripts.test_thread_startup_release.fixture', observed_fixture):
+                    result = await self.scenario(workflow=True, visit_fault=False, visit_producer=True,
+                        visit_inspect=inspect, visit_sweep=True)
+                self.assertEqual(result.visit_errors, [] if kind == 'history' else [error])
+                self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+                self.assertTrue(any('proof_seam_refused cause=' + expected in line for line in logs), logs)
+                self.assertTrue(any('sweep_failed' in line and 'cause=' + expected in line for line in logs), logs)
+                self.assertNotIn(private, '\\n'.join(logs))
+                self.assertNotIn(type(error).__name__, '\\n'.join(logs))
+                # Proof-first projections are allowed; the refused business step changes nothing else.
+                for table in ('workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_inbox', 'task_results'):
+                    self.assertEqual(observed['before'][table], observed['refused'][table], table)
+
     async def test_state_change_refusals_are_not_damaged_history(self) -> None:
         from runtime.workflows.sequential_engine import SequentialRefusal
         from runtime.workflows.sequential_refusals import diagnostic, rollback_refusals

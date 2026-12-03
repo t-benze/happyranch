@@ -199,7 +199,8 @@ async def settle_closed_visits(org: Any, queue: Any) -> None:
                 await joined_thread(dispatcher.notify_queued, new_task, queue)
         except Exception as exc:
             # Exception text can include arbitrary callback/authority content.
-            from runtime.workflows.sequential_refusals import diagnostic
+            from runtime.workflows.sequential_refusals import diagnostic, remember
+            remember(org.db, exc, (row['run_id'],))
             cause = diagnostic(exc)
             logger.warning('sweep_failed org=%s run=%s visit=%s task=%s cause=%s journal_bytes=%d',
                 org.slug, row['run_id'], row['visit_id'], row['task_id'],
