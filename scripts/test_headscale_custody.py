@@ -460,10 +460,13 @@ def test_issuer_owned_cleanup_preserves_siblings_and_receipts(fixture, monkeypat
     "hardlink", "symlink", "fifo", "lock-content", "lock-missing", "journal-missing", "busy", "receipt", "receipt-pending",
     "receipt-hardlink", "receipt-symlink", "receipt-mode", "receipt-fifo", "receipt-owner", "receipt-missing",
     "lock-symlink", "lock-hardlink", "lock-mode", "lock-fifo", "lock-owner", "directory-swap",
-    "oversized-not-before", "oversized-expires-at", "negative-oversized-not-before", "negative-oversized-expires-at"])
+    "oversized-not-before", "oversized-expires-at", "negative-oversized-not-before", "negative-oversized-expires-at",
+    "no-history-busy", "no-history-lock-content", "no-history-lock-mode"])
 @pytest.mark.parametrize("command", ["prepare-headscale", "disable-headscale"])
 def test_issuer_cleanup_preserves_whole_uncertain_directory(fixture, monkeypatch, capsys, tamper, command) -> None:
     import fcntl
+    no_history = tamper == "journal-missing" or tamper.startswith("no-history-")
+    if tamper.startswith("no-history-"): tamper = tamper.removeprefix("no-history-")
     assert fixture.prepare(monkeypatch, capsys)[0] == 0
     path = fixture.root / ISSUER
     issuer_journal(path, tamper if tamper in {"minting", "uncertain"} else "issued")
@@ -487,7 +490,7 @@ def test_issuer_cleanup_preserves_whole_uncertain_directory(fixture, monkeypatch
         else: os.mkfifo(journal, 0o600)
     if tamper == "lock-content": (path / "invite-issuer.lock").write_bytes(b"foreign")
     if tamper == "lock-missing": (path / "invite-issuer.lock").unlink()
-    if tamper == "journal-missing": journal.unlink()
+    if no_history: journal.unlink()
     lock_path = path / "invite-issuer.lock"
     if tamper == "lock-hardlink": (fixture.root / "lock-alias").hardlink_to(lock_path)
     if tamper == "lock-mode": lock_path.chmod(0o644)
@@ -516,6 +519,20 @@ def test_issuer_cleanup_preserves_whole_uncertain_directory(fixture, monkeypatch
     before = snapshot()
     contents = {p.name: p.read_bytes() for p in path.iterdir()} if "oversized" in tamper else None
     fixture.calls.clear()
+    if tamper == "journal-missing":
+        # L1: exactly this empty owned lock is also produced by ordinary
+        # no-history Cancel/Recover. Keep the input and require its valid exit.
+        code, output = fixture.cleanup(monkeypatch, capsys, command)
+        assert code == 0, output
+        if command == "prepare-headscale":
+            assert snapshot() == before
+            assert not any(call[0] in ("useradd", "groupadd", "userdel", "groupdel")
+                or call[:2] in (["systemctl", "start"], ["systemctl", "stop"],
+                               ["systemctl", "enable"], ["systemctl", "disable"],
+                               ["systemctl", "daemon-reload"]) for call in fixture.calls)
+        else:
+            assert not path.exists()
+        return
     try:
         code, output = fixture.cleanup(monkeypatch, capsys, command)
         category = "issuer-state-uncertain" if command == "prepare-headscale" else "issuer-cleanup-uncertain"

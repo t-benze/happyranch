@@ -141,7 +141,7 @@ class HomeActivationOwner(HomeSystemdProcessOwner):
 
     def __init__(self, *, config_owner: HomeConfigOwner, expected_generation: int,
                  expected_operation_id: str, io: installer.ManagedInstaller | None = None,
-                 defer_policy_expiry: bool = False) -> None:
+                 defer_policy_expiry: bool = False, allow_due_leaf: bool = False) -> None:
         io = io or installer.ManagedInstaller()
         super().__init__(io=io, expected_generation=expected_generation,
                          expected_operation_id=expected_operation_id)
@@ -150,6 +150,7 @@ class HomeActivationOwner(HomeSystemdProcessOwner):
         # inspection opt in. Recovery and Ready retain strict defaults;
         # the retry coordinator is rebuilt strictly after policy publication.
         self._policy_renewal_pending = defer_policy_expiry
+        self._allow_due_leaf = allow_due_leaf
         self._admin = home_admin.RootHeadscaleAdminOperations()
         self._source = HomeTokenSourceVerifier(io)
         self._transactions = HomeActivationTransactionStore(root=io.root, root_owner=io.root_owner)
@@ -178,7 +179,7 @@ class HomeActivationOwner(HomeSystemdProcessOwner):
             raise ActivationRefused()
         # Existing certificate owner is read ONLY through status, never ensure/renew.
         status = self._io._headscale_materializer("status")
-        if (status["ca_fingerprint"] != receipt.ca_der_sha256 or status["renewal_due"]
+        if (status["ca_fingerprint"] != receipt.ca_der_sha256 or status["renewal_due"] and not self._allow_due_leaf
                 or not status["leaf_not_after"]):
             raise ActivationRefused()
         members = self._io._headscale_members()

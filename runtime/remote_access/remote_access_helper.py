@@ -57,10 +57,11 @@ INTERFACE = BUS_NAME
 ACTION_PREFIX = 'ai.happyranch.remote-access.'
 AUTH_DEADLINE = _helper_lifecycle.AUTH_DEADLINE
 LIFECYCLE_ACTIONS = {'Enable': 'enable', 'ReplaceFailed': 'replace-failed', 'Disable': 'disable',
+                     'RefreshHomeAddress': 'refresh-home-address',
                      'RetryPolicyRenewal': 'retry-policy-renewal',
                      **_helper_invite.METHODS}
 TERMINAL_METHODS = frozenset({'Enable', 'Disable', 'ReplaceFailed', 'CancelInvite',
-                             'RecoverInvite', 'RetryPolicyRenewal'})
+                             'RecoverInvite', 'RetryPolicyRenewal', 'RefreshHomeAddress'})
 IDLE_SECONDS = 60.0
 SERVICE_PATHS = tuple('/' + parent + '/happyranch-' + service
     for parent in ('var/lib', 'run') for service in ('headscale', 'connector', 'tsnet-sidecar'))
@@ -105,6 +106,8 @@ class RemoteAccessHelper:
         self.audit = _home_audit.HomeAudit()
         self.lifecycle_operation: object | None = None
         self.lifecycle_result: dict | None = None
+        self.refresh_recovery: object | None = None
+        self.refresh_observer: object | None = None
         self.invite_observation: tuple | None = None
         self.status_worker: object | None = None
         self.status_lock = threading.Lock()
@@ -168,6 +171,14 @@ class RemoteAccessHelper:
         if not self.lock.acquire(blocking=False):
             return True
         try:
+            recovery = getattr(self, 'refresh_recovery', None)
+            if recovery is not None and getattr(self, 'refresh_observer', None) is None:
+                try:
+                    self.refresh_observer = threading.Thread(target=self._observe_refresh_settlement,
+                        args=(recovery,), daemon=True)
+                    self.refresh_observer.start()
+                except Exception:
+                    self.refresh_observer = None
             with self.status_lock:
                 if (self.inflight is None and self.status_worker is None
                         and (self.exit_requested or self.clock() - self.last_activity >= IDLE_SECONDS)):
@@ -642,6 +653,7 @@ class RemoteAccessHelper:
             verb = {'Enable': 'Enable home remote access', 'ReplaceFailed':
                     'Replace failed remote access; existing pairings will be lost',
                     'Disable': 'Turn off home remote access and revoke all devices',
+                    'RefreshHomeAddress': 'Refresh the home remote access address',
                     'CancelInvite': 'Cancel the current home remote access invite',
                     'RecoverInvite': 'Recover the current home remote access invite',
                     'RetryPolicyRenewal': 'Retry the fixed home remote access policy renewal',
@@ -774,6 +786,9 @@ class RemoteAccessHelper:
             context.pop_thread_default()
 
     def _run_lifecycle(self, operation: object) -> None:
+        if operation.capture.method == 'RefreshHomeAddress':
+            self._run_address_refresh(operation)
+            return
         if operation.capture.method == 'RetryPolicyRenewal':
             self._run_policy_renewal(operation)
             return
@@ -939,6 +954,77 @@ class RemoteAccessHelper:
                     if firewall is not None:
                         self.lifecycle_result['firewallWarning'] = firewall
                     self.release(capture)
+
+    def _run_address_refresh(self, operation: object) -> None:
+        capture = operation.capture
+        result = {'outcome': 'refused'}
+        intent, dispatched, settled = None, False, False
+        try:
+            with self.effect_guard(capture):
+                operation._revalidate()
+                label = '-'.join(str(byte) for byte in os.urandom(12))
+                intent = self.audit.intent(_home_audit.Event.REFRESH,
+                    intent_id='intent-' + label, operation_id='op-' + label)
+
+                def before_commit() -> None:
+                    if self.cancelled or self.inflight is not capture:
+                        raise Refused('disconnected')
+                    operation._revalidate()
+
+                before_commit()
+                dispatched = True
+                result = operation.generations.refresh_address(capture.generation,
+                    operation.budget.deadline, before_commit)
+                if (type(result) is not dict or set(result) != {'outcome'}
+                        or result['outcome'] not in ('complete', 'rolled_back', 'uncertain', 'refused')):
+                    raise Refused('unavailable')
+                settled = True  # Private transport requires the holder's proof.
+                if result['outcome'] == 'uncertain':
+                    self.audit.uncertain(intent)
+                else:
+                    self.audit.outcome(intent,
+                        _home_audit.Outcome.SUCCEEDED if result['outcome'] == 'complete' else
+                        _home_audit.Outcome.REFUSED if result['outcome'] == 'refused' else _home_audit.Outcome.FAILED)
+                before_commit()
+                operation.budget.remaining()
+        except Exception:
+            result = {'outcome': 'uncertain' if dispatched else 'refused'}
+            if intent is not None:
+                try:
+                    self.audit.uncertain(intent) if dispatched else self.audit.outcome(intent, _home_audit.Outcome.REFUSED)
+                except Exception:
+                    pass
+        finally:
+            self.lifecycle_result = result
+            try:
+                self._emit_enable_terminal(operation, result['outcome'],
+                    None if result['outcome'] == 'complete' else result['outcome'])
+            except Exception:
+                pass
+            finally:
+                if not dispatched or settled:
+                    self.release(capture)
+                else:
+                    # Unknown holder/producers/PID-1 work cannot release this
+                    # namespace merely because the direct child disappeared.
+                    self.exit_requested = True
+                    with self.lock:
+                        self.refresh_recovery = operation
+
+    def _observe_refresh_settlement(self, operation: object) -> None:
+        """Only retire a finished worker's slot; never resume its effects."""
+        try:
+            proven = operation.generations.refresh_settlement(2.0) is True
+        except Exception:
+            proven = False
+        with self.lock:
+            try:
+                if (proven and self.refresh_recovery is operation
+                        and self.inflight is operation.capture):
+                    self.refresh_recovery = None
+                    self.release(operation.capture)
+            finally:
+                self.refresh_observer = None
 
     def _run_policy_renewal(self, operation: object) -> None:
         capture = operation.capture

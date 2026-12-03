@@ -511,11 +511,13 @@ class PinnedPairingManager:
     def __init__(
         self, *, state_store: "AtomicFileTrustStateStore", identity: ConnectorIdentity,
         registry: StreamRegistry, now_fn: Callable[[], datetime] | None = None,
+        ceremony_admission: Callable[[], None] | None = None,
     ) -> None:
         self._store = state_store
         self._identity = identity
         self._registry = registry
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
+        self._ceremony_admission = ceremony_admission
         self._lock = threading.RLock()
         self._in_revoke = threading.local()
         self._delivery: dict[str, str] = {}
@@ -551,6 +553,14 @@ class PinnedPairingManager:
         if deadline is not None and time.monotonic() >= deadline:
             raise PairingError("authorization_expired")
 
+    def _ceremonies_open(self) -> bool:
+        try:
+            if self._ceremony_admission is not None:
+                self._ceremony_admission()
+            return True
+        except Exception:
+            return False
+
     def issue_invite_record(self, invite_secret_digest: str, expires_at: datetime,
                             *, expected_generation: int | None = None, deadline: float | None = None) -> int:
         """Replace the active ceremony; only the received digest is persisted."""
@@ -558,6 +568,8 @@ class PinnedPairingManager:
         from runtime.remote_access.state_store import _digest
         _digest(invite_secret_digest)
         with self._lock, self._store.transaction() as tx:
+            if not self._ceremonies_open():
+                raise PairingError("invite_denied")
             self._expect_generation(tx.generation, expected_generation)
             self._expect_deadline(deadline)
             now = self._now_fn()
@@ -639,6 +651,9 @@ class PinnedPairingManager:
         matched_invite: tuple[str, int] | None = None
         try:
             with self._lock, self._store.transaction() as tx:
+                if not self._ceremonies_open():
+                    tx.abort()
+                    return None
                 state = tx.state
                 invite = state.invite_record
                 if invite is None or not hmac.compare_digest(invite.secret_digest, invite_digest):
@@ -710,6 +725,9 @@ class PinnedPairingManager:
                         *, expected_generation: int | None = None) -> str | None:
         """Approve only the tuple captured BEFORE fresh human authentication."""
         with self._lock, self._store.transaction() as tx:
+            if not self._ceremonies_open():
+                tx.abort()
+                return None
             self._expect_generation(tx.generation, expected_generation)
             state = tx.state
             pending = state.pending_approval
@@ -758,6 +776,9 @@ class PinnedPairingManager:
             return None
         try:
             with self._lock, self._store.transaction() as tx:
+                if not self._ceremonies_open():
+                    tx.abort()
+                    return None
                 state = tx.state
                 delivery = state.delivery
                 if (delivery is None or not hmac.compare_digest(delivery.handle_digest, _sha256(completion_handle))

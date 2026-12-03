@@ -272,9 +272,9 @@ def venue(tmp_path: Any, request: Any, monkeypatch: Any) -> Any:
     ('ApprovePending', INTERFACE, GLib.Variant('(s)', ('secret-option',)), False, 'invalid-request'),
     ('ApprovePending', INTERFACE, None, True, 'invalid-request'),
     *[(method, INTERFACE, GLib.Variant('(s)', ('extra',)), False, 'invalid-request') for method in
-      ('Enable', 'Disable', 'ReplaceFailed', 'IssueInvite', 'CancelInvite', 'RecoverInvite', 'RetryPolicyRenewal')],
+      ('Enable', 'Disable', 'ReplaceFailed', 'IssueInvite', 'CancelInvite', 'RecoverInvite', 'RetryPolicyRenewal', 'RefreshHomeAddress')],
     *[(method, INTERFACE, None, False, 'unknown-method') for method in
-      ('EnableOwnServer', 'IssueOwnServerInvite', 'RefreshHomeAddress', 'Bogus')],
+      ('EnableOwnServer', 'IssueOwnServerInvite', 'RefreshHomeAddressWithAddress', 'Bogus')],
     ('ApprovePending', 'untrusted.Override', None, False, 'unknown-method'),
     ('ApprovePending', INTERFACE, GLib.Variant('(a{ss})', ({'env': 'SECRET'},)), False, 'invalid-request'),
 ])
@@ -457,8 +457,8 @@ def test_polkit_policy_shape() -> None:
     actions = root.findall('action')
     assert {a.attrib['id'] for a in actions} == {'ai.happyranch.remote-access.' + suffix for suffix in
         ('approve-pending', 'reject-pending', 'revoke-selected', 'enable', 'replace-failed', 'disable',
-         'cancel-invite', 'recover-invite', 'issue-invite', 'retry-policy-renewal')}
-    assert len(actions) == 10
+         'cancel-invite', 'recover-invite', 'issue-invite', 'retry-policy-renewal', 'refresh-home-address')}
+    assert len(actions) == 11
     for action in actions:
         assert {element.tag: element.text for element in action.find('defaults')} == {
             'allow_any': 'no', 'allow_inactive': 'no', 'allow_active': 'auth_admin'}

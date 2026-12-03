@@ -104,13 +104,16 @@ TASK-19599 authoring answers (all use existing venues, no production test seam):
   and Enable while UFW is absent. Regression = replace no-effect provenance
   with native remove_intent. test_no_firewall_effect never interrupted cleanup;
   test_owned_lock_unavailable instead owns genuinely uncertain removal.
-* test_worker_lifetime [helper-timeout/native-timeout/successful-reply]:
+* test_worker_lifetime [ufw/refresh, helper-timeout/native-timeout/successful-reply]:
   observable = no late effect after original custody becomes available, strict
   success only after descendant reaping, and bounded cleanup of real processes.
   Regression = kill only the backend/worker or release custody before reaping.
   Existing Crash fixtures have no surviving OS processes. The harmless worker
   body is substituted only in the test's backend process; launcher, supervisor,
   descriptor inheritance, group signaling and helper transport remain real.
+  Refresh uses its real native command worker and substituted harmless executable,
+  covering the separate materializer transport and larger bounded reply. Neither
+  owner proves the mounted refresh helper slot or PID-1 job settlement.
 * test_worker_deadline_after_lock: observable = activation refusal, no native
   rule command and no acquired rule after the existing lock consumes the worker
   budget. Regression = omit the worker's post-lock absolute deadline check.
@@ -125,6 +128,12 @@ TASK-19599 authoring answers (all use existing venues, no production test seam):
   owns that gap; all rule effects remain synthetic.
 NativeUFW's Popen adapter preserves its worker/CLI assertions and supports the
 old launcher for fail-before execution; no existing assertion is weakened.
+TASK-20339 custody extraction fixture reconciliation: test_worker_cli_identity
+and the existing NativeUFW consumers now bind the full fixed supervisor argv,
+including its 1024-byte UFW cap and installed helper_custody.py sibling. A changed
+cap or sibling path must fail before the fixture models native rule effects.
+The independent rule/audit/lock assertions remain; native lifetime tests own
+real holder execution. This is a test-side ABI adapter, no production seam.
 """
 from __future__ import annotations
 
@@ -172,6 +181,7 @@ class NativeUFW:
         self.Rule = UFWRule
         self.CommandRule, self.hex_encode = UFWCommandRule, hex_encode
         self.v, self.rules, self.commands = v, [], []
+        self.bindings = {('192.168.1.0/24', '192.168.1.40')}
         self.active, self.locked, self.crash_after_add = True, False, False
         self.crash_port = None
         self.lock_error = None
@@ -187,9 +197,9 @@ class NativeUFW:
         monkeypatch.setattr(f.subprocess, 'Popen', self.popen)
 
     def rule(self, port: int, proto: str, *, comment: str = COMMENT, action: str = 'allow',
-             subnet: str = '192.168.1.0/24', log: bool = False) -> Any:
+             subnet: str = '192.168.1.0/24', address: str = '192.168.1.40', log: bool = False) -> Any:
         args = [action] + (['log'] if log else []) + [
-            'proto', proto, 'from', subnet, 'to', '192.168.1.40', 'port', str(port)]
+            'proto', proto, 'from', subnet, 'to', address, 'port', str(port)]
         if comment:
             args += ['comment', comment]
         return self.CommandRule(action).parse(args).data['rule']
@@ -211,13 +221,29 @@ class NativeUFW:
         assert spec[0:2] == ['allow', 'proto'] and spec[3] == 'from' and spec[5] == 'to'
         assert spec[7] == 'port' and spec[9:] == ['comment', COMMENT]
         port, proto = int(spec[8]), spec[2]
-        assert (port, proto) in PORTS and spec[4] == '192.168.1.0/24' and spec[6] == '192.168.1.40'
-        txn = self.v.transactions.read_optional()
+        assert (port, proto) in PORTS and (spec[4], spec[6]) in self.bindings
         index = PORTS.index((port, proto))
-        assert txn.firewall.states[index] == ('remove_intent' if remove else 'add_intent')
+        refresh = self.v.path('/var/lib/happyranch-remote-access/home-refresh-txn.json')
+        if refresh.exists():
+            # Independent native boundary: the refresh owner must persist its
+            # exact old/new intent before the real worker reaches UFW's CLI.
+            current = json.loads(refresh.read_bytes())
+            from runtime.remote_access.home_activation import ACTIVATION_PATH, HomeActivationReceipt
+            import base64
+            old = HomeActivationReceipt.parse(base64.b64decode(current['members'][ACTIVATION_PATH]['old']))
+            bindings = {(current['firewall']['old']['subnet'], old.dial_ip),
+                        (current['firewall']['new']['subnet'], current['selection']['address'])}
+            assert (spec[4], spec[6]) in bindings
+            key = 'removed' if (spec[4], spec[6]) == (current['firewall']['old']['subnet'], old.dial_ip) else 'added'
+            assert current['firewall'][key][index] is True
+        else:
+            txn = self.v.transactions.read_optional()
+            assert txn.firewall.states[index] == ('remove_intent' if remove else 'add_intent')
         audit = json.loads(self.v.path('/var/lib/happyranch-remote-access/home-audit.jsonl').read_text().splitlines()[-1])
         assert audit['stage'] == 'intent' and audit['subject_id'] == 'subject-home-firewall-' + proto
-        rule = self.rule(port, proto)
+        if refresh.exists():
+            assert audit['event'] == 'refresh'
+        rule = self.rule(port, proto, subnet=spec[4], address=spec[6])
         self.commands.append(tuple(args))
         if remove:
             assert any(self.Rule.match(old, rule) == 0 for old in self.rules)
@@ -252,7 +278,8 @@ class NativeUFW:
 
     def run(self, argv: tuple, **kwargs: Any) -> Any:
         assert argv == ('/usr/bin/python3', '-I', '-c', f._WORKER) or argv == (
-            '/usr/bin/python3', '-I', '-c', f._SUPERVISOR, f._WORKER, str(os.getpid()))
+            '/usr/bin/python3', '-I', '-c', f._SUPERVISOR, f._WORKER, str(os.getpid()),
+            '1024', str(Path(__file__).resolve().parents[1] / 'runtime/remote_access/helper_custody.py'))
         assert kwargs['cwd'] == '/' and kwargs['env'] == {'LC_ALL': 'C', 'LANG': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}
         self.worker_sys = SimpleNamespace(stdin=io.StringIO(kwargs['input'].decode()), argv=['-c'])
         ui = SimpleNamespace(get_status=lambda: 'Status: active' if self.active else 'Status: inactive',
@@ -724,8 +751,9 @@ def test_worker_deadline_after_lock(composition: Any, monkeypatch: pytest.Monkey
     assert composition.transactions.read_optional().firewall.states == ('removed',) * 2
 
 
+@pytest.mark.parametrize('owner', ['ufw', 'refresh'])
 @pytest.mark.parametrize('termination', ['helper-timeout', 'native-timeout', 'successful-reply'])
-def test_worker_lifetime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, termination: str) -> None:
+def test_worker_lifetime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, termination: str, owner: str) -> None:
     """Real helper -> backend -> worker -> descendant; only temp-file effects."""
     from runtime.remote_access import helper_generation as generation
     gate, pids, effect, custody = (tmp_path / name for name in ('gate', 'pids', 'effect', 'custody'))
@@ -749,6 +777,17 @@ def test_worker_lifetime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, termin
         # exercise the old owner; no production behavior is substituted.
         "kw={'custody_fd':fd} if 'custody_fd' in inspect.signature(f._ufw).parameters else {}; "
         f"print(json.dumps(f._ufw('add','192.168.1.0/24','192.168.1.40',0,timeout={.3 if termination == 'native-timeout' else 8},**kw)))")
+    if owner == 'refresh':
+        # Only the executable is harmless test code: run_native's worker,
+        # supervisor, native subprocess and descriptor inheritance remain real.
+        command = worker.replace('json.load(sys.stdin); ', '')
+        backend = ("import fcntl,os,sys,time; "
+            f"sys.path.insert(0,{str(Path(__file__).resolve().parents[1])!r}); "
+            "from runtime.remote_access.home_address_refresh import run_native; "
+            f"fd=os.open({str(custody)!r},os.O_RDONLY|os.O_DIRECTORY); fcntl.flock(fd,fcntl.LOCK_EX); "
+            f"code,out=run_native([sys.executable,'-I','-c',{command!r}], "
+            f"timeout={.3 if termination == 'native-timeout' else 8},deadline=time.monotonic()+8,custody_fd=fd); "
+            "assert code==0; print(out.strip())")
     monkeypatch.setattr(generation, 'LIFECYCLE_COMMAND', (sys.executable, '-I', '-c', backend))
     libc = ctypes.CDLL(None, use_errno=True)
     previous = ctypes.c_int()
