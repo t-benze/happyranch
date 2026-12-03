@@ -5190,7 +5190,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.queued, [], 'a refused publication emits no queue item')
                     self.assertEqual([str(exc) for exc in result.source_errors],
                         ['synthetic_source_fence_refusal'] if seam == 'fence' else [])
-                    self.assertEqual(reports, [] if seam == 'fence' else
+                    self.assertEqual(reports, ['proof_seam_refused cause=unclassified journal_bytes=0'] if seam == 'fence' else
                         ['proof_seam_refused cause=history_invalid journal_bytes=0'])
                     self.assertEqual(result.entries, [])
                     self.assertEqual(observed[0]['workflow_seq_evidence'], result.source_after['workflow_seq_evidence'],
@@ -5340,7 +5340,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(terminal_rows[0]), len(result.visit_before['workflow_seq_evidence']) + 1,
                     'terminal evidence commits before diagnostic encoding')
                 self.assertEqual([str(exc) for exc in result.visit_errors], ['synthetic_fence_refusal'] if seam == 'fence' else [])
-                self.assertEqual(reports, [] if seam == 'fence' else
+                self.assertEqual(reports, ['proof_seam_refused cause=unclassified journal_bytes=0'] if seam == 'fence' else
                     ['proof_seam_refused cause=history_invalid journal_bytes=0'])
                 self.assertEqual(result.entries, [])
                 for table in ('workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_inbox'):

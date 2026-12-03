@@ -9396,7 +9396,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     if case in expected:
                         if case == 'source_outer_rollback':
                             assert type(error) is RuntimeError and str(error) == expected[case], ('Group A wrong refusal', case, error)
-                            assert refusal_reports == [], 'unexpected failure was contained'
+                            assert refusal_reports == ['proof_seam_refused cause=unclassified journal_bytes=0'], \
+                                'unexpected failure must be observed; its propagated RuntimeError proves it was not contained'
                         else:
                             assert error is None, ('Group A typed refusal escaped rollback owner', case, error)
                             cause = 'call_budget_exhausted' if case == 'source_outer_capacity' else 'history_invalid'
