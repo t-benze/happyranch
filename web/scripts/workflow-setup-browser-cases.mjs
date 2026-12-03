@@ -506,11 +506,21 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
         ...(type === 'keyDown' ? { text: '\r' } : {}),
       }, task.sessionId);
       check('cancel dialog opened', await waitTrue(task, "Boolean(document.querySelector('[role=dialog] textarea'))", 'cancel dialog'), true);
-      await clickSrc(task, "document.querySelector('[role=dialog] textarea')");
+      check('cancel dialog animation finished', await waitTrue(task,
+        "Array.from(document.querySelector('[role=dialog]').getAnimations({subtree:true})).every(a => a.playState === 'finished')", 'cancel dialog animation'), true);
+      await evaluate(task, "document.querySelector('[role=dialog] textarea').focus()");
+      check('rationale field focused', await evaluate(task, "document.activeElement === document.querySelector('[role=dialog] textarea')"), true);
       await cdp.send('Input.insertText', { text: 'Synthetic preserved rationale' }, task.sessionId);
+      check('rationale entered', await waitTrue(task,
+        "document.querySelector('[role=dialog] textarea').value === 'Synthetic preserved rationale'", 'typed rationale'), true);
       const confirm = "Array.from(document.querySelectorAll('[role=dialog] button')).find(b => b.textContent.trim() === " + quote(tr(locale, 'tasks.dialog.cancel.confirm')) + ")";
+      await evaluate(task, confirm + '.focus()');
+      check('cancel confirmation focused', await evaluate(task, 'document.activeElement === (' + confirm + ')'), true);
       const from = ledger.length;
-      await clickSrc(task, confirm);
+      for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', {
+        type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+        ...(type === 'keyDown' ? { text: '\r' } : {}),
+      }, task.sessionId);
       await waitTrue(task, text(tr(locale, 'seqwf.refusal.rootJournal')), 'cancel cause');
       check('one original cancel request', ledger.slice(from).filter(r => r.method === 'POST' && r.path.endsWith('/cancel')).length, 1);
       check('cancel byte count shown', await evaluate(task, text('579')), true);
