@@ -425,6 +425,14 @@ preserves positive engine-2 visit and source-outer evidence for an actual clean
 receipt; encoding failure with active, surviving, unreadable or missing receipt
 facts produces no positive proof. These cases use the genuine invocation,
 supervisor terminal hook and original outer settlement, with native I/O faked.
+The real `_run_agent_launch_contained` producer is also exercised: proof identity,
+busy-database and BaseException errors, `None` outcomes, cleanup errors and later
+phase/root failures retain the original host error, refresh/clear captures, run
+native terminal handling/tracker clearing/root cleanup once and never produce a
+positive outer proof. A genuine conflicting repeat keeps its first terminal row.
+Exact outer repeats after real Held/Finished transitions quietly preserve every
+snapshot row and the journal. These tests use genuine invocations and write no
+proofs by hand.
 The selection also checks terminal-before-diagnostic and independently committed
 terminal/outer evidence when the later fence or definition read is faulted, plus
 same-byte repeat and conflicting-byte rollback through the genuine invocation.

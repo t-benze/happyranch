@@ -558,7 +558,7 @@ class SequentialDispatcher:
                and native_entry['owner'] == invocation.owner)
         from runtime.workflows.sequential_proof import _visit
         with self._reader() as conn:
-            selected = _visit(conn, self, invocation)
+            selected = _visit(conn, self, invocation, require_active=False)
         if selected is not None:
             if type(getattr(invocation, 'native_terminal_capture', None)) is dict:
                 run, visit = selected

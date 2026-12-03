@@ -30,7 +30,7 @@ def _row(conn: Any, table: str, key: str, identity: str | int, columns: tuple[st
     return dict(zip(columns, row, strict=True))
 
 
-def _visit(conn: Any, dispatcher: Any, invocation: Any) -> tuple[dict, dict] | None:
+def _visit(conn: Any, dispatcher: Any, invocation: Any, *, require_active: bool = True) -> tuple[dict, dict] | None:
     from runtime.workflows.sequential_dispatch import _check
     mark = _row(conn, 'workflow_task_ownership', 'task_id', invocation.task.id,
         ('org_slug', 'version', 'kind', 'owner_id'))
@@ -41,12 +41,18 @@ def _visit(conn: Any, dispatcher: Any, invocation: Any) -> tuple[dict, dict] | N
         ('id', 'org_slug', 'engine_version', 'state', 'progress', 'active_visit_id', 'carrier_task_id', 'source_task_id'))
     if run['engine_version'] == 1:
         return None  # Retained writer owns every engine-1 check and write.
+    _check(run['engine_version'] == visit['engine_version'] == 2 and run['org_slug'] == dispatcher.org.slug
+        and visit['task_id'] == invocation.task.id)
+    active = (run['state'] == 'running' and run['active_visit_id'] == visit['id']
+        and visit['state'] == 'running' and visit['selected'] == 1)
+    if not require_active and not active:
+        # A prelaunch Held visit, finished/cancelled run or replaced selection
+        # owes no outer proof. Keep the original settlement's quiet return.
+        return run, visit
+    _check(active)
     native = _row(conn, 'tasks', 'id', invocation.task.id,
         ('parent_task_id', 'assigned_agent', 'current_session_id'))
-    _check(run['engine_version'] == visit['engine_version'] == 2 and run['org_slug'] == dispatcher.org.slug
-        and run['state'] == 'running' and run['active_visit_id'] == visit['id']
-        and visit['task_id'] == invocation.task.id and visit['state'] == 'running' and visit['selected'] == 1
-        and native['parent_task_id'] == run['carrier_task_id']
+    _check(native['parent_task_id'] == run['carrier_task_id']
         and (native['assigned_agent'], native['current_session_id']) ==
             (visit['principal'], visit['session_id']) == (invocation.agent, invocation.session_id))
     return run, visit
@@ -167,9 +173,12 @@ def outer_proof(dispatcher: Any, invocation: Any, native_entry: dict, tracker_cl
     """Called only after the existing positive original close/release predicate."""
     from runtime.workflows.sequential_dispatch import _check
     with dispatcher._writer() as conn:
-        selected = _visit(conn, dispatcher, invocation)
+        selected = _visit(conn, dispatcher, invocation, require_active=False)
         _check(selected is not None)
         run, visit = selected
+        if (run['state'] != 'running' or run['active_visit_id'] != visit['id']
+                or visit['state'] != 'running' or visit['selected'] != 1):
+            return None
         terminal = _proof_evidence(conn, run['id'], visit['id'], 'terminal')
         if terminal is None:
             return None

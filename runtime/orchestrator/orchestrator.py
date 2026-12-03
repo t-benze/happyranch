@@ -1832,21 +1832,26 @@ class Orchestrator:
 
         def _on_terminal(outcome: Any) -> None:
             invocation = current_invocation()
-            proof_first = False
-            if drafts is not None:
-                # Only this final hook owns visit proof. host_terminal also
-                # runs for interim host retries, which are not session ends.
-                proof_first = drafts.terminal_proof_first(invocation, outcome, expected_request=host_request)
-            if invocation is not None:
-                invocation.host_terminal(outcome)
             from runtime.orchestrator.run_step import (
                 _defer_root_worktree_batches, _RootWorktreeTransitions, _root_worktree_batch,
             )
             root_transitions = _RootWorktreeTransitions()
+            proof_first = False
+            proof_error = None
             tail_failed = False
             try:
                 with _defer_root_worktree_batches(self, root_transitions) as delivery:
                     try:
+                        try:
+                            if drafts is not None:
+                                # Interim host retries do not own session-end proof.
+                                proof_first = drafts.terminal_proof_first(invocation, outcome, expected_request=host_request)
+                        except BaseException as exc:
+                            proof_error = exc
+                            raise
+                        finally:
+                            if invocation is not None:
+                                invocation.host_terminal(outcome)
                         if drafts is not None and not proof_first:
                             drafts.terminal(task_id, agent_name, session_id, outcome, expected_request=host_request)
                     finally:
@@ -1855,10 +1860,17 @@ class Orchestrator:
                 tail_failed = True
                 raise
             finally:
-                disposition = _root_worktree_batch(self, root_transitions,
-                    teardown_incomplete=tail_failed or delivery['teardown_incomplete'])
-                if disposition.kind == 'unknown' and invocation is not None:
-                    invocation.move_reservation.failed_cleanup()
+                try:
+                    disposition = _root_worktree_batch(self, root_transitions,
+                        teardown_incomplete=tail_failed or delivery['teardown_incomplete'])
+                    if disposition.kind == 'unknown' and invocation is not None:
+                        invocation.move_reservation.failed_cleanup()
+                finally:
+                    # Native observation, tracker clearing and the root batch all
+                    # run, even for BaseException. The original proof failure must
+                    # reach the host's existing failed_cleanup handling unchanged.
+                    if proof_error is not None:
+                        raise proof_error
 
         def _launch_body(running: RunningHandle) -> LaunchResult:
             if drafts is not None:

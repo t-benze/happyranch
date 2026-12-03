@@ -643,6 +643,18 @@ positive proof, and both captures clear any previous attempt first. Retained
 engine-1 and cancellation evidence keep their diagnostic requirements. Cleanup
 recovery's full-model inspection and earlier lost proofs remain unchanged.
 
+A terminal-proof write failure still runs the current receipt capture, native
+failed-cleanup handling, move-reservation terminal step, journal phase, tracker
+clear and root worktree batch exactly once. The original proof exception reaches
+the host even if a later tail step raises; the host retains its failed-cleanup
+handling, including for `BaseException`. This error is not a contained business
+refusal, and cannot authorize a positive outer proof. An unobserved (`None`)
+outcome clears both captures. Outer settlement returns quietly without writing
+when the run is Held, Finished or cancelled, or the visit is no longer the active
+selected running visit, including prelaunch Held refusals. Active visits retain
+strict native task/principal/session and original terminal-proof identity checks;
+an exact repeated settlement keeps the first proof bytes.
+
 Run identity stays U3b's identity of org/source principal/operation key. Carrier
 and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
 `[run_id,"visit",1]` respectively; collisions refuse. The single business COMMIT
