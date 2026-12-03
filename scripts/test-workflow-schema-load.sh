@@ -135,7 +135,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'selection_terminal_path', 'selection_retained', 'selection_cycle',
     'selection_missing', 'selection_cross_root', 'targeted_planning',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic',
-    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member')
+    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     s6b_case = sys.argv[1].split('=', 1)[1]
@@ -6180,7 +6180,59 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     for case in (S6B_CASES if s6b_case or not sys.argv[1:] else ()):
         if s6b_case not in (None, 'all', case):
             continue
-        if case == 'targeted_member':
+        if case == 'targeted_restart':
+            from runtime.workflows.sequential_settlement import settle_closed_visits
+            with s6fixture() as f:
+                s6badditional(f)
+                # Held A, launched/proved B, genuinely prepared-unbound C.
+                # The existing original-observation fixture supplies B's own
+                # proof before restart; no recovery synthesizes a missing row.
+                launched = s6blaunch(f, 1)
+                f.ids = launched
+                s4closed(f, launched.visit_id, preserve_session=True)
+                task = f.db.get_task(f.batch_ids[2].visit_task_id)
+                prepared = TaskInvocation(f.org.orchestrator, task, task.assigned_agent,
+                    'targeted-restart-prepared', owner='sequential', workflow_dispatcher=f.dispatcher)
+                prepared.prepare()
+                holds = []
+                original_writer = f.org.workflow_authority.admission_writer
+                @contextmanager
+                def timed_writer(capture):
+                    with original_writer(capture) as conn:
+                        started = time.perf_counter()
+                        yield conn
+                    holds.append(time.perf_counter() - started)
+                with patch.object(f.org.workflow_authority, 'admission_writer', timed_writer):
+                    s6bcancel(f)
+                assert len(holds) == 1
+                print('TARGETED_WRITER_HOLD ' + json.dumps(dict(runs=3, seconds=holds[0],
+                    protocol='fresh private SQLite fixture; warm process/authority; uncontended; writer entry through COMMIT')), flush=True)
+                s6bfenced(f, f.batch_ids[0])
+                s6bfenced(f, launched, launched=True)
+                s6bfenced(f, f.batch_ids[2], launched=True)
+                proofs = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id'))
+                journals = tuple(tuple(row) for row in f.conn.execute('SELECT admission_journal_json FROM task_pause_controls'))
+                with s5reopen(f) as conn:
+                    assert len(read_sequential_history(conn, expected_org_slug='scratch').run_ids) == 3
+                # Restart-shaped attachment: new dispatcher/store, no retained
+                # live original. Persisted prepared ownership stays uncertain.
+                f.db._task_pause_store = TaskPauseStore(f.db, 'scratch')
+                f.dispatcher = SequentialDispatcher(f.org)
+                f.org.workflow_sequential_dispatch = f.dispatcher
+                f.org.orchestrator._workflow_sequential_dispatch = f.dispatcher
+                asyncio.run(settle_closed_visits(f.org, f.queue))
+                run = s4row(f, 'workflow_seq_runs', launched.run_id)
+                assert (run['state'], run['terminal_outcome']) == ('finished', 'cancelled')
+                unknown = s4row(f, 'workflow_seq_runs', f.batch_ids[2].run_id)
+                assert (unknown['state'], unknown['progress']) == ('running', 'cancelling')
+                assert not f.dispatcher.queue_admission_allowed(f.batch_ids[2].visit_task_id)
+                assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id')) == proofs
+                assert tuple(tuple(row) for row in f.conn.execute('SELECT admission_journal_json FROM task_pause_controls')) == journals
+                before = s5snap(f)
+                asyncio.run(settle_closed_visits(f.org, f.queue))
+                assert s5snap(f) == before
+                print('PASS targeted restart three admitted runs: proved/pristine finish, prepared unknown retained, duplicate sweep unchanged', flush=True)
+        elif case == 'targeted_member':
             from runtime.workflows.sequential_cancel_owners import capture_member_cancel
             with s6fixture(hold=False) as f:
                 originals, stopped = [], []
@@ -6223,7 +6275,18 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     source = f.db.get_task(f.source.id)
                     before_tasks = {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM tasks')}
                     proofs = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id'))
-                    assert fence_terminal_source(f.org, f.source.id, settlement=settlement)
+                    sql = []
+                    f.conn.set_trace_callback(sql.append)
+                    try:
+                        assert fence_terminal_source(f.org, f.source.id, settlement=settlement)
+                    finally:
+                        f.conn.set_trace_callback(None)
+                    if status == 'failed' and not settlement:
+                        current_reads = [statement for statement in sql if 'source_result_id=(SELECT id FROM task_results' in statement]
+                        assert current_reads, 'source owner did not use the indexed current-result/SID lookup'
+                        plan = '\n'.join(row[3] for row in f.conn.execute('EXPLAIN QUERY PLAN ' + current_reads[0]))
+                        assert 'workflow_seq_runs_source_result' in plan and 'idx_cleanup_results_task_agent_id' in plan, plan
+                        print('PASS targeted current-result/SID query uses both existing indexes', flush=True)
                     assert f.db.get_task(f.source.id) == source
                     changed = {key for key, prior in before_tasks.items() if
                         dict(f.conn.execute('SELECT * FROM tasks WHERE id=?', (key,)).fetchone()) != prior}

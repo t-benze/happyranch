@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from runtime.infrastructure.workflow_schema import _structure_cells
 from runtime.infrastructure.workflow_task_ownership import selected_owner
 from runtime.models import BlockKind, TaskStatus
 from runtime.workflows.coding_source_history import _TASK_COLUMNS, _TASK_TYPES
@@ -78,6 +79,13 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
                         "AND relation!='coding_source_waiting' LIMIT 1", (key,)).fetchone() is None:
                 kind, identity = 'legacy', None
             else:
+                # Bound every binding cell before the existing scalar
+                # authenticator re-reads it in this same read-only snapshot.
+                found = _structure_cells(conn,
+                    'SELECT row_number() OVER (ORDER BY relation,owner_id,instance_id) AS ordinal,'
+                    'relation,owner_id,instance_id FROM workflow_task_owner_bindings WHERE task_id=? LIMIT 5',
+                    ('relation', 'owner_id', 'instance_id'), ('ordinal',), budget, (key,))
+                _check(len(found) <= 3)
                 kind, identity, _ = selected_owner(conn, key, org_slug)
             instance = None
             if kind in ('seq_carrier', 'seq_source_waiting', 'seq_visit'):

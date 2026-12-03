@@ -2401,7 +2401,7 @@ audit or control effects. Changed target, actor, rationale or cascade after the
 stop refuses. A source/carrier point stop (`cascade=false`) refuses when other
 live owned work would remain; a current-visit point stop fences the whole run.
 
-The ordinary ancestor guard follows indexed task/parent reads, including
+The retained selected-run ancestor guard follows indexed task/parent reads, including
 terminal dependency paths, with one unchanged read allowance and at most 512
 distinct task rows. Any sequential descendant, malformed/cyclic/incomplete or
 exhausted acquisition refuses before Coding or ordinary mutation. A direct run

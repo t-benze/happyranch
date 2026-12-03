@@ -5465,6 +5465,15 @@ drives the real private provider body through the Founder member-stop route
 before native exit, with callback-before and callback-after cases. Original
 terminal/outer hooks and the sweep finish only that run; callback bytes, source
 and sibling remain unchanged.
+`--s6b=targeted_restart` uses three admitted runs (Held, originally proved,
+prepared-unbound), commits one family stop, then attaches a fresh dispatcher and
+Pause store and drives the real sweep twice. The proved member finishes, the
+prepared member remains cancelling with its exact journal and no invented proof,
+and duplicate sweep changes nothing. This is a private restart-shaped attachment,
+not a live daemon restart. It records uncontended writer-entry-through-COMMIT
+time on a fresh SQLite fixture with warm process/authority. `targeted_source`
+also checks EXPLAIN on the actual current-result/SID statement: existing run
+source/result and native task/agent/result indexes must both be used.
 
 ## Org secrets focused checks
 

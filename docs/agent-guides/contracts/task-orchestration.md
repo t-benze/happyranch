@@ -549,6 +549,9 @@ refusals before selection. `notify_returned` retains its complete validation.
 
 ## U3e-1a selected-run cancellation
 
+This section describes the retained engine-1 selected-run path. Pure engine-2
+family, source and member selection follows the targeted contract below.
+
 The existing authenticated task-cancel route retains unknown-task 404 ordering
 and its original post-COMMIT tail. A direct nonterminal sequential source,
 carrier or current visit uses the selected-run cancellation owner and never
