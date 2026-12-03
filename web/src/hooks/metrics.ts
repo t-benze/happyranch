@@ -19,8 +19,6 @@ import type {
   BucketedMetricsHistory,
   HealthEvidencePage,
   HostSessionReceiptSummary,
-  LaunchAttemptEvidence,
-  LaunchAttemptKind,
   MetricsSnapshot,
 } from '@/lib/api/metrics';
 
@@ -34,11 +32,8 @@ export type {
   TaskStateName,
   JobsLiveness,
   PersistenceStatus,
-  LaunchAttemptCounts,
   HostSessionBlock,
   LoopHealthEntry,
-  LaunchAttemptKind,
-  LaunchAttemptEvidence,
   HealthEvidencePage,
   HostSessionReceiptSummary,
 } from '@/lib/api/metrics';
@@ -164,32 +159,6 @@ export function evidenceErrorStatus(error: unknown): number | null {
 /** A refused/expired/missing read never succeeds on retry; transport may. */
 function retryEvidence(count: number, error: unknown): boolean {
   return evidenceErrorStatus(error) === null && count < 2;
-}
-
-/**
- * One 50-item launch-evidence page (THR-408 W3, S16). `org`/`kind`/`since`
- * stay fixed for every cursor of a list; the cursor pins the audit watermark
- * and retained source window, so a cached page stays the same page; `epoch`
- * separates list generations, so a restart is a fresh first-page read. There is
- * no polling or focus refetch: a refresh restarts from the first page and
- * never renews an older page's evidence. `params` null = drawer closed.
- */
-export function useLaunchEvidencePage(
-  params: { org: string; kind: LaunchAttemptKind; since: string | null; cursor: string | null; epoch: number } | null,
-): MetricsQuery<HealthEvidencePage<LaunchAttemptEvidence>> {
-  return useQuery<HealthEvidencePage<LaunchAttemptEvidence>, Error>({
-    queryKey: ['metrics', 'evidence', 'launch', params?.org, params?.kind, params?.since, params?.cursor, params?.epoch],
-    queryFn: () => metricsApi.getMetricsLaunchAttempts({
-      org: params!.org,
-      kind: params!.kind,
-      ...(params!.since ? { since: params!.since } : {}),
-      ...(params!.cursor ? { cursor: params!.cursor } : {}),
-    }),
-    enabled: params !== null,
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-    retry: retryEvidence,
-  });
 }
 
 /** One page of the process-local retained receipt window (≤64, 50/page).

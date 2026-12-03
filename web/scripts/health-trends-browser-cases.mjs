@@ -23,7 +23,7 @@
 const BOOT_A = 'a1a1a1a1-0000-4000-8000-000000000001';
 const BOOT_B = 'b2b2b2b2-0000-4000-8000-000000000002';
 const BOOT_C = 'c3c3c3c3-0000-4000-8000-000000000003';
-const SERIES = ['tasks', 'executor_sessions', 'host_queue', 'run_step_queue', 'jobs', 'launch_failed_before_start'];
+const SERIES = ['tasks', 'executor_sessions', 'host_queue', 'run_step_queue', 'jobs'];
 
 /** Bucketed history ending at the current minute; `shape(i)` overrides a bucket. */
 function history({ buckets, seconds, shape = () => ({}) }) {
@@ -63,6 +63,7 @@ function history({ buckets, seconds, shape = () => ({}) }) {
 }
 
 const FIXTURES = {
+  removal: { window: '1', body: () => history({ buckets: 288, seconds: 300 }) },
   // Buckets 10 and 11: 4 of 5 slots each (the 190s split). 9 -> 10 is a full
   // bucket next to a 4/5 one (bound exactly 180s, joined).
   split: { window: '1', body: () => history({ buckets: 288, seconds: 300, shape: (i) => (i === 10 || i === 11 ? { observed: 4 } : {}) }) },
@@ -77,11 +78,30 @@ const FIXTURES = {
 
 export function createHealthTrendsFixture() {
   function handle(request, response, p, ref) {
-    if (p !== '/api/v1/metrics/history') return false;
+    if (p === '/api/v1/metrics/receipts' && ref.searchParams.get('trendsFixture') === 'removal') {
+      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      response.end(JSON.stringify({items: [], more_results_available: false, next_cursor: null, source_available: true, observed_at: new Date().toISOString()}));
+      return true;
+    }
+    if (p !== '/api/v1/metrics/history' && p !== '/api/v1/metrics') return false;
     const fixture = FIXTURES[ref.searchParams.get('trendsFixture')];
-    if (!fixture) return false;
+    if (!fixture || (p === '/api/v1/metrics' && ref.searchParams.get('trendsFixture') !== 'removal')) return false;
     response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    response.end(JSON.stringify(fixture.body()));
+    const now = new Date().toISOString();
+    const source = { status: 'fresh', observed_at: now };
+    response.end(JSON.stringify(p === '/api/v1/metrics' ? {
+      as_of: now, uptime_seconds: 100, boot_id: BOOT_A, daemon_started_at: now,
+      tasks: { pending_and_in_flight: 3 }, jobs_in_flight: 0, executor_sessions_active: 2, run_step_queue_depth: 1,
+      loops: {}, http: {}, sources: Object.fromEntries(['tasks', 'jobs', 'executor_sessions', 'host_admission', 'host_residue', 'host_receipts', 'loops', 'http', 'run_step_queue', 'backend_probe', 'launch_attempts'].map(k => [k, source])),
+      persistence: { status: 'fresh', last_success_at: now, failures_total: 0 },
+      host_sessions: { wired: true, backend: { name: 'synthetic', healthy: true, version: '1', probed_at: 0, capabilities: {} },
+        admission: { active: 2, cap: 4, queue_depth: 0, oldest_wait_seconds: 0, head_stall_reason: null, shutdown: false },
+        residue: { admission_blocked: true, block_reason: 'evidence_pending', survivors_count: 1,
+          cleanup_recovery: {state:'publishing_evidence', outstanding_count:2, cause_count:1, last_checked_at:now, next_check_at:null, reason:'evidence_pending', host_cause:null} },
+        receipts: { published_total: 0, window_size: 0, observed_at: now, by_terminal_reason: {}, by_cleanup_status: {}, cleanup_duration_seconds: { max: null, last: null }, quiescent_count: 0, with_residue_count: 0 } },
+      // An older daemon's extra fields must be ignored by a newer bundle.
+      launch_attempts: { source_available: true, counts: { eligible: 4, started: 3, failed_before_start: 1, unresolved: 2, failure_after_start: 1 }, not_measured: 0, observed_at: now },
+    } : fixture.body()));
     return true;
   }
   return { handle };
@@ -107,6 +127,7 @@ export async function runHealthTrendsCases(h, { org, only = '' }) {
   const short = (id) => id.slice(0, 8);
   const seed = (locale, theme, window) => `try { localStorage.setItem('happyranch.ui.locale', ${JSON.stringify(locale)}); localStorage.setItem('happyranch.theme', ${JSON.stringify(theme)}); localStorage.setItem('hr-health-window', ${JSON.stringify(window)}); } catch (e) {}`;
   const cases = [
+    ['HT-REMOVAL', 'removal', 'obsolete drawer URLs and cleanup in Work now'],
     ['HT-SPLIT', 'split', 'line breaks across a possibly >180s gap split between adjacent 4/5-slot buckets'],
     ['HT-MINUTE', 'minute', 'one empty minute joined (<180s provable); two empty minutes broken'],
     ['HT-RESTART', 'restart', 'boundary restart reads previous boot -> new boot; unknown first boot is not a pair'],
@@ -117,10 +138,31 @@ export async function runHealthTrendsCases(h, { org, only = '' }) {
     const gaps = FIXTURES[name].body().buckets.map((b) => b.gap);
     for (const locale of ['en', 'zh-CN']) for (const theme of ['light', 'dark']) for (const [width, height] of [[1440, 900], [390, 844]]) {
       const tag = `${locale}-${theme}-${width}`;
-      const page = await openPage(`${base}/orgs/${org}/health?trendsFixture=${name}`, { init: seed(locale, theme, FIXTURES[name].window), width, height });
+      const page = await openPage(`${base}/orgs/${org}/health?trendsFixture=${name}${name === 'removal' ? '&evidence=unresolved&evidenceOrg=synthetic' : ''}`, { init: seed(locale, theme, FIXTURES[name].window), width, height });
       const chartLabel = tr(locale, 'health.trends.chartLabel', { series: tr(locale, 'health.metric.tasks') });
       await evaluate(page, `(() => { const gaps = ${JSON.stringify(gaps)}; window.__htValuedIndex = (i) => gaps.slice(0, i).filter((g) => !g).length; return true; })()`);
       check(`${tag} chart rendered`, await waitTrue(page, `(() => { const s = [...document.querySelectorAll('[role="slider"]')].find((el) => el.getAttribute('aria-label') === ${JSON.stringify(chartLabel)}); return !!s && !!s.querySelector('svg polyline'); })()`, 'tasks chart'), true);
+      if (name === 'removal') {
+        check(`${tag} obsolete bookmarked drawer opens plain Health`, await evaluate(page, `!document.querySelector('[role="dialog"]') && !new URL(location.href).searchParams.has('evidence')`), true);
+        check(`${tag} retired investigation and launch series absent`, await evaluate(page, `!document.getElementById('health-investigation-title') && document.querySelectorAll('[role="slider"]').length === 5`), true);
+        check(`${tag} Cleanup inside Work now`, await evaluate(page, `document.getElementById('health-work-title').closest('section').textContent.includes(${JSON.stringify(tr(locale, 'health.work.cleanup'))})`), true);
+        check(`${tag} cleanup source freshness and reason`, await evaluate(page, `(() => { const text=document.getElementById('health-work-title').closest('section').textContent; return text.includes('evidence_pending') && text.includes(${JSON.stringify(tr(locale, 'health.freshness.fresh'))}); })()`), true);
+        check(`${tag} no overflow`, await evaluate(page, 'document.scrollingElement.scrollWidth <= document.scrollingElement.clientWidth'), true);
+        await capture(page, `health-removal-top-${tag}`, {locale, theme, viewport:`${width}x${height}`});
+        await evaluate(page, `document.getElementById('health-work-title').scrollIntoView({block:'start'})`);
+        await capture(page, `health-removal-work-${tag}`, {locale, theme, viewport:`${width}x${height}`});
+        await evaluate(page, `document.querySelector('[data-return-id="health-ev-trigger-receipts"]').click()`);
+        check(`${tag} retained receipt drawer opens`, await waitTrue(page, `!!document.querySelector('[role="dialog"]') && document.querySelector('[role="dialog"]').textContent.includes(${JSON.stringify(tr(locale, 'health.ev.rc.empty'))})`, 'receipt drawer'), true);
+        await evaluate(page, `(() => { const b=[...document.querySelectorAll('[role="dialog"] button')].find(b=>b.textContent===${JSON.stringify(tr(locale,'health.ev.close'))}); b.click(); })()`);
+        check(`${tag} receipt close restores opener focus`, await waitTrue(page, `!document.querySelector('[role="dialog"]') && document.activeElement?.getAttribute('data-return-id') === 'health-ev-trigger-receipts'`, 'receipt close focus'), true);
+        await closePage(page);
+        const restoredURL = `${base}/orgs/${org}/health?trendsFixture=removal`;
+        const restored = await openPage(restoredURL, { init: seed(locale, theme, '1') + `sessionStorage.setItem('hr-health-return', JSON.stringify({href:${JSON.stringify(`/orgs/${org}/health?trendsFixture=removal`)},view:{kind:'failed_before_start',org:'synthetic',cursors:[null],page:0,epoch:1},selectedAt:null,pageScroll:0,listScroll:0,focus:null}));`, width, height });
+        await waitTrue(restored, `!!document.getElementById('health-work-title')`, 'restored Health');
+        check(`${tag} obsolete restored drawer opens plain Health`, await evaluate(restored, `!document.querySelector('[role="dialog"]') && !!document.getElementById('health-work-title')`), true);
+        await closePage(restored);
+        continue;
+      }
       const joined = (a, b) => evaluate(page, joinedExpr(chartLabel, a, b));
       if (name === 'split') {
         check(`${tag} F1 4/5 -> 4/5 buckets (gap may exceed 180s) not joined`, await joined(10, 11), false);

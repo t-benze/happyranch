@@ -8,7 +8,6 @@ from runtime.org_secrets.output import db_snapshot, mask_db_text, mask_usage
 
 
 if TYPE_CHECKING:
-    from runtime.infrastructure.launch_attempt_audit import AuditSink
     from runtime.infrastructure.learnings_store import MemoryCompactionResult
     from runtime.orchestrator.thread_move import ThreadPreparation
     from runtime.knowledge.lifecycle_models import ImportOperation
@@ -17,26 +16,6 @@ if TYPE_CHECKING:
 class AuditLogger:
     def __init__(self, db: Database) -> None:
         self._db = db
-
-    def native_launch_sink(self, scope_id: str, session_id: str | None) -> AuditSink:
-        """Shared audit path for the bounded off-launch native writer."""
-        from runtime.infrastructure.launch_attempt_audit import AuditSink
-        return AuditSink(self, scope_id, session_id)
-
-    def log_native_launch_attempt(self, scope_id: str, action: str, payload: dict) -> None:
-        """One synchronized INSERT+commit, called by the launch audit worker."""
-        with self._db._lock:
-            if self._db._conn.in_transaction:
-                raise RuntimeError('native launch audit cannot join an existing transaction')
-            try:
-                self._db.insert_audit_log(task_id=scope_id, agent=payload['agent'] or 'system',
-                                          action=action, payload=payload)
-            except BaseException:
-                # Keep failed single-row SQL from leaking into a later native
-                # transaction. The same lock still owns this audit write only.
-                if self._db._conn.in_transaction:
-                    self._db._conn.rollback()
-                raise
 
     def log_knowledge_import(self, operation: ImportOperation) -> None:
         """Body-free observation; durable operation/item rows establish effects.

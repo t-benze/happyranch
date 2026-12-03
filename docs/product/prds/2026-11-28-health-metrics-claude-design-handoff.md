@@ -1,5 +1,13 @@
 # Health reliability — Claude Design handoff v1.1
 
+> **Superseded in part, 2026-12-03 (Founder THR-408 seq58):** launch tiles,
+> launch series/evidence and attempt recording below are withdrawn, including the
+> controlled failed-launch and post-start-failure scenarios. Keep capacity wait,
+> stopped collector, freshness/unknowns, accessibility and D3 size/speed targets.
+> Cleanup now belongs in Work now with host_residue freshness. Per Product Lead
+> seq62, investigation-link requirements apply to links that remain. See the
+> [PRD amendment](2026-11-28-health-metrics-reliability-prd.md#2026-12-03-decision-amendment--thr-408-seq58--seq62).
+
 | Field | Value |
 | --- | --- |
 | Status | draft, synchronized to PRD v1.1; final Founder sign-off/build approval pending |

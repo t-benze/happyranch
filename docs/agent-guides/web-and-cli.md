@@ -6531,28 +6531,20 @@ renews evidence; an older daemon that omits a field shows Unknown.
 The context band states scope (“Daemon · all loaded organizations”), window
 bounds, timezone, browser transport, live-source tally/details, persistence
 time/failure counter, history slot coverage and restart markers; warnings
-precede content. Investigation (first in DOM order, side by side with Work now
-at desktop, one column on phone) shows separate known failed launches before
-start, failures after starting, pre-start refusals (no daemon count: “Not
-counted”), unresolved attempts, cleanup obstruction and recording coverage.
-Launch counts are labelled as all retained audit since recording began, not
-the history window. The refusal tile links to the current org's real audit
-filter (`action=task_native_launch_boundary&since=all`), labelled as that org
-only; the failed-before-start link was replaced by W3's evidence drawer. Work now shows leases/cap, admission queue/original oldest wait/head
-reason, exclusive task states and retained vs observed-live vs unknown jobs
-with the cached observation time. Supervisor-derived leases, admission queue
-and cleanup obstruction show Unknown unless `sources.host_admission` /
-`sources.host_residue` report a successful read (`fresh`/`stale`): a wired
-supervisor's failed read returns zero/false placeholders, never shown as
-measurements or “Not blocking”. No rate, percentage or HTTP p95 history chart
-exists. W2 (below) replaced the interim Sparklines and the raw loop table.
-Evidence fixture: `web/scripts/w4a-browser-evidence.mjs` health row.
+precede content. Founder THR-408 seq58 (2026-12-03) removed launch tiles,
+launch evidence drawers, the launch source row/warning and the investigation
+panel. Work now holds session capacity, queue/original oldest wait/head reason,
+a Cleanup block, exclusive task states and retained/observed-live/unknown jobs.
+Cleanup has its own `host_residue` freshness and observation time, obstruction,
+counts and raw block reason. Failed/unwired reads remain Unknown; fallback
+zero/false shapes are never measurements. No empty or single-tile investigation
+panel remains. Older daemon launch fields are ignored.
 
 ## Health reliability W2 (THR-408)
 
 Handoff v1.1 items 4–5 (S05/S06/S10/S13/S14). `features/health/HealthTrends.tsx`
-draws six bucketed series (tasks, active sessions, admission queue, run-step
-queue, jobs recorded running, recorded failed-before-start total) on a real
+draws five bucketed series (tasks, active sessions, admission queue, run-step
+queue, jobs recorded running) on a real
 time axis over the response's `[since, until)`. Ticks are local wall-clock
 times (10 min / 3 h / local midnight) built with local `Date` arithmetic, so a
 DST change shows as uneven tick spacing plus a “clock change” note; the axis
@@ -6591,7 +6583,7 @@ loop with no tick is never labelled disabled. An older daemon without
 `loop_health` lists raw `loops` ticks with “lateness unknown”. Also: last
 completed run-step duration, backend probe name/version/health/capabilities
 with its own source age, the process-local receipt breakdown labelled with its
-own window (last N of ≤64, cleared on restart, not a launch record), and the
+own window (last N of ≤64, cleared on restart), and the
 HTTP retained-sample table labelled as ≤1,024 in-memory requests per route.
 
 W4a harness: `crossTabSwitch` finishes the storage-event switch and its
@@ -6605,59 +6597,22 @@ Health route with synthetic bucketed history and checks the line joins above
 (4/5 + 4/5 split, one vs two empty minutes) and the restart inspector wording,
 in en/zh-CN, light/dark, 1440x900 and 390x844.
 
-## Health reliability W3 (THR-408)
+## Health receipt evidence (THR-408 seq58)
 
-Handoff v1.1 hierarchy item 2 evidence details and the back/close paragraph
-(S02/S03/S09/S11/S15/S16; AC-H11/H13/H14). `features/health/HealthEvidence.tsx`
-adds one Drawer opened by an explicit “View evidence” button on the
-failed-before-start, failures-after-start, unresolved and recording-coverage
-tiles (kinds `failed_before_start`, `post_start_failure_evidence`, `unresolved`,
-`recent_attempts`) and “View receipts” on the receipts card.
-`hooks/metrics.ts` `useLaunchEvidencePage` reads `/metrics/launch-attempts`
-for ONE source org (default the current org; a select lists loaded orgs); tile
-counts stay daemon-global and the drawer says so. Scope is all retained audit
-(matching the counts) or since the selected history window's start; `since` is
-computed once when a list starts and, with org and kind, never changes across
-its cursors. 50 per page; “More results available” loads the next cursor, the
-last page says “End of the retained results”, and a null flag says it is
-unknown. No exact total or “of N” exists. Pages have no polling or focus
-refetch; “Restart from first page” starts a new read generation, so an older
-page's evidence is never renewed. `useReceiptEvidencePage` pages
-`/metrics/receipts` the same way. Previous/next/restart move focus to the
-destination page heading only after that page has rendered (a slow or uncached
-page included); a destination without a heading focuses its limit/empty state.
+The retained session receipt Drawer opens from “View receipts”.
+`useReceiptEvidencePage` reads `/metrics/receipts`, at most 50/page, newest first,
+from the process-local window of at most 64 receipts (cleared on restart).
+More-results/end/unknown states remain explicit. Pages do not poll or refetch
+on focus; restart begins a fresh read generation. Previous/next/restart focus
+the destination heading or limit/empty state after it renders. Read errors keep
+the last observed receipt count and its original clock, labelled retained when
+current data is unavailable. Expired cursors return 409 and invite restart.
+Receipt fields preserve separate primary/cleanup outcomes and measurement
+provenance; meanings remain available. Close/Escape returns focus to the opener.
 
-Read errors are distinct limit states that keep the known daemon-wide count and
-its last observed time. While Health is mounted the drawer keeps the last
-successful observation (launch: source available with counts and a source
-clock; receipts: block present). When a later snapshot has no complete reading
-(`source_available:false`, null counts or null clocks) the drawer shows that
-last count with its ORIGINAL source time and age, labelled as the last
-successful observation, never as a current count, and never renews its time
-(the W1 tiles are unchanged). Limits: 401 Health read denied, 403 organization evidence
-denied, 404 organization missing (not loaded), 409 results changed/expired
-(restart from the first page; never shown as empty), `source_available:false`
-or transport failure unavailable. Empty first pages are distinct: no stored
-observations (`observed_at` null), no known records within coverage, and —
-for the two failure kinds — unresolved attempts remain (a first-page
-`unresolved` read for the same org/since has items; failures cannot be ruled
-out) or unresolved attempts not known (that read is pending, failed, or answered
-`source_available:false`; never shown as none within coverage). Each item shows scope, attempt ID, producer (agent/session/retry), first
-observed, started, outcome time (only a correlated failed task result has one;
-otherwise “Not reported by the source”), stage confidence, verbatim recorded
-reason, primary outcome and a separate cleanup result, source coverage (audit /
-task-result row), receipt (none before start; otherwise not linked: receipts
-carry no attempt identity) and the route's own links. A link is rendered only
-when it starts with `/orgs/<the list's org>/`; attempt-only evidence says it
-has no owner page. “What these fields mean” explains every field.
-
-Return state (S15): the open list's kind/org/scope live in the Health URL
-(`evidence`, `evidenceOrg`, `evidenceScope`, replace). Clicking any drawer link
-or the refusal audit link first writes a one-shot `sessionStorage`
-`hr-health-return` record (URL, list cursors/page, read generation, inspector
-time, page and list scroll, focused element, original opener). Back to the
-same URL restores the page, inspector selection (now page-owned `selectedAt`),
-scroll and focus; the window is already persisted. Escape/Close returns focus to
-the control that originally opened the drawer, also after a link/Back round trip
-and a kind change; only a direct URL entry falls back to the current kind's tile
-button.
+The URL keeps `evidence=receipts`. Bookmarked obsolete launch kinds and old
+`hr-health-return` snapshots with such kinds open plain Health, with no empty
+or broken drawer; obsolete org/scope parameters are discarded. Health keeps
+its selected history window. Bilingual/accessibility, source identity and
+investigation-link requirements still apply to every link that remains
+(Product Lead THR-408 seq62).

@@ -506,8 +506,8 @@ unavailable scalar read keeps its publisher installed and retries at most one
 pending org per turn, still before admission; dynamic attachments gain no custody.
 Legacy v1 cleanup owners lack a task ID: only the exact agent/session/preparation/
 attempt tuple in a strict `task_native_launch_boundary` started row supplies the
-task audit scope. Unit names and `native_launch_attempt_started` telemetry (which
-has a separate UUID) supply none.
+task audit scope. Unit names and retained historical Health launch observations (with separate
+UUIDs; recorder removed under THR-408 seq58 on 2026-12-03) supply none.
 
 For each outstanding task owner, lookup scans the indexed launch stream only to
 that frozen ID, retaining one in-progress cursor and at most 64 completed owner

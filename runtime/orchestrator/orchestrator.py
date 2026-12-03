@@ -1901,7 +1901,6 @@ class Orchestrator:
             )
 
         host_request = AdmissionRequest(
-            launch_audit_sink=self._audit.native_launch_sink(task_id, session_id),
             org=self._slug,
             invocation_kind="task",
             agent_id=agent_name,

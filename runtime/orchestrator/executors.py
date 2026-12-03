@@ -1285,8 +1285,6 @@ def _run_command(
                     error=f"Platform isolation failure: {exc}",
                     failure_category="pre_launch",
                 )
-            from runtime.infrastructure.launch_attempt_audit import observe_positive_pid
-            observe_positive_pid(proc.pid)
             if on_started is not None:
                 on_started(proc.pid)
         communicate_timeout: float = timeout_seconds
@@ -2592,8 +2590,6 @@ class CustomAdapterExecutor:
                         failure_category="pre_launch",
                     )
 
-                from runtime.infrastructure.launch_attempt_audit import observe_positive_pid
-                observe_positive_pid(proc.pid)
                 if on_started is not None:
                     on_started(proc.pid)
 

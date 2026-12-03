@@ -1116,7 +1116,7 @@ read-only evidence coverage (no daemon lifespan, listeners, providers, native
 census or live DB):
 
 ```bash
-PYTHONPATH=$PWD uv run --frozen pytest scripts/test_metrics_history.py scripts/test_native_launch_attempts.py -q --tb=short
+PYTHONPATH=$PWD uv run --frozen pytest scripts/test_metrics_history.py scripts/test_host_supervisor_outcomes.py -q --tb=short
 HEALTH_LEGACY_ROWS=40000 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_metrics_history.py -q --tb=short -s -k history_legacy_cost
 ```
 
@@ -1124,11 +1124,20 @@ The first command checks DST fall-back and half-open boundaries, sampled maxima,
 null gaps and minute-slot coverage, mixed/adjacent restart epochs, atomic <=16KiB
 aggregate persistence, idempotent/no-boot-backfill migration, bounded conversion,
 invalid legacy JSON without rewriting it, authenticated history compatibility,
-50-item pinned launch/receipt pages, partial/complete launch-source eviction,
-unavailable/cold counts, zero-event loaded sources, real writer failure counter
-timestamps separate from old events, and clocks which refresh never renews.
-The neighboring native-launch cases
-remain the writer/start/seam keepers; no retired `tests/` units are imported.
+50-item pinned receipt pages and eviction, history raw/bucketed compatibility,
+no retired launch response fields, and upgrade inserts with old scalar columns.
+The supervisor keeper drives `HostSessionSupervisor.run` for success, spawn
+failure, 429 retry and cancellation before/after start, preserving start callbacks
+and outcomes while recording no Health launch rows. These standalone scripts
+use disposable data; no retired `tests/` units are imported.
+
+The existing browser harness also supports withdrawal/compatibility evidence:
+`TMPDIR=/tmp node web/scripts/w4a-browser-evidence.mjs --slice health-trends --ht-case HT-REMOVAL --dist web/dist --out <task-output>/browser --head <head>`.
+It uses the ordinary production bundle, a synthetic older-daemon payload with
+extra launch fields, obsolete bookmarked/restored drawer states, Cleanup's
+host_residue source, and eight locale/theme/viewport combinations. The short
+exclusive browser profile directory avoids Unix singleton socket path limits;
+no live daemon is accessed. This adds no CI trigger or Product E2E invocation.
 
 The second command creates **40,000** oversized **48,825-byte** legacy JSON
 rows (1,953,000,000 payload bytes, approximately 30 days at minute cadence) in

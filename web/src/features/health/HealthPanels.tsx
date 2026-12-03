@@ -1,16 +1,12 @@
 /**
- * Health reliability W1 panels (THR-408): context band, investigation and
- * work-now. Handoff v1.1 "Information hierarchy" items 1–3.
+ * Health reliability panels (THR-408 seq58): context and Work now with cleanup.
  *
  * Honesty fence: every value is a field `/metrics` or bucketed
  * `/metrics/history` actually returns (web/src/lib/api/metrics.ts). Unknown
  * stays unknown (never zero), loading never renders a number, and ages derive
- * from SOURCE clocks — a successful browser request renews nothing. No
- * launch-failure rate, percentage or placeholder exists anywhere (Founder
- * THR-408 design5, permanent).
+ * from SOURCE clocks — a successful browser request renews nothing.
  */
 import type { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import {
   CURRENT_STALE_AFTER_S,
   HISTORY_STALE_AFTER_S,
@@ -23,9 +19,7 @@ import {
   type MetricsSourceName,
   type TaskStateName,
 } from '@/hooks/metrics';
-import type { LaunchAttemptKind } from '@/hooks/metrics';
 import { useTranslation } from '@/hooks/i18n';
-import { Button } from '@/design-system/primitives/Button';
 import { formatCount } from '@/lib/format';
 import { formatDateShapeFor } from '@/lib/i18n/format';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
@@ -115,7 +109,7 @@ export function liveAge(at: string | null | undefined, clock: LiveClock): number
 }
 
 const SOURCE_ORDER: MetricsSourceName[] = [
-  'tasks', 'jobs', 'executor_sessions', 'launch_attempts', 'run_step_queue',
+  'tasks', 'jobs', 'executor_sessions', 'run_step_queue',
   'host_admission', 'host_residue', 'host_receipts', 'backend_probe', 'loops', 'http',
 ];
 
@@ -334,7 +328,6 @@ export function HealthWarnings({ live, history, clock }: { live: MetricsQuery<Me
       const f = deriveFreshness(p.status, liveAge(p.last_success_at, clock), HISTORY_STALE_AFTER_S);
       if (f !== 'fresh') items.push(t('health.warn.collector', { status: t(FRESHNESS_KEY[f]) }));
     }
-    if (snapshot.launch_attempts && !snapshot.launch_attempts.source_available) items.push(t('health.warn.launch'));
     const jl = snapshot.jobs_liveness;
     if (jl?.counts && jl.population && jl.counts.unknown > 0) {
       items.push(t('health.warn.jobs', { unknown: fmtInt(jl.counts.unknown), total: fmtInt(jl.population) }));
@@ -350,157 +343,6 @@ export function HealthWarnings({ live, history, clock }: { live: MetricsQuery<Me
       </h2>
       <ul className="text-text-primary text-body-sm mt-2 list-disc space-y-1 pl-5 break-words">
         {items.map((item) => <li key={item}>{item}</li>)}
-      </ul>
-    </section>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/*  2. Investigation                                                    */
-/* ------------------------------------------------------------------ */
-
-interface TileProps {
-  title: string;
-  value: string;
-  detail: ReactNode;
-  link?: { to: string; label: string; returnId: string } | null;
-  /** W3: opens the evidence drawer for this tile (explicit, keyboard reachable). */
-  evidence?: { kind: LaunchAttemptKind; onOpen: (kind: LaunchAttemptKind, triggerId: string) => void } | null;
-  onLeave?: (focusId: string) => void;
-}
-
-function Tile({ title, value, detail, link, evidence, onLeave }: TileProps): JSX.Element {
-  const { t } = useTranslation();
-  const triggerId = evidence ? `health-ev-trigger-${evidence.kind}` : null;
-  return (
-    <li className="border-border-default min-w-0 rounded-md border p-3">
-      <p className="text-text-secondary text-label">{title}</p>
-      <p className="font-display text-text-primary text-h2 mt-1 tabular-nums">{value}</p>
-      <div className="text-text-muted text-caption mt-1 space-y-0.5 break-words">{detail}</div>
-      {evidence && triggerId && (
-        <p className="mt-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            aria-haspopup="dialog"
-            data-return-id={triggerId}
-            onClick={() => evidence.onOpen(evidence.kind, triggerId)}
-          >
-            {t('health.ev.open')}
-          </Button>
-        </p>
-      )}
-      {link === undefined ? null : link ? (
-        <p className="text-caption mt-2">
-          <Link
-            to={link.to}
-            data-return-id={link.returnId}
-            onClick={() => onLeave?.(link.returnId)}
-            className="text-accent-text underline-offset-2 hover:underline focus-visible:underline"
-          >
-            {link.label}
-          </Link>
-          <span className="text-text-muted block">{t('health.inv.auditScope')}</span>
-        </p>
-      ) : (
-        <p className="text-text-muted text-caption mt-2">{t('health.inv.noLink')}</p>
-      )}
-    </li>
-  );
-}
-
-export function InvestigationPanel({ snapshot, loading, clock, org, onOpenEvidence, onLeave }: {
-  snapshot: MetricsSnapshot | undefined;
-  loading: boolean;
-  clock: LiveClock;
-  org: string | null;
-  onOpenEvidence: (kind: LaunchAttemptKind, triggerId: string) => void;
-  onLeave: (focusId: string) => void;
-}): JSX.Element {
-  const { t, locale } = useTranslation();
-  const la = snapshot?.launch_attempts;
-  const counts = la?.source_available ? la.counts : null;
-  const launchAge = liveAge(snapshot?.sources?.launch_attempts?.observed_at ?? la?.observed_at, clock);
-  const launchFreshness = deriveFreshness(snapshot?.sources?.launch_attempts?.status ?? (la ? (la.source_available ? 'fresh' : 'unavailable') : null), launchAge, CURRENT_STALE_AFTER_S);
-  const value = (n: number | undefined | null): string => (loading || !snapshot ? t('health.inv.loading') : n == null ? t('health.inv.unknown') : fmtInt(n));
-  const audit = (action: string): { to: string; label: string; returnId: string } | null =>
-    org ? { to: `/orgs/${encodeURIComponent(org)}/audit?action=${action}&since=all`, label: t('health.inv.audit', { org }), returnId: `health-audit-${action}` } : null;
-  const evidence = (kind: LaunchAttemptKind): TileProps['evidence'] => (org ? { kind, onOpen: onOpenEvidence } : null);
-
-  const residue = snapshot?.host_sessions?.residue;
-  const recovery = residue?.cleanup_recovery;
-  const residueRead = !!snapshot?.host_sessions?.wired && !!residue && sourceRead(snapshot, 'host_residue');
-  const cleanupValue = loading || !snapshot ? t('health.inv.loading')
-    : !residueRead ? t('health.inv.unknown')
-    : residue.admission_blocked ? t('health.inv.cleanupBlocked') : t('health.inv.cleanupClear');
-  const notMeasuredAge = la?.not_measured_observed_at ? liveAge(la.not_measured_observed_at, clock) : null;
-
-  return (
-    <section aria-labelledby="health-investigation-title" className={PANEL}>
-      <h2 id="health-investigation-title" className="text-text-primary text-h3">{t('health.inv.title')}</h2>
-      <p className="text-text-secondary text-caption mt-1">{t('health.inv.meta')}</p>
-      {snapshot && (
-        <p className="text-text-secondary text-caption mt-1">
-          <FreshnessTag value={launchFreshness} />{' '}
-          <Observed at={snapshot.sources?.launch_attempts?.observed_at ?? la?.observed_at} age={launchAge} />
-        </p>
-      )}
-      <ul className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Tile
-          title={t('health.inv.failedBeforeStart')}
-          value={value(counts?.failed_before_start)}
-          detail={t('health.inv.failedBeforeStartDetail')}
-          evidence={evidence('failed_before_start')}
-        />
-        <Tile
-          title={t('health.inv.failureAfterStart')}
-          value={value(counts?.failure_after_start)}
-          detail={t('health.inv.failureAfterStartDetail')}
-          evidence={evidence('post_start_failure_evidence')}
-        />
-        <Tile
-          title={t('health.inv.refusals')}
-          value={loading || !snapshot ? t('health.inv.loading') : t('health.inv.notCounted')}
-          detail={t('health.inv.refusalsDetail')}
-          link={audit('task_native_launch_boundary')}
-          onLeave={onLeave}
-        />
-        <Tile
-          title={t('health.inv.unresolved')}
-          value={value(counts?.unresolved)}
-          detail={t('health.inv.unresolvedDetail')}
-          evidence={evidence('unresolved')}
-        />
-        <Tile
-          title={t('health.inv.cleanup')}
-          value={cleanupValue}
-          detail={residueRead && residue ? (
-            <>
-              <span className="block">{t('health.cleanup.counts', {
-                outstanding: recovery?.outstanding_count == null ? '—' : fmtInt(recovery.outstanding_count),
-                causes: recovery?.cause_count == null ? '—' : fmtInt(recovery.cause_count),
-                survivors: fmtInt(residue.survivors_count),
-              })}</span>
-              {residue.block_reason && <span className="block font-mono">{residue.block_reason}</span>}
-            </>
-          ) : snapshot?.host_sessions?.wired ? t('health.host.unavailable') : t('health.inv.cleanupDetail')}
-          link={null}
-        />
-        <Tile
-          title={t('health.inv.coverage')}
-          value={loading || !snapshot ? t('health.inv.loading') : la ? t('health.inv.notMeasured', { count: fmtInt(la.not_measured) }) : t('health.inv.unknown')}
-          detail={
-            <>
-              <span className="block">{t('health.inv.coverageDetail')}</span>
-              {la?.not_measured_observed_at && notMeasuredAge !== null && (
-                <span className="block">{t('health.inv.counterObserved', { time: fmtTime(la.not_measured_observed_at, locale), age: fmtAge(notMeasuredAge, t) })}</span>
-              )}
-              {counts && <span className="block">{t('health.inv.recorded', { eligible: fmtInt(counts.eligible), started: fmtInt(counts.started) })}</span>}
-            </>
-          }
-          evidence={evidence('recent_attempts')}
-        />
       </ul>
     </section>
   );
@@ -528,6 +370,14 @@ export function WorkNowPanel({ snapshot, loading, clock }: { snapshot: MetricsSn
   const host = snapshot?.host_sessions;
   const admission = host?.wired && sourceRead(snapshot, 'host_admission') ? host.admission : undefined;
   const noAdmission = host?.wired ? t('health.host.unavailable') : t('health.work.unwired');
+  const residue = host?.residue;
+  const recovery = residue?.cleanup_recovery;
+  const residueRead = !!host?.wired && !!residue && sourceRead(snapshot, 'host_residue');
+  const residueAt = snapshot?.sources?.host_residue?.observed_at;
+  const residueAge = liveAge(residueAt, clock);
+  const cleanupValue = pending ? t('health.inv.loading')
+    : !residueRead ? t('health.inv.unknown')
+    : residue.admission_blocked ? t('health.inv.cleanupBlocked') : t('health.inv.cleanupClear');
   const sources = sourceViews(snapshot, clock);
   const freshnessOf = (name: MetricsSourceName): Freshness => sources.find((s) => s.name === name)!.freshness;
 
@@ -567,6 +417,26 @@ export function WorkNowPanel({ snapshot, loading, clock }: { snapshot: MetricsSn
         </Row>
         <Row label={t('health.metric.sessions')}>{num(snapshot?.executor_sessions_active)}</Row>
         <Row label={t('health.metric.queue')}>{num(snapshot?.run_step_queue_depth)}</Row>
+      </dl>
+
+      <h3 className="text-text-secondary text-label mt-5 flex flex-wrap items-center gap-2">
+        {t('health.work.cleanup')} {snapshot && <FreshnessTag value={freshnessOf('host_residue')} />}
+      </h3>
+      <p className="text-text-secondary text-caption mt-1"><Observed at={residueAt} age={residueAge} /></p>
+      <dl className="mt-2">
+        <Row label={t('health.inv.cleanup')}>
+          {cleanupValue}
+          {residueRead && residue ? (
+            <>
+              <span className="text-text-muted block">{t('health.cleanup.counts', {
+                outstanding: recovery?.outstanding_count == null ? '—' : fmtInt(recovery.outstanding_count),
+                causes: recovery?.cause_count == null ? '—' : fmtInt(recovery.cause_count),
+                survivors: fmtInt(residue.survivors_count),
+              })}</span>
+              {residue.block_reason && <span className="text-text-muted block font-mono">{residue.block_reason}</span>}
+            </>
+          ) : !pending && <span className="text-text-muted block">{noAdmission}</span>}
+        </Row>
       </dl>
 
       <h3 className="text-text-secondary text-label mt-5 flex flex-wrap items-center gap-2">

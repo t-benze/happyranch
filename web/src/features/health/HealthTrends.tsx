@@ -133,7 +133,6 @@ const CHARTS: ChartDef[] = [
   { series: 'host_queue', label: 'health.work.queue', definition: 'health.trends.def.hostQueue' },
   { series: 'run_step_queue', label: 'health.metric.queue', definition: 'health.trends.def.runStepQueue' },
   { series: 'jobs', label: 'health.metric.jobs', definition: 'health.trends.def.jobs' },
-  { series: 'launch_failed_before_start', label: 'health.trends.series.failedBeforeStart', definition: 'health.trends.def.failedBeforeStart' },
 ];
 
 interface SeriesPoint {

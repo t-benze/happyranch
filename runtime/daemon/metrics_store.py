@@ -400,7 +400,6 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
         ]),
         "jobs": lambda org: (str(org.root), org.db, *org.db.health_running_jobs()),
         "executor_sessions": lambda org: org.sessions.count_active(),
-        "launch_attempts": lambda org: (org.slug, org.db.db_path, id(org.db)),
     }
     values = dict.fromkeys(readers)
     try:
@@ -434,10 +433,6 @@ def compose_metrics_snapshot(state: DaemonState) -> dict[str, Any]:
     snap['jobs_liveness'] = registry.job_liveness.snapshot(
         tuple(values['jobs']) if values['jobs'] is not None else None)
     snap["executor_sessions_active"] = sum(values["executor_sessions"]) if values['executor_sessions'] is not None else None
-    launch = snap['launch_attempts'] = registry.launch_attempts.snapshot(
-        tuple(values['launch_attempts']) if values['launch_attempts'] is not None else None)
-    sources['launch_attempts'] = source_freshness(
-        launch['observed_at'], now, available=launch['source_available'])
     try:
         snap["run_step_queue_depth"] = state.queue._queue.qsize()
     except Exception:

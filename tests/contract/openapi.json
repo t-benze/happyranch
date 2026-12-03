@@ -257,38 +257,6 @@
         ]
       }
     },
-    "/api/v1/metrics/launch-attempts": {
-      "GET": {
-        "params": [
-          [
-            "authorization",
-            "header"
-          ],
-          [
-            "cursor",
-            "query"
-          ],
-          [
-            "kind",
-            "query"
-          ],
-          [
-            "org",
-            "query"
-          ],
-          [
-            "since",
-            "query"
-          ]
-        ],
-        "responses": [
-          "200",
-          "404",
-          "409",
-          "422"
-        ]
-      }
-    },
     "/api/v1/metrics/receipts": {
       "GET": {
         "params": [
