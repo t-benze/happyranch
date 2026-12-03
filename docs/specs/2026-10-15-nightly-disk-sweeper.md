@@ -287,10 +287,11 @@ Every admission, including permission repair and the one Git retry, requires:
   no synthetic exemptions are emitted. This supersedes the former four-name
   and zombie rules, not another cleanup owner's process gates. Filesystem
   platform-specific mount containment below remains required.
-* A complete no-follow descendant scan, all entries at least3600s old by BOTH
-  mtime and ctime; atime is excluded because observations may update it. Root
-  mtime alone never admits. Unreadable directories, devices/unknown special
-  types, external hardlinks, identity drift and filesystem/mount boundaries
+* A complete no-follow descendant scan: directories and currently unshared
+  files must be at least3600s old by BOTH mtime and ctime; outside-shared payload
+  files use mtime only, as defined below. Atime is excluded because observations
+  may update it. Root mtime alone never admits. Unreadable directories,
+  devices/unknown special types, identity drift and filesystem/mount boundaries
   retain. Sockets/FIFOs are disposable only in Phase1 scratch (seq194);
   worktrees and Git metadata keep strict special-object retention. Exact own
   chmod mode/ctime changes may be recognized on Git retry, with all other gates
@@ -493,8 +494,10 @@ night.complete true. Reports, org audits and their keys remain compatible.
 Admission takes two complete no-follow snapshots with intervening ownership/Git
 refresh and final root/Git validation. On-mode mutation repeats the entire
 admission, then compares the two admitted trees again. Both comparisons use
-exact cardinality, path lookup and the unchanged eight-field signature (device,
-inode, type, mode, size, mtime_ns, ctime_ns, nlink), independent of insertion order.
+exact cardinality and path lookup, independent of insertion order. Strict callers
+retain the eight-field signature (device, inode, type, mode, size, mtime_ns,
+ctime_ns, nlink). Candidate payload comparisons additionally require exact uid/gid
+and apply the witnessed shared-leaf relation below.
 They check the SAME original deadline at entry, before every comparison entry
 and at exit, accumulating mismatch without skipping later required work. Missing
 partners mark mismatch; full left membership plus equal cardinality excludes
@@ -502,10 +505,12 @@ right-only entries. Expiry propagates as incomplete, including after an earlier
 mismatch. Unexpired drift retains with `tree_changed_during_admission` or
 `tree_changed_before_mutation` at the respective caller.
 
-Direct comparison uses constant additional storage; the complete snapshots,
-Counters, seen sets and other sweep costs remain O(N) or otherwise unbounded by
-this correction. An in-progress signature pair, syscall and other observation
-work is not independently preemptible. Cooperative checks supplement the existing
+Payload comparison builds occurrence counters for both snapshots in O(entries)
+work and O(distinct inodes) extra storage, under the original deadline. There is
+no outside-path search, content read or additional filesystem/Git pass. Complete
+snapshots and run-wide measurement/credit sets retain their existing costs. An
+in-progress signature pair, syscall and other observation work is not
+independently preemptible. Cooperative checks supplement the existing
 parent supervision; they certify neither a hard OS-I/O deadline nor speedup,
 backlog clearance or physical freed bytes. `mutation_in_flight` is checkpointed
 before the final admission and may precede every unlink. A partial removal may
@@ -525,8 +530,49 @@ only, never traversed or chmodded; root/ancestor symlinks refuse. Permission rep
 adds owner-write on admitted directories through verified fds, never `chmod -R`.
 Tree mutations recheck identities and deadline before each syscall. POSIX unlink
 is still pathname-based; a hostile same-UID replacement in the final check/syscall
-window is not fenced. External hardlinks retain to avoid changing unknown/durable
-inodes. Internal hardlinks track own unlink nlink/ctime effects and count once.
+window is not fenced. Outside hardlinks on payload files alone no longer retain
+an otherwise eligible scratch/worktree candidate (THR307 seq448; TASK-20445
+step3). For each complete fresh snapshot, count the candidate names of each
+(device,inode,type). A non-directory payload is outside-shared when nlink exceeds
+that count; impossible counts or inconsistent stable fields refuse. Recompute
+sharing and age for each snapshot, including the final admission: shared leaves
+use mtime only, while directories and unshared leaves always use mtime+ctime.
+There is no run-local memory or age exception for formerly shared files. If A's
+unlink leaves B holding a last name, B waits until its ctime ages, usually until a
+later night.
+
+Between payload observations, type, device/inode, mode, uid/gid, size and mtime
+must stay exact. Only nlink/ctime drift is tolerated when either endpoint shows
+outside sharing, using each endpoint's own population. During mutation the
+population decreases only after confirmed own unlinks. Linux's pinned post-unlink
+record must match the original stable fields; it cannot adopt an outside writer's
+new bytes/size/mtime/mode/owner. Internal-only siblings retain the existing exact
+own-unlink witness on Linux and expected-decrement handling on Darwin. An outside
+link disappearing before final admission makes a newly unshared file young;
+disappearance during mutation may pass the witnessed comparison. A wholly
+unobserved link roundtrip with unshared endpoints retains, or reports partial if
+effects already started. Tree drift and partial deletion remain blocking unknowns,
+never the separate proven-worktree-in-use classification.
+
+Accepted age limits: a metadata-only change (chmod/chown/xattr/ACL), or a write
+followed by restoring the old mtime, on a shared file is not seen by the age rule.
+Same-size backdated writes or restored mode can also evade stat comparison. This
+is no content-version or atomic writer fence. Permission repair touches directories
+only; payload files are never opened for write, chmodded, chowned or truncated.
+Owning Git metadata, regular .git pointers, guard files, stop/marker/report/pending
+records and the single stray socket retain their strict signature/link rules.
+The separate agent workspace-cleanup policy is unchanged. Historical
+unknown_external_hardlinks reports remain readable/classified.
+
+Measurement deduplicates all observed inodes. Removal credit uses a separate
+run-wide set across orgs, inserting only a positive exclusive credit after a
+confirmed complete removal. A zero-credit shared encounter does not consume a
+later credit: A earns zero for A/B sharing; an aged eligible B may earn the leaf
+once if no outside C remains. Observed uncertain link churn earns no leaf credit.
+Dry run, failed, partial and uncertain removals earn none. Attributable bytes are
+an observed exclusive-allocation ceiling; open descriptors, unobserved outside
+names, reflinks and compression preclude a physical-release claim.
+physical_freed_bytes stays null.
 
 S3 frozen cleanup dispatch uses the hidden daemon entry
 `happyranch-daemon --cleanup-helper disk-sweep ...`; root worktree helpers use
@@ -595,16 +641,19 @@ read, connected, drained or signaled. Linux O_PATH descriptors observe only
 inode metadata, including the pinned inode after unlink. Darwin never opens any
 leaf (regular files, symlinks, sockets or FIFOs): immediately before contained
 unlink it takes a no-follow stat through the verified parent fd and requires the
-full current/expected signature. Only after its own successful unlink of an inode
-with nlink>1 does it record that identity's expected nlink-1. A later sibling may
-differ from its snapshot only in ctime and exactly that recorded nlink; every
-other field must match. Unknown identities, stat errors and other drift retain.
+strict current/expected signature for metadata, and the shared-payload relation
+above for payload leaves. After its own successful unlink of an inode with
+nlink>1 it records that identity's expected nlink-1. Internal-only siblings may
+differ only in ctime and that exact decrement; witnessed outside-sharing permits
+nlink/ctime drift while all original stable fields stay exact. Unknown identities,
+stat errors and other drift retain.
 Darwin loses post-unlink observation and has a non-atomic stat-to-unlink window;
 Linux also has a window between fstat and unlink-by-name. This accepted limit
 within the existing same-UID threat model is not an atomic identity fence.
 Devices and unknown special types still retain. Both admission
 scans and mutation explicitly select the scratch policy; shared defaults, Git
-metadata census and every worktree scan/revalidation/repair/remove stay strict.
+metadata census and every worktree scan/revalidation/repair/remove stay strict
+about special-object types.
 Internal symlinks remain link-only, with outside targets untouched. `output/`, caches,
 `.happyranch/scratch` and any other target are outside candidate discovery.
 
@@ -772,7 +821,7 @@ narrows destructive registration proofs as described above. Step 4 guard ignore 
 | Candidate-own missing/cyclic/malformed task ancestry | Candidate only | Not complete |
 | Unknown job status or active-job lineage | Whole org | Not complete |
 | DB/native-writer failure, Git timeout | Org/run | Not complete |
-| Known dirty/active/recent/hardlink/mount/nested/descendant keep | Item | Located inspected keep |
+| Known dirty/active/recent/metadata-hardlink/mount/nested/descendant keep | Item | Located inspected keep |
 | Dirty worktree held only by unknown guard/branch owner (`dirty_unknown_owner`) | Item, never deleted or repaired | Located inspected keep, listed by path |
 | Registered or uncertain regular scratch gitfile (`registered_worktree_in_scratch`) | Scratch root only, never deleted or repaired | Located inspected keep; reason names the exact absolute `.git` path |
 | Other unclassified observation | Existing conservative retention | Not complete |

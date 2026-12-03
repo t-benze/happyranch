@@ -218,7 +218,9 @@ The existing nightly sweeper can consider this canonical worktree only after
 the reviewing task and its own structural root have ended, with matching
 assigned/session workspace evidence and no active root job. Detached HEAD is
 supported, but clean status, reachability from a kept branch/remote, recursive
-one-hour age, registration, containment and native-writer/hold gates still
+one-hour age (current outside-shared payload uses mtime only; directories and
+unshared files use mtime+ctime, with no formerly-shared exemption), registration,
+containment and native-writer/hold gates still
 apply. End-of-task maker assessment follows Cleanup below; a task-like name or
 Unix ownership alone grants no removal authority.
 
