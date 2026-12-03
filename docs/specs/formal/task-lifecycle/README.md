@@ -338,3 +338,29 @@ first periodic sweep cannot precede the interval. Two abstract ticks stand for
 validation, cancellation, native custody or queue consumption is modeled. Those
 remain production/private-fixture obligations. Run the pinned TLC recipe above
 with module `StartupPublication` and this config; evidence is task output.
+
+## Native terminal observation encoding
+
+`TerminalObservation.tla` isolates the fallible observation encoder from the
+actual receipt's native settlement and retry. `HostTerminal` maps to
+`TaskInvocation.host_terminal`; `Close` abstracts original close/release,
+source/visit outer evidence and the supervisor retry continuation. `safe`
+stands for the unchanged full-receipt cleanup/quiescence/survivor predicate;
+other outer prerequisites are assumed satisfied, never inferred from the model.
+`encoded` includes the existing native metadata byte bound. The model covers
+previous-attempt clearing, unsafe retention, no positive proof without current
+encoding, settlement independent of encoding and a safe retry's continuation.
+It abstracts receipt contents, native I/O, SQL atomicity and other retry vetoes;
+the focused Linux-finish tests cover the concrete serialization and hook path.
+
+Use the pinned TLC recipe above with module `TerminalObservation` and configs
+`terminal-observation.cfg` and `terminal-observation-bug.cfg`, separate task-temp
+metadirs. The bug config captures main's early encoding exception and must
+violate `SettlementIndependent`; the fixed config must complete without errors.
+These results are review evidence under coding-practice-rules §2, not a CI gate.
+
+Author TLC result (2026-12-03 10:05 Asia/Shanghai): pinned TLC 2.19 / Java
+21.0.13.1; fixed config exit 0, 48 generated / 48 distinct states, depth 3,
+no errors; bug config exit 12, `SettlementIndependent` violation after the
+encoding failure of a clean actual receipt (25 generated / 25 distinct states).
+Logs: `dev_agent/output/TASK-20377/tlc-current.log` and `tlc-bug.log`.

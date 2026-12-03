@@ -3743,5 +3743,278 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
             asyncio.run(run(Path(scratch)))
 
 
+class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
+    """Real Linux finish -> host hook -> native close and @2 source release."""
+
+    def start_source(self, org: Any, invocation: Any) -> Any:
+        """Use real @2 admission with the existing isolated org/authority fixture."""
+        from runtime.infrastructure.db.tasks import RetryClaim
+        from runtime.workflows.sequential_assignments import assignment_bytes, assignment_digest
+        from runtime.workflows.sequential_definition import compile_generic_definition
+        from runtime.workflows.sequential_start import prepare_generic_batch, admit_batch_uncommitted
+        definition = dict(format='workflow-sequential-definition@2', identity='release/synthetic/terminal', version=1,
+            description='Native terminal regression', required_inputs=[dict(name='request', contract='bounded-text@1', required=True)],
+            roles=dict(author=dict(kind='agent', executable=True, eligibility='worker', independent_of=[])),
+            entry_node='author', nodes=[dict(id='author', role='author', responsibilities=['Return evidence'],
+                inputs=[dict(name='request', source='run.request', required=True)],
+                output_contract=dict(slot='output', type='canonical-json-object@1'),
+                limits=dict(revisions=0, attempts=1, recoveries=0),
+                outcomes=dict(done=dict(action='terminal', condition='done')))],
+            limits=dict(max_visits=1, max_events=8, max_recoveries=0),
+            terminal_conditions=dict(done=dict(output='output')))
+        raw = assignment_bytes(definition)
+        compiled = compile_generic_definition(raw, source_digest=assignment_digest(raw))
+        pin = compiled.pin
+        saved = assignment_bytes(dict(format='workflow-sequential-settings-storage@2',
+            definition=pin.model_dump(mode='json'), bindings=[], admission='Allowed',
+            limits=compiled.definition.limits.model_dump(mode='json', exclude_unset=True)))
+        operation = assignment_bytes(dict(format='workflow-sequential-settings-operation-storage@1',
+            operation_key='terminal-save', principal='founder', settings_id='terminal-settings',
+            expected_generation=0, snapshot_digest=assignment_digest(saved)))
+        receipt = assignment_bytes(dict(format='workflow-sequential-settings-receipt-storage@1',
+            operation_id='terminal-operation', settings_id='terminal-settings', generation=1,
+            snapshot_digest=assignment_digest(saved)))
+        conn = org.db._conn
+        conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
+            ('terminal-definition', pin.identity, pin.version, raw, pin.definition_digest, pin.source_digest,
+             pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
+        conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
+            ('terminal-settings', org.slug, 'terminal-definition', pin.identity, 1, saved, assignment_digest(saved)))
+        conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
+            ('terminal-operation', org.slug, 'founder', 'terminal-save', operation, assignment_digest(operation),
+             'terminal-settings', receipt, assignment_digest(receipt)))
+        command = dict(format='workflow-sequential-start@2', operation_key='terminal-start',
+            definition=pin.model_dump(mode='json'), settings=dict(generation=1, snapshot_digest=assignment_digest(saved)),
+            request='Native terminal proof', inputs=[], role_overrides=[dict(role='author', principal='worker')],
+            step_overrides=[], lower_limits=compiled.definition.limits.model_dump(mode='json', exclude_unset=True))
+        decision = assignment_bytes(dict(action='workflow_start', workflows=[command]))
+        task = org.db.get_task(invocation.task.id)
+        result = conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) '
+            'VALUES(?,?,?,?,?,?)', (task.id, invocation.agent, invocation.session_id, 'completed',
+                decision.decode(), task.created_at.isoformat())).lastrowid
+        conn.commit()
+        claim = RetryClaim.from_task(task, result_row_id=result)
+        captures = prepare_generic_batch(org, decision=decision, source=claim)
+        with org.workflow_authority.admission_writer(captures[0].authority) as writer:
+            return admit_batch_uncommitted(writer, org.db, org_slug=org.slug, source=claim,
+                decision=decision, captures=captures, authority=org.workflow_authority,
+                remaining=compiled.definition.limits)[0]
+
+    async def scenario(self, *, workflow: bool = False, fault: bool = False,
+                       retry: bool = False, unsafe: str = '', visit_fault: bool | None = None) -> Any:
+        import asyncio
+        from runtime.platform.linux_systemd import _LaunchState
+        from runtime.models import TaskRecord
+        from runtime.orchestrator.host_supervisor import AdmissionRequest, HostSessionSupervisor, LaunchResult, canary_policy
+        from runtime.orchestrator.task_pause import TaskInvocation, release_live, settle_live
+        from runtime.platform.session_backend import CapabilityReport, LaunchSpec, PendingHandle
+        observations = HostCleanupObservationTests()
+        with observations.native() as native, tempfile.TemporaryDirectory() as scratch:
+            async with fixture(Path(scratch)/'org') as (org, _):
+                org.orchestrator._main_loop = asyncio.get_running_loop()
+                org.db.insert_task(TaskRecord(id='TASK-terminal', assigned_agent='manager', team='retiring',
+                    brief='Synthetic native terminal source'))
+                spec = LaunchSpec(('synthetic-never-executed',))
+                invocation = TaskInvocation(org.orchestrator, org.db.get_task('TASK-terminal'), 'manager',
+                    'terminal-session', final_prompt=lambda: spec)
+                invocation.prepare()
+                published, hooks, bodies, ids = [], [], [], []
+
+                def launch(*args: Any) -> Any:
+                    native.backend._launched[native.running.token] = _LaunchState(
+                        native.running.token, native.group, 123, 0.0)
+                    native.backend._launched[native.running.token].invocation_id = native.generation
+                    return native.running
+
+                def body(running: Any) -> Any:
+                    bodies.append(running)
+                    if workflow:
+                        ids.append(self.start_source(org, invocation))
+                    if unsafe == 'active':
+                        native.terminal_at = 10000.0
+                    elif unsafe == 'unreadable':
+                        (native.cg/'cgroup.procs').write_text('unreadable-pid\n')
+                    elif unsafe == 'survivor':
+                        from runtime.platform.process_census import ProcessObservation
+                        native.processes[456] = ProcessObservation(456, 1, 456, '22', state='S')
+                        (native.cg/'cgroup.procs').write_text('456\n')
+                        (native.cg/'cgroup.events').write_text('populated 1\n')
+                    return LaunchResult(success=not retry or len(bodies) > 1, duration_seconds=0,
+                        rate_limited=retry and len(bodies) == 1)
+
+                def terminal(outcome: Any) -> None:
+                    hooks.append(outcome)
+                    invocation.host_terminal(outcome)
+
+                def settle(owner: Any) -> None:
+                    # Match the native producer's release-before-outer-cleanup
+                    # composition without running worktree cleanup in this fixture.
+                    from runtime.orchestrator.team_move import _task_tail
+                    pending = []
+                    token = _task_tail.set(pending)
+                    try:
+                        release_live(owner)
+                    finally:
+                        _task_tail.reset(token)
+                    self.assertEqual(pending, [(owner, False)])
+                    settle_live(owner, cleanup=SimpleNamespace(kind='safe', processes=[]))
+
+                with ExitStack() as stack:
+                    stack.enter_context(patch.object(native.backend, 'probe', return_value=CapabilityReport(native.backend.name, '0.1')))
+                    stack.enter_context(patch.object(native.backend, 'prepare', return_value=PendingHandle(
+                        native.backend.name, native.running.token, 'synthetic')))
+                    stack.enter_context(patch.object(native.backend, 'launch', side_effect=launch))
+                    supervisor = HostSessionSupervisor(backend=native.backend, policy=canary_policy(),
+                        publisher=published.append, max_retry_attempts=int(retry), backoff_seconds=(0,))
+                    if fault:
+                        invocation.native_terminal_observation = dict(stale_positive=True)
+                        stack.enter_context(patch('runtime.workflows.coding_dispatch.terminal_observation',
+                            side_effect=ValueError('synthetic encoding failure')))
+                    outcome = await asyncio.to_thread(supervisor.run,
+                        AdmissionRequest(org=org.slug, agent_id='manager', invocation_kind='task',
+                            logical_id=invocation.task.id, executor_profile='synthetic', on_started=invocation.started),
+                        launch_spec=spec, launch_body=body, final_prelaunch_validator=invocation, on_terminal=terminal)
+                    self.assertIsNotNone(outcome.receipt.cleanup_observation, 'must use real Linux finish receipt')
+                    self.assertIs(outcome.receipt, published[-1], 'the full published receipt must remain unchanged')
+                    await asyncio.to_thread(settle, invocation)
+                    visit_evidence = []
+                    if visit_fault is not None:
+                        dispatcher = org.workflow_sequential_dispatch
+                        owner = await asyncio.to_thread(dispatcher.queue_started, ids[0].visit_task_id)
+                        visit = owner['invocation']
+                        visit.final_prompt = lambda: spec
+                        request = AdmissionRequest(org=org.slug, agent_id=visit.agent, invocation_kind='task',
+                            logical_id=visit.draft_request_key, executor_profile='synthetic', on_started=visit.started)
+                        visit.coding_request = request
+                        native.running = dataclasses.replace(native.running, request_id=request.logical_id)
+
+                        def visit_terminal(outcome: Any) -> None:
+                            visit.host_terminal(outcome)
+                            dispatcher.terminal(visit.task.id, visit.agent, visit.session_id,
+                                outcome, expected_request=request)
+
+                        from runtime.orchestrator.task_pause import _invocation
+                        binding = _invocation.set(visit)
+                        try:
+                            with (patch('runtime.workflows.coding_dispatch.terminal_observation',
+                                    side_effect=ValueError('synthetic visit encoding failure')) if visit_fault else nullcontext()):
+                                await asyncio.to_thread(supervisor.run, request, launch_spec=spec,
+                                    launch_body=lambda _: LaunchResult(success=True, duration_seconds=0),
+                                    final_prelaunch_validator=visit, on_terminal=visit_terminal)
+                                await asyncio.to_thread(settle, visit)
+                        finally:
+                            _invocation.reset(binding)
+                        await asyncio.to_thread(dispatcher.queue_finished, visit.task.id, owner)
+                        visit_evidence = [(r[0], json.loads(r[1])) for r in org.db.execute(
+                            "SELECT kind,evidence_bytes FROM workflow_seq_evidence WHERE visit_id=?", (ids[0].visit_id,))]
+                row = invocation.store.row_uncommitted(invocation.task.id)
+                entries = row['journal']['entries']
+                evidence = [json.loads(r[0]) for r in org.db.execute(
+                    "SELECT evidence_bytes FROM workflow_seq_evidence WHERE kind='outer' AND visit_id IS NULL")]
+                queued = list(org.orchestrator._queue._queue._queue)
+                return SimpleNamespace(entries=entries, evidence=evidence, queued=queued, ids=ids,
+                    outcome=outcome, hooks=hooks, bodies=bodies, visit_evidence=visit_evidence,
+                    observation=getattr(invocation, 'native_terminal_observation', None),
+                    quiescent=invocation.move_reservation.quiescent,
+                    cleanup_failed=invocation.move_reservation.cleanup_failed)
+
+    async def test_ordinary_linux_session_closes_journal(self) -> None:
+        result = await self.scenario()
+        self.assertEqual(result.entries, [], 'actual clean Linux finish must remove the journal owner')
+        self.assertTrue(result.quiescent)
+        self.assertFalse(result.cleanup_failed)
+        self.assertTrue(result.observation['receipt']['cleanup_observation']['summarized'])
+
+    async def test_generic_source_releases_first_visit(self) -> None:
+        result = await self.scenario(workflow=True)
+        self.assertEqual([e['positive'] for e in result.evidence], [True])
+        self.assertEqual(result.entries, [])
+        self.assertEqual(result.queued, [(result.outcome.request.org, result.ids[0].visit_task_id, None)])
+
+    async def test_unsafe_linux_cleanup_stays_unknown(self) -> None:
+        for unsafe in ('active', 'survivor', 'unreadable'):
+            with self.subTest(unsafe=unsafe):
+                result = await self.scenario(workflow=True, unsafe=unsafe)
+                self.assertEqual(len(result.entries), 1)
+                self.assertEqual(result.entries[0]['phase'], 'unknown')
+                self.assertFalse(result.outcome.receipt.quiescent)
+                if unsafe == 'survivor':
+                    self.assertTrue(result.outcome.receipt.survivors)
+                    self.assertNotEqual(result.observation['receipt']['survivors'], [])
+                if unsafe == 'unreadable':
+                    self.assertEqual(result.outcome.receipt.cleanup_observation.membership, 'unreadable')
+                self.assertEqual([e['positive'] for e in result.evidence], [False])
+                self.assertEqual(result.queued, [])
+
+    async def test_encoding_failure_clears_proof_but_settles_real_receipt(self) -> None:
+        with self.assertLogs('runtime.orchestrator.task_pause', level='ERROR'):
+            result = await self.scenario(workflow=True, fault=True)
+        self.assertIsNone(result.observation)
+        self.assertEqual(result.entries, [])
+        self.assertTrue(result.quiescent)
+        self.assertFalse(result.cleanup_failed)
+        self.assertEqual([e['positive'] for e in result.evidence], [False])
+        self.assertEqual(result.queued, [])
+
+    async def test_retry_worthy_linux_outcome_retries(self) -> None:
+        result = await self.scenario(retry=True)
+        self.assertEqual(len(result.bodies), 2)
+        self.assertEqual(len(result.hooks), 1)
+        self.assertEqual(result.outcome.attempt, 1)
+        self.assertEqual(result.entries, [])
+
+    async def test_visit_uses_bounded_observation_and_refuses_encoding_failure(self) -> None:
+        for fault in (False, True):
+            with self.subTest(encoding_failure=fault):
+                with (self.assertLogs('runtime.orchestrator.task_pause', level='ERROR') if fault else nullcontext()):
+                    result = await self.scenario(workflow=True, visit_fault=fault)
+                self.assertEqual(result.entries, [])
+                if fault:
+                    self.assertEqual(result.visit_evidence, [], 'encoding failure must yield no visit terminal/outer proof')
+                else:
+                    evidence = dict(result.visit_evidence)
+                    self.assertEqual(evidence['terminal']['receipt']['survivors'], [])
+                    self.assertTrue(evidence['outer']['positive'])
+
+    def test_maximum_observation_fits_native_metadata(self) -> None:
+        from runtime.orchestrator.host_supervisor import AdmissionRequest, SessionOutcome
+        from runtime.platform.session_backend import CleanupObservation, CleanupIdentity, CleanupProcessCheck, SurvivorRecord, TerminalReason
+        from runtime.workflows.coding_dispatch import terminal_observation
+        from runtime.workflows.sequential_dispatch import _native_metadata, CARRIER_METADATA_LIMIT
+        from dataclasses import replace
+        import hashlib
+        with HostCleanupObservationTests().native() as native:
+            receipt = HostCleanupObservationTests().finish(native)
+        identities = tuple(CleanupIdentity(pid=pid+1, start_identity='x'*128) for pid in range(4096))
+        checks = tuple(CleanupProcessCheck(original=identity, result='unreadable') for identity in identities[:1024])
+        values = receipt.cleanup_observation.model_dump(mode='python')
+        values.update(membership='present', members=identities,
+            original_checks=checks, survivor_checks=checks, control_group='/'+'路'*4095,
+            unit='u'*255, boot_id='b'*64, invocation_id='i'*128,
+            process_checks_complete=False)
+        observation = CleanupObservation(**values)
+        receipt = replace(receipt, cleanup_observation=observation, quiescent=False,
+            sample_gaps=(1.0,)*20000, enforcement_events=('路'*4096,)*100,
+            survivors=tuple(SurvivorRecord(pid+1, 'x'*128, native.backend.name, 0.0, 0.0) for pid in range(4096)))
+        request = AdmissionRequest(org='synthetic', invocation_kind='task', logical_id='TASK-max',
+            executor_profile='synthetic', agent_id='worker')
+        result = terminal_observation(SessionOutcome(request, TerminalReason.CANCELLED, 0, receipt=receipt))
+        self.assertLess(_native_metadata('TASK-max', 'worker', 'session', result), CARRIER_METADATA_LIMIT)
+        summary = result['receipt']['cleanup_observation']
+        self.assertTrue(summary['summarized'])
+        self.assertEqual(summary['members_count'], 4096)
+        self.assertEqual(summary['original_checks']['unreadable'], 1024)
+        self.assertEqual(summary['survivor_checks']['unreadable'], 1024)
+        self.assertFalse(summary['quiescent'])
+        self.assertNotEqual(result['receipt']['survivors'], [])
+        self.assertEqual(result['receipt']['survivors'][0]['count'], 4096)
+        raw = json.dumps(observation.model_dump(mode='json'), sort_keys=True,
+            separators=(',', ':'), ensure_ascii=True, allow_nan=False).encode('ascii')
+        self.assertEqual(summary['sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(result['receipt']['sample_gaps'][0]['count'], 20000)
+        self.assertEqual(result['receipt']['enforcement_events'][0]['count'], 100)
+        self.assertEqual(terminal_observation(SessionOutcome(request, TerminalReason.CANCELLED, 0, receipt=receipt)), result)
+
+
 if __name__ == "__main__":
     unittest.main()

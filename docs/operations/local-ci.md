@@ -409,6 +409,23 @@ linked-repository admin locks, proof/repository refusals,
 atomic rollback/no same-boot retry, and candidate-local grown-history exhaustion.
 It starts no task executor, serving daemon or retired unit/integration suite.
 
+## Focused native terminal observation regression
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.NativeTerminalSettlementTests -v
+```
+
+Reuses the Linux cleanup native-I/O fixture and synthetic-org ASGI fixture,
+without lifespan, a real provider, serving daemon or live storage. The production
+Linux `finish` receipt passes through the supervisor hook and `settle_live`/close:
+ordinary journal removal, generic @2 positive source/first queue publication,
+real first-visit terminal/outer evidence, active/survivor/unreadable negative
+evidence, source/visit encoding-fault settlement and retry.
+The same selection checks maximum legal cleanup-observation cardinalities and
+paths plus large receipt collections against the unchanged native metadata cap.
+The retired Python unit suite, general integration suite, full workflow schema
+suite and Product E2E are not invoked by this focused selection.
+
 ## Focused thread startup release
 
 `uv run --frozen python -B -m unittest scripts.test_thread_startup_release -v`
