@@ -4148,6 +4148,62 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
         for path, digest in receipt.member_digests.items():
             assert hashlib.sha256(host.path(path).read_bytes()).hexdigest() == digest
         assert v.helper._reply.call_count == 2 and v.helper._error.call_count == 1
+        assert {path: host.path(path).read_bytes() for path in host.native_authority} == host.native_authority
+        if cut == 'success':
+            # R7-D6: the real original holder has settled. Same-generation
+            # republish and the existing Disable path must understand retained
+            # refresh records without acquiring authority from them.
+            retained = {path: host.path(path).read_bytes() for path in (
+                refresh.PATH, '/' + refresh.DIRECTORY + '/home-refresh-custody.json',
+                '/etc/happyranch/home-refresh/admission.json', '/etc/happyranch/home-refresh.required')}
+            before_republish = staged_inventory(host.fixture)
+            from runtime.remote_access.home_activation import HomeActivationError
+            with pytest.raises(HomeActivationError):
+                host.io.publish_home_units()
+            assert staged_inventory(host.fixture) == before_republish
+            assert host.io.inventory().state == 'owned-activated', 'valid terminal refresh fence rejected by inventory'
+            before_inventory_calls = list(host.calls)
+            for invalid in ('unknown-child', 'wrong-operation', 'missing-original-records'):
+                fence_path = host.path('/etc/happyranch/home-refresh/admission.json')
+                extra = fence_path.with_name('foreign')
+                moved = []
+                try:
+                    if invalid == 'unknown-child':
+                        extra.write_bytes(b'synthetic unowned fence child')
+                        extra.chmod(0o600)
+                    elif invalid == 'wrong-operation':
+                        changed = json.loads(retained['/etc/happyranch/home-refresh/admission.json'])
+                        changed['operation_id'] = 'f' * 32
+                        fence_path.write_text(json.dumps(changed))
+                    else:
+                        for path in (refresh.PATH, '/' + refresh.DIRECTORY + '/home-refresh-custody.json'):
+                            original = host.path(path)
+                            saved = tmp_path / ('test-owned-' + original.name)
+                            original.rename(saved)
+                            moved.append((original, saved))
+                    assert host.io.inventory().state == 'manual-install-conflict', invalid
+                    assert host.calls == before_inventory_calls, 'invalid fence inventory caused native effects'
+                finally:
+                    if invalid == 'unknown-child':
+                        extra.unlink(missing_ok=True)
+                    elif invalid == 'wrong-operation':
+                        fence_path.write_bytes(retained['/etc/happyranch/home-refresh/admission.json'])
+                    for original, saved in moved:
+                        saved.rename(original)
+            host.observers.close()
+            expected = host.lifecycle.capture('Disable', os.getuid())
+            stopped = host.lifecycle.dispatch('Disable', os.getuid(), 'stop', expected)
+            assert stopped['outcome'] == 'in_progress', stopped
+            cleaned = host.lifecycle.dispatch('Disable', os.getuid(), 'cleanup', expected, revoke_succeeded=True)
+            assert cleaned == {'outcome': 'off', 'residue': []}
+            assert host.receipts.current() is None and host.transactions.read_optional() is None
+            assert not host.path('/var/lib/happyranch-headscale/db.sqlite').exists()
+            assert not host.path('/var/lib/happyranch-tsnet-sidecar/tailscaled.state').exists()
+            assert {path: host.path(path).read_bytes() for path in retained} == retained
+            assert json.loads(host.lifecycle.capture('Enable', os.getuid()))['prestate'] == 'post-disable'
+            before_republish = staged_inventory(host.fixture)
+            host.io.publish_home_units()
+            assert staged_inventory(host.fixture) == before_republish
     finally:
         for process in processes:
             if process.poll() is None: process.terminate()

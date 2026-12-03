@@ -307,6 +307,11 @@ class ManagedInstaller:
                 with os.scandir(parent) as entries:
                     for index, entry in enumerate(entries):
                         path = str(self.root / relative / entry.name)
+                        if index < 64 and relative == 'etc/happyranch' and entry.name in (
+                                'home-refresh', 'home-refresh.required'):
+                            from runtime.remote_access.home_refresh_fence import require_inventory
+                            require_inventory(self)
+                            continue
                         if index < 64 and entry.name in (directories or set()):
                             with self._directory(relative + "/" + entry.name):
                                 pass
@@ -2942,6 +2947,10 @@ class ManagedInstaller:
                         for index, item in enumerate(entries):
                             if index >= 64:
                                 raise InstallerError("cleanup evidence inventory")
+                            if item.name in ('home-refresh-txn.json', 'home-refresh-custody.json'):
+                                from runtime.remote_access.home_refresh_fence import require_inventory
+                                require_inventory(self)
+                                continue
                             if item.name not in {Path(activation.ACTIVATION_PATH).name,
                                                  headscale.RECEIPT, headscale.PUBLICATION, "home-ca",
                                                  "home-issuer", _ISSUER_RECEIPT,
@@ -4870,6 +4879,11 @@ class ManagedInstaller:
                 # other names (including minter/B7/pending evidence) veto admission.
                 with os.scandir(parent) as entries:
                     for index, item in enumerate(entries):
+                        if index < 64 and not clean and item.name in (
+                                'home-refresh-txn.json', 'home-refresh-custody.json'):
+                            from runtime.remote_access.home_refresh_fence import require_inventory
+                            require_inventory(self)
+                            continue
                         if index >= 64 or item.name not in {
                                 headscale.RECEIPT, headscale.PUBLICATION, "home-ca", "home-issuer",
                                 _ISSUER_RECEIPT, "home-audit.jsonl", "home-audit.jsonl.1"}:

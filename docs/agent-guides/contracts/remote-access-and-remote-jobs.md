@@ -4304,6 +4304,16 @@ rollback. A committed same-address call verifies and reconciles G+1 without
 replay. Unproven original-holder settlement refuses in every case. No request
 identity, acknowledgement, field, method or action distinguishes retries.
 
+Ordinary installer and post-Disable inventories recognize the fixed refresh
+directory/marker and retained refresh journal/custody records only after
+positive original-holder settlement, a durable terminal journal and a matching
+strict OPEN fence. The directory must contain exactly its one admission record;
+unknown/pending children, a mismatched operation/generation, missing original
+records or unsafe custody refuse. Recognition grants no deletion authority.
+Disable retains this evidence while its existing B6 owner retires live state;
+post-Disable unit publication still proves its ordinary inert prerequisites.
+Active unit publication keeps its existing enabled-alias refusal.
+
 The fixed `.home-refresh-txn.json.pending` file is never a decision or an
 authority for effects. Journal replacement recovery follows the strict final
 record even if its pending replacement is empty, torn or contains a terminal

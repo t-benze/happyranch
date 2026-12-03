@@ -143,6 +143,31 @@ class CeremonyFence:
             raise FenceRefused()
 
 
+def require_inventory(io: object) -> None:
+    """Recognize only a settled open fence in ordinary/post-Disable inventory.
+
+    Recognition grants no removal or publication authority. The marker and
+    exact bounded directory remain protected; unknown/pending contents refuse.
+    """
+    import base64
+    from runtime.remote_access.home_address_refresh import read_record, refuse_unsettled
+    from runtime.remote_access.home_activation import ACTIVATION_PATH, HomeActivationReceipt
+    refuse_unsettled(io)
+    record = read_record(io)
+    if record is None or record['phase'] not in ('committed', 'rolled_back'):
+        raise FenceRefused()
+    fence = CeremonyFence(root=io.root, root_owner=io.root_owner)
+    value = fence.read()
+    target = 'new' if record['phase'] == 'committed' else 'old'
+    receipt = HomeActivationReceipt.parse(base64.b64decode(record['members'][ACTIVATION_PATH][target], validate=True))
+    if (value is None or value['state'] != 'open' or value['operation_id'] != record['operation_id']
+            or value['generation'] != receipt.activation_generation):
+        raise FenceRefused()
+    files = io._inventory_files(DIRECTORY, {RECORD: (io.root_owner, 0o644, False)})
+    if files.keys() != {RECORD} or _decode(files[RECORD]) != value or fence.read() != value:
+        raise FenceRefused()
+
+
 def publish(io: object, *, operation_id: str, generation: int, state: str) -> None:
     """Private helper write, called only under the refresh journal's flock.
 
