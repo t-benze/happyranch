@@ -466,7 +466,8 @@ async def test_control_refusal_diagnostics(
             decision=dict(action='workflow_control', workflow=command)))
     assert seam.call_count == 1, response.text
     assert response.status_code == 409, response.text
-    code = 'workflow_seq_workflow_authority_unavailable' if kind == 'authority' else 'workflow_callback_unavailable'
+    code = {'authority': 'workflow_seq_workflow_authority_unavailable',
+        'history': 'workflow_seq_digest_invalid', 'unlisted': 'workflow_callback_unavailable'}[kind]
     # Existing typed code remains as emitted by this route.
     assert response.json()['detail'] == {'code': code, 'cause': expected, 'journal_bytes': 0}
     records = [r for r in caplog.records if r.getMessage().startswith('control_refused')]
