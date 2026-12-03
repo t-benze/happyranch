@@ -5477,6 +5477,11 @@ not a live daemon restart. It records uncontended writer-entry-through-COMMIT
 time on a fresh SQLite fixture with warm process/authority. `targeted_source`
 also checks EXPLAIN on the actual current-result/SID statement: existing run
 source/result and native task/agent/result indexes must both be used.
+`--s7a=mixed_fallback` retains its selected-source native registrar refusals,
+including older results. `--s6b=cancel_source_all_runs` reaches the owner-capture
+rollback fault despite disconnected retained damage, while its affected
+source/target damage cases still refuse. The native sweep refusal keeper faults
+the per-run fence, preserving the same waiting and already-fenced drain checks.
 
 ## Org secrets focused checks
 

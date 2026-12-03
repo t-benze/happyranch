@@ -4477,7 +4477,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                             '_accept_generic_uncommitted', wraps=org.workflow_sequential_dispatch._accept_generic_uncommitted))
                         def refuse(*args: Any, **kwargs: Any) -> None:
                             _require(False, 'digest_invalid')
-                        stack.enter_context(patch('runtime.workflows.sequential_mixed_cancel.read_mixed_write_history_uncommitted',
+                        stack.enter_context(patch('runtime.workflows.sequential_control.native_cancel_fence_uncommitted',
                             side_effect=refuse))
                         logger = logging.getLogger('happyranch.workflows.sequential_settlement')
                         stack.enter_context(patch.object(logger, 'info', side_effect=lambda message, *args: messages.append(message % args)))

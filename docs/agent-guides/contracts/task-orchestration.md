@@ -680,6 +680,8 @@ terminal dependency refusals. A selected visit expands its carrier and sibling
 visits without stamping the shared source or other runs; a selected wait-set
 source includes all its batches. Full selected native rows feed original-owner
 capture; selected-task lookups replace global live-invocation scans.
+Selected native callback metadata, including older source results, still
+validates through its existing discriminator and saved-Start recognition.
 Planning is read-only under its original savepoint and schema/change guards.
 Status-conditional native stamps check row counts. Each run's fence owns a fresh
 post-lock deadline outside the task walk. Every fence precedes the request's

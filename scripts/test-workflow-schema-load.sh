@@ -6759,20 +6759,21 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         async with callback_bridge.callback_admission(f.source.id, decision):
                             f.db.admit_task_completion_callback(**f.s6_last_kwargs)
                 import asyncio
-                # This original native control result is an uncertain retained
-                # encoding for 7R, so complete fallback MUST retain its refusal.
+                # The disconnected retained digest is outside this member's
+                # affected closure. Reach the real post-capture rollback fault;
+                # affected source/target corruption is still refused above.
                 try:
                     asyncio.run(rollback_capture())
-                except ValueError as exc:
-                    assert str(exc)=='workflow_seq_digest_invalid', ('7b wrong complete fallback',str(exc))
+                except RuntimeError as exc:
+                    assert str(exc) == 'S6b result rollback after owner capture'
                 else:
-                    raise AssertionError('7b native control uncertainty bypassed complete refusal')
+                    raise AssertionError('7b outside damage prevented the post-capture rollback fault')
                 assert s5snap(f)==before and stops==[] and not bridge._cancel_publications
                 assert not getattr(invocation,'_sequential_cancel_owners',()), '7b fallback leaked owner handoff'
                 for event_id,event_digest in old_events:
                     s6bdamage(f,'workflow_seq_events','UPDATE workflow_seq_events SET event_digest=? WHERE id=?',(event_digest,event_id))
                 before=s5snap(f)
-                print('PASS 7b uncertain native control retains complete refusal/exact rollback; synthetic digest restored',flush=True)
+                print('PASS 7b outside damage reaches owner-capture rollback; exact snapshot/no publication; synthetic digest restored',flush=True)
                 try:
                     asyncio.run(rollback_capture())
                 except RuntimeError as exc:

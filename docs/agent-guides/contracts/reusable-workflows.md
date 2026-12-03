@@ -2973,6 +2973,8 @@ stamp. Planning pins a savepoint, query_only, total_changes and both schema
 cookies without a whole-table copy. Owner capture uses selected-task original
 invocation lookups, genuine roots and indexed current-result/SID reads; unknown
 owners and journals retain their uncertainty.
+Native callback metadata on selected tasks still uses its existing discriminator
+and exact saved-Start recognition; an older selected-source result is included.
 
 The task walk begins after request locks. Every run's fence has separate counters
 and a fresh deadline outside the task walk scope. All fences, native stamps,

@@ -239,6 +239,27 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
                 parent = full(parent)['parent_task_id']
             _check(parent is None)
     selected_roots = {key: ancestry(key) for key in selected}
+    # Selected native callback metadata still belongs to the affected closure.
+    # Keep its existing discriminator, including exact saved Start recognition;
+    # removing the whole-family reader must not hide retained markers here.
+    from runtime.infrastructure.workflow_coding_schema import _coding_metadata_candidate, _refuse_coding_metadata
+    for key in selected:
+        callbacks = _rows(conn, 'task_results', ('id', 'decision_json'),
+            (('integer',), ('text', 'null')), budget, where='task_id=?', args=(key,))
+        for result_id, raw in callbacks:
+            if not _coding_metadata_candidate(raw, location='task_results.decision_json'):
+                continue
+            source_runs = _engine_rows(conn, 'workflow_seq_runs', budget,
+                'source_task_id=? AND source_result_id=?', (key, result_id))
+            data = {'workflow_seq_runs': source_runs}
+            for table, column in (('workflow_seq_definitions', 'definition_id'),
+                                  ('workflow_seq_settings', 'settings_id')):
+                data[table] = [row for identity in sorted({run[column] for run in source_runs})
+                    for row in _engine_rows(conn, table, budget, 'id=?', (identity,))]
+            data['workflow_seq_source_memberships'] = [row for run in source_runs
+                for row in _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (run['id'],))]
+            _refuse_coding_metadata(raw, location='task_results.decision_json', budget=budget,
+                result_id=result_id, sequential=data)
     history = MixedTaskHistory(task_id, tuple(sorted(set(selected_roots.values()))), _TASK_COLUMNS,
         tuple(tuple(selected[key][column] for column in _TASK_COLUMNS) for key in sorted(selected)),
         tuple((key, *bindings[key]) for key in sorted(selected)), (), ())

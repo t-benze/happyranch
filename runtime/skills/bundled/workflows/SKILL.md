@@ -255,6 +255,8 @@ families they reach. Selecting a visit includes its carrier and all its visits,
 but leaves the shared source and sibling runs unstamped. Selecting the wait-set
 source includes all its original batches. Point-stop and terminal-path refusals
 are retained. Selected full native rows and indexed original-owner lookups feed
+capture; native callback metadata on selected tasks still validates, including
+older source results. These selected tasks use
 the same atomic request: every run is fenced before request stamps and owner
 attachment, COMMIT precedes Stop. Planning cannot write, and stamps check the
 status read and row count. Each fence has its own post-lock counters/deadline;
