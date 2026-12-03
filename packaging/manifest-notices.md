@@ -52,7 +52,16 @@ Every included owner needs its complete discovered original set. Multiple
 versions/locations remain separate identities. Installed texts are preferred;
 known generated tools also retain all authenticated original archive notices.
 The prior exact Radix metadata/module/original fallback is retained, without
-an emitted-byte closure claim. Go LICENSE/PATENTS, target toolchain vendor owners,
+an emitted-byte closure claim. The license-less `@napi-rs/canvas-darwin-arm64`
+1.2.1 tarball uses the installed same-version `@napi-rs/canvas/LICENSE` only for
+the exact root lock locations, registry URLs/SHA512 integrities and published
+package metadata SHA256s pinned in `sources_for`. The complete 2705-byte original
+(MIT plus Chromium terms) has SHA256
+`0b8e3b4f0042f33677406344854c1dcce3a2878eb3a3f6baee58c6f5752655ce`.
+It was verified against the published parent tarball and upstream repository
+revision `040880ce4d72e7353319657d816536878fd478f8`. Missing/changed parent text,
+metadata or lock identity refuses; no other package/version inherits it.
+Go LICENSE/PATENTS, target toolchain vendor owners,
 CPython library/stdlib, distribution-native components, font OFL and first-party
 icon/assets are associated separately. Unknown native owners refuse with path;
 no generic notice substitutes for a vendor license.
