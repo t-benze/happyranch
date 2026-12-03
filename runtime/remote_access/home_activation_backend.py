@@ -404,6 +404,8 @@ class HelperLifecycleBackend:
         if method == 'RefreshHomeAddress':
             from runtime.remote_access.home_address_refresh import HomeAddressRefresh
             return HomeAddressRefresh.capture(self.io, uid)
+        from runtime.remote_access.home_address_refresh import refuse_unsettled, read_record
+        refuse_unsettled(self.io)
         if method in ('IssueInvite', 'CancelInvite', 'RecoverInvite'):
             if self.store.current() is None:
                 # Absence alone is not a clean/off proof. Reuse strict
@@ -415,8 +417,13 @@ class HelperLifecycleBackend:
                 CeremonyFence(root=self.io.root, root_owner=self.io.root_owner).require_open()
             from runtime.remote_access.helper_invite_backend import HelperInviteBackend
             return HelperInviteBackend(self.io).capture(uid)
-        from runtime.remote_access.home_address_refresh import refuse_unsettled
-        refuse_unsettled(self.io)
+        try:
+            refresh_record = read_record(self.io)
+        except FileNotFoundError:
+            refresh_record = None  # Ordinary first Enable before its protected parent exists.
+        if refresh_record is not None:
+            from runtime.remote_access.home_refresh_fence import require_inventory
+            require_inventory(self.io)
         receipt = self.store.current()
         activation = None
         generation = None
@@ -655,6 +662,9 @@ class HelperLifecycleBackend:
             return {'outcome': 'off', 'residue': []}
         backend = HomeActivationBackend(io=self.io, deadline=deadline)
         with backend._transactions.locked() as directory:
+            from runtime.remote_access.home_address_refresh import refuse_unsettled, _refresh_pending
+            refuse_unsettled(self.io)
+            _refresh_pending(self.io, retire=True)
             if self.capture(method, uid) != expected:
                 raise ActivationRefused()
             if method == 'Enable' and step == 'enable':

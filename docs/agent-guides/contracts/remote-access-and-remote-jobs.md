@@ -4319,6 +4319,11 @@ positive original-holder settlement, a durable terminal journal and a matching
 strict OPEN fence. The directory must contain exactly its one admission record;
 unknown/pending children, a mismatched operation/generation, missing original
 records or unsafe custody refuse. Recognition grants no deletion authority.
+The shared issuer inventory also recognizes exactly a lone empty root-owned
+0600 single-link `invite-issuer.lock` as no invite history. Ordinary CancelInvite
+or RecoverInvite can create it without an invite record. Inventory and cleanup
+retain nonblocking lock exclusion against a racing first IssueInvite; other
+residue still refuses.
 Disable retains this evidence while its existing B6 owner retires live state;
 post-Disable unit publication still proves its ordinary inert prerequisites.
 Active unit publication keeps its existing enabled-alias refusal.
@@ -4328,7 +4333,11 @@ authority.
 The current activation uses its ordinary issuer binding and unchanged-address
 refusal; a later changed address, including a historical prior or attempted
 address, starts its own refresh. Clean Disable/Enable requires a strict OPEN
-terminal fence through inventory and cannot create history with closed admission.
+terminal fence at lifecycle capture, before any service stop or other effect,
+and again through inventory. Closed, pending or expected-missing admission
+refuses without effects; the existing freshly authorized RefreshHomeAddress
+verifies the current terminal result and reopens it first. Disable/Enable cannot
+create history with closed admission.
 If admission is damaged afterward, historical evidence cannot reopen it: unchanged
 current address still refuses without effects; a changed address may start a new
 operation that verifies the current activation before opening admission.
@@ -4342,7 +4351,13 @@ phase. Only this temporary reader accepts empty bytes; it still requires exact
 root ownership, 0600, a regular single-link bounded file, no-follow open and
 unchanged named/opened inode and content metadata. Under the original directory
 lock, cleanup revalidates the pinned parent and pending inode, unlinks that
-temporary file and fsyncs its parent before publishing another intent. Final
+temporary file and fsyncs its parent before publishing another intent, returning
+a reconciled terminal outcome, or starting Disable/Enable effects. The same
+shared check validates both fixed journal and custody temps before retiring
+either. Unsafe/foreign temps refuse before effects. A first interrupted intent
+with no final journal and genuine legacy fence absence can also proceed directly
+through Disable; a positively settled null-journal custody record is recognized
+as never-started evidence, without requiring an invented terminal journal. Final
 journal/member readers remain strict. If the very first intent never reached
 its final name, genuine legacy fence absence and complete ready-state preflight
 permit a fresh intent: no effect was authorized by that pending file. An
@@ -4461,18 +4476,28 @@ missing/corrupt frame or a killed holder does not. Lost parent output never
 substitutes for the holder's positive native and unit settlement.
 The same protected directory contains `home-refresh-custody.json`, root:root
 0600, with format `home-refresh-custody@1`, a random owner identifier, running/
-settled state and the complete refresh-journal SHA-256 (or null before any
-journal). It contains no credential. Under the SAME flock the holder durably
+settled state, the kernel `boot_id` when running is published, and the complete
+refresh-journal SHA-256 (or null before any journal). It contains no credential.
+Under the SAME flock the holder durably
 publishes running before fork. Only positive reaping of its producer and all
 adopted descendants, followed by exact owned-unit settlement, permits a
 file-and-parent-fsynced settled record. Evidence persistence may finish after
 the effect deadline; it cannot authorize an effect, undo, start or reopen.
 Persistence failure retains the lock and retries only settlement evidence.
 A replacement holder checks the original settled record against the current
-journal before creating a producer. Running, corrupt, unsafe, absent-required
-or mismatched evidence refuses replacement even when the flock is free.
-The same proof guard refuses conflicting lifecycle capture and installer
-publication; only the current refresh's already-held directory custody may
+journal before creating a producer. Alternatively a running record bound to a
+strictly parsed kernel boot ID different from a positively read current
+`/proc/sys/kernel/random/boot_id` proves that the original holder and all its
+descendants are gone. Its journal may have advanced after running publication,
+so that old digest is not compared; the strict final journal still chooses
+rollback or terminal reconciliation. Existing exact-unit Job/process settlement
+and quiescence checks remain required before restore or start. The installed
+helper unit can read this kernel file without changing its sandbox. Same-boot
+running, missing/unreadable/malformed boot evidence, corrupt, unsafe,
+absent-required or mismatched settled evidence refuses replacement even when
+the flock is free.
+The same proof guard precedes invitation capture as well as conflicting
+lifecycle capture and installer publication; only the current refresh's already-held directory custody may
 continue its own effects.
 Genuine absence of both custody record and refresh journal is the legacy
 prestate. Only the fixed root-owned 0600 `.home-refresh-custody.json.pending`
@@ -4480,14 +4505,18 @@ temp (bounded to 4096 bytes) can be discarded under this lock after original
 settlement is established; pending bytes never prove settlement. Parent/reply
 loss after original settlement therefore permits a later fresh-authorized
 invocation to recover the retained transaction through the same method.
-A killed holder without this positive proof remains closed; a missing PID is
-not an alternative proof or permission to replace it.
+A holder killed without a reboot stays closed. Reboot is the supported way out
+when its running record has a valid boot binding; a missing PID or free lock is
+never an alternative proof. After positive different-boot proof, nonterminal
+journals require freshly authorized RefreshHomeAddress rollback; terminal
+journals follow their ordinary rules and allow Disable with strict open admission.
 After transport uncertainty, the finished public worker retains its slot and
 seals its namespace. Its idle tick starts at most one bounded read-only fixed-
 child observation at a time, without blocking the main context. This private
 `RefreshHomeAddress` / `settlement` step acquires the SAME protected-directory
 flock nonblocking and reads the strict original settled receipt and matching
-current journal digest. Missing, running, unsafe, corrupt, contended or stale
+current journal digest, or positively reads the different-boot running proof
+above. Missing, same-boot running, unsafe, corrupt, contended or stale
 evidence cannot release the slot; legacy absence and pending bytes supply no
 proof. Observation never removes pending files or changes application, fence,
 audit, authorization or outcome state. A valid proof retires only the finished

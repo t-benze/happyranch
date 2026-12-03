@@ -2350,7 +2350,7 @@ class ManagedInstaller:
                 names.add(entry.name)
                 if len(names) > 2 or entry.name not in {"invite-issuer.json", "invite-issuer.lock"}:
                     raise InstallerError("issuer residue")
-        if names and names != {"invite-issuer.json", "invite-issuer.lock"}:
+        if names not in (set(), {"invite-issuer.lock"}, {"invite-issuer.json", "invite-issuer.lock"}):
             raise InstallerError("issuer residue")
         members = {}
         for name in sorted(names):

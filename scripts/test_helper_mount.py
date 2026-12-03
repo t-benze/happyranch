@@ -3593,9 +3593,11 @@ raise SystemExit(refresh.hold_refresh(io,request['deadline'],dispatch))
 
 @pytest.mark.parametrize('case', ['legacy-absent', 'settled', 'running', 'missing-expected',
     'digest-drift', 'corrupt', 'mode', 'symlink', 'hardlink', 'pending-empty',
-    'pending-partial', 'pending-mode', 'lost-reply'])
+    'pending-partial', 'pending-mode', 'lost-reply', 'boot-nonterminal', 'boot-committed',
+    'boot-rolled_back', 'boot-same', 'boot-missing', 'boot-malformed', 'boot-unreadable', 'boot-stored-missing',
+    'boot-stored-malformed'])
 def test_refresh_original_holder_receipt_controls_replacement(
-        refresh_composition: Any, tmp_path: Path, case: str) -> None:
+        refresh_composition: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     """R7-I/L: replacement dispatch requires durable ORIGINAL settlement.
 
     Observe actual holder publication from legacy absence, restart after lost
@@ -3608,6 +3610,9 @@ def test_refresh_original_holder_receipt_controls_replacement(
     """
     from runtime.remote_access import home_address_refresh as refresh, helper_invite
     host = refresh_composition
+    boot = host.path('/proc/sys/kernel/random/boot_id')
+    boot.parent.mkdir(parents=True, exist_ok=True)
+    boot.write_text('11111111-1111-4111-8111-111111111111\n')
     marker = tmp_path / 'replacement-dispatched'
     source = Path(__file__).resolve().parents[1]
     script = f'''
@@ -3656,6 +3661,38 @@ raise SystemExit(hold_refresh(io,request['deadline'],dispatch))
     if case in ('missing-expected', 'digest-drift'):
         assert host.refresh_call() == {'outcome': 'complete'}
         assert refresh._holder_digest(host.io) is not None
+    if case.startswith('boot-'):
+        if case == 'boot-nonterminal':
+            from scripts.test_home_activation_backend import Crash
+            native = refresh.HomeAddressRefresh._render
+            def interrupt(self: Any) -> Any:
+                native(self)
+                raise Crash()
+            with monkeypatch.context() as fault:
+                fault.setattr(refresh.HomeAddressRefresh, '_render', interrupt)
+                with pytest.raises(Crash): host.refresh_call()
+        elif case == 'boot-rolled_back':
+            native = refresh.HomeAddressRefresh._verify
+            def fail(self: Any, receipt: Any, *, old: bool) -> None:
+                if not old: raise OSError('synthetic forward verification failure')
+                native(self, receipt, old=old)
+            with monkeypatch.context() as fault:
+                fault.setattr(refresh.HomeAddressRefresh, '_verify', fail)
+                assert host.refresh_call() == {'outcome': 'rolled_back'}
+        else:
+            assert host.refresh_call() == {'outcome': 'complete'}
+        # Use the actual holder's boot binding, not a test-side decision. Its
+        # journal advanced after running was published, as in a power loss.
+        path.write_bytes(refresh._json(dict(original, state='running')))
+        if case != 'boot-same': boot.write_text('22222222-2222-4222-8222-222222222222\n')
+        if case == 'boot-missing': boot.unlink()
+        if case == 'boot-unreadable': boot.chmod(0)
+        if case == 'boot-malformed': boot.write_text('not-a-kernel-boot-id\n')
+        if case in ('boot-stored-missing', 'boot-stored-malformed'):
+            value = json.loads(path.read_bytes())
+            if case == 'boot-stored-missing': value.pop('boot_id', None)
+            else: value['boot_id'] = 'bad'
+            path.write_bytes(refresh._json(value))
     if case == 'missing-expected': path.unlink()
     if case == 'running': path.write_bytes(refresh._json(dict(original, state='running')))
     if case == 'corrupt': path.write_bytes(b'{bad receipt')
@@ -3670,21 +3707,48 @@ raise SystemExit(hold_refresh(io,request['deadline'],dispatch))
     if case.startswith('pending-'):
         pending.write_bytes(b'' if case == 'pending-empty' else b'{"format":')
         pending.chmod(0o644 if case == 'pending-mode' else 0o600)
-    before = staged_inventory(host.fixture)
+    def inventory() -> Any:
+        # Snapshot all protected application state. Exclude only the synthetic
+        # kernel leaf whose permission/ctime this test changes deliberately;
+        # production sees its actual denied mode for every read below.
+        if case == 'boot-unreadable': boot.chmod(0o600)
+        try:
+            result = staged_inventory(host.fixture)
+            if case == 'boot-unreadable': result.pop('proc/sys/kernel/random/boot_id')
+            return result
+        finally:
+            if case == 'boot-unreadable': boot.chmod(0)
+    before = inventory()
     refused = case in ('running', 'missing-expected', 'digest-drift', 'corrupt',
-                       'mode', 'symlink', 'hardlink', 'pending-mode')
+                       'mode', 'symlink', 'hardlink', 'pending-mode', 'boot-same', 'boot-missing',
+                       'boot-malformed', 'boot-unreadable', 'boot-stored-missing', 'boot-stored-malformed')
     assert refresh.original_settled(host.io, os.getuid()) is (not refused and case != 'legacy-absent')
-    assert staged_inventory(host.fixture) == before, 'settlement observation must be read-only'
-    if case in ('running', 'missing-expected', 'digest-drift'):
+    assert inventory() == before, 'settlement observation must be read-only'
+    if case in ('running', 'missing-expected', 'digest-drift', 'boot-same', 'boot-missing',
+                'boot-malformed', 'boot-unreadable', 'boot-stored-missing', 'boot-stored-malformed'):
         with pytest.raises(refresh.RefreshRefused):
             refresh.refuse_unsettled(host.io)
-        for method in ('Enable', 'Disable'):
+        for method in ('Enable', 'Disable', 'IssueInvite', 'CancelInvite', 'RecoverInvite'):
             with pytest.raises(refresh.RefreshRefused):
                 host.lifecycle.capture(method, os.getuid())
+    if case in ('boot-committed', 'boot-rolled_back'):
+        # Direct Disable after reboot need not invoke Refresh first.
+        host.observers.close()
+        expected = host.lifecycle.capture('Disable', os.getuid())
+        assert host.lifecycle.dispatch('Disable', os.getuid(), 'stop', expected)['outcome'] == 'in_progress'
+        assert host.lifecycle.dispatch('Disable', os.getuid(), 'cleanup', expected,
+            revoke_succeeded=True) == {'outcome': 'off', 'residue': []}
+        host.admin.users, host.admin.nodes = (), ()
+        host.head.dial_ip = '192.168.1.42'
+        assert host.lifecycle.dispatch('Enable', os.getuid(), 'enable',
+            host.lifecycle.capture('Enable', os.getuid()), deadline=time.monotonic() + 480) == {
+                'outcome': 'ready', 'residue': []}
+        assert host.invites.dispatch('IssueInvite', os.getuid(), 'issue', host.invites.capture(os.getuid()),
+            deadline=time.monotonic() + 60, before_commit=lambda: None)['result'] == 'complete'
     assert invoke() == {'outcome': 'refused' if refused else 'complete'}
     if refused:
         assert not marker.exists(), 'replacement ran without original-owner settlement'
-        assert staged_inventory(host.fixture) == before
+        assert inventory() == before
     else:
         assert marker.read_text() == 'replacement dispatched'
         proof = refresh._holder_record(host.io)
@@ -3831,7 +3895,8 @@ raise SystemExit(backend.helper_main())
 
 @pytest.mark.parametrize('cut', ['success', 'ordinary-error', 'producer-exit', 'lost-reply',
     'disconnect', 'cancel', 'deadline', 'uid-drift', 'audit-outcome', 'terminal-signal', 'lost-cancel-reply', 'preexisting-uncertain', 'member-exit', 'rollback-exit',
-    'history-closed', 'history-rollback', 'history-rollback-closed'])
+    'history-closed', 'history-rollback', 'history-rollback-closed', 'no-invite-history',
+    'reboot-committed', 'reboot-nonterminal', 'reboot-rolled_back'])
 def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any,
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: str) -> None:
     """R7-I/L/S: actual generation and original custody compose with fresh auth.
@@ -3852,6 +3917,11 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     from scripts.test_invite_control import Peer
     from runtime.remote_access.home_activation import HomeActivationStore
     from runtime.remote_access.service_manager import SystemdServiceManager
+    no_invite = cut == 'no-invite-history'
+    reboot = cut.startswith('reboot-')
+    if reboot: cut = {'reboot-committed': 'success', 'reboot-nonterminal': 'producer-exit',
+                      'reboot-rolled_back': 'ordinary-error'}[cut]
+    if no_invite: cut = 'success'
     history_closed = cut in ('history-closed', 'history-rollback-closed')
     history_rollback = cut in ('history-rollback', 'history-rollback-closed')
     if history_rollback: cut = 'ordinary-error'
@@ -4018,13 +4088,18 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
     assert host.manager.approve_pending(approved.generation, (control, 'approved-node')) is not None
     credential = host.manager.complete(approved.completion_handle, 'approved-node', control, now)
     assert credential is not None
-    issued = host.invites.dispatch('IssueInvite', os.getuid(), 'issue', host.invites.capture(os.getuid()),
-        deadline=time.monotonic() + 60, before_commit=lambda: None)
-    assert issued['result'] == 'complete'
-    old_invite = decode(issued['invite'], now=int(now.timestamp()))
-    assert old_invite.dial_ip == '192.168.1.40'
+    old_invite = None
     issuer_path = host.path('/var/lib/happyranch-remote-access/home-issuer/invite-issuer.json')
-    issuer_before = json.loads(issuer_path.read_bytes())
+    issuer_before = None
+    if not no_invite:
+        issued = host.invites.dispatch('IssueInvite', os.getuid(), 'issue', host.invites.capture(os.getuid()),
+            deadline=time.monotonic() + 60, before_commit=lambda: None)
+        assert issued['result'] == 'complete'
+        old_invite = decode(issued['invite'], now=int(now.timestamp()))
+        assert old_invite.dial_ip == '192.168.1.40'
+        issuer_before = json.loads(issuer_path.read_bytes())
+    else:
+        assert list(issuer_path.parent.iterdir()) == []
     if cut == 'preexisting-uncertain':
         issuer_before['outcome'] = 'uncertain'
         issuer_path.write_text(json.dumps(issuer_before))
@@ -4095,6 +4170,10 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
         assert first == {'outcome': 'complete' if cut in ('success', 'terminal-signal') else
                          'rolled_back' if cut == 'ordinary-error' else 'uncertain'}
         assert host.fence.read()['state'] == ('open' if terminal else 'closed')
+        if reboot:
+            proof = host.path('/var/lib/happyranch-remote-access/home-refresh-custody.json')
+            proof.write_bytes(refresh._json(dict(refresh._holder_record(host.io), state='running', record=None)))
+            host.path('/proc/sys/kernel/random/boot_id').write_text('22222222-2222-4222-8222-222222222222\n')
         assert refresh.original_settled(host.io, os.getuid()), 'original holder must positively settle exact journal'
         if cut == 'lost-reply':
             assert v.helper.inflight is not None and v.helper.exit_requested
@@ -4148,9 +4227,13 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
                       'current_device_id', 'pending_pairings'):
             assert getattr(after, field) == getattr(trust, field)
         assert after.invite_record is after.pending_approval is after.delivery is None
-        assert host.manager.redeem(old_invite.pair_secret, 'old-node', control, now) is None
+        if old_invite is not None:
+            assert host.manager.redeem(old_invite.pair_secret, 'old-node', control, now) is None
         assert host.manager.admit(credential, 'approved-node', control, now).ok
-        assert json.loads(issuer_path.read_bytes()) == issuer_before | {'outcome': 'recovered'}
+        if no_invite:
+            assert sorted(p.name for p in issuer_path.parent.iterdir()) in ([], ['invite-issuer.lock'])
+        else:
+            assert json.loads(issuer_path.read_bytes()) == issuer_before | {'outcome': 'recovered'}
         assert not host.renewals and len(host.mints) == 1
         if not terminal: assert {path: host.path(path).read_bytes() for path in refresh.MEMBERS} == members
         for path, digest in receipt.member_digests.items():

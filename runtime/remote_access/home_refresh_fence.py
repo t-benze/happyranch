@@ -154,10 +154,12 @@ def require_inventory(io: object) -> None:
     from runtime.remote_access.home_activation import ACTIVATION_PATH, HomeActivationReceipt
     refuse_unsettled(io)
     record = read_record(io)
-    if record is None or record['phase'] not in ('committed', 'rolled_back'):
-        raise FenceRefused()
     fence = CeremonyFence(root=io.root, root_owner=io.root_owner)
     value = fence.read()
+    if record is None and value is None:
+        return  # Settled, never-started holder with genuine legacy fence absence.
+    if record is None or record['phase'] not in ('committed', 'rolled_back'):
+        raise FenceRefused()
     target = 'new' if record['phase'] == 'committed' else 'old'
     receipt = HomeActivationReceipt.parse(base64.b64decode(record['members'][ACTIVATION_PATH][target], validate=True))
     if (value is None or value['state'] != 'open' or value['operation_id'] != record['operation_id']

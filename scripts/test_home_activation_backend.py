@@ -2429,6 +2429,9 @@ def refresh_composition(composition: Any, monkeypatch: pytest.MonkeyPatch,
     from scripts.test_home_minter import setup as minter_setup
     import yaml
     v = composition
+    boot = v.path('/proc/sys/kernel/random/boot_id')
+    boot.parent.mkdir(parents=True, exist_ok=True)
+    boot.write_text('11111111-1111-4111-8111-111111111111\n')
     from runtime.remote_access import home_address_refresh as refresh
     original_rollback = refresh.HomeAddressRefresh._rollback
     v.refresh_errors = []
@@ -4344,10 +4347,15 @@ def test_refresh_renewal_pending_second_failure_retains_undo(refresh_composition
     assert v.fence.read()['state'] == 'open' and refresh.read_record(v.io)['operation_id'] == intent
 
 
-@pytest.mark.parametrize('stage', ['initial', 'cancelling', 'cancelled', 'renewing', 'publishing', 'verifying',
-                                   'committed', 'rollback', 'rolled_back'])
-@pytest.mark.parametrize('cut', ['create', 'chown', 'partial-write', 'before-file-fsync', 'file-fsync',
-                                 'before-rename', 'after-rename', 'before-directory-fsync', 'directory-fsync'])
+@pytest.mark.parametrize('stage,cut', [
+    (stage, cut) for stage in ('initial', 'cancelling', 'cancelled', 'renewing', 'publishing', 'verifying',
+                              'committed', 'rollback', 'rolled_back')
+    for cut in ('create', 'chown', 'partial-write', 'before-file-fsync', 'file-fsync',
+                'before-rename', 'after-rename', 'before-directory-fsync', 'directory-fsync')
+] + [('exit-' + state, route) for state in ('initial-journal', 'initial-custody',
+     'terminal-journal', 'terminal-custody') for route in ('refresh', 'disable')]
+  + [('exit-no-history', 'disable')]
+  + [('exit-' + state, 'disable') for state in ('closed', 'pending-admission', 'missing-admission')])
 def test_refresh_journal_cut_recovers_final_decision(refresh_composition: Any,
         monkeypatch: pytest.MonkeyPatch, stage: str, cut: str) -> None:
     """D0/D2/D5/D8/D9/U: pending bytes never choose the recovery target.
@@ -4361,6 +4369,94 @@ def test_refresh_journal_cut_recovers_final_decision(refresh_composition: Any,
     from runtime.remote_access import home_address_refresh as refresh
     from runtime.remote_access.home_activation import HomeActivationStore
     v = refresh_composition
+    if stage.startswith('exit-'):
+        # L1/L2/L4: real Refresh/Disable/Enable compositions, including the
+        # first interrupted write and a next intent beside a terminal decision.
+        # Final bytes own the decision; the temp never supplies an outcome.
+        initial = stage.startswith('exit-initial-')
+        if stage != 'exit-no-history':
+            assert v.invites.dispatch('IssueInvite', os.getuid(), 'issue', v.invites.capture(os.getuid()),
+                deadline=time.monotonic() + 60, before_commit=lambda: None)['result'] == 'complete'
+        if not initial:
+            assert v.refresh_call() == {'outcome': 'complete'}
+        record = refresh.read_record(v.io)
+        refresh._write_holder(v.io, dict(format='home-refresh-custody@1', owner='1' * 32,
+            state='settled', record=refresh._holder_digest(v.io)), expected=None)
+        pending = None
+        if stage.endswith(('journal', 'custody')):
+            name = refresh.NAME if stage.endswith('journal') else 'home-refresh-custody.json'
+            pending = v.path('/' + refresh.DIRECTORY + '/.' + name + '.pending')
+            if stage.endswith('journal'):
+                v.head.dial_ip = '192.168.1.42'
+                native = os.replace
+                reached = []
+                def interrupt(source: str, target: str, **kw: Any) -> None:
+                    if source == pending.name and target == refresh.NAME:
+                        reached.append(True)
+                        raise Crash()
+                    native(source, target, **kw)
+                with monkeypatch.context() as fault:
+                    fault.setattr(os, 'replace', interrupt)
+                    with pytest.raises(Crash): v.refresh_call()
+                assert reached and pending.exists()
+                assert refresh.read_record(v.io) == record
+            else:
+                # Same fixed custody writer, interrupted before its first or
+                # replacement rename. It cannot have forked a producer yet.
+                if initial: v.path('/' + refresh.DIRECTORY + '/home-refresh-custody.json').unlink()
+                native = os.replace
+                reached = []
+                def interrupt(source: str, target: str, **kw: Any) -> None:
+                    if source == pending.name and target == 'home-refresh-custody.json':
+                        reached.append(True)
+                        raise Crash()
+                    native(source, target, **kw)
+                with monkeypatch.context() as fault:
+                    fault.setattr(os, 'replace', interrupt)
+                    with pytest.raises(Crash):
+                        refresh._write_holder(v.io, dict(format='home-refresh-custody@1', owner='2' * 32,
+                            state='running', record=refresh._holder_digest(v.io)),
+                            expected=refresh._holder_record(v.io))
+                assert reached and pending.exists()
+            v.head.dial_ip = '192.168.1.41'
+        if stage in ('exit-closed', 'exit-pending-admission', 'exit-missing-admission'):
+            from runtime.remote_access import home_refresh_fence as fence
+            if stage == 'exit-closed':
+                fence.publish(v.io, operation_id=record['operation_id'], generation=1, state='closed')
+            else:
+                admission = v.path('/etc/happyranch/home-refresh/admission.json')
+                if stage == 'exit-missing-admission': admission.unlink()
+                else:
+                    pending_admission = admission.with_name('.admission.json.pending')
+                    pending_admission.write_bytes(b'{')
+                    pending_admission.chmod(0o644)
+            calls, inventory = list(v.calls), {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
+            with pytest.raises(Exception):
+                expected = v.lifecycle.capture('Disable', os.getuid())
+                v.lifecycle.dispatch('Disable', os.getuid(), 'stop', expected)
+            with pytest.raises(Exception): v.lifecycle.capture('IssueInvite', os.getuid())
+            assert v.calls == calls and {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == inventory
+            assert v.refresh_call() == {'outcome': 'complete'}
+            assert v.calls == calls, 'terminal reopening replayed native effects'
+        elif cut == 'refresh':
+            assert v.refresh_call() == {'outcome': 'complete'}
+            assert not pending.exists()
+            refresh._write_holder(v.io, dict(format='home-refresh-custody@1', owner='3' * 32,
+                state='settled', record=refresh._holder_digest(v.io)), expected=refresh._holder_record(v.io))
+        v.observers.close()
+        expected = v.lifecycle.capture('Disable', os.getuid())
+        assert v.lifecycle.dispatch('Disable', os.getuid(), 'stop', expected)['outcome'] == 'in_progress'
+        assert v.lifecycle.dispatch('Disable', os.getuid(), 'cleanup', expected,
+            revoke_succeeded=True) == {'outcome': 'off', 'residue': []}
+        if pending is not None: assert not pending.exists()
+        v.admin.users, v.admin.nodes = (), ()
+        v.head.dial_ip = '192.168.1.42'
+        assert v.lifecycle.dispatch('Enable', os.getuid(), 'enable', v.lifecycle.capture('Enable', os.getuid()),
+            deadline=time.monotonic() + 480) == {'outcome': 'ready', 'residue': []}
+        assert v.receipts.current().dial_ip == '192.168.1.42'
+        assert v.invites.dispatch('IssueInvite', os.getuid(), 'issue', v.invites.capture(os.getuid()),
+            deadline=time.monotonic() + 60, before_commit=lambda: None)['result'] == 'complete'
+        return
     if stage == 'renewing': v.head.materializer_due = True
     baseline = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
     journal, pending = v.path(refresh.PATH), v.path(refresh.PATH).with_name('.' + refresh.NAME + '.pending')
@@ -4486,10 +4582,11 @@ def test_refresh_journal_cut_recovers_final_decision(refresh_composition: Any,
     assert not pending.exists()
 
 
-@pytest.mark.parametrize('retained', [False, True])
+@pytest.mark.parametrize('retained', [False, True, 'terminal'])
+@pytest.mark.parametrize('pending_name', ['home-refresh-txn.json', 'home-refresh-custody.json'])
 @pytest.mark.parametrize('custody', ['mode', 'symlink', 'hardlink', 'oversized'])
 def test_refresh_journal_pending_preserves_unsafe_custody(refresh_composition: Any,
-        monkeypatch: pytest.MonkeyPatch, retained: bool, custody: str) -> None:
+        monkeypatch: pytest.MonkeyPatch, retained: bool | str, custody: str, pending_name: str) -> None:
     """Journal-temp exception keeps custody mandatory; repaired ownership recovers.
 
     Observable: exact retained inode/bytes, no address effect, then terminal old
@@ -4499,13 +4596,17 @@ def test_refresh_journal_pending_preserves_unsafe_custody(refresh_composition: A
     """
     from runtime.remote_access import home_address_refresh as refresh
     v = refresh_composition
-    if retained:
+    if retained == 'terminal':
+        assert v.refresh_call() == {'outcome': 'complete'}
+        refresh._write_holder(v.io, dict(format='home-refresh-custody@1', owner='1' * 32,
+            state='settled', record=refresh._holder_digest(v.io)), expected=None)
+    elif retained:
         with monkeypatch.context() as fault:
             fault.setattr(refresh.HomeAddressRefresh, '_quiesce', lambda self: (_ for _ in ()).throw(Crash()))
             with pytest.raises(Crash): v.refresh_call()
     protected = {p: v.path(p).read_bytes() for p in refresh.MEMBERS}
     journal = None if not retained else v.path(refresh.PATH).read_bytes()
-    pending = v.path(refresh.PATH).with_name('.' + refresh.NAME + '.pending')
+    pending = v.path('/' + refresh.DIRECTORY + '/.' + pending_name + '.pending')
     foreign = v.root / 'foreign-journal-source'
     foreign.write_bytes(b'unrelated protected record')
     foreign.chmod(0o600)
@@ -4514,24 +4615,38 @@ def test_refresh_journal_pending_preserves_unsafe_custody(refresh_composition: A
     else:
         pending.write_bytes(b'x' * 65537 if custody == 'oversized' else b'partial')
         pending.chmod(0o644 if custody == 'mode' else 0o600)
+    other = v.path('/' + refresh.DIRECTORY + '/.' + refresh.NAME + '.pending')
+    paired = retained == 'terminal' and pending_name == 'home-refresh-custody.json'
+    if paired: other.touch(mode=0o600)
+    other_signature = refresh._signature(other.lstat()) if paired else None
     signature, data = refresh._signature(pending.lstat()), pending.read_bytes()
+    calls = list(v.calls)
     with pytest.raises(Exception): v.refresh_call()
+    if retained == 'terminal':
+        for method in ('Disable', 'Enable'):
+            with pytest.raises(Exception): v.lifecycle.capture(method, os.getuid())
+    assert v.calls == calls
+    if paired:
+        assert refresh._signature(other.lstat()) == other_signature and other.read_bytes() == b''
     assert refresh._signature(pending.lstat()) == signature
     assert pending.read_bytes() == data and foreign.read_bytes() == b'unrelated protected record'
     assert {p: v.path(p).read_bytes() for p in refresh.MEMBERS} == protected
     assert (None if not retained else v.path(refresh.PATH).read_bytes()) == journal
-    if retained:
+    if retained is True:
         with pytest.raises(Exception): v.fence.require_open()
+    elif retained == 'terminal':
+        v.fence.require_open()
     else:
         assert v.fence.read() is None
     pending.unlink()
     pending.touch(mode=0o600)
     v.lifecycle = h.HelperLifecycleBackend(v.io)
-    assert v.refresh_call() == {'outcome': 'rolled_back' if retained else 'complete'}
-    address = '192.168.1.40' if retained else '192.168.1.41'
+    assert v.refresh_call() == {'outcome': 'rolled_back' if retained is True else 'complete'}
+    address = '192.168.1.40' if retained is True else '192.168.1.41'
     assert v.loaded['headscale']['listen_addr'] == address + ':28443'
     assert v.loaded['sidecar']['control_tls']['dial_ip'] == address
     assert not pending.exists() and v.fence.read()['state'] == 'open'
+    if paired: assert not other.exists()
 
 
 @pytest.mark.parametrize('terminal', [False, True])

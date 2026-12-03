@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import select
 import sys
@@ -250,11 +251,10 @@ def read_record(io: ManagedInstaller) -> dict | None:
 def refuse_unsettled(io: ManagedInstaller) -> None:
     try:
         record = read_record(io)
+        _refresh_pending(io)
         if getattr(io, '_home_refresh_custody_fd', None) is None:
             holder = _holder_record(io)
-            if ((record is not None and holder is None)
-                    or (holder is not None and (holder['state'] != 'settled'
-                        or holder['record'] != (None if record is None else _hash(_json(record)))))):
+            if not _holder_settled(io, record, holder, legacy=True):
                 raise RefreshRefused()
     except FileNotFoundError:
         return  # Legacy clean installation before the protected parent exists.
@@ -272,10 +272,13 @@ def _holder_record(io: ManagedInstaller) -> dict | None:
             check()
             return None
         value = io._json(data)
-        if (len(data) > 4096 or value.keys() != {'format', 'owner', 'state', 'record'}
+        if (len(data) > 4096 or set(value) not in ({'format', 'owner', 'state', 'record'},
+                {'format', 'owner', 'state', 'record', 'boot_id'})
                 or value['format'] != 'home-refresh-custody@1'
                 or type(value['owner']) is not str or len(value['owner']) != 32
                 or any(c not in '0123456789abcdef' for c in value['owner'])
+                or ('boot_id' in value and (type(value['boot_id']) is not str
+                    or _BOOT_ID.fullmatch((value['boot_id'] + '\n').encode('utf-8')) is None))
                 or value['state'] not in ('running', 'settled')
                 or (value['record'] is not None and (type(value['record']) is not str
                     or len(value['record']) != 64
@@ -283,6 +286,61 @@ def _holder_record(io: ManagedInstaller) -> dict | None:
             raise RefreshRefused()
         check()
         return value
+
+
+_BOOT_ID = re.compile(rb'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\n')
+
+
+def _boot_id(io: ManagedInstaller) -> str:
+    # Fixed kernel path; ManagedInstaller.root also owns the synthetic venue.
+    descriptor = os.open(io.root / 'proc/sys/kernel/random/boot_id',
+                         os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as stream:
+        value = stream.read(38)
+    if _BOOT_ID.fullmatch(value) is None:
+        raise RefreshRefused()
+    return value[:-1].decode('ascii')
+
+
+def _holder_settled(io: ManagedInstaller, record: dict | None, holder: dict | None,
+                    *, legacy: bool = False) -> bool:
+    if holder is None:
+        return legacy and record is None
+    if holder['state'] == 'settled':
+        return holder['record'] == (None if record is None else _hash(_json(record)))
+    boot = holder.get('boot_id')
+    if type(boot) is not str or _BOOT_ID.fullmatch((boot + '\n').encode('utf-8')) is None:
+        return False
+    # A different positively read kernel boot proves the entire original
+    # process tree gone, even if its journal advanced after running publication.
+    # It grants no unit settlement, restore, start or terminal decision.
+    try:
+        return _boot_id(io) != boot
+    except (OSError, ValueError):
+        return False
+
+
+def _refresh_pending(io: ManagedInstaller, *, retire: bool = False) -> None:
+    """Validate both fixed temps before retiring either under the held flock.
+
+    The caller must prove original settlement (or own the current holder) before
+    retirement. These bytes never select a decision or authorize an effect.
+    """
+    with io._publication_parent(DIRECTORY) as (parent, check):
+        pending = [(name, _journal_pending(io, parent, name=name, maximum=maximum))
+                   for name, maximum in ((NAME, 65536), (_HOLDER_NAME, 4096))]
+        check()
+        if retire:
+            for name, signature in pending:
+                if signature is not None:
+                    leaf = '.' + name + '.pending'
+                    check()
+                    if _signature(os.stat(leaf, dir_fd=parent, follow_symlinks=False)) != signature:
+                        raise RefreshRefused()
+                    os.unlink(leaf, dir_fd=parent)
+            # Repeat durability even after an interrupted unlink acknowledgement.
+            os.fsync(parent)
+            check()
 
 
 def _holder_digest(io: ManagedInstaller) -> str | None:
@@ -297,13 +355,10 @@ def original_settled(io: ManagedInstaller, uid: int) -> bool:
             record, holder = read_record(io), _holder_record(io)
             if record is not None and record['uid'] != uid:
                 return False
-            with io._publication_parent(DIRECTORY) as (parent, check):
-                _journal_pending(io, parent, name=_HOLDER_NAME, maximum=4096)
-                check()
             # A free flock, legacy absence or pending bytes prove nothing.
-            # Only the original holder writes this after native+unit settlement.
-            return (holder is not None and holder['state'] == 'settled'
-                    and holder['record'] == (None if record is None else _hash(_json(record))))
+            # Require original settled publication or positive different-boot proof.
+            _refresh_pending(io)
+            return _holder_settled(io, record, holder)
     except Exception:
         return False
 
@@ -383,15 +438,11 @@ def hold_refresh(io: ManagedInstaller, deadline: float, dispatch: Callable[[], i
             if custody.cancelled or time.monotonic() >= deadline:
                 raise RefreshRefused()
             original, digest = _holder_record(io), _holder_digest(io)
-            if ((original is None and digest is not None)
-                    or (original is not None and (original['state'] != 'settled'
-                        or original['record'] != digest))):
+            if not _holder_settled(io, read_record(io), original, legacy=True):
                 raise RefreshRefused()
-            with io._publication_parent(DIRECTORY) as (proof_parent, check):
-                _journal_pending(io, proof_parent, name=_HOLDER_NAME, maximum=4096)
-                check()
+            _refresh_pending(io, retire=True)
             ownership = dict(format='home-refresh-custody@1', owner=secrets.token_hex(16),
-                             state='running', record=digest)
+                             state='running', record=digest, boot_id=_boot_id(io))
             _write_holder(io, ownership, expected=original)
         except Exception:
             for fd in opened:
@@ -1241,6 +1292,7 @@ class HomeAddressRefresh:
         with self._custody() as directory:
             self.directory = directory
             self.record = read_record(self.io)
+            _refresh_pending(self.io, retire=True)
             if self.record is not None and self.record['phase'] not in _TERMINAL:
                 self.io._active_home_refresh = self.record['operation_id']
                 try:
