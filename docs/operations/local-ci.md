@@ -1599,6 +1599,7 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layo
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=readers
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=plans
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=metadata-limit
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-classic --pr2-layout=metadata-limit
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=migration
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-classic --fresh-catalog=registration
 ```
@@ -1614,9 +1615,11 @@ key at equal counts. Plans record exact VM steps and projected bytes at several
 sizes, positive and empty compatibility answers and sparse/empty pending answers
 through 100,000 notifications. Bulk rows are SQL-valid query inputs only, never
 passed to replay, operations or load. They do not prove flat operation cost.
-`metadata-limit` diagnoses the baseline's separate finished-history refusal with
-the original failed allowance/callers; it does not change a gate or declare its
-fixture's observed run count a product contract.
+`metadata-limit` asserts 32 real batches finish and are consumed without hidden
+metadata exhaustion on the eligible run reader. The classic input retains the
+baseline's separate finished-history refusal with the original failed allowance
+and callers. Neither input changes a gate or declares its observed run count a
+product contract.
 `migration` invokes the real operator script on private synthetic copies: empty,
 three-source consumed/unconsumed/mixed real-writer history, retained preservation,
 equal-count missing/extra keys, interruption rollback, zero-write check/rerun,

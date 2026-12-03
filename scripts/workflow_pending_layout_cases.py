@@ -557,12 +557,13 @@ def run_layout_cases(ns: dict[str, Any], selected: str) -> None:
 
 
 def _metadata_limit(ns: dict[str, Any]) -> None:
-    """Diagnose the baseline's hidden lifetime refusal; never change a gate."""
+    """Keep the classic refusal diagnostic and prove bounded batch metadata."""
     from scripts.workflow_run_baseline import _batch, _finish
     from runtime.workflows import sequential_start_metadata as owner
     from runtime.workflows._read_exhaustion import ReadExhaustion
     original = owner.recognized_start
     observations = []
+    classic = ns['pr2_classic']
     def observe(*args: Any, **kwargs: Any) -> bool:
         result = original(*args, **kwargs)
         error = sys.exception()
@@ -593,11 +594,25 @@ def _metadata_limit(ns: dict[str, Any]) -> None:
                 ns['s5page'](f, sid, write=True)
                 ns['s5consume'](f, sid, dict(action='workflow_wait'), lambda: dict(wait=True))
             except ValueError as exc:
+                assert classic, ('bounded batch metadata refused healthy history', count, str(exc))
                 assert str(exc) == 'workflow_coding_data_unsupported: task_results.decision_json; complete family reader required', str(exc)
                 assert observations, 'refusal lacks original failed allowance'
+                assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state!='finished'").fetchone()[0] == 0
+                assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == count - 1
+                assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == count - 1
                 print('PR2_METADATA_LIMIT ' + json.dumps(dict(start=count, code=str(exc),
                     causes=observations, unfinished=f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state IN ('running','held')").fetchone()[0],
-                    pending=f.conn.execute('SELECT count(*) FROM workflow_seq_pending').fetchone()[0],
+                    unconsumed=f.conn.execute('SELECT count(*) FROM workflow_seq_inbox AS i WHERE NOT EXISTS '
+                        '(SELECT 1 FROM workflow_seq_consumed_notifications AS c '
+                        'WHERE c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id)').fetchone()[0],
                     provenance='focused diagnostic of prior baseline; real private writers; unchanged meters/gates')), flush=True)
                 return
-        raise AssertionError('diagnostic did not reach the baseline refusal')
+        assert not classic, 'diagnostic did not reach the baseline refusal'
+        assert not observations, observations
+        assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 32
+        assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state!='finished'").fetchone()[0] == 0
+        assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 32
+        assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == 32
+        assert f.conn.execute('SELECT count(*) FROM workflow_seq_pending').fetchone()[0] == 0
+        assert not f.conn.execute('PRAGMA foreign_key_check').fetchall()
+        print('PASS PR2 bounded batch metadata: 32 finished and consumed; no hidden exhaustion', flush=True)
