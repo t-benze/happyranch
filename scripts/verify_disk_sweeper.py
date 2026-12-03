@@ -95,7 +95,7 @@ class Fixture:
         return subprocess.run(['git','-C',str(repo),*args],check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE).stdout.decode()
 
     def sweep(self, mode='on', seconds=12):
-        return ds.sweep_org(self.org,time.monotonic()+seconds,mode=mode,now=NOW)
+        return ds.sweep_org(self.org,time.monotonic()+seconds,mode=mode,now=NOW,writer_id=getattr(self, 'socket_writer_id', None))
 
 
 @contextmanager
@@ -7141,12 +7141,74 @@ def socket_run(f, path, state, reason=None, complete=True, **kwargs):
     return dict(candidate=target, reporting=ab_reporting(f, report, complete))
 
 
+def installed_socket_writer(f: Fixture, audit_rows: int = 1) -> str:
+    """Canonical installed layout and synthetic native lifecycle evidence only."""
+    import threading
+    import runtime.infrastructure.database  # noqa: F401
+    from runtime.infrastructure.db.audit import AuditMixin
+    from runtime.infrastructure.producer_admission import NativeWriterLifecycle, NativeWriterStore
+    from runtime.infrastructure.team_move_store import TEAM_MOVE_SCHEMA_SQL, validate_team_move_schema
+    f.db.row_factory = sqlite3.Row
+    f.db.execute(TEAM_MOVE_SCHEMA_SQL)
+    f.db.execute('CREATE INDEX idx_audit_log_action ON audit_log(action)')
+    class Audit(AuditMixin):
+        def __init__(self) -> None:
+            self._conn, self._lock = f.db, threading.RLock()
+    db = Audit()
+    writer = NativeWriterLifecycle(org_slug=f.org.name, writer_id='synthetic-socket-sweep', publisher='disk_sweep')
+    NativeWriterStore(db, f.org.name).save_uncommitted(writer)
+    # Use valid lifecycle records; avoid quadratic fixture setup from re-reading
+    # every prior writer for every insert. Admission still reads/validates ALL.
+    for index in range((audit_rows - 1) // 2):
+        historical = writer.model_copy(update={'writer_id': f'synthetic-history-{index}'})
+        for state in ('active', 'settled'):
+            value = historical.model_copy(update={'state': state})
+            db.insert_audit_log_uncommitted('config:team-move-writer:' + value.writer_id,
+                'native_writer', 'team_move_native_writer', json.loads(value.model_dump_json()))
+    if audit_rows % 2 == 0:
+        value = writer.model_copy(update={'writer_id': 'synthetic-other-active'})
+        db.insert_audit_log_uncommitted('config:team-move-writer:' + value.writer_id,
+            'native_writer', 'team_move_native_writer', json.loads(value.model_dump_json()))
+    f.db.commit()
+    assert validate_team_move_schema(f.db, org_slug=f.org.name)
+    assert f.db.execute("SELECT COUNT(*) FROM audit_log WHERE action='team_move_native_writer'").fetchone()[0] == audit_rows
+    f.socket_writer_id = writer.writer_id
+    return writer.writer_id
+
+
+@contextmanager
+def socket_admission_trace() -> Iterator[list[str]]:
+    """Observe before BEGIN/native guard, allowing only its exact audit SELECT."""
+    queries, reads = [], []
+    original = sqlite3.connect
+    allowed = "SELECT task_id,agent,payload FROM audit_log WHERE action='team_move_native_writer' ORDER BY id"
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = original(*args, **kwargs)
+        conn.set_trace_callback(queries.append)
+        def authorize(action: int, table: str, column: str | None, *rest: Any) -> int:
+            if action == sqlite3.SQLITE_READ and table == 'audit_log':
+                reads.append(column)
+                if column not in ('task_id', 'agent', 'payload', 'action', 'id'):
+                    return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        conn.set_authorizer(authorize)
+        return conn
+    with patch.object(sqlite3, 'connect', connect):
+        yield queries
+    audit_queries = [query for query in queries if 'audit_log' in query.lower()]
+    assert all(query == allowed for query in audit_queries), audit_queries
+    assert bool(reads) == bool(audit_queries), (reads, audit_queries)
+
+
 def c67():
-    """A01-A07: whole numeric prefix, no audit membership, unknown wins."""
+    """A01-A07: installed guard, no owner session history, unknown wins."""
     out = []
-    for variant in ('ended', 'own_live', 'foreign_live', 'root_live', 'pending', 'queued', 'running', 'exact_ended', 'exact_live', 'none', 'all_foreign', 'unknown', 'null', 'missing', 'cycle', 'job_unknown', 'job_missing', 'db_error', 'live_then_unknown', 'neighbours'):
+    for variant in ('ended', 'own_live', 'foreign_live', 'root_live', 'pending', 'queued', 'running', 'exact_ended', 'exact_live', 'none', 'all_foreign', 'unknown', 'null', 'missing', 'cycle', 'job_unknown', 'job_missing', 'db_error', 'live_then_unknown', 'neighbours', 'guard_missing'):
         with fixture() as f:
             path = root_socket(f); socket_owners(f)
+            writer_id = installed_socket_writer(f)
+            if variant == 'guard_missing':
+                f.db.execute("DELETE FROM audit_log WHERE action='team_move_native_writer'")
             if variant.startswith('exact_'):
                 f.db.execute('DELETE FROM tasks WHERE id!=?', (path.name,))
                 f.db.execute('UPDATE tasks SET assigned_agent=\'maker\',status=?', ('pending' if variant == 'exact_live' else 'completed',))
@@ -7170,29 +7232,21 @@ def c67():
             if variant == 'neighbours':
                 for name in ('TASK-198', 'TASK-1986', 'TASK-29853'): f.task(name, 'in_progress')
             f.db.commit()
-            audit_reads = []
-            original = ds.Evidence._connection
-            @contextmanager
-            def connection(self):
-                with original(self) as conn:
-                    def authorize(action, table, *args):
-                        if action == sqlite3.SQLITE_READ and table == 'audit_log':
-                            audit_reads.append(table)
-                            return sqlite3.SQLITE_DENY
-                        return sqlite3.SQLITE_OK
-                    conn.set_authorizer(authorize)
-                    yield conn
             with ExitStack() as stack:
+                queries = stack.enter_context(socket_admission_trace())
                 if variant == 'db_error':
                     stack.enter_context(patch.object(ds.Evidence, '_connection', side_effect=sqlite3.OperationalError('injected fixture DB error')))
-                else: stack.enter_context(patch.object(ds.Evidence, '_connection', connection))
                 removed = variant in ('ended', 'exact_ended', 'neighbours')
                 complete = removed or variant in ('own_live', 'foreign_live', 'root_live', 'pending', 'queued', 'running', 'exact_live')
-                observation = socket_run(f, path, 'removed' if removed else 'retained', complete=complete)
-            assert not audit_reads, audit_reads
-            out.append(dict(case='A07b' if variant == 'neighbours' else 'A05' if variant.startswith('exact') else 'A07' if not complete and variant not in ('none', 'all_foreign') else 'A06' if not complete else 'A02-A04', variant=variant, **observation))
+                observation = socket_run(f, path, 'removed' if removed else 'retained',
+                    reason='team_move_cleanup_owner_unavailable' if variant == 'guard_missing' else None,
+                    complete=complete, writer_id=writer_id)
+            if variant != 'db_error': assert any('FROM audit_log' in query for query in queries), queries
+            observation['native_guard_selects'] = sum('FROM audit_log' in query for query in queries)
+            out.append(dict(case='native_writer_guard' if variant == 'guard_missing' else 'A07b' if variant == 'neighbours' else 'A05' if variant.startswith('exact') else 'A07' if not complete and variant not in ('none', 'all_foreign') else 'A06' if not complete else 'A02-A04', variant=variant, **observation))
     # Execute the exact absolute 107-byte bind only if the owned venue fits.
-    # A relative bind never substitutes for this row; no /tmp fallback.
+    # A relative bind never substitutes for this row; use an authorized short
+    # private TMPDIR for this selected case when ordinary task paths are long.
     with fixture(prefix='s-') as f:
         expected = f.workspace / '.happyranch/task-tmp/TASK-1985'
         width = len(os.fsencode(expected))
@@ -7207,7 +7261,11 @@ def c67():
             sidecar = sidecars / (path.name + '.json'); sidecar.write_text('untouched')
             before = (fs.signature(neighbour.lstat()), fs.signature(sidecar.lstat()), fs.identity(path.parent.lstat()))
             assert len(os.fsencode(path)) == 107
-            out.append(dict(case='A01', absolute_path_bytes=107, **socket_run(f, path, 'removed', complete=True)))
+            writer_id = installed_socket_writer(f)
+            with socket_admission_trace() as queries:
+                observation = socket_run(f, path, 'removed', complete=True, writer_id=writer_id)
+            assert any('FROM audit_log' in query for query in queries), queries
+            out.append(dict(case='A01', absolute_path_bytes=107, **observation))
             assert before == (fs.signature(neighbour.lstat()), fs.signature(sidecar.lstat()), fs.identity(path.parent.lstat()))
         else:
             out.append(dict(case='A01', result='UNAVAILABLE', minimum_absolute_path_bytes=width, reason='107-byte absolute path requires an authorized short task-owned venue; ordinary A05 removal executed'))
@@ -7610,34 +7668,28 @@ def c72():
 
 
 def c73():
-    """A19: 20k owners, shortest prefix, indexed query and no audit reads."""
+    """A19: installed guard with 2400 audit rows, indexed 20k-task owners."""
     with fixture() as f:
         ownership_indexes(f)
         f.db.executemany('INSERT INTO tasks VALUES(?,?,?,?)', ((f'TASK-{i}', None, 'completed', 'maker' if i % 2 else 'peer') for i in range(20000)))
-        # Unrelated audit history is irrelevant; denial below proves no reads.
+        writer_id = installed_socket_writer(f, audit_rows=2400)
+        # Unrelated session/noise history must never be queried by ownership.
         f.db.executemany("INSERT INTO audit_log(task_id,action,payload) VALUES('TASK-1','noise','{}')", (() for _ in range(20000)))
         f.db.commit()
         paths = [root_socket(f, name) for name in ('TASK-1', 'TASK-19', 'TASK-199')]
-        reads, queries = [], []
         original = ds.Evidence._connection
-        @contextmanager
-        def connection(self):
-            with original(self) as conn:
-                def authorize(action, table, *args):
-                    if action == sqlite3.SQLITE_READ and table == 'audit_log': reads.append(table); return sqlite3.SQLITE_DENY
-                    return sqlite3.SQLITE_OK
-                conn.set_authorizer(authorize); conn.set_trace_callback(queries.append)
-                yield conn
         started = time.perf_counter()
-        with patch.object(ds.Evidence, '_connection', connection): report = f.sweep(seconds=20)
+        with socket_admission_trace() as queries: report = f.sweep(seconds=20)
         elapsed = time.perf_counter() - started
-        assert not reads and all(row(report, path)['state'] == 'removed' for path in paths), report
+        assert any('FROM audit_log' in query for query in queries), queries
+        assert all(row(report, path)['state'] == 'removed' for path in paths), report
+        per_socket = {path.name: row(report, path)['measurement']['duration_seconds'] for path in paths}
         assert row(report, paths[0])['socket_owners']['count'] == 11111, report
         for path in paths: assert row(report, path)['socket_owners']['diagnostic_truncated']
         verdict = ab_reporting(f, report, True)
         range_queries = sorted(set(query for query in queries if 'FROM tasks WHERE id>=' in query))
         assert range_queries, queries
-        plan = [f.db.execute('EXPLAIN QUERY PLAN ' + query).fetchall() for query in range_queries]
+        plan = [[tuple(step) for step in f.db.execute('EXPLAIN QUERY PLAN ' + query)] for query in range_queries]
         assert all(any('INDEX sqlite_autoindex_tasks_1 (id>? AND id<?)' in step[-1] for step in steps) for steps in plan), plan
         # Exhaust the SAME original deadline from inside the indexed query.
         # SQLite's actual progress handler interrupts the read; no scan cap or
@@ -7654,11 +7706,11 @@ def c73():
                 yield conn
         def clock(): return deadline + 1 if expired else real_clock()
         with patch.object(ds.Evidence, '_connection', exhausted_connection), patch.object(time, 'monotonic', clock):
-            try: ds.sweep_org(f.org, deadline, mode='on', now=NOW, result=result)
+            try: ds.sweep_org(f.org, deadline, mode='on', now=NOW, result=result, writer_id=writer_id)
             except ds.Expired: pass
         assert expired and path.exists() and result['outcome'] == 'incomplete', result
         exhausted = ab_reporting(f, result, False)
-        return dict(case='A19', tasks=20000, audit_rows=20000, matched_shortest=11111, query_plan=plan, seconds=elapsed, queries=len(queries), no_audit_reads=True, reporting=verdict, exhausted=exhausted)
+        return dict(case='A19', tasks=20000, native_writer_audit_rows=2400, unrelated_audit_rows=20000, matched_shortest=11111, query_plan=plan, seconds=elapsed, per_socket_seconds=per_socket, queries=len(queries), native_guard_selects=sum('FROM audit_log' in query for query in queries), owner_session_history_reads=False, reporting=verdict, exhausted=exhausted)
 
 
 def c74():

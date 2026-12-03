@@ -769,7 +769,10 @@ single hardlink, same filesystem, no mount/link, unchanged discovery identity,
 one-hour mtime/ctime floor and a final no-follow inode/signature stat before
 unlinking only that name. All numeric prefix matches across every agent must
 have ended owners and roots, no unfinished root-tree jobs, and at least one
-assignment to this workspace. No socket ownership audit-history read occurs.
+assignment to this workspace. The socket owner decision reads no session
+history. Every Evidence connection still runs the unchanged native-writer guard, including its
+`team_move_native_writer` audit SELECT on installed layouts; refusal keeps the
+socket and blocks the night.
 Unknown evidence wins over live-owner evidence. Other object types and ordinary
 folder/worktree ownership, age, admission and cleanup gates retain their behavior.
 

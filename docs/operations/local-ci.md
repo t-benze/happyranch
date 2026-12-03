@@ -5649,9 +5649,14 @@ endpoint-table parsing and bound child endpoints); 70 owns A17–A18 (public
 preview and current invalidation/expiry); 71 owns B01–B06 (proof-bearing Git
 movement and raw/aggregate negative controls); 72 owns B07–B12 (metadata,
 shared/tree/post-effect uncertainty, latches and mixed verdicts); 73 owns A19
-(20k tasks, indexed ranges, no audit reads, measured time and original-deadline
-exhaustion); 74 owns A20–A23 (device/mount evidence through test-side observation
+(20k tasks, indexed ranges, installed team-move layout with an active sweep
+writer and 2400 native-writer audit rows, total/per-socket times and original-
+deadline exhaustion); 74 owns A20–A23 (device/mount evidence through test-side observation
 injection, **not native mount proof**). A15 is dropped, no namespace case is added.
+C67/C73 trace and authorize the whole admission before connection entry: only
+the guard's exact `team_move_native_writer` audit SELECT is allowed; socket
+ownership reads no session history. C67 also checks missing writer evidence
+keeps the socket, has no effect and blocks the night.
 Every executed row checks persisted summary JSON, the audit projection and the
 night verdict, including missing supervisor closure and over-budget controls.
 

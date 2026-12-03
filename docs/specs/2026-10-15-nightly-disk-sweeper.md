@@ -1397,8 +1397,12 @@ task whose ID is the name plus zero or more digits, across **all agents**, with
 the task primary-key range `[name, name + ':')` and the numeric TASK grammar.
 Every owner and its structural root must have ended, no unfinished job may
 belong to any of those root trees, and at least one matching task must be
-assigned to this workspace's agent. Socket ownership reads no `audit_log` or
-session history. Evaluate the whole set and all unfinished jobs before deciding:
+assigned to this workspace's agent. The socket owner decision reads no
+`session_start` or other workspace/session history from `audit_log`. Every `Evidence._connection` still runs the unchanged
+native-writer guard, including its exact `team_move_native_writer` audit SELECT
+on installed layouts. Missing writer evidence or an active move keeps the
+socket and blocks the night. Evaluate the whole set and all unfinished jobs
+before deciding:
 unknown status, ancestry, job evidence or database errors win over known live
 owners. No assigned match is `unknown_owner_workspace`. Diagnostic IDs/root IDs
 are bounded to 32 each, with counts and `diagnostic_truncated`; evaluation is
@@ -1414,8 +1418,8 @@ night. Validate the whole table before deciding: missing/unreadable files,
 bad headers or any malformed row retain `socket_liveness_unavailable` and block.
 A valid header-only table is readable evidence. Abstract and unnamed rows are
 ignored. There is no netlink, namespace census, connect/open/bind probe against
-the candidate or audit-history read. Native macOS lacks this table and keeps
-the socket with unavailable evidence.
+the candidate or socket-owner session-history read. Native macOS lacks this
+table and keeps the socket with unavailable evidence.
 
 Plain-words limits: this check does not see a process in another network
 namespace, or a bound socket renamed afterwards. Such a socket is still kept
