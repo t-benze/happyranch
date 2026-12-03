@@ -65,7 +65,7 @@ The files under `org/` are the source of truth for that organization. You can ha
 without daemon access. `happyranch connection host --help` lists the Linux host
 fallback: `status`, `devices`, `next-device`, `approve-device`, `reject-device`,
 `revoke-device`, `enable`, `turn-off`, `create-invite`, `cancel-invite`,
-`replace-failed`, `recover-invite` and `retry-policy-renewal`.
+`replace-failed`, `recover-invite`, `retry-policy-renewal` and `refresh-home-address`.
 It uses the same fixed native helper as the desktop app, with
 zero D-Bus inputs. Mutations require a desktop and fresh system authorization;
 headless attempts return `unavailable` / `none` / `nativePermission` without mutation.
@@ -81,15 +81,33 @@ Without a terminal, it refuses before dispatch. `replace-failed` requires a
 terminal and shows “Replace failed remote access; existing pairings will be lost”,
 then `Continue? [y/N] `; only `y` or `yes` confirms. EOF or any other answer
 leaves effect `none`. `turn-off` uses fresh system authorization without an
-additional CLI prompt. Lifecycle admission (`accepted`) is not completion:
-`enable`, `turn-off`, `cancel-invite`, `replace-failed`, `recover-invite` and
-`retry-policy-renewal` report `outcomeUnknown` / effect `unknown`, exit 1, because
-the helper acknowledges before effects finish. The invocation keeps its bus alive
-through the original budget plus margin: 482 seconds for Enable/ReplaceFailed,
-302 for Disable and 122 for invite/policy calls, so the helper can revalidate the
-live caller. This proves no denial or cleanup;
-the CLI never polls or retries the mutation. Only `refresh-home-address` remains
-closed unavailable without dispatch (B13).
+additional CLI prompt. For lifecycle actions, the helper's initial `accepted`
+reply is not completion. The CLI waits for the result of that same call, with
+up to 482 seconds for Enable/ReplaceFailed/RefreshHomeAddress, 302 for Disable
+and 122 for invite/policy calls. A completed action still reports effect
+`unknown`; a lost, invalid or late result reports `outcomeUnknown`, exit 1.
+The CLI never retries the action automatically.
+
+On the Linux home computer, run `happyranch connection host refresh-home-address`
+after its home address changes, or when status says the last refresh did not
+finish. It needs a desktop for system authorization and a controlling terminal
+(`/dev/tty`). It warns that remote devices will disconnect briefly, unused
+invites will stop working, and approved devices will stay approved. The prompt
+is `Continue? [y/N] `, with No as the default. Only lowercase `y` or `yes`
+followed by Enter continues; any other answer, EOF or no answer within 120 seconds
+leaves the setup unchanged. Continuing requests fresh system authorization
+before refreshing the address; you do not supply an address.
+
+The CLI tries to read status again after every Refresh result, including
+cancellation and errors. The result alone does not prove the address is current.
+When the new status says the address is current and the host is ready, create
+a new invite and copy it to the remote device. If the old address was kept,
+you can try Refresh again. If the result is unclear, check status first; no
+automatic retry occurs. Exit 0 means a completed action or cancellation, 1 means
+an error or an unknown result, and 2 means invalid command syntax. A failed
+status read does not change that exit code or prove success. Installed system
+prompts, real-network use and Mac client recovery have not yet been verified.
+
 Linux `connection client` registers `status`, `accept-invite`, `saved-computers`,
 `connect-saved`, `remove-saved`, `disconnect`, `cancel-attempt`, `retry`, `retry-save`
 and `health`. Hidden terminal invite entry requires explicit target consent;

@@ -159,7 +159,7 @@ connection/resource-manifest helper remains a main-build dependency.
 Slice 5a adds the Linux host fallback:
 `happyranch connection status` and `connection host --help`. Slice 5b adds Linux
 `connection client --help` with terminal consent, foreground ownership and honest
-`runtimeReachable` state. Slice 5c supplies the same foreground client grammar through the packaged Mac executable and its existing Keychain/native services; see [Mac CLI usage](../../app/mac/README.md#thr-379-slice-5c-foreground-mac-client-cli). I5b delivers the seven Linux host lifecycle/invite CLI mappings with terminal-only invites and replacement confirmation; address refresh remains B13-deferred. Native/live acceptance remains pending. See the [Linux handbook](../operations/linux-release-handbook.md#linux-host-cli-fallback-slice-5a).
+`runtimeReachable` state. Slice 5c supplies the same foreground client grammar through the packaged Mac executable and its existing Keychain/native services; see [Mac CLI usage](../../app/mac/README.md#thr-379-slice-5c-foreground-mac-client-cli). I5b delivers the seven Linux host lifecycle/invite CLI mappings with terminal-only invites and replacement confirmation. B13 delivers RefreshHomeAddress; PR3 adds its Linux Main and controlling-terminal CLI consumers. Native/live acceptance, including installed prompts, real network and Mac qualification, remains pending. See the [Linux handbook](../operations/linux-release-handbook.md#linux-host-cli-fallback-slice-5a).
 
 Mac MAC-1 also loads Main from the packaged `web/dist` at
 `happyranch-app://app`, with native-selected local/remote API and stream

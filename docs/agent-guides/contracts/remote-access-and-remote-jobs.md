@@ -1589,7 +1589,9 @@ not establish live Headscale, packaged GTK, cross-device or native Mac acceptanc
 and validation package. Every issuance takes an explicit `time.Time` and
 `io.Reader`; it performs no file, network, process or ambient-clock operation.
 The inert root-run materializer below is its only production importer. The core
-retains no filesystem API or new dependency. Authenticated `RefreshHomeAddress`,
+retains no filesystem API or new dependency. Authenticated `RefreshHomeAddress`
+is delivered separately by B13, with Linux Main and CLI consumers in PR3;
+installed prompts, real network and Mac qualification remain NOT RUN.
 Headscale TLS installation and lifecycle wiring remain the Linux track's
 TASK-16780 work.
 

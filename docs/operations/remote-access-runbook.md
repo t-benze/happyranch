@@ -517,8 +517,10 @@ excluded from IPv4 selection. Down/loopback refusals remain unchanged. No metric
 ranking, device-name/type filter, interface-address fallback or supplied address
 is accepted.
 Port preflight precedes all publication. Unchanged address/config reruns are
-idempotent; a changed address refuses `address-changed` pending future
-RefreshHomeAddress. Publication is receipt-last; missing members or pending
+idempotent; a changed address still refuses `address-changed` in this inert path.
+Use the separately delivered [Refresh home address action](#pr3--linux-refresh-home-address)
+for authenticated refresh; do not rerun inert publication to change the address.
+Publication is receipt-last; missing members or pending
 residue refuse without automatic repair. Cleanup rechecks each digest/custody
 before deletion; a crash with a partial pair and retained receipt also refuses.
 Preparation invokes the fixed root-run materializer through the existing command
