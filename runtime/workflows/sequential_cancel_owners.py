@@ -56,7 +56,8 @@ class CancelOwners:
 
     @classmethod
     def capture(cls, org: Any, conn: sqlite3.Connection, tasks: dict, history: Any,
-                budget: _ReadBudget, *, saved: Any, retained_cancelled: bool) -> CancelOwners:
+                budget: _ReadBudget, *, saved: Any, retained_cancelled: bool,
+                targeted: bool = False) -> CancelOwners:
         """Capture actual objects and journals; absence never creates an object."""
         from runtime.orchestrator.task_pause import TaskInvocation
 
@@ -74,14 +75,17 @@ class CancelOwners:
                     for entry in decode_journal(pause['admission_journal_json'])['entries']:
                         budget.step()
                         if entry['task_id'] in tasks:
-                            _check(entry['id'] not in journals and len(journals) < 512)
+                            _check(entry['id'] not in journals and (targeted or len(journals) < 512))
                             journals[entry['id']] = entry
-            for identity, invocation in store._live.items():
+            candidates = ((identity, invocation) for key in tasks
+                for identity, invocation in store.live_for_task(key)) if targeted else store._live.items()
+            for identity, invocation in candidates:
                 budget.step()
                 if invocation.task.id in tasks:
                     _check(isinstance(invocation, TaskInvocation) and invocation.identity == identity
                            and invocation.orch is org.orchestrator and invocation.store is store
-                           and len(originals) < 512)
+                           and identity not in originals and store._live.get(identity) is invocation
+                           and (targeted or len(originals) < 512))
                     originals[identity] = (kinds[invocation.task.id], invocation)
         unknown = any(identity not in originals for identity in journals)
         bound_tasks = {inv.task.id for _, inv in originals.values()}
@@ -118,8 +122,14 @@ class CancelOwners:
             if kinds[key] == 'seq_source_wait_set' and key not in bound_tasks:
                 # A parked source is not proof that its original native owner
                 # closed. S5's positive original source evidence is the keeper.
-                members = _engine_rows(conn, 'workflow_seq_runs', budget, 'source_task_id=?', (key,))
-                current = [run for run in members if run['source_session_id'] == task['current_session_id']]
+                if targeted:
+                    current = _engine_rows(conn, 'workflow_seq_runs', budget,
+                        'source_task_id=? AND source_result_id=(SELECT id FROM task_results '
+                        'WHERE task_id=? AND agent=? ORDER BY id DESC LIMIT 1) '
+                        'AND source_session_id=?', (key, key, task['assigned_agent'], task['current_session_id']))
+                else:
+                    members = _engine_rows(conn, 'workflow_seq_runs', budget, 'source_task_id=?', (key,))
+                    current = [run for run in members if run['source_session_id'] == task['current_session_id']]
                 from runtime.workflows.sequential_initiator import source_released
                 unknown |= not current or any(not source_released(conn, run) for run in current)
             for agent, _ in (*controls, *pids):

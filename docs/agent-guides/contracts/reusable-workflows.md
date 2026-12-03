@@ -977,8 +977,9 @@ unchanged main at missing terminal/outer rows. The larger eight-visit fixture's
 empty-journal fence still refuses; no eventual progress claim is made for it.
 The 64-visit cost comparison remains unverified. Closed-launch-failure native
 absence checks attribute their existing journal reservations to
-`root_journal_exhausted` with the integer charged bytes. Stage1B's other cause
-surfaces and targeted cancel selection are still to come.
+`root_journal_exhausted` with the integer charged bytes. The remaining refusal
+surfaces now carry the same categorical diagnostics. Targeted family cancellation
+is described below; run-owned replay remains source-wide until PR2.
 Consumption still requires actual SID delivery; held/returned wakes and original
 receipt/result replay remain unchanged. The native start callback now stays on
 scoped validation through its initiator tail. Earlier phase timings do not
@@ -2958,7 +2959,36 @@ post-commit delivery. The ordinary recheck validates the complete schema shape
 and sequential version marker without replaying unrelated workflow history.
 Damaged ownership outside that subtree does not refuse it; damaged walked
 ownership still refuses before any stamp or Stop. Retained selected cancellation
-and the mixed writer certificate below retain their existing 512-task ceilings.
+and compatibility users of the mixed writer certificate retain their existing
+512-task ceilings.
+
+Pure engine-2 family cancellation now selects downward paths, expands each
+reached run to its carrier and every visit, and continues below those members.
+A selected wait-set source includes every original batch; a source read only
+for a selected visit's identity does not join the stamp set or select its sibling
+runs. Point-stop and terminal-path refusals are unchanged. Selected full native
+rows are compared, and each stamp checks the status read and affected row count.
+An immediate fence's existing carrier stamp is authenticated before the request
+stamp. Planning pins a savepoint, query_only, total_changes and both schema
+cookies without a whole-table copy. Owner capture uses selected-task original
+invocation lookups, genuine roots and indexed current-result/SID reads; unknown
+owners and journals retain their uncertainty.
+
+The task walk begins after request locks. Every run's fence has separate counters
+and a fresh deadline outside the task walk scope. All fences, native stamps,
+audits and owner attachments still share one admission transaction; Stop follows
+COMMIT. A later fence or attachment refusal rolls the whole request back.
+Engine-1, retained and old-layout families select the existing path from observed
+layout/ownership before mutation; a refusal never switches paths. The task count
+ceiling is absent only on the pure engine-2 path; all finite meters remain.
+
+This gives up the whole-family integrity check on unrelated rows and the single
+five-second deadline for a family request. Unrelated damage is no longer found
+by that cancel, and a multi-run request can hold the writer longer than five
+seconds. Each run's fence still replays its source's history until PR2; fence
+cost is not flat. The unfinished-run cap, native journal bounds and compatibility
+readers remain unchanged. Member-only capture still uses its existing certificate
+until its separate targeted-selection change.
 
 Before returning a retained inventory it proves absence over every column of the
 matched retained Coding/document tables, including shared catalog/authority,

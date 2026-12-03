@@ -131,7 +131,7 @@ def _selected(conn: sqlite3.Connection, org_slug: str, task_id: str,
 
 
 def _controls(org: Any, conn: sqlite3.Connection, source: str, tasks: dict[str, dict],
-              budget: _ReadBudget) -> tuple[list[tuple], bool]:
+              budget: _ReadBudget, *, targeted: bool = False) -> tuple[list[tuple], bool]:
     """Collect opaque controls only; never signal PIDs or clear native owners."""
     from runtime.orchestrator.task_pause import prepared_cancel_controls
     from runtime.infrastructure.task_pause_controls import decode_journal
@@ -143,7 +143,7 @@ def _controls(org: Any, conn: sqlite3.Connection, source: str, tasks: dict[str, 
     ancestors: set[str] = set()
     key = source
     while True:
-        _check(key not in ancestors and len(ancestors) < 512)
+        _check(key not in ancestors and (targeted or len(ancestors) < 512))
         ancestors.add(key)
         rows = _native_rows(conn, 'tasks', ('parent_task_id',), (('text', 'null'),), key, budget)
         _check(len(rows) == 1)
@@ -159,7 +159,13 @@ def _controls(org: Any, conn: sqlite3.Connection, source: str, tasks: dict[str, 
                 incomplete |= entry['task_id'] in tasks
     for key, task in tasks.items():
         by_agent = dict(org.sessions.iter_task_cancel_controls(key))
-        by_agent.update(prepared_cancel_controls(org.db, key))
+        if targeted:
+            store = getattr(org.db, '_task_pause_store', None)
+            if store is not None:
+                by_agent.update((inv.agent, inv.cancel_control) for _, inv in store.live_for_task(key)
+                    if getattr(inv, 'cancel_control', None) is not None)
+        else:
+            by_agent.update(prepared_cancel_controls(org.db, key))
         controls.extend((key, agent, control) for agent, control in by_agent.items())
         # An in-progress original owner has no positive close/release proof in
         # this stop operation. Even a successful control cannot establish it.

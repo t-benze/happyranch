@@ -250,7 +250,7 @@ class TaskInvocation:
                             "captured_generation": None})
             self.store.save_journal_uncommitted(row)
         with self.store.db._lock:
-            self.store._live[self.identity] = self
+            self.store.register_live(self)
             if self.owner == "sequential":
                 self.workflow_dispatcher.bind_queue_invocation(self)
 
@@ -894,7 +894,7 @@ def adopt_deferred_invocation(invocation: TaskInvocation) -> None:
         raise
     with store.db._lock:
         invocation.deferred_adoption_pending = False
-        store._live[invocation.identity] = invocation
+        store.register_live(invocation)
 
 
 @contextmanager
@@ -919,7 +919,7 @@ def release_live(invocation: TaskInvocation, *, failed: bool = False) -> None:
     if getattr(invocation, 'sequential_failure_settled', False):
         return
     with invocation.store.db._lock:
-        invocation.store._live.pop(invocation.identity, None)
+        invocation.store.remove_live(invocation)
         from runtime.orchestrator.team_move import _task_tail
         tail = _task_tail.get()
         if tail is not None:

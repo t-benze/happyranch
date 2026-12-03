@@ -671,7 +671,22 @@ it cannot accept, finish, launch or clear somebody else's native obligation.
 Database failures without typed meter attribution, unexpected errors and failures
 at/after COMMIT, control delivery or owner sealing retain their prior handling.
 The proof writer itself is always outside containment. Other refusal surfaces
-and targeted cancel selection remain Stage 1B work.
+now carry the same safe cause/count. Pure engine-2 family cancellation uses
+selected downward paths plus reached run families, preserving point-stop and
+terminal dependency refusals. A selected visit expands its carrier and sibling
+visits without stamping the shared source or other runs; a selected wait-set
+source includes all its batches. Full selected native rows feed original-owner
+capture; selected-task lookups replace global live-invocation scans.
+Planning is read-only under its original savepoint and schema/change guards.
+Status-conditional native stamps check row counts. Each run's fence owns a fresh
+post-lock deadline outside the task walk. Every fence precedes the request's
+stamps and owners in the same transaction; Stop is published after COMMIT.
+Retained, engine-1 and old-layout families keep the existing path, selected
+before mutation, with no error-triggered fallback. Unrelated whole-family damage
+is no longer certified by a pure engine-2 cancel, and several run fences may
+hold the writer beyond five seconds total. The run cap, native journals and
+run replay of the source's history remain unchanged until their later PRs.
+Member-only capture remains on its existing certificate pending its own change.
 A state/selection/observation change is not damaged history: only explicitly
 classified SequentialRefusal codes gain containment. A cancelled run's committed
 finish invokes the continuation in original-settlement mode, including other

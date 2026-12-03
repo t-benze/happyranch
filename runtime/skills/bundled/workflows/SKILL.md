@@ -250,6 +250,21 @@ run-state detail display these diagnostics in English and Simplified Chinese.
 Cancellation-tail finishes use a separate transaction and post-lock allowance
 per run; a later refusal does not undo an earlier committed finish.
 
+Pure engine-2 family cancellation selects downward paths and the complete run
+families they reach. Selecting a visit includes its carrier and all its visits,
+but leaves the shared source and sibling runs unstamped. Selecting the wait-set
+source includes all its original batches. Point-stop and terminal-path refusals
+are retained. Selected full native rows and indexed original-owner lookups feed
+the same atomic request: every run is fenced before request stamps and owner
+attachment, COMMIT precedes Stop. Planning cannot write, and stamps check the
+status read and row count. Each fence has its own post-lock counters/deadline;
+one request can therefore hold the writer beyond five seconds total.
+Unrelated whole-family damage is no longer discovered by this cancel. Each
+run's fence still reads its source's history until PR2, so fence cost still grows.
+The run cap and native journal limits stay. Retained/engine-1/old-layout families
+select their unchanged compatibility path before mutation; refusal never causes
+fallback. Member-only capture retains its existing certificate for now.
+
 Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
 It is process memory only, bounded to256 run entries per org/DB object, lost
 on restart, and superseded when CAS/state/progress/active visit changes.

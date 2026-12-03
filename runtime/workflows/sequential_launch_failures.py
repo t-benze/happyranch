@@ -187,7 +187,7 @@ def _retained(invocation: Any, body: dict) -> None:
             # Preserve the original intent identity/boundary on a failed close.
             unresolved = dict(prior[0][1] if prior else body, stage='unsettled')
             _append(invocation.store.db._conn, unresolved)
-    invocation.store._live[invocation.identity] = invocation
+    invocation.store.register_live(invocation)
     invocation.sequential_failure_settled = True
 
 
@@ -272,7 +272,7 @@ def settle_failure(invocation: Any, *, cleanup: Any, failed: bool, prepare_frame
             closed_proof(conn, current_run, current_visit, _ReadBudget())
         invocation.sequential_failure_settled = True
         invocation.sequential_failure_closed = True
-        invocation.store._live.pop(invocation.identity, None)
+        invocation.store.remove_live(invocation)
         dispatcher._launch_failure_owners.pop(invocation.task.id, None)
         dispatcher._advance_generic(run['id'], visit_id=visit['id'])
         continuation = getattr(invocation.orch, '_workflow_continuation', None)

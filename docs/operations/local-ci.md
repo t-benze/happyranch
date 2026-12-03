@@ -5436,6 +5436,23 @@ uses the mixed writer because the public route rejects an already terminal
 addressed task before selection. Refusals require the exact original dump and
 an empty queue; successful selection preserves every unstamped native row.
 
+The same S6b venue adds `targeted_planning` (DML, reverted DML, query_only,
+savepoint and both schema cookies), `targeted_deadlines` (six seconds waiting
+for locks, then four seconds per independent fence), `targeted_status` (a
+competing status change between read and stamp), `targeted_atomic` (last fence
+exhaustion and owner attachment failure), `targeted_size600`,
+`targeted_size5000` and `targeted_damage`. Use the `--s6b=` prefix and Python3.14.
+The size cases seed finished ordinary siblings through the native writer,
+exercise point stop, cascade and genuine Start@2, and compare task-walk bytes,
+rows, traversal and SQL steps with the same selected subtree and no siblings.
+The damage pair keeps an outside broken mark untouched and refuses the same
+broken mark inside the closure. Temporary mutations remove the stamp's status
+condition, share fence deadlines and remove query_only; each must fail its
+named keeper, then be restored byte-exactly. The walk uses targeted ownership
+and selected native rows; it no longer certifies unrelated family history.
+Per-run fences remain source-history replays until PR2. Several independent
+fence deadlines may hold one atomic request's writer beyond five seconds.
+
 ## Org secrets focused checks
 
 Run the standalone unittest script with a task-private frozen runtime environment

@@ -133,7 +133,9 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'selection_visit', 'selection_carrier', 'selection_source', 'selection_parent',
     'selection_retry', 'selection_batches', 'selection_descendant',
     'selection_terminal_path', 'selection_retained', 'selection_cycle',
-    'selection_missing', 'selection_cross_root')
+    'selection_missing', 'selection_cross_root', 'targeted_planning',
+    'targeted_deadlines', 'targeted_status', 'targeted_atomic',
+    'targeted_size600', 'targeted_size5000', 'targeted_damage')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     s6b_case = sys.argv[1].split('=', 1)[1]
@@ -6178,7 +6180,194 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     for case in (S6B_CASES if s6b_case or not sys.argv[1:] else ()):
         if s6b_case not in (None, 'all', case):
             continue
-        if case.startswith('selection_'):
+        if case in ('targeted_size600', 'targeted_size5000'):
+            import runtime.workflows.sequential_cancel_selection as selection_owner
+            from fastapi import HTTPException
+            size = 600 if case == 'targeted_size600' else 5000
+            for cascade in (False, True):
+                samples = []
+                for siblings in (0, size):
+                    with s6fixture() as f:
+                        for index in range(siblings):
+                            s6ordinary(f, task_id='finished-sibling-' + str(index), status='completed', sid=None)
+                        measurements = []
+                        original = selection_owner.planning_scope
+                        @contextmanager
+                        def measure(conn, budget):
+                            with original(conn, budget):
+                                yield
+                            measurements.append((budget.consumed, budget.traversed, budget.accepted_rows, budget.sql_steps))
+                        with patch.object(selection_owner, 'planning_scope', measure):
+                            reply = asyncio.run(founder_cancel_task(f.batch_ids[1].visit_task_id if not cascade else f.source.id,
+                                CancelBody(cascade=cascade), f.org))
+                        # Point stop addresses the queued B visit: A is Held and
+                        # its original failed native visit is already terminal.
+                        assert reply['ok']
+                        assert len(measurements) == 2
+                        samples.append(measurements[-1])
+                        print('TARGETED_COST ' + json.dumps(dict(siblings=siblings, cascade=cascade,
+                            walk_bytes=samples[-1][0], walk_steps=samples[-1][1], walk_rows=samples[-1][2], sql_steps=samples[-1][3])), flush=True)
+                assert samples[0][:3] == samples[1][:3] and abs(samples[0][3] - samples[1][3]) <= 2000, samples
+            with s6fixture() as f:
+                for index in range(size):
+                    s6ordinary(f, task_id='finished-sibling-' + str(index), status='completed', sid=None)
+                # Genuine Start@2 writer, cap still admits a third unfinished run.
+                try:
+                    s6badditional(f)
+                except ValueError as exc:
+                    import traceback
+                    frames = traceback.extract_tb(exc.__traceback__)
+                    print('TARGETED_START_REFUSED ' + json.dumps(dict(size=size, exception=type(exc).__name__,
+                        code=str(exc), reader=[dict(file=frame.filename, function=frame.name, line=frame.lineno) for frame in frames[-5:]])), flush=True)
+                    raise
+                assert len(f.batch_ids) == 3
+                print('PASS genuine Start@2 inside ' + str(size) + ' finished siblings', flush=True)
+        elif case == 'targeted_damage':
+            from fastapi import HTTPException
+            for inside in (False, True):
+                with s6fixture() as f:
+                    task = s6ordinary(f, parent=f.ids.carrier_task_id if inside else 's5-parent',
+                        task_id='damaged-owner', status='completed', sid=None)
+                    s6bdamage(f, 'workflow_task_ownership',
+                        "UPDATE workflow_task_ownership SET version=2,kind='seq_visit',owner_id=? WHERE task_id=?", ('foreign-owner', task.id))
+                    before = tuple(f.conn.iterdump())
+                    try:
+                        reply = asyncio.run(founder_cancel_task(f.ids.carrier_task_id, CancelBody(cascade=True), f.org))
+                    except HTTPException as exc:
+                        assert inside and exc.status_code == 409 and exc.detail['code'] == 'sequential_cancellation_reconciliation_required'
+                        assert tuple(f.conn.iterdump()) == before and s6queue(f) == []
+                    else:
+                        assert not inside and reply['ok']
+                        assert f.conn.execute('SELECT owner_id FROM workflow_task_ownership WHERE task_id=?', (task.id,)).fetchone()[0] == 'foreign-owner'
+                    print('PASS targeted damaged ownership ' + ('inside refuses' if inside else 'outside unaffected'), flush=True)
+        elif case == 'targeted_planning':
+            from runtime.workflows.sequential_cancel_selection import planning_scope, select_cancel
+            from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+            for drift in ('dml', 'reverted_dml', 'query_only', 'savepoint', 'main_cookie', 'temp_cookie'):
+                with s6fixture() as f:
+                    before = tuple(f.conn.iterdump())
+                    f.conn.execute('BEGIN IMMEDIATE')
+                    try:
+                        budget = _ReadBudget()
+                        with _sql_budget(f.conn, budget), planning_scope(f.conn, budget):
+                            selected = select_cancel(f.conn, org_slug='scratch', task_id=f.source.id, cascade=True, budget=budget)
+                            assert selected is not None and len(selected.runs) == 2
+                            if drift == 'dml':
+                                f.conn.execute("UPDATE tasks SET note='forbidden' WHERE id=?", (f.source.id,))
+                            elif drift == 'savepoint':
+                                f.conn.execute('RELEASE SAVEPOINT workflow_seq_targeted_lookup')
+                            else:
+                                f.conn.execute('PRAGMA query_only=OFF')
+                                if drift == 'reverted_dml':
+                                    note = f.conn.execute('SELECT note FROM tasks WHERE id=?', (f.source.id,)).fetchone()[0]
+                                    f.conn.execute("UPDATE tasks SET note='reverted' WHERE id=?", (f.source.id,))
+                                    f.conn.execute('UPDATE tasks SET note=? WHERE id=?', (note, f.source.id))
+                                elif drift.endswith('_cookie'):
+                                    f.conn.execute('CREATE ' + ('TEMP ' if drift == 'temp_cookie' else '') + 'TABLE forbidden_planning_cookie(x)')
+                                    f.conn.execute('DROP TABLE forbidden_planning_cookie')
+                                if drift != 'query_only': f.conn.execute('PRAGMA query_only=ON')
+                    except (ValueError, sqlite3.Error) as exc:
+                        if drift in ('dml', 'savepoint'):
+                            assert ('readonly' in str(exc) if drift == 'dml' else 'no such savepoint' in str(exc)), (drift, str(exc))
+                        else:
+                            assert str(exc) == 'sequential_cancellation_reconciliation_required', (drift, str(exc))
+                    else:
+                        raise AssertionError('targeted planning accepted ' + drift)
+                    finally:
+                        f.conn.rollback()
+                    assert f.conn.execute('PRAGMA query_only').fetchone()[0] == 0 and tuple(f.conn.iterdump()) == before
+                    print('PASS targeted planning ' + drift + ' exact rollback/query_only reset', flush=True)
+        elif case == 'targeted_deadlines':
+            import runtime.workflows.sequential_control as fence_owner
+            import runtime.workflows.sequential_history as clock_owner
+            with s6fixture() as f:
+                clock, deadlines = [100.0], []
+                original = fence_owner.native_cancel_fence_uncommitted
+                lock = f.org.workflow_authority._async_writer_lock
+                class WaitedLock:
+                    async def __aenter__(self):
+                        await lock.__aenter__()
+                        clock[0] += 6.0  # Locks cost more than a call's clock.
+                    async def __aexit__(self, *args):
+                        return await lock.__aexit__(*args)
+                def spend(*args, **kwargs):
+                    deadlines.append(kwargs['deadline'])
+                    value = original(*args, **kwargs)
+                    clock[0] += 4.0
+                    return value
+                with patch.object(clock_owner.time, 'monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(f.org.workflow_authority, '_async_writer_lock', WaitedLock()), \
+                        patch.object(fence_owner, 'native_cancel_fence_uncommitted', spend):
+                    reply = s6bcancel(f)
+                assert reply['ok'] and deadlines == [111.0, 115.0], deadlines
+                for ids in f.batch_ids: s6bfenced(f, ids)
+                print('PASS targeted fences deadlines 111/115 after six lock-wait seconds and four seconds per fence', flush=True)
+        elif case == 'targeted_status':
+            from fastapi import HTTPException
+            import runtime.orchestrator.run_step as transition_owner
+            with s6fixture() as f:
+                before, reached = tuple(f.conn.iterdump()), []
+                original = transition_owner._capture_root_worktree_transition
+                @contextmanager
+                def compete(orch, key, *args):
+                    with original(orch, key, *args):
+                        if key == f.source.id:
+                            reached.append(key)
+                            f.conn.execute("UPDATE tasks SET status='failed' WHERE id=?", (key,))
+                        yield
+                with patch.object(transition_owner, '_capture_root_worktree_transition', compete):
+                    try:
+                        s6bcancel(f)
+                    except HTTPException as exc:
+                        assert exc.status_code == 409 and exc.detail['code'] == 'sequential_cancellation_reconciliation_required'
+                    else:
+                        raise AssertionError('status changed after read but conditional stamp succeeded')
+                assert reached == [f.source.id] and tuple(f.conn.iterdump()) == before and s6queue(f) == []
+                print('PASS targeted competing status change refuses whole request', flush=True)
+        elif case == 'targeted_atomic':
+            from fastapi import HTTPException
+            import runtime.workflows.sequential_control as fence_owner
+            from runtime.workflows.sequential_cancel_owners import CancelOwners
+            from runtime.workflows.sequential_refusals import HistoryRefusal
+            for fault in ('last_fence', 'attach'):
+                with s6fixture(hold=False) as f:
+                    originals = []
+                    if fault == 'attach':
+                        for ids in f.batch_ids:
+                            task = f.db.get_task(ids.visit_task_id)
+                            invocation = TaskInvocation(f.org.orchestrator, task, task.assigned_agent,
+                                'targeted-owner-' + ids.visit_id, owner='sequential', workflow_dispatcher=f.dispatcher)
+                            invocation.prepare()
+                            originals.append(invocation)
+                    before, fenced, attached = tuple(f.conn.iterdump()), [], []
+                    original_fence, original_attach = fence_owner.native_cancel_fence_uncommitted, CancelOwners.attach
+                    def refuse_last(*args, **kwargs):
+                        if kwargs['run_id'] == max(ids.run_id for ids in f.batch_ids):
+                            assert len(fenced) == 1 and f.conn.in_transaction
+                            raise HistoryRefusal('read_work_exhausted')
+                        value = original_fence(*args, **kwargs)
+                        fenced.append(kwargs['run_id'])
+                        return value
+                    def fail_attach(owner, *args):
+                        original_attach(owner, *args)
+                        attached.extend(inv for inv in originals if owner in inv._sequential_cancel_owners)
+                        raise RuntimeError('targeted-owner-attachment-fault')
+                    with patch.object(fence_owner, 'native_cancel_fence_uncommitted', refuse_last if fault == 'last_fence' else original_fence), \
+                            patch.object(CancelOwners, 'attach', fail_attach if fault == 'attach' else original_attach):
+                        try:
+                            s6bcancel(f)
+                        except HTTPException as exc:
+                            assert fault == 'last_fence' and exc.status_code == 409 and exc.detail['code'] == 'sequential_cancellation_reconciliation_required'
+                        except RuntimeError as exc:
+                            assert fault == 'attach' and str(exc) == 'targeted-owner-attachment-fault'
+                        else:
+                            raise AssertionError('atomic cancel accepted ' + fault)
+                    assert tuple(f.conn.iterdump()) == before and s6queue(f) == []
+                    if fault == 'attach':
+                        assert len(attached) == 2 and all(not inv._sequential_cancel_owners for inv in originals)
+                        assert all(inv.store.live_for_task(inv.task.id) == ((inv.identity, inv),) for inv in originals)
+                    print('PASS targeted ' + fault + ' all fences/stamps/owners rolled back; nothing published', flush=True)
+        elif case.startswith('selection_'):
             # Extend the S6b real-route keeper with the pre-selection contract.
             # Generated IDs are renamed only for the literal observable oracle.
             from fastapi import HTTPException
