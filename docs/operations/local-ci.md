@@ -439,6 +439,24 @@ retention of exhausted threads. No provider, live daemon or retired unit tree
 is used. Actual isolated-home spawn-to-serving timing is a separate task-scoped
 observation, not an integration-suite run or new CI trigger.
 
+The focused Linux probe-slice cleanup regression is:
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.ProbeSliceCleanupTests -v
+```
+
+It records exact systemctl argv and ordering for default, custom and unrelated
+backend slices, non-probe names, probe parents/root and configured-slice stops.
+The walk ends before the configured slice or any candidate containing it;
+neither the configured slice nor its containing ancestors are ever stopped.
+Nested configured slices and a whole-dash-part lookalike cover this boundary.
+`subprocess.run` is fully faked and `Popen` is forbidden before construction and
+helper execution. It calls neither `probe()` nor `launch()` and cannot issue
+real systemd commands. On the shared live host, never run a real backend probe,
+systemctl/systemd-run, or the native platform/integration modules
+`test_linux_systemd_backend.py`, `test_host_supervisor_backend_integration.py`
+or `test_task_producer_linux_integration.py` for this regression.
+
 The #1944 slice-1 selection is:
 
 ```sh
