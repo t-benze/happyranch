@@ -2626,10 +2626,11 @@ Manual dry run: `python -m runtime.daemon.disk_sweeper --dry-run --runtime-root
 org audit action is `disk_sweep_summary`. Allocation is inode-deduped and successful
 removal-attributed; retained/partial/unreached bytes and physical freed space stay
 unknown, whole-disk percent is context only. Below20% is flagged in audit/JSON;
-no new notification interface. Founder THR307 seq117 removes all OS-process
+no new notification interface. Founder THR307 seq117 removes general OS-process
 eligibility inspection from this nightly sweeper, including process namespace,
 cwd/root/exe/fd/environment and the former four-name/zombie policy. Top-level
-JSON and org/audit `process_scope` state that process usage is not checked;
+JSON and org/audit `process_scope` distinguish the seq445 root-socket pathname
+veto from unchecked general process usage;
 `process_exemptions` remains an unused empty compatibility field. This claims
 neither process absence nor executable authentication. Filesystem mount boundaries
 still retain via `/proc/self/mountinfo` on Linux and validated native
@@ -4518,3 +4519,30 @@ The alarm diagnoses ownership; it never breaks a lock, aborts a transaction or
 repairs native lifecycle state. No historical holder identity can be inferred
 from the #1992 stack alone. Periodic reaper DB operations run off the event loop;
 this is not a claim that every route or scheduler is free of synchronous DB work.
+
+
+### Nightly root sockets and worktree activity (THR307 seq445)
+
+Only a direct task-tmp `TASK-<digits>` Unix socket uses the new leaf path:
+single hardlink, same filesystem, no mount/link, unchanged discovery identity,
+one-hour mtime/ctime floor and a final no-follow inode/signature stat before
+unlinking only that name. All numeric prefix matches across every agent must
+have ended owners and roots, no unfinished root-tree jobs, and at least one
+assignment to this workspace. No socket ownership audit-history read occurs.
+Unknown evidence wins over live-owner evidence. Other object types and ordinary
+folder/worktree ownership, age, admission and cleanup gates retain their behavior.
+
+The worker reads only its own `/proc/net/unix` as an extra veto. An exact path
+keeps locally; an equal last component elsewhere is ambiguous and blocks.
+Missing/malformed/unreadable tables block (including native macOS). This does
+not see renamed binds or another network namespace. Live possible owners/roots/
+jobs still keep those sockets; after all end, removing a name does not stop an
+already open process. The existing last-stat/unlink POSIX race gap remains.
+There is no general process check or new manual cleanup authority.
+
+A fully proven movement of a candidate's own Git HEAD/branch is kept and listed
+with a typed coverage finding; it no longer alone makes a night incomplete.
+Raw reason strings, shared/ambiguous mapping, generic tree/root uncertainty,
+org/discovery holds and post-effect partial/unknown outcomes still block. This
+finding never feeds deletion admission. Details and reporting limits are in the
+maintained nightly disk sweeper spec; supervisor closure remains mandatory.
