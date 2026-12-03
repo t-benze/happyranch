@@ -13,6 +13,17 @@ unchanged database, no wake and one categorical log without private bytes or a
 traceback. Malformed definition validation belongs to current sequential owners;
 the retired Coding guard and its error code are removed.
 
+Founder cancellation keeps that HTTP409 code and adds `cause` and the integer
+`journal_bytes` charge at all four reconciliation catches (descendant discovery,
+mixed cancellation, selected sequential cancellation and the ordinary ancestor
+guard). Causes use `sequential_refusals`' closed list: `root_journal_exhausted`,
+`call_budget_exhausted`, `call_deadline_exceeded`, `native_obligation_unsettled`,
+`history_allowance_exhausted`, `history_invalid`, `authority_unavailable`; anything
+unlisted is `unclassified`. The same safe fields appear in the categorical log
+and the existing CLI error display. No exception text, exception class name or
+authority code is emitted. This diagnostic changes no catch, rollback, control
+publication or containment permission. Code-only clients remain compatible.
+
 The bundled [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md)
 owns agent operating procedure: choosing workflows versus chains, discovery,
 explicit launch assignments, composition/submission, node reports and initiator

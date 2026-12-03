@@ -19,7 +19,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import Depends, APIRouter, File, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -40,6 +40,7 @@ from runtime.daemon.runner import enqueue_task
 from runtime.daemon.state import DaemonState
 from runtime.daemon.work_status import derive_work_status
 from runtime.workflows.sequential_start import sequential_start_decision_schema
+from runtime.workflows.sequential_refusals import RefusalCause
 from runtime.infrastructure.db.tasks import InvalidLineage, TaskThreadOriginUnavailable, _RetryEvidenceRefusal
 from runtime.infrastructure.db.task_reconciliation import (
     selected_scope, gated_roots, HistoricalReceiptResponse, PreflightResponse, ReconcileFailedContinuationBody,
@@ -2740,17 +2741,31 @@ async def revisit_task(
     }
 
 
-def _log_cancellation_refusal(task_id: str, code: str, exc: BaseException) -> None:
+class CancelConflictDetail(BaseModel):
+    code: str
+    cause: RefusalCause | Literal['unclassified'] | None = None
+    journal_bytes: int | None = Field(default=None, ge=0)
+    current_status: str | None = None
+
+
+class CancelConflictResponse(BaseModel):
+    detail: CancelConflictDetail
+
+
+def _log_cancellation_refusal(task_id: str, code: str, exc: BaseException) -> dict:
     """Keep diagnostics categorical: validation chains can contain stored input."""
-    from runtime.workflows.authority import WorkflowAuthorityError
+    from runtime.workflows.sequential_refusals import diagnostic
 
-    logger.warning('%s task_id=%s exception=%s cause=%s authority_code=%s',
-                   code, task_id, type(exc).__name__,
-                   type(exc.__cause__).__name__ if exc.__cause__ is not None else None,
-                   exc.code if isinstance(exc, WorkflowAuthorityError) else None)
+    observed = diagnostic(exc)
+    detail = dict(code=code, cause='unclassified' if observed is None else observed.cause.value,
+        journal_bytes=0 if observed is None else observed.journal_bytes)
+    logger.warning('%s task_id=%s cause=%s journal_bytes=%d',
+                   code, task_id, detail['cause'], detail['journal_bytes'])
+    return detail
 
 
-@router.post("/tasks/{task_id}/cancel")
+@router.post("/tasks/{task_id}/cancel", responses={409: {'model': CancelConflictResponse,
+    'description': 'Cancellation conflict; sequential refusals include a closed cause and journal byte charge.'}})
 async def cancel_task(
     task_id: str, body: CancelBody, org: OrgDep,
 ) -> dict:
@@ -2812,8 +2827,8 @@ async def cancel_task(
                 try:
                     mixed = has_sequential_descendant(org, task_id)
                 except (ValueError, TypeError, KeyError, sqlite3.Error) as exc:
-                    _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
-                    raise HTTPException(status_code=409, detail={'code': 'sequential_cancellation_reconciliation_required'}) from None
+                    detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
+                    raise HTTPException(status_code=409, detail=detail) from None
         if mixed:
             from runtime.workflows.authority import WorkflowAuthorityError
             from runtime.workflows.sequential_mixed_cancel import cancel_mixed
@@ -2821,8 +2836,8 @@ async def cancel_task(
                 cancellation = await cancel_mixed(org, task_id, cascade=body.cascade,
                     rationale=rationale, actor=actor, transitions=root_transitions)
             except (ValueError, TypeError, KeyError, sqlite3.Error, WorkflowAuthorityError) as exc:
-                _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
-                raise HTTPException(status_code=409, detail={'code': 'sequential_cancellation_reconciliation_required'}) from None
+                detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
+                raise HTTPException(status_code=409, detail=detail) from None
             to_cancel = cancellation['tasks']
             prior_statuses = cancellation['prior']
             prior_block_kinds = cancellation['block_kinds']
@@ -2835,8 +2850,8 @@ async def cancel_task(
                 cancellation = await cancel_selected(org, task_id, cascade=body.cascade,
                     rationale=rationale, actor=actor, transitions=root_transitions)
             except (ValueError, TypeError, KeyError, sqlite3.Error, WorkflowAuthorityError) as exc:
-                _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
-                raise HTTPException(status_code=409, detail={'code': 'sequential_cancellation_reconciliation_required'}) from None
+                detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
+                raise HTTPException(status_code=409, detail=detail) from None
             to_cancel = cancellation['tasks']
             prior_statuses = cancellation['prior']
             prior_block_kinds = cancellation['block_kinds']
@@ -2851,8 +2866,8 @@ async def cancel_task(
                         _read_workflow_schema(conn, expected_org_slug=org.slug)
                     guard_ordinary_ancestor(org, task_id)
                 except (ValueError, TypeError, KeyError, sqlite3.Error) as exc:
-                    _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
-                    raise HTTPException(status_code=409, detail={'code': 'sequential_cancellation_reconciliation_required'}) from None
+                    detail = _log_cancellation_refusal(task_id, 'sequential_cancellation_reconciliation_required', exc)
+                    raise HTTPException(status_code=409, detail=detail) from None
                 cancellation = None
                 # Rediscover ordinary membership after the actual lock wait too.
                 to_cancel, prior_statuses, prior_block_kinds = [], {}, {}

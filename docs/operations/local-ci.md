@@ -415,6 +415,13 @@ It starts no task executor, serving daemon or retired unit/integration suite.
 uv run --frozen python -B -m unittest scripts.test_thread_startup_release.NativeTerminalSettlementTests -v
 ```
 
+The focused `scripts/test_task_cancel.py` keepers drive all four Founder
+reconciliation catches with journal, other-read and unlisted failures, retaining
+the real malformed-definition and storage-corruption cases. They assert the
+exact closed cause/count, unchanged409/code and database dump, no Stop or queue
+publication, and no private exception bytes, class name, authority code or
+traceback. One separate check owns CLI error display and OpenAPI declaration.
+
 Reuses the Linux cleanup native-I/O fixture and synthetic-org ASGI fixture,
 without lifespan, a real provider, serving daemon or live storage. The production
 Linux `finish` receipt passes through the supervisor hook and `settle_live`/close:

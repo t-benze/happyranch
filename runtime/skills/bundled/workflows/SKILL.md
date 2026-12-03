@@ -232,6 +232,15 @@ These spellings come from the audited source, including wire prefixes. CLI
 diagnostics can add status/role/node suffixes. A refusal is not permission to
 install, change admission, bypass eligibility, raise budgets or mutate history.
 
+Founder cancel HTTP409 keeps `sequential_cancellation_reconciliation_required`
+and adds `cause` plus integer `journal_bytes`, also visible in its categorical
+log and existing CLI error. The closed causes are `root_journal_exhausted`,
+`call_budget_exhausted`, `call_deadline_exceeded`, `native_obligation_unsettled`,
+`history_allowance_exhausted`, `history_invalid`, `authority_unavailable`.
+`unclassified` labels other failures and grants no permission to contain them.
+Keep the original refusal and obligations; these diagnostics never authorize
+raising a limit, rebuilding a proof or retrying an uncertain effect.
+
 | Code(s) | Agent action |
 | --- | --- |
 | `sequential_task_session_required`, `sequential_start_context_invalid`, `sequential_source_paused` | Use only the eligible current ordinary binding and exact CLI GET; report a paused or unavailable context. Never borrow a SID. |
