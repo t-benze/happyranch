@@ -13,7 +13,7 @@ import tempfile
 from types import SimpleNamespace
 from typing import Any
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from scripts.test_agent_retirement import fixture
 from runtime.daemon import __main__ as entry
@@ -28,6 +28,47 @@ from runtime.models import ThreadMessageKind, ThreadRecord, ThreadInvocationStat
 from runtime.orchestrator.team_move import DeferredTeamMove
 
 PROVEN = LockProof(True, False, "earlier_lock_holders_excluded", None)
+
+
+class ProbeSliceCleanupTests(unittest.TestCase):
+    """Probe cleanup observes the systemctl boundary without native I/O."""
+
+    def test_cleanup_stops_only_probe_chain(self) -> None:
+        from runtime.platform.linux_systemd import LinuxSystemdBackend
+
+        leaf = "happyranch-probe-123-abcd.slice"
+        parent = "happyranch-probe-123.slice"
+        root = "happyranch-probe.slice"
+        chain = [leaf, parent, root]
+        cases = (
+            ("default", {}, leaf, chain),
+            ("custom", {"slice_name": "happyranch-qa.slice"}, leaf, chain),
+            ("unrelated", {"slice_name": "unrelated.slice"}, leaf, chain),
+            ("non_probe", {}, "unrelated.slice", []),
+            ("shared_parent", {}, "happyranch.slice", []),
+            ("prefix_lookalike", {}, "happyranch-probes-123-abcd.slice", []),
+            ("wrong_suffix", {}, "happyranch-probe-123-abcd.scope", []),
+            ("probe_root", {"slice_name": "unrelated.slice"}, root, [root]),
+            ("probe_parent", {"slice_name": "happyranch-qa.slice"}, parent, [parent, root]),
+            ("own_leaf", {"slice_name": leaf}, leaf, []),
+            ("own_parent", {"slice_name": parent}, leaf, [leaf]),
+            ("own_root", {"slice_name": root}, leaf, [leaf, parent]),
+        )
+        for case, config, target, expected in cases:
+            with self.subTest(case=case), patch(
+                "runtime.platform.linux_systemd.subprocess.run",
+                return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ) as command, patch(
+                "runtime.platform.linux_systemd.subprocess.Popen",
+                side_effect=AssertionError("probe cleanup must not launch a process"),
+            ):
+                backend = LinuxSystemdBackend(**config)
+                backend._cleanup_probe_slice(target)
+                self.assertEqual(command.call_args_list, [
+                    call(["systemctl", "--user", "stop", unit],
+                        capture_output=True, text=True, timeout=5)
+                    for unit in expected
+                ], f"recorded systemctl calls: {command.call_args_list!r}")
 
 
 class HostCleanupObservationTests(unittest.TestCase):
