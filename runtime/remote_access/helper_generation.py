@@ -231,7 +231,7 @@ class HomeLifecycleClient:
             raise GenerationUnavailable()
         value = self._call('address', None, remaining)
         if (set(value) != {'address'} or type(value['address']) is not str
-                or value['address'] not in ('current', 'changed', 'failed', 'unknown')):
+                or value['address'] not in ('current', 'changed', 'failed', 'unknown', 'refreshing', 'uncertain')):
             raise GenerationUnavailable()
         return value['address']
 

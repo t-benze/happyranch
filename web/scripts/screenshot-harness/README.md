@@ -40,7 +40,7 @@ surfaces such as Work Hours; to capture them, build with
 
 ## Quick start (the worked example)
 
-Linux Main's three host-action cases use the same real-dialog/provider/native-IO
+Linux Main's host-action cases use the same real-dialog/provider/native-IO
 composition in host-action-fixture.tsx. From web after locked dependency setup,
 run node scripts/screenshot-harness/host-action-cases.mjs /absolute/task-output/screenshots /absolute/task-output/native-status-wire.json.
 Produce that wire file by setting MAIN_HOST_STATUS_TRACE on the documented
@@ -49,7 +49,7 @@ directly from that actual Main/HostBridge/Status/StatusV2 callback trace.
 HOST_ACTION_CASE_PROOF=1 selects the partial Cancel/Recover, renewal and contextless
 controls for a focused proof. `HOST_ACTION_CASE_FILTER=address-changed,address-current,address-failed,address-unknown,address-stale,address-read-failed`
 selects the read-only home-address notice and quiet-state cases. They assert the
-changed copy, absence of a Refresh button and zero mutations in both locales,
+changed copy, a Refresh button only for fresh changed/uncertain, and zero observation-triggered mutations in both locales,
 including measured 200% text, using the same real dialog composition. The full matrix includes
 EN/zh-CN, both Main themes,
 760×560 with individually measured 2× computed text, 390×844 and 1440×900.
@@ -165,3 +165,10 @@ await modeCProp({
   downloadable deliverables under the [Shared Artifacts contract](../../../docs/agent-guides/contracts/shared-artifacts.md).
 - This is dev/test **tooling**, not shipped app code. It touches nothing under
   `protocol/`, the permission model, auth, or the DB schema.
+
+PR3's six retained cases are `refresh-changed`, `refresh-pending`,
+`refresh-rolled-back`, `refresh-uncertain`, `refresh-refreshing`, `refresh-current`.
+Select them with HOST_ACTION_CASE_FILTER (comma-separated). They capture 72 images:
+EN/zh-CN × light/dark × 760×560 at measured 200% text, 390×844 and 1440×900.
+The current result requires a fresh current+ready read; Create invite is a separate
+user click and retains the existing native Copy boundary. No receipt implies success.

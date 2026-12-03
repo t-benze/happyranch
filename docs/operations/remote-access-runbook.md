@@ -517,8 +517,10 @@ excluded from IPv4 selection. Down/loopback refusals remain unchanged. No metric
 ranking, device-name/type filter, interface-address fallback or supplied address
 is accepted.
 Port preflight precedes all publication. Unchanged address/config reruns are
-idempotent; a changed address refuses `address-changed` pending future
-RefreshHomeAddress. Publication is receipt-last; missing members or pending
+idempotent; a changed address still refuses `address-changed` in this inert path.
+Use the separately delivered [Refresh home address action](#pr3--linux-refresh-home-address)
+for authenticated refresh; do not rerun inert publication to change the address.
+Publication is receipt-last; missing members or pending
 residue refuse without automatic repair. Cleanup rechecks each digest/custody
 before deletion; a crash with a partial pair and retained receipt also refuses.
 Preparation invokes the fixed root-run materializer through the existing command
@@ -668,11 +670,19 @@ inventory (component set), quiescence (stopped services), timeout, or unknown.
 Legacy owner-binding errors map to owner; absent/malformed categories map to
 unknown. No host metadata or secret is included.
 
-The CLI's accepted-only ReplaceFailed call still reports `outcomeUnknown` at its
-original 482-second deadline even when closure completed earlier: the helper's
-private result and slot release are not a terminal client receipt. Inspect the
+The CLI's ReplaceFailed call first receives admission-only `accepted`, then
+waits on the original bus for its authenticated, method/serial/helper-owner
+correlated `LifecycleCompleted` receipt. Within the original 480-second cutoff
+(482-second caller fallback), a completed receipt returns
+`replaceFailedCompleted`, recovery `refresh`, exit 0; a known failed receipt
+returns `lifecycleFailed` with category `failed`, `refused` or `partial_cleanup`,
+recovery `nativeRecovery`, exit 1. An uncertain or category-free failure, or a
+lost, invalid or late receipt, retains `outcomeUnknown` / `nativeRecovery`, exit 1.
+All these results retain effect `unknown`; check status even after completion.
+No polling or automatic retry follows. After an unknown result, inspect the
 existing closure witness and then status; do not replay solely because the
-admission-only call ended unknown.
+call ended unknown. Private worker results and slot release alone are not a
+terminal client receipt.
 
 The root-owned socket is `/run/happyranch-release-verifier/control.sock`, mode
 0660 root:happyranch, under a root-owned 0755 directory. Only the closed
@@ -1211,3 +1221,28 @@ real Headscale or systemd acceptance is claimed. See the remote-access contract'
 Citations removed from the body, with the section they supported:
 
 - `THR-097` — HappyRanch Remote Access — Self-Hosted headscale + DERP Runbook (original line 3).
+
+### PR3 — Linux Refresh home address
+
+Linux Main v2 `host.refreshHomeAddress` takes exact `{}` and calls the existing
+zero-input RefreshHomeAddress. Native confirmation defaults to Cancel and explains
+brief disconnects, invalidated unused invites and preserved approved devices before
+fresh existing polkit authorization. The controlling-terminal CLI is
+`happyranch connection host refresh-home-address`, default No (`Continue? [y/N] `).
+Its original cutoff/deadline is 480/482 seconds (122-second admission).
+Only Refresh accepts lifecycleFailed/rolled_back; it says the old address was kept.
+Completed, refused, uncertain/lost reply and declined attempts re-read status;
+receipts alone never prove address success and never automatically replay Refresh.
+
+Fresh known changed/uncertain offers remain reachable with unavailable connector,
+unknown invite or unverified setup. Current/failed/unknown/stale/refreshing do not
+offer Refresh. Fresh current + ready permits a separate Create invite, then the
+existing native Copy flow. Retained unsettled holders show refreshing/Check again;
+if the refresh was stopped on this boot, restart this computer. A settled interrupted
+or current terminal result with admission still closed shows uncertain and offers a
+new deliberate Refresh. Safe-custody corrupt admission is recoverable for a current
+terminal result; unsafe/corrupt authoritative records never offer recovery. Never
+delete/chmod records or use Disable to escape the fence. Inert publication remains
+inert. See the remote-access contract's PR3 section for the read-only custody and
+freshness predicates. Mac C19 on a Mac, installed system prompts and the real-network
+session remain NOT RUN qualification, separate from synthetic source evidence.

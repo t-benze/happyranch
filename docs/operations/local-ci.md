@@ -4729,8 +4729,11 @@ I5a exposes all seven existing lifecycle/invite methods through public helper
 dispatch and introspection, preserving the fixed admission/auth/slot/audit gates.
 The managed-admission reconcile fixture now supplies temporary custodied home
 configs and its private control listener so the real foreground admission executes
-before the unchanged incomplete-cleanup assertions. Linux CLI/bridge wiring remains
-I5b/I5c; RefreshHomeAddress has no helper method and is deferred to B13.
+before the unchanged incomplete-cleanup assertions. At the I5a milestone,
+Linux CLI/bridge wiring was still I5b/I5c work and RefreshHomeAddress had no helper
+method. B13 now supplies that method; PR3 supplies its Linux Main and
+controlling-terminal CLI consumers. Installed prompts, real network and Mac
+qualification remain NOT RUN; source verification does not establish them.
 
 The slice 3b-1 token-reader sub-part uses the existing standalone venue:
 `uv run --frozen pytest scripts/test_installer_token_custody.py -v --tb=short`.

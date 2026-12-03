@@ -348,6 +348,181 @@ def _holder_digest(io: ManagedInstaller) -> str | None:
     return None if record is None else _hash(_json(record))
 
 
+def _address_recovery_status(io: ManagedInstaller, uid: int) -> str | None:
+    """Display retained recovery without entering mutation admission or locking.
+
+    Keep pinned parents and every consulted leaf stable through the observation.
+    Pending bytes prove custody only; the final journal and original holder own
+    the recovery predicate. No PID/free-lock inference and no retirement here.
+    """
+    from runtime.remote_access.home_activation import HomeActivationStore
+    with ExitStack() as stack:
+        checks: list[Callable[[], None]] = []
+        def parent(relative: str) -> int:
+            descriptor, check = stack.enter_context(io._publication_parent(relative))
+            checks.append(check)
+            return descriptor
+
+        def leaf(directory: int, name: str, *, owners: tuple, modes: tuple,
+                 maximum: int) -> bytes | None:
+            try:
+                before = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                def absent() -> None:
+                    try:
+                        os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    except FileNotFoundError:
+                        return
+                    raise RefreshRefused()
+                checks.append(absent)
+                return None
+            if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                    or (before.st_uid, before.st_gid) not in owners
+                    or stat.S_IMODE(before.st_mode) not in modes or before.st_size > maximum):
+                raise RefreshRefused()
+            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                                 dir_fd=directory)
+            with os.fdopen(descriptor, 'rb') as stream:
+                if _signature(os.fstat(stream.fileno())) != _signature(before):
+                    raise RefreshRefused()
+                data = stream.read(maximum + 1)
+                if len(data) != before.st_size or _signature(os.fstat(stream.fileno())) != _signature(before):
+                    raise RefreshRefused()
+            def unchanged() -> None:
+                if _signature(os.stat(name, dir_fd=directory, follow_symlinks=False)) != _signature(before):
+                    raise RefreshRefused()
+            unchanged()
+            checks.append(unchanged)
+            return data
+
+        try:
+            journal_parent = parent(DIRECTORY)
+        except FileNotFoundError:
+            # A pristine installation has no refresh records or fence.
+            if home_refresh_fence.CeremonyFence(root=io.root, root_owner=io.root_owner).read() is not None:
+                raise RefreshRefused()
+            return None
+        for name, maximum in ((NAME, 65536), (_HOLDER_NAME, 4096)):
+            leaf(journal_parent, name, owners=(io.root_owner,), modes=(0o600,), maximum=maximum)
+            leaf(journal_parent, '.' + name + '.pending', owners=(io.root_owner,),
+                 modes=(0o600,), maximum=maximum)
+        record, holder = read_record(io), _holder_record(io)
+        _refresh_pending(io)
+        if record is not None and record['uid'] != uid:
+            raise RefreshRefused()
+        if holder is None and record is not None:
+            raise RefreshRefused()
+        observed_boot = None
+        if holder is not None and holder['state'] == 'running':
+            if 'boot_id' not in holder:
+                raise RefreshRefused()
+            observed_boot = _boot_id(io)  # Missing/malformed boot supplies no safe offer.
+        settled = _holder_settled(io, record, holder, legacy=True)
+        if holder is not None and holder['state'] == 'settled' and not settled:
+            raise RefreshRefused()
+        answer = None
+        if not settled:
+            answer = 'refreshing'
+        elif record is not None:
+            config_parent = parent('etc/happyranch')
+            marker = leaf(config_parent, home_refresh_fence.MARKER, owners=(io.root_owner,),
+                          modes=(0o644,), maximum=1024)
+            pending_marker = leaf(config_parent, '.' + home_refresh_fence.MARKER + '.pending',
+                                  owners=(io.root_owner,), modes=(0o644,), maximum=1024)
+            if ((marker is not None and marker != home_refresh_fence._REQUIRED)
+                    or (pending_marker is not None and not home_refresh_fence._REQUIRED.startswith(pending_marker))):
+                raise RefreshRefused()
+            admission = pending_admission = None
+            try:
+                fence_parent = parent(home_refresh_fence.DIRECTORY)
+            except FileNotFoundError:
+                pass  # First closure may not have created its directory yet.
+            else:
+                if stat.S_IMODE(os.fstat(fence_parent).st_mode) != 0o755:
+                    raise RefreshRefused()
+                admission = leaf(fence_parent, home_refresh_fence.RECORD, owners=(io.root_owner,),
+                                 modes=(0o644,), maximum=1024)
+                pending_admission = leaf(fence_parent, '.' + home_refresh_fence.RECORD + '.pending',
+                                         owners=(io.root_owner,), modes=(0o644,), maximum=1024)
+                if marker is None and pending_marker is None:
+                    raise RefreshRefused()
+            for path, item in record['members'].items():
+                relative, name = path.lstrip('/').rsplit('/', 1)
+                directory = parent(relative)
+                data = leaf(directory, '.refresh-' + record['operation_id'] + '-' + name,
+                            owners=(io.root_owner, tuple(item['owner'])), modes=(0o600, item['mode']), maximum=65536)
+                if data is not None and not any(_bytes(item[key]).startswith(data)
+                        for key in ('old', 'new') if item[key] is not None):
+                    raise RefreshRefused()
+            custody = record['renewal_custody']
+            if custody is not None:
+                staging = parent(headscale.HOME_CA)
+                if (list(_signature(os.fstat(staging))[:5]) != custody['directory']
+                        or any(list(_signature(os.stat(name, dir_fd=staging, follow_symlinks=False))) != custody[name]
+                               for name in ('ca.pem', 'ca.key'))):
+                    raise RefreshRefused()
+                names = set()
+                with os.scandir(staging) as entries:
+                    for entry in entries:
+                        names.add(entry.name)
+                        if len(names) > 8:
+                            raise RefreshRefused()
+                allowed = {'ca.key', 'ca.pem', 'leaf.key', 'leaf.pem'}
+                if custody['started']:
+                    allowed |= {'.leaf.key.pending', '.leaf.pem.pending'}
+                    allowed |= {'.refresh-' + record['operation_id'] + '-' + n for n in ('leaf.key', 'leaf.pem')}
+                if not {'ca.key', 'ca.pem', 'leaf.key', 'leaf.pem'} <= names or not names <= allowed:
+                    raise RefreshRefused()
+                for name in ('leaf.key', 'leaf.pem'):
+                    if leaf(staging, name, owners=(io.root_owner,), modes=(0o600,), maximum=4096) in (None, b''):
+                        raise RefreshRefused()
+                    leaf(staging, '.' + name + '.pending', owners=(io.root_owner,), modes=(0o600,), maximum=4096)
+                def staging_unchanged() -> None:
+                    if (list(_signature(os.fstat(staging))[:5]) != custody['directory']
+                            or any(list(_signature(os.stat(n, dir_fd=staging, follow_symlinks=False))) != custody[n]
+                                   for n in ('ca.pem', 'ca.key'))):
+                        raise RefreshRefused()
+                    observed = set()
+                    with os.scandir(staging) as entries:
+                        for entry in entries:
+                            observed.add(entry.name)
+                            if len(observed) > 8:
+                                raise RefreshRefused()
+                    if observed != names:
+                        raise RefreshRefused()
+                checks.append(staging_unchanged)
+            leaf(journal_parent, ACTIVATION_PATH.rsplit('/', 1)[1], owners=(io.root_owner,),
+                 modes=(0o600,), maximum=65536)
+            receipt = HomeActivationStore(root=io.root, root_owner=io.root_owner).current()
+            if receipt is not None and receipt.release_uid != uid:
+                raise RefreshRefused()
+            if record['phase'] not in _TERMINAL:
+                if admission is not None:
+                    home_refresh_fence._decode(admission)
+                answer = 'uncertain'
+            elif receipt is not None:
+                target = 'new' if record['phase'] == 'committed' else 'old'
+                if receipt.to_bytes() == _bytes(record['members'][ACTIVATION_PATH][target]):
+                    try:
+                        fence = home_refresh_fence._decode(admission) if admission is not None else None
+                    except (ValueError, TypeError, UnicodeError):
+                        fence = None  # Safe custody, corrupt payload: accepted R1.
+                    if (marker is None or pending_marker is not None or pending_admission is not None
+                            or fence is None or fence['state'] != 'open'
+                            or fence['operation_id'] != record['operation_id']
+                            or fence['generation'] != receipt.activation_generation):
+                        answer = 'uncertain'
+            if HomeActivationStore(root=io.root, root_owner=io.root_owner).current() != receipt:
+                raise RefreshRefused()
+        if read_record(io) != record or _holder_record(io) != holder:
+            raise RefreshRefused()
+        if observed_boot is not None and _boot_id(io) != observed_boot:
+            raise RefreshRefused()
+        for check in checks:
+            check()
+        return answer
+
+
 def original_settled(io: ManagedInstaller, uid: int) -> bool:
     """Read-only slot proof; never a terminal outcome or recovery authority."""
     try:

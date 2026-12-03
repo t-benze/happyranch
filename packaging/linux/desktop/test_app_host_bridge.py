@@ -101,9 +101,11 @@ class MainHostTests(unittest.TestCase):
         pairs = [('host.cancelInvite', 'CancelInvite', 'cancelInviteCompleted'),
                  ('host.retryPolicyRenewal', 'RetryPolicyRenewal', 'policyRenewalCompleted'),
                  ('host.recoverInvite', 'RecoverInvite', 'recoverInviteCompleted'),
-                 ('host.replaceFailed', 'ReplaceFailed', 'replaceFailedCompleted')]
+                 ('host.replaceFailed', 'ReplaceFailed', 'replaceFailedCompleted'),
+                 ('host.refreshHomeAddress', 'RefreshHomeAddress', 'refreshHomeAddressCompleted')]
         for command, method, code in pairs:
-            for category in (None, 'failed', 'refused', 'partial_cleanup', 'uncertain'):
+            for category in ((None, 'refused', 'rolled_back', 'uncertain') if method == 'RefreshHomeAddress'
+                             else (None, 'failed', 'refused', 'partial_cleanup', 'uncertain')):
                 with self.subTest(command=command, category=category):
                     bridge, bus, _ = self.main_bridge()
                     replies = self.call(command)
@@ -112,8 +114,8 @@ class MainHostTests(unittest.TestCase):
                     self.assertTrue(bridge.busy)
                     self.assertIs(bridge.client.model.host_prompt_document, self.app)
                     observer = bridge.enable_observer
-                    self.assertEqual(observer.deadline - observer.started, 482 if method == 'ReplaceFailed' else 122)
-                    self.assertEqual(observer.cutoff - observer.started, 480 if method == 'ReplaceFailed' else 120)
+                    self.assertEqual(observer.deadline - observer.started, 482 if method in ('ReplaceFailed', 'RefreshHomeAddress') else 122)
+                    self.assertEqual(observer.cutoff - observer.started, 480 if method in ('ReplaceFailed', 'RefreshHomeAddress') else 120)
                     data = dict(method=method, correlation=dict(serial=17, owner=':1.100'),
                                 outcome='completed' if category is None else 'failed')
                     if category is not None:
@@ -169,37 +171,40 @@ class MainHostTests(unittest.TestCase):
                 self.handlers[event] = callback
             def response(self, value):
                 self.handlers['response'](self, value)
-        for locale in ('en', 'zh-CN'):
-            for answer in (False, True, 'retired'):
-                with self.subTest(locale=locale, answer=answer):
-                    bridge, bus, _ = self.main_bridge()
-                    bridge.tr = bridge.client.tr = lambda en, zh: zh if locale == 'zh-CN' else en
-                    bridge.client.Gtk = SimpleNamespace(Dialog=Widget, Label=Widget,
-                        ResponseType=SimpleNamespace(CANCEL=0, OK=1))
-                    bridge.client.parent = self.app.view.get_toplevel()
-                    bridge.client.dialog = lambda *args: ClientUI.dialog(bridge.client, *args)
-                    replies = self.call('host.replaceFailed')
-                    dialog = bridge.client.prompt
-                    self.assertEqual(bus.calls, [])
-                    self.assertTrue(bridge.busy)
-                    self.assertEqual(dialog.default, 0)
-                    self.assertEqual(dialog.buttons[0], ('取消' if locale == 'zh-CN' else 'Cancel', 0))
-                    self.assertEqual(dialog.text,
-                        '替换失败的远程访问设置；现有配对将丢失' if locale == 'zh-CN' else
-                        'Replace failed remote access; existing pairings will be lost')
-                    if answer == 'retired':
-                        bridge.detach(self.app)
-                    dialog.response(1 if answer is True else 0)
-                    self.drain()
-                    self.assertEqual([call[3] for call in bus.calls], ['ReplaceFailed'] if answer is True else [])
-                    if answer is False:
-                        self.assertEqual(replies, [(False, dict(code='permissionDenied', effect='none', recovery='nativePermission'))])
-                    if answer is True:
-                        self.assertEqual(bus.calls[0][7], 122000)
+        for method in ('ReplaceFailed', 'RefreshHomeAddress'):
+            for locale in ('en', 'zh-CN'):
+                for answer in (False, True, 'retired'):
+                    with self.subTest(locale=locale, answer=answer):
+                        bridge, bus, _ = self.main_bridge()
+                        bridge.tr = bridge.client.tr = lambda en, zh: zh if locale == 'zh-CN' else en
+                        bridge.client.Gtk = SimpleNamespace(Dialog=Widget, Label=Widget,
+                            ResponseType=SimpleNamespace(CANCEL=0, OK=1))
+                        bridge.client.parent = self.app.view.get_toplevel()
+                        bridge.client.dialog = lambda *args: ClientUI.dialog(bridge.client, *args)
+                        replies = self.call('host.refreshHomeAddress' if method == 'RefreshHomeAddress' else 'host.replaceFailed')
+                        dialog = bridge.client.prompt
+                        self.assertEqual(bus.calls, [])
+                        self.assertTrue(bridge.busy)
+                        self.assertEqual(dialog.default, 0)
+                        self.assertEqual(dialog.buttons[0], ('取消' if locale == 'zh-CN' else 'Cancel', 0))
+                        self.assertEqual(dialog.text,
+                            ('远程设备会短暂断开。尚未使用的邀请将失效。已批准的设备仍会保持批准状态。' if locale == 'zh-CN' else
+                             'Remote devices will disconnect briefly. Unused invites will stop working. Approved devices will stay approved.') if method == 'RefreshHomeAddress' else
+                            '替换失败的远程访问设置；现有配对将丢失' if locale == 'zh-CN' else
+                            'Replace failed remote access; existing pairings will be lost')
+                        if answer == 'retired':
+                            bridge.detach(self.app)
+                        dialog.response(1 if answer is True else 0)
+                        self.drain()
+                        self.assertEqual([call[3] for call in bus.calls], [method] if answer is True else [])
+                        if answer is False:
+                            self.assertEqual(replies, [(False, dict(code='permissionDenied', effect='none', recovery='nativePermission'))])
+                        if answer is True:
+                            self.assertEqual(bus.calls[0][7], 122000)
 
     def test_main_actions_admission(self):
         bridge, bus, desktop = self.main_bridge()
-        for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite', 'host.replaceFailed'):
+        for command in ('host.cancelInvite', 'host.retryPolicyRenewal', 'host.recoverInvite', 'host.replaceFailed', 'host.refreshHomeAddress'):
             for data in (' { }', '{"schema":2}', 'null', '[]', '{"x":1,"x":2}', '{', '"{}"', ' ' * 1025):
                 with self.subTest(command=command, data=data[:24]):
                     self.assertEqual(self.call(command, data), [(False, dict(code='invalidRequest', effect='none', recovery='refresh'))])
@@ -303,6 +308,21 @@ class MainHostTests(unittest.TestCase):
             self.assertEqual(result[0][1]["inviteState"], expected_state)
             self.assertEqual(result[0][1]["expiresAt"], datetime.fromtimestamp(expiry, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 if expected_state == "issued" else None)
+        for setup in ('ready', 'setup_unverified', 'runtime_unavailable', 'partial_cleanup'):
+            for address in ('changed', 'uncertain', 'refreshing', 'current', 'failed', 'unknown'):
+                bus.snapshot = dict(phase='ready' if setup == 'ready' else 'failed', ready=setup == 'ready',
+                                    devices=[], pending=None, selected=None)
+                bus.status_detail = dict(version=2, **{name: dict(state='unknown', age_seconds=None)
+                    for name in ('setup', 'runtime', 'invite', 'address', 'policy', 'cleanup')})
+                bus.status_detail['invite']['deadline_utc_seconds'] = None
+                bus.status_detail['setup'] = dict(state=setup, age_seconds=0)
+                bus.status_detail['address'] = dict(state=address, age_seconds=0 if address != 'unknown' else None)
+                result = self.call('host.status')
+                self.drain()
+                expected = result[0][1]
+                self.assertEqual(expected['setup'], setup)
+                self.assertEqual(expected.get('addressState'), address if address != 'unknown' else None)
+                traces.append(dict(case='address-'+setup+'-'+address, raw=self.wire[-1][1], expected=expected))
         target = os.environ.get("MAIN_HOST_STATUS_TRACE")
         if target:
             Path(target).write_text(json.dumps(traces, ensure_ascii=False, indent=2) + "\n")

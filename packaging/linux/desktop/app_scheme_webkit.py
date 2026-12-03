@@ -227,7 +227,7 @@ APP_PAGE = r"""(() => {
     const empty = ['app.status','app.relaunch','client.status','client.acceptInvite','client.retry',
       'client.savedComputers','client.cancelAttempt','client.commitSwitch','client.disconnect',
       'client.health','client.retrySave','host.status','host.enable','host.turnOff','host.createInvite',
-      'host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite','host.replaceFailed',
+      'host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite','host.replaceFailed','host.refreshHomeAddress',
       'host.approveDevice','host.rejectDevice','host.nextDevice','host.revokeDevice'];
     let args;
     // Native owns closed parsing, including duplicate-key detection. Preserve
@@ -284,7 +284,7 @@ APP_RELAY = r"""(() => {
   const localeReplies = [];
   const enableReplies = [];
   const hostCalls = new Set();
-  const mainHostActions = ['host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite','host.replaceFailed'];
+  const mainHostActions = ['host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite','host.replaceFailed','host.refreshHomeAddress'];
   let enableEpoch = 0, enableContext = null, hostObservation = 0;
   const send = item => {
     if (admitted) return native.postMessage(JSON.stringify({token, ...item}));
@@ -368,7 +368,7 @@ APP_RELAY = r"""(() => {
         'client.retry','client.savedComputers','client.connectSaved','client.cancelAttempt',
         'client.commitSwitch','client.disconnect','client.health','client.removeSaved','client.retrySave',
         'host.status','host.enable','host.turnOff','host.createInvite','host.approveDevice','host.rejectDevice',
-        'host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite','host.replaceFailed',
+        'host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite','host.replaceFailed','host.refreshHomeAddress',
         'host.nextDevice','host.revokeDevice','app.ownersChanged','app.locale.set',
         'local.status','local.start','local.stop','local.restart','local.keepRunning.set',
         'local.repair','local.turnOff','local.update.status'].includes(item.command) || typeof item.data !== 'string'
@@ -432,7 +432,8 @@ APP_RELAY = r"""(() => {
             && ['residue','owner','provenance','custody','inventory','quiescence','timeout','status_unavailable',
               'invite_rate_limited','unverified','not_applicable'].includes(detail.category))
           || (categorized && detail.code === 'lifecycleFailed' && detail.effect === 'unknown'
-            && detail.recovery === 'nativeRecovery' && ['failed','refused','partial_cleanup'].includes(detail.category))
+            && detail.recovery === 'nativeRecovery' && (['failed','refused','partial_cleanup'].includes(detail.category)
+              || (item.command === 'host.refreshHomeAddress' && detail.category === 'rolled_back')))
           || (plain && ['outcomeUnknown','documentChanged','unavailable'].includes(detail.code)
             && detail.effect === 'unknown' && detail.recovery === 'nativeRecovery');
         raw = JSON.stringify(known ? detail : {code:'outcomeUnknown',effect:'unknown',recovery:'nativeRecovery'});
@@ -922,7 +923,7 @@ class AppScheme:
                         if protocol is None:
                             detail = dict(code="unavailable", effect="none", recovery="refresh")
                         elif detail is not None:
-                            protocol.error(detail)
+                            protocol.error(detail, command)
                         else:
                             result = protocol.result(command, {"schema": 2, "command": command, **result})
                     except (ValueError, TypeError, KeyError, UnicodeError):

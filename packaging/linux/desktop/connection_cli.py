@@ -17,20 +17,22 @@ FIREWALL_MESSAGES = {'likely_blocked': 'The home computer’s firewall probably 
 METHODS = {"status": "Status", "devices": "Status", "next-device": "NextDevice",
            "approve-device": "ApprovePending", "reject-device": "RejectPending", "revoke-device": "RevokeSelected",
            "enable": "Enable", "turn-off": "Disable", "create-invite": "IssueInvite",
-           "cancel-invite": "CancelInvite", "replace-failed": "ReplaceFailed",
+           "refresh-home-address": "RefreshHomeAddress", "cancel-invite": "CancelInvite", "replace-failed": "ReplaceFailed",
            "recover-invite": "RecoverInvite", "retry-policy-renewal": "RetryPolicyRenewal"}
 MUTATIONS = contract.HOST_MUTATIONS | contract.CLI_LIFECYCLE_TIMEOUTS.keys()
 
 
 class ClosedError(Exception):
     def __init__(self, code: str = "unavailable", effect: str = "none", recovery: str = "nativeRecovery",
-                 category: str | None = None) -> None:
+                 category: str | None = None, method: str | None = None) -> None:
         self.value = dict(code=code, effect=effect, recovery=recovery)
         if code == "hostStateUnrecognized":
             self.value['category'] = category if category in contract.HOST_STATE_CATEGORIES and category != 'unknown' else 'unverified'
         elif code in ("enablePreparationFailed", 'turnOffFailed', 'lifecycleFailed'):
             categories = (contract.PREPARATION_CATEGORIES if code == 'enablePreparationFailed'
-                          else contract.DISABLE_CATEGORIES if code == 'turnOffFailed' else contract.CLI_FAILURE_CATEGORIES)
+                          else contract.DISABLE_CATEGORIES if code == 'turnOffFailed'
+                          else contract.CLI_FAILURE_CATEGORIES | {'rolled_back'} if method == 'RefreshHomeAddress'
+                          else contract.CLI_FAILURE_CATEGORIES)
             if (type(category) is str and category in categories
                     and effect == "unknown" and recovery == "nativeRecovery"):
                 self.value['category'] = category
@@ -55,8 +57,12 @@ class Terminal:
     def say(self, text: str) -> None:
         print(text, file=self.stream, flush=True)
 
-    def confirm_replace(self) -> bool:
-        self.say("Replace failed remote access; existing pairings will be lost")
+    def confirm_replace(self, *, refresh: bool = False) -> bool:
+        if refresh:
+            self.say("Refresh home address / 刷新家庭地址")
+        self.say("Remote devices will disconnect briefly. Unused invites will stop working. Approved devices will stay approved.\n"
+                 "远程设备会短暂断开。尚未使用的邀请将失效。已批准的设备仍会保持批准状态。\n是否继续？[y/N]（默认否）"
+                 if refresh else "Replace failed remote access; existing pairings will be lost")
         print("Continue? [y/N] ", end="", file=self.stream, flush=True)
         if not select.select([self.input_fd], [], [], 120)[0]:
             return False
@@ -116,7 +122,7 @@ class Host:
             category = code.get('category') if type(code) is dict else None
             code = code['code'] if type(code) is dict else code
             raise ClosedError(code, effect, "nativeRecovery" if effect == "unknown" else
-                              "nativePermission" if code == "permissionDenied" else "refresh", category)
+                              "nativePermission" if code == "permissionDenied" else "refresh", category, method)
         return result
 
     def close(self) -> None:
@@ -167,6 +173,37 @@ def no_change() -> dict:
                 expiresAt=None, host=None, client=None)
 
 
+def refresh_guidance(receipt: dict) -> None:
+    if receipt.get('category') == 'rolled_back':
+        message = "The old address was kept. You can try refreshing again. 已保留原地址。你可以再次尝试刷新。"
+    elif receipt.get('effect') == 'none':
+        message = "Refresh did not start. No change was made. 刷新未开始。未做任何更改。"
+    elif receipt.get('category') == 'refused':
+        message = "The address could not be refreshed. Check the current status before trying again. 无法刷新地址。请先检查当前状态，再重试。"
+    else:
+        message = "Could not confirm the result. Check the current status before trying again. 无法确认结果。请先检查当前状态，再重试。"
+    print(message, file=sys.stderr)
+
+
+def refresh_status(host: Host | None) -> None:
+    try:
+        status = host.request('Status') if host is not None else None
+        if status is None or status.get('observation') != 'known':
+            raise ValueError()
+        address = status.get('addressState')
+        if address == 'current' and status.get('setup') == 'ready':
+            message = "The home address is up to date. Create a new invite and copy it to your remote device. 家庭地址已是最新。请创建新邀请，并复制到远程设备。"
+        elif address == 'uncertain':
+            message = "The last refresh did not finish. Refresh the home address again. 上次刷新未完成。请再次刷新家庭地址。"
+        elif address == 'refreshing':
+            message = "The last refresh has not finished. Check again. If it was stopped, restart this computer. 上次刷新尚未结束。请重新检查。如果刷新被中止，请重启这台电脑。"
+        else:
+            message = "Check the current status before trying again. 请先检查当前状态，再重试。"
+        print(message, file=sys.stderr)
+    except Exception:
+        refresh_guidance({'effect': 'unknown'})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=METHODS)
@@ -176,10 +213,18 @@ def main() -> int:
     try:
         if method in MUTATIONS and not desktop_available():
             raise ClosedError(recovery="nativePermission")
-        if method in ("IssueInvite", "ReplaceFailed"):
+        if method in ("IssueInvite", "ReplaceFailed", "RefreshHomeAddress"):
             terminal = Terminal()
-            if method == "ReplaceFailed" and not terminal.confirm_replace():
+            if method in ("ReplaceFailed", "RefreshHomeAddress") and not (terminal.confirm_replace(refresh=True)
+                    if method == "RefreshHomeAddress" else terminal.confirm_replace()):
                 print(json.dumps(no_change()))
+                if method == "RefreshHomeAddress":
+                    refresh_guidance(no_change())
+                    try:
+                        host = Host()
+                        refresh_status(host)
+                    except Exception:
+                        refresh_guidance({'effect': 'unknown'})
                 return 0
         host = Host()
         host.terminal = terminal
@@ -187,6 +232,8 @@ def main() -> int:
         if result.get('firewallWarning') in FIREWALL_MESSAGES:
             print(FIREWALL_MESSAGES[result['firewallWarning']] + ' Category: ' + result['firewallWarning'] + '.', file=sys.stderr)
         print(json.dumps(result, ensure_ascii=True))
+        if method == "RefreshHomeAddress":
+            refresh_status(host)
         return 0
     except ClosedError as error:
         if error.value.get('category') == 'invite_rate_limited' and error.value['effect'] == 'none':
@@ -202,6 +249,9 @@ def main() -> int:
             print("Remote access files or the release runtime owner could not be verified. "
                   "Check the local installation. Category: " + error.value['category'] + ".", file=sys.stderr)
         print(json.dumps(error.value))
+        if method == "RefreshHomeAddress":
+            refresh_guidance(error.value)
+            refresh_status(host)
         return 1
     except (Exception, KeyboardInterrupt):
         # No backend diagnostic, identity or private field may escape.
@@ -209,6 +259,8 @@ def main() -> int:
             print('{"code":"outcomeUnknown","effect":"unknown","recovery":"nativeRecovery"}')
         else:
             print('{"code":"unavailable","effect":"none","recovery":"nativeRecovery"}')
+        if method == "RefreshHomeAddress":
+            refresh_status(host)
         return 1
     finally:
         if host is not None:

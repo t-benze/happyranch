@@ -17,6 +17,15 @@ const cases = [];
 for (const addressState of ['current','changed','failed','unknown','stale']) cases.push({
   name:'address-'+addressState,snapshot:{addressState},mode:'address',
 });
+cases.push(
+  {name:'refresh-changed',snapshot:{addressState:'changed',setup:'setup_unverified',runtime:'offline',inviteState:'unknown'},mode:'address'},
+  {name:'refresh-pending',snapshot:{addressState:'changed'},command:'host.refreshHomeAddress',mode:'pending'},
+  {name:'refresh-rolled-back',snapshot:{addressState:'changed'},command:'host.refreshHomeAddress',mode:'outcome',outcome:'lifecycleFailed',category:'rolled_back'},
+  {name:'refresh-uncertain',snapshot:{addressState:'uncertain',setup:'runtime_unavailable',runtime:'offline',inviteState:'unknown'},mode:'address'},
+  {name:'refresh-refreshing',snapshot:{addressState:'refreshing',setup:'setup_unverified',runtime:'offline',inviteState:'unknown'},mode:'address'},
+  {name:'refresh-after-unknown',snapshot:{addressState:'changed',inviteState:'issued',expiresAt:'2099-01-01T00:00:00Z'},command:'host.cancelInvite',mode:'outcome',outcome:'outcomeUnknown',after:{addressState:'uncertain',setup:'setup_unverified',inviteState:'unknown',expiresAt:null}},
+  {name:'refresh-current',snapshot:{addressState:'changed'},command:'host.refreshHomeAddress',mode:'final',after:{addressState:'current',setup:'ready',inviteState:'none'}},
+);
 const active = {inviteState:'issued',expiresAt:'2099-01-01T00:00:00Z'};
 cases.push({name:'address-read-failed',snapshot:{...active,addressState:'changed'},mode:'address',readFailed:true});
 const actions = [
@@ -102,7 +111,8 @@ async function browserCase(page, input) {
     const notice=host.getByText(copy,{exact:true});
     if(input.snapshot.addressState==='changed')await notice.waitFor();
     else if(await notice.count())throw Error('Quiet address state rendered the changed notice');
-    await absent('host.refreshHomeAddress');
+    if(['changed','uncertain'].includes(input.snapshot.addressState))await control('host.refreshHomeAddress').waitFor();
+    else await absent('host.refreshHomeAddress');
     if(await countMutations())throw Error('Address observation dispatched a mutation');
   }
   if(input.mode==='predicate') {
@@ -110,7 +120,7 @@ async function browserCase(page, input) {
     if(input.spent)await control('host.recoverInvite').waitFor();else await absent('host.recoverInvite');
   }
   if(input.mode==='no-renewal')await absent('host.retryPolicyRenewal');
-  if(input.mode==='no-new-action')for(const command of ['host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite','host.replaceFailed'])await absent(command);
+  if(input.mode==='no-new-action')for(const command of ['host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite','host.replaceFailed','host.refreshHomeAddress'])await absent(command);
   const perform = async command => {
     await control(command).focus();
     await page.keyboard.press('Enter');
@@ -187,6 +197,16 @@ async function browserCase(page, input) {
     await page.evaluate(refused=>{globalThis.hostActionCase.createRefused=refused;},input.createRefused);
     await control('host.createInvite').focus();await page.keyboard.press('Enter');await tick();
   }
+  if(input.name==='refresh-current') {
+    const copy=input.locale==='zh-CN'?'家庭地址已是最新。请创建新邀请，并复制到远程设备。'
+      :'The home address is up to date. Create a new invite and copy it to your remote device.';
+    await host.getByText(copy,{exact:true}).waitFor();
+    await control('host.createInvite').waitFor();
+    await absent('host.refreshHomeAddress');
+  }
+  if(input.name==='refresh-after-unknown')await control('host.refreshHomeAddress').waitFor();
+  if(input.name==='refresh-rolled-back')await host.getByText(input.locale==='zh-CN'
+    ?'已保留原地址。你可以再次尝试刷新。':'The old address was kept. You can try refreshing again.',{exact:true}).waitFor();
   const mutations=await countMutations();
   const expected=(input.command && input.mode!=='eligible' ? (['second','second-pending','second-final','close-settle'].includes(input.mode)?2:1) : 0)+(input.create?1:0);
   if(mutations!==expected)throw Error('Unexpected mutation ledger: '+mutations+' expected '+expected);

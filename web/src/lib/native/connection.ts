@@ -3,7 +3,7 @@
  * (THR-387 S6-W3; bridge spec §12 "Main document admission").
  *
  * Main admits the v1 `client.*` and `host.*` commands (#1782) plus
- * `client.commitSwitch` and three Main-only v2 host actions. V1 results keep their shapes
+ * `client.commitSwitch` and five Main-only v2 host actions. V1 results keep their shapes
  * (`protocol/native-connection-bridge.v1.json` `$defs`); refusals arrive as
  * the Main error envelope `{code, effect, recovery[, side]}`. The new host
  * actions use separate closed v2 result/error parsers and a document owner.
@@ -45,8 +45,9 @@ export type HostCommand =
   | 'host.revokeDevice'
   | MainHostAction;
 
-export type MainHostAction = 'host.replaceFailed' | 'host.cancelInvite' | 'host.retryPolicyRenewal' | 'host.recoverInvite';
+export type MainHostAction = 'host.refreshHomeAddress' | 'host.replaceFailed' | 'host.cancelInvite' | 'host.retryPolicyRenewal' | 'host.recoverInvite';
 const MAIN_HOST_CODES = {
+  'host.refreshHomeAddress': 'refreshHomeAddressCompleted',
   'host.replaceFailed': 'replaceFailedCompleted',
   'host.cancelInvite': 'cancelInviteCompleted',
   'host.retryPolicyRenewal': 'policyRenewalCompleted',
@@ -173,7 +174,7 @@ export interface ConnectionFailure {
   effect: Effect;
   recovery: Recovery;
   side?: 'host' | 'app' | 'unknown';
-  category?: 'residue' | 'owner' | 'provenance' | 'custody' | 'inventory' | 'quiescence' | 'timeout' | 'status_unavailable' | 'invite_rate_limited' | 'unknown' | 'unverified' | 'not_applicable' | 'turn_off_then_on' | PreparationCategory | 'failed' | 'refused' | 'partial_cleanup';
+  category?: 'residue' | 'owner' | 'provenance' | 'custody' | 'inventory' | 'quiescence' | 'timeout' | 'status_unavailable' | 'invite_rate_limited' | 'unknown' | 'unverified' | 'not_applicable' | 'turn_off_then_on' | PreparationCategory | 'failed' | 'refused' | 'partial_cleanup' | 'rolled_back';
 }
 
 export type PreparationCategory =
@@ -452,7 +453,7 @@ export function parseConnectionFailure(error: unknown): ConnectionFailure {
 }
 
 /** The Main rejections have their own closed v2 contract. */
-export function parseMainHostFailure(raw: unknown): ConnectionFailure {
+export function parseMainHostFailure(raw: unknown, command?: MainHostAction): ConnectionFailure {
   const obj = json(raw);
   if (!closed(obj, ['code', 'effect', 'recovery']) && !closed(obj, ['code', 'effect', 'recovery', 'category'])) return UNKNOWN_FAILURE;
   const categorized = 'category' in obj;
@@ -464,7 +465,8 @@ export function parseMainHostFailure(raw: unknown): ConnectionFailure {
       && oneOf(obj.category, ['residue', 'owner', 'provenance', 'custody', 'inventory', 'quiescence', 'timeout',
         'status_unavailable', 'invite_rate_limited', 'unverified', 'not_applicable']))
     || (categorized && obj.code === 'lifecycleFailed' && obj.effect === 'unknown' && obj.recovery === 'nativeRecovery'
-      && oneOf(obj.category, ['failed', 'refused', 'partial_cleanup']))
+      && (oneOf(obj.category, ['failed', 'refused', 'partial_cleanup'])
+        || (command === 'host.refreshHomeAddress' && obj.category === 'rolled_back')))
     || (!categorized && oneOf(obj.code, ['outcomeUnknown', 'documentChanged', 'unavailable'])
       && obj.effect === 'unknown' && obj.recovery === 'nativeRecovery');
   return known ? obj as unknown as ConnectionFailure : UNKNOWN_FAILURE;
@@ -489,7 +491,7 @@ export interface MainHostActionState {
   cleanupUnknown: boolean;
   revision: number;
   boundaryTime: number;
-  fresh: Pick<HostSnapshot, 'setup' | 'inviteState' | 'expiresAt' | 'canReplaceFailed'> | null;
+  fresh: Pick<HostSnapshot, 'setup' | 'inviteState' | 'expiresAt' | 'canReplaceFailed' | 'addressState'> | null;
 }
 // Main-document lifetime: no dialog state or browser storage can erase an
 // original call, its partial history or its post-terminal observation fence.
@@ -507,7 +509,7 @@ function updateMainHost(patch: Partial<MainHostActionState>): void {
 }
 export function observeMainHost(snapshot: HostSnapshot, revision: number): void {
   if (revision !== mainHostState.revision || mainHostState.pending || snapshot.observation !== 'known') return;
-  updateMainHost({ fresh: { setup: snapshot.setup, inviteState: snapshot.inviteState, expiresAt: snapshot.expiresAt, canReplaceFailed: snapshot.canReplaceFailed },
+  updateMainHost({ fresh: { setup: snapshot.setup, inviteState: snapshot.inviteState, expiresAt: snapshot.expiresAt, canReplaceFailed: snapshot.canReplaceFailed, addressState: snapshot.addressState },
     partialActive: mainHostState.partialActive
     && !['issued', 'recovered', 'none'].includes(snapshot.inviteState) });
 }
@@ -560,7 +562,7 @@ export async function callConnection(command: ConnectionCommand, args: Record<st
     return raw;
   } catch (error) {
     const failure = error instanceof ConnectionRefusal ? error.failure
-      : main ? parseMainHostFailure(error) : parseConnectionFailure(error);
+      : main ? parseMainHostFailure(error, main) : parseConnectionFailure(error);
     if (main) outcome = { command: main, failure };
     throw new ConnectionRefusal(failure);
   } finally {

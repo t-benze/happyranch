@@ -2,7 +2,7 @@
 
 TASK-19975 models three bounded explicit attempts, one native send per intent,
 terminal/deadline settlement, mutation/terminal epochs, retained partial cleanup
-history and newer-read eligibility. The first intent abstracts Cancel or Recover;
+history and newer-read eligibility. This invitation model’s first intent abstracts Cancel or Recover;
 subsequent intents abstract separate Recover clicks. Terminal completion never
 proves key cleanup. Check again and document retirement issue no mutation.
 
@@ -26,4 +26,4 @@ TLC results belong in the task/PR evidence. This finite abstraction does not
 prove Python/React refinement, real clock bounds, authorization freshness,
 key invalidation, grants, network cleanup or live renewal/access.
 Ticks collapse the cutoff and transport margin into one bounded attempt; native
-tests own the exact 120/122-second limits. It adds no runtime dependency or CI gate.
+tests own the exact invitation 120/122-second limits. Refresh is separate: its native owner retains the 480/482-second budget and address predicates. See the existing home-address-refresh model; this invitation model does not verify the Refresh UI. It adds no runtime dependency or CI gate.
