@@ -425,6 +425,11 @@ preserves positive engine-2 visit and source-outer evidence for an actual clean
 receipt; encoding failure with active, surviving, unreadable or missing receipt
 facts produces no positive proof. These cases use the genuine invocation,
 supervisor terminal hook and original outer settlement, with native I/O faked.
+The selection also checks terminal-before-diagnostic and independently committed
+terminal/outer evidence when the later fence or definition read is faulted, plus
+same-byte repeat and conflicting-byte rollback through the genuine invocation.
+Those injected refusals establish ingress isolation; they do not establish the
+separate real history/journal exhaustion acceptance cases.
 The same selection checks maximum legal cleanup-observation cardinalities and
 paths plus large receipt collections against the unchanged native metadata cap.
 The retired Python unit suite, general integration suite, full workflow schema

@@ -907,6 +907,21 @@ THR-404 group 3 scopes initiator dependency observation and delivery/consumption
 to the actual source and all owned runs/batches/wait members/notifications/receipts.
 Generic non-cancel dispatch (including replay) and business hold select the actual
 run/source; full affected sibling replay and all-unfinished scalar H remain.
+Original engine-2 terminal and outer evidence have a narrow exception: the
+keyed proof writer authenticates ownership, the selected running visit, native
+principal/SID and the original invocation, without reading source status,
+definition, history, ancestors or journal and without a shared call meter.
+Terminal proof commits before diagnostics and journal phase writes; outer proof
+commits after the original positive close/release/tracker predicate, before the
+terminal-source fence. Each proof keeps its deterministic key and 16 KiB body
+limit. Identical bytes are a no-op; conflicting bytes refuse and keep the first
+row. Callback identity retains the original LIMIT-2 ambiguity check and hashes
+one bounded carrier in 64 KiB pieces. Terminal retains only its native task and
+run-progress projections; outer adds only evidence. Acceptance, finish and the
+fence keep their full replay and authority checks. Retained engine-1 proof
+writers and source-outer batch selection/publication retain their existing
+transactions. Typed rollback-refusal containment and sweep refinements are
+pending in PR1 Stage1A; this checkpoint does not claim them.
 Consumption still requires actual SID delivery; held/returned wakes and original
 receipt/result replay remain unchanged. The native start callback now stays on
 scoped validation through its initiator tail. Earlier phase timings do not

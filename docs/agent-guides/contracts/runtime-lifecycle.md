@@ -1652,11 +1652,16 @@ count/digest summaries; `survivors == []` remains true only for an actually empt
 collection. The existing 16,384-byte native metadata ceiling is unchanged.
 Encoding errors clear any previous attempt's observation to `None` and are logged.
 They cannot interrupt failed-cleanup handling, reservation terminal settlement or
-the journal phase write: those use the actual full receipt. Engine-2 visit
-and source-outer predicates read a separate small capture taken before encoding:
+the journal phase write: those use the actual full receipt. Original engine-2
+visit terminal evidence commits before capture, diagnostic encoding or journal
+phase writes. It authenticates the live original request/attempt/handle and
+selected visit by key, and encodes only the five stored receipt fields. Its
+transaction reads no source status, ancestors, definition, history or journal;
+it retains the native task/progress projections and original evidence bytes.
+The source-outer predicate reads a separate small capture taken before encoding:
 the current request/attempt, terminal reason, cleanup-error presence and five
 receipt fields (backend, terminal reason, cleanup status, quiescence and survivor
-emptiness). A diagnostic failure alone therefore cannot prevent their positive
+emptiness). A diagnostic failure alone therefore cannot prevent positive
 proof for a clean actual receipt. Unsafe or missing receipts still provide no
 positive proof, and both captures clear any previous attempt first. Retained
 engine-1 and cancellation evidence keep their diagnostic requirements. Cleanup

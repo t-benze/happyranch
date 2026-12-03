@@ -1832,6 +1832,11 @@ class Orchestrator:
 
         def _on_terminal(outcome: Any) -> None:
             invocation = current_invocation()
+            proof_first = False
+            if drafts is not None:
+                # Only this final hook owns visit proof. host_terminal also
+                # runs for interim host retries, which are not session ends.
+                proof_first = drafts.terminal_proof_first(invocation, outcome, expected_request=host_request)
             if invocation is not None:
                 invocation.host_terminal(outcome)
             from runtime.orchestrator.run_step import (
@@ -1842,7 +1847,7 @@ class Orchestrator:
             try:
                 with _defer_root_worktree_batches(self, root_transitions) as delivery:
                     try:
-                        if drafts is not None:
+                        if drafts is not None and not proof_first:
                             drafts.terminal(task_id, agent_name, session_id, outcome, expected_request=host_request)
                     finally:
                         _clear_tracker()

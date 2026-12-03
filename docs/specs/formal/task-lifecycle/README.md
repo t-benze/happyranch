@@ -8,6 +8,41 @@ or merge gate is added.
 
 New risky lifecycle changes must update a model per the [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md).
 
+## Independent sequential visit proofs (PR1 Stage1A)
+
+`SequentialProof.tla` models separate original terminal and outer commits,
+source failure at every boundary, arbitrary repeated fence/accept/finish
+refusals, changing business-read availability and restart at every boundary.
+Only the live original session may create a proof; restart retains committed
+proofs and cannot reconstruct an uncommitted observation. An unsafe receipt or
+foreign identity supplies no proof. Launched acceptance/finish requires both
+proofs; pristine and Held never-launched cancellation retain their separate
+closure. Launch and acceptance require a live source at that operation.
+
+| Model action | Production boundary |
+| --- | --- |
+| TerminalIngress | Orchestrator final terminal hook → `sequential_proof.terminal_proof`, before `TaskInvocation.host_terminal` diagnostic/capture/phase work; interim host retries create no proof |
+| NativeCloseRelease / OuterIngress | Original `settle_live` close/release/tracker gate → `sequential_proof.outer_proof` |
+| Fence / Accept / Finish | Separate post-proof transactions with existing history and authority checks |
+| Restart | Loss of in-memory original owner; no replacement proof producer |
+| RefuseFence / RefuseAccept / RefuseFinish | Rolled-back business operation, stuttering over durable proofs |
+
+Use the pinned TLC recipe below with `SequentialProof` and
+`sequential-proof.cfg`. `sequential-proof-bug.cfg` restores the old prerequisite
+order and must violate `IngressRetained` for a positive original end whose
+business preflight is refused. The safe configuration checks `IngressRetained`,
+`BothProofs`, `NoTerminalAdvance`, `OriginalOnly`, `NoUnsafeProof`, `ProofsPersist`
+and `NoReconstruction` (192 distinct states, depth 10); the old order fails.
+No eventual success is promised when a refusal persists.
+
+Scope: this is a finite visit-ingress abstraction, not proof of Python code or
+database availability. It does not model source-outer batches, native cleanup
+failure, cancellation owners or Python exception containment; those evidence
+obligations remain explicit. A crash before the original commit may lose that
+observation. Refusal stuttering does not claim the pending typed-refusal
+containment implementation has shipped. No CI gate or runtime dependency is
+added.
+
 <a id="sequential-closed-outcome-settlement-u1"></a>
 
 ## Sequential closed-outcome settlement (U1/U2)

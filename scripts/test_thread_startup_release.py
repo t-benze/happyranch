@@ -3803,7 +3803,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
     async def scenario(self, *, workflow: bool = False, fault: bool = False,
                        retry: bool = False, unsafe: str = '', visit_fault: bool | None = None,
                        visit_unsafe: str = '', diagnostic_payload: bool = False,
-                       visit_diagnostic_payload: bool = False) -> Any:
+                       visit_diagnostic_payload: bool = False, visit_inspect: Any = None,
+                       visit_callback: str | None = None) -> Any:
         import asyncio
         from runtime.platform.linux_systemd import _LaunchState
         from runtime.models import TaskRecord
@@ -3821,13 +3822,16 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                     'terminal-session', final_prompt=lambda: spec)
                 invocation.prepare()
                 published, hooks, bodies, ids = [], [], [], []
-                source_before, visit_before = [], []
+                source_before, visit_before, visit_errors, callbacks = [], [], [], []
 
                 def snapshot() -> dict:
                     tables = ('workflow_seq_evidence', 'workflow_seq_runs', 'workflow_seq_visits',
-                        'tasks', 'workflow_seq_events', 'workflow_seq_inbox')
-                    rows = {table: [tuple(row) for row in org.db.execute('SELECT * FROM ' + table + ' ORDER BY 1')]
-                        for table in tables}
+                        'tasks', 'task_results', 'workflow_seq_events', 'workflow_seq_inbox')
+                    rows: dict = {'columns': {}}
+                    for table in tables:
+                        cursor = org.db.execute('SELECT * FROM ' + table + ' ORDER BY 1')
+                        rows['columns'][table] = [column[0] for column in cursor.description]
+                        rows[table] = [tuple(row) for row in cursor]
                     rows['journal'] = invocation.store.row_uncommitted(invocation.task.id)['journal']
                     return rows
 
@@ -3912,16 +3916,31 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
 
                         def visit_terminal(outcome: Any) -> None:
                             visit_before.append(snapshot())
+                            if visit_inspect is not None:
+                                visit_inspect('before', org, visit, outcome, snapshot, stack)
                             if visit_unsafe == 'missing':
                                 outcome = dataclasses.replace(outcome, receipt=None)
                             elif visit_diagnostic_payload:
                                 outcome = dataclasses.replace(outcome,
                                     receipt=dataclasses.replace(outcome.receipt, sample_gaps=(object(),)))
+                            # Mirror the final orchestrator hook. The fallback
+                            # permits this fixture to expose the missing row on
+                            # unchanged base production, before this port exists.
+                            proof_first = False
+                            if hasattr(dispatcher, 'terminal_proof_first'):
+                                proof_first = dispatcher.terminal_proof_first(visit, outcome, expected_request=request)
                             visit.host_terminal(outcome)
-                            dispatcher.terminal(visit.task.id, visit.agent, visit.session_id,
-                                outcome, expected_request=request)
+                            if not proof_first:
+                                dispatcher.terminal(visit.task.id, visit.agent, visit.session_id,
+                                    outcome, expected_request=request)
+                            if visit_inspect is not None:
+                                visit_inspect('after', org, visit, outcome, snapshot, stack)
 
                         def visit_body(_: Any) -> Any:
+                            if visit_callback is not None:
+                                callbacks.append(org.db.admit_task_completion_callback(task_id=visit.task.id,
+                                    agent=visit.agent, session_id=visit.session_id, output_summary=visit_callback,
+                                    confidence_score=85, coding_admission=org.workflow_authority.capture_admission()))
                             if visit_unsafe == 'active':
                                 native.terminal_at = native.clock[0] + 10000.0
                             elif visit_unsafe == 'unreadable':
@@ -3941,7 +3960,12 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                                 await asyncio.to_thread(supervisor.run, request, launch_spec=spec,
                                     launch_body=visit_body,
                                     final_prelaunch_validator=visit, on_terminal=visit_terminal)
-                                await asyncio.to_thread(settle, visit)
+                                try:
+                                    await asyncio.to_thread(settle, visit)
+                                except Exception as exc:
+                                    if visit_inspect is None:
+                                        raise
+                                    visit_errors.append(exc)
                                 visit_after = snapshot()
                         finally:
                             _invocation.reset(binding)
@@ -3955,7 +3979,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 queued = list(org.orchestrator._queue._queue._queue)
                 return SimpleNamespace(entries=entries, evidence=evidence, queued=queued, ids=ids,
                     outcome=outcome, hooks=hooks, bodies=bodies, visit_evidence=visit_evidence,
-                    source_before=source_before[-1], source_after=source_after,
+                    source_before=source_before[-1], source_after=source_after, visit_errors=visit_errors, callbacks=callbacks,
                     visit_before=None if not visit_before else visit_before[-1], visit_after=visit_after,
                     observation=getattr(invocation, 'native_terminal_observation', None),
                     quiescent=invocation.move_reservation.quiescent,
@@ -4016,6 +4040,113 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('terminal', evidence, 'a clean actual receipt retains its terminal proof despite diagnostic failure')
                 self.assertEqual(evidence['terminal']['receipt']['survivors'], [])
                 self.assertTrue(evidence['outer']['positive'])
+
+    async def test_visit_proofs_precede_refused_business_reads(self) -> None:
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        for seam in ('fence', 'definition'):
+            with self.subTest(seam=seam):
+                terminal_rows = []
+
+                def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+                    if phase == 'before':
+                        if seam == 'fence':
+                            stack.enter_context(patch('runtime.workflows.sequential_mixed_cancel.fence_terminal_source',
+                                side_effect=SequentialRefusal('synthetic_fence_refusal')))
+                        else:
+                            stack.enter_context(patch.object(org.workflow_sequential_dispatch, '_entry',
+                                side_effect=SequentialRefusal('synthetic_definition_refusal')))
+                        # Observe the real terminal hook before even its full
+                        # diagnostic encoder runs. The assertion is made below,
+                        # outside the host's intentional hook-error containment.
+                        from runtime.workflows.coding_dispatch import terminal_observation
+                        def observe(value: Any) -> Any:
+                            terminal_rows.append(snapshot()['workflow_seq_evidence'])
+                            return terminal_observation(value)
+                        stack.enter_context(patch('runtime.workflows.coding_dispatch.terminal_observation', side_effect=observe))
+
+                result = await self.scenario(workflow=True, visit_fault=False, visit_inspect=inspect)
+                evidence = dict(result.visit_evidence)
+                self.assertIn('terminal', evidence, 'business refusal must not lose the original terminal row')
+                self.assertIn('outer', evidence, 'business refusal must not lose the original outer row')
+                self.assertTrue(evidence['outer']['positive'])
+                self.assertEqual(len(terminal_rows[0]), len(result.visit_before['workflow_seq_evidence']) + 1,
+                    'terminal evidence commits before diagnostic encoding')
+                self.assertEqual([str(exc) for exc in result.visit_errors], ['synthetic_' + seam + '_refusal'])
+                self.assertEqual(result.entries, [])
+                for table in ('workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_inbox'):
+                    self.assertEqual(result.visit_before[table], result.visit_after[table], table)
+                self.assertEqual(len(result.visit_after['workflow_seq_evidence']),
+                    len(result.visit_before['workflow_seq_evidence']) + 2)
+                before, after = result.visit_before['workflow_seq_runs'], result.visit_after['workflow_seq_runs']
+                # Only the documented terminal projection changes the run.
+                self.assertEqual(len(before), len(after))
+                for prior, current in zip(before, after, strict=True):
+                    prior = dict(zip(result.visit_before['columns']['workflow_seq_runs'], prior, strict=True))
+                    current = dict(zip(result.visit_after['columns']['workflow_seq_runs'], current, strict=True))
+                    self.assertEqual(current.pop('progress'), 'result_pending_settlement')
+                    self.assertEqual(prior.pop('progress'), 'executing')
+                    self.assertEqual(prior, current)
+                for prior, current in zip(result.visit_before['tasks'], result.visit_after['tasks'], strict=True):
+                    prior = dict(zip(result.visit_before['columns']['tasks'], prior, strict=True))
+                    current = dict(zip(result.visit_after['columns']['tasks'], current, strict=True))
+                    if prior['id'] == result.ids[0].visit_task_id:
+                        self.assertEqual(current['status'], 'failed')  # No native callback was produced.
+                        for column in ('status', 'completed_at', 'updated_at', 'block_kind'):
+                            prior.pop(column)
+                            current.pop(column)
+                    self.assertEqual(prior, current)
+                self.assertEqual(result.visit_after['journal']['entries'], [])
+
+    async def test_visit_terminal_repeat_and_conflict_keep_first_bytes(self) -> None:
+        from runtime.platform.session_backend import TerminalReason
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        checks = []
+
+        def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+            if phase != 'after':
+                return
+            dispatcher = org.workflow_sequential_dispatch
+            before = snapshot()
+            dispatcher.terminal(visit.task.id, visit.agent, visit.session_id, outcome, expected_request=outcome.request)
+            repeated = snapshot()
+            conflict = dataclasses.replace(outcome, terminal_reason=TerminalReason.FAILURE,
+                receipt=dataclasses.replace(outcome.receipt, terminal_reason=TerminalReason.FAILURE.value))
+            refused = False
+            try:
+                dispatcher.terminal(visit.task.id, visit.agent, visit.session_id, conflict, expected_request=outcome.request)
+            except SequentialRefusal:
+                refused = True
+            checks.append((before, repeated, snapshot(), refused))
+
+        result = await self.scenario(workflow=True, visit_fault=False, visit_inspect=inspect)
+        self.assertEqual(len(checks), 1)
+        before, repeated, conflicting, refused = checks[0]
+        self.assertEqual(repeated, before, 'same bytes must not rewrite projections or evidence')
+        self.assertTrue(refused, 'different proof bytes must be refused')
+        self.assertEqual(conflicting, before, 'a conflict must roll back and keep the first proof')
+        self.assertEqual(result.visit_errors, [])
+        self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+
+    async def test_visit_callback_identity_matches_original_bytes(self) -> None:
+        import base64
+        import hashlib
+        content = json.dumps(dict(x='a' * 49144), sort_keys=True, separators=(',', ':')).encode('utf8')
+        self.assertEqual(len(content), 49152)
+        summary = json.dumps(dict(format='workflow-sequential-callback@2', outcome='done',
+            content_base64=base64.b64encode(content).decode('ascii'), findings=[]),
+            sort_keys=True, separators=(',', ':'))
+        self.assertGreater(len(summary.encode('utf8')), 65536, 'exercise the streamed callback boundary')
+        result = await self.scenario(workflow=True, visit_fault=False, visit_callback=summary)
+        self.assertEqual(result.callbacks, [True], 'the native completion admission must accept the real carrier')
+        evidence = dict(result.visit_evidence)
+        self.assertEqual(evidence['terminal']['classification'], 'success')
+        callback = evidence['terminal']['callback']
+        self.assertEqual(callback['carrier_digest'], hashlib.sha256(summary.encode('utf8')).hexdigest())
+        self.assertEqual(result.visit_errors, [])
+        self.assertEqual(callback['task_id'], result.ids[0].visit_task_id)
+        self.assertEqual(evidence['outer']['callback'], callback)
+        self.assertEqual(result.visit_before['task_results'], result.visit_after['task_results'],
+            'proof and acceptance cannot rewrite the original callback')
 
     async def test_encoding_failure_with_unsafe_or_missing_receipt_has_no_positive_proof(self) -> None:
         for unsafe in ('active', 'survivor', 'unreadable', 'missing'):
