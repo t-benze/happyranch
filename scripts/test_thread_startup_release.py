@@ -4872,10 +4872,12 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 clients[id(org)] = client
                 yield org, client
 
-        for kind, expected in (('history', 'history_invalid'), ('unlisted', 'unclassified')):
+        for kind, expected in (('history', 'history_invalid'), ('work_meter', 'call_budget_exhausted'),
+                               ('unlisted', 'unclassified')):
             with self.subTest(kind=kind):
                 private = 'synthetic-private-proof-seam-token'
-                error = HistoryRefusal('digest_invalid') if kind == 'history' else ValueError(private)
+                error = (HistoryRefusal('digest_invalid') if kind == 'history' else
+                    HistoryRefusal('read_work_exhausted') if kind == 'work_meter' else ValueError(private))
                 error.__cause__ = RuntimeError(private)
                 observed, logs = {}, []
 
@@ -4924,7 +4926,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 with patch('scripts.test_thread_startup_release.fixture', observed_fixture):
                     result = await self.scenario(workflow=True, visit_fault=False, visit_producer=True,
                         visit_inspect=inspect, visit_sweep=True)
-                self.assertEqual(result.visit_errors, [] if kind == 'history' else [error])
+                self.assertEqual(result.visit_errors, [error] if kind == 'unlisted' else [])
                 self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
                 self.assertTrue(any('proof_seam_refused cause=' + expected in line for line in logs), logs)
                 self.assertTrue(any('sweep_failed' in line and 'cause=' + expected in line for line in logs), logs)

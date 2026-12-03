@@ -427,7 +427,9 @@ test_cancellation_seam_diagnostics drives the terminal fence and cancellation
 tail with exact unchanged database/no-Stop/propagating-exception assertions.
 NativeTerminalSettlementTests.test_refusal_diagnostics_preserve_handling_and_detail
 covers proof-settlement containment versus unlisted propagation, sweep logs,
-ASGI detail and clearing after a real cancellation. Every surface plants private
+ASGI detail and clearing after a real cancellation. Its work-meter case names
+the real-writer `read_work_exhausted` refusal as `call_budget_exhausted` without
+changing containment. Every surface plants private
 exception bytes and requires closed cause/count only.
 For focused web diagnostics: node --experimental-transform-types --test
 web/scripts/workflow-refusal.test.mjs. No Vitest suite is restored.
