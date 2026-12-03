@@ -273,7 +273,7 @@ async def snapshot_startup():
         persisted = json.loads(max(rows, key=lambda r: r['id'])['snapshot_json'])
         assert persisted['format_version'] == 3
         for field in ('tasks', 'jobs_in_flight', 'executor_sessions_active', 'run_step_queue_depth',
-                      'boot_id', 'daemon_started_at', 'loops', 'sources', 'launch_attempts'):
+                      'boot_id', 'daemon_started_at', 'loops', 'sources'):
             assert persisted[field] == expected[field], field
         assert 'recent' not in persisted['host_sessions']['receipts']
         assert 'survivors' not in persisted['host_sessions']['residue']
@@ -714,13 +714,13 @@ try:
         # P14/P15/P17/P18 removed 23 labels; PR1990 added two secret-read labels.
         # Keep exact counts for the reference subset and the current inventory.
         added_routes = {'PUT /api/v1/orgs/{slug}/custom-skills/{skill_id}/maintainer',
-                        'GET /api/v1/metrics/launch-attempts', 'GET /api/v1/metrics/receipts'}
+                        'GET /api/v1/metrics/receipts'}
         assert added_routes <= labels
         for label in sorted(labels - added_routes):
             for n in range(1024):
                 state.metrics_registry.record_http_latency(label, .00123456789 + n / 100000)
         from starlette.responses import JSONResponse
-        for fixture, expected_labels in (('reference', 302), ('current', 305)):
+        for fixture, expected_labels in (('reference', 302), ('current', 304)):
             if fixture == 'current':
                 for added_route in added_routes:
                     for n in range(1024):

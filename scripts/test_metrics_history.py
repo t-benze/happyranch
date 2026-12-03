@@ -16,12 +16,9 @@ from starlette.responses import JSONResponse
 
 from runtime.config import Settings
 from runtime.daemon.host_session_store import HostSessionStore
-from runtime.daemon.launch_attempts import LaunchAttemptCache, read_launch_attempts
-from runtime.daemon.metrics import source_freshness
 from runtime.daemon.metrics_store import MetricsStore
 from runtime.daemon.routes.metrics import router
 from runtime.daemon.state import DaemonState
-from runtime.infrastructure import launch_attempt_audit
 from runtime.platform.session_backend import CleanupStatus, Receipt
 
 
@@ -155,56 +152,19 @@ async def test_receipt_page_publication_clock_and_eviction(monkeypatch):
         assert (await client.get('/api/v1/metrics/receipts', params={'cursor': first['next_cursor']})).status_code == 409
 
 
-@pytest.fixture
-def audit_db(tmp_path):
-    path = tmp_path / 'audit.db'
-    with sqlite3.connect(path) as connection:
-        connection.executescript('''CREATE TABLE audit_log(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,action TEXT,payload TEXT);
-            CREATE INDEX idx_audit_action ON audit_log(action);
-            CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT,status TEXT,created_at TEXT);''')
-        for index in range(53):
-            payload = dict(attempt_id=f'{index:032x}', invocation_kind='task', logical_id='TASK-SYNTHETIC',
-                           session_id='synthetic-session', observed_at='2026-01-01T00:00:00+00:00')
-            for action in ('eligible', 'started') if index < 52 else ('eligible', 'failed_before_start'):
-                connection.execute('INSERT INTO audit_log(task_id,agent,action,payload) VALUES (?,?,?,?)',
-                    ('TASK-SYNTHETIC', 'worker', 'native_launch_attempt_' + action, json.dumps(payload)))
-        connection.execute("INSERT INTO task_results VALUES(1,'TASK-SYNTHETIC','worker','synthetic-session','failed','2026-01-02T00:00:00+00:00')")
-    return path
-
-
-def test_launch_counts_source_clock_unknown_and_cache_invalidation(audit_db):
-    result = read_launch_attempts(audit_db, 'synthetic', include_counts=True)
-    assert result['source_available'] is True
-    assert result['counts'] == dict(eligible=53, started=52, failed_before_start=1, unresolved=52, failure_after_start=52)
-    assert all(item['state'] == 'unresolved' for item in result['post_start_failure_evidence']['items'])
-    assert result['observed_at'] == '2026-01-01T00:00:00+00:00'
-    cache = LaunchAttemptCache()
-    key = (('synthetic', audit_db, 1),)
-    assert cache.snapshot(key)['counts'] is None
-    cache._worker.join(2)
-    first = cache.snapshot(key)
-    assert first['counts'] == result['counts']
-    assert cache.snapshot(key)['observed_at'] == first['observed_at']
-    assert source_freshness(first['observed_at'], datetime(2026, 11, 1, tzinfo=timezone.utc))['status'] == 'stale'
-    assert cache.snapshot((('synthetic', audit_db, 2),))['counts'] is None
-    cache._worker.join(2)
-    assert read_launch_attempts(audit_db.parent / 'absent.db', 'synthetic', include_counts=True)['counts'] is None
-
-
 @pytest.mark.asyncio
-async def test_metrics_routes_pinned_pagination_raw_and_validation(store, audit_db, monkeypatch):
+async def test_metrics_routes_raw_and_validation(store, monkeypatch):
     # Full route stack, existing bearer dependency, synthetic token read only.
     monkeypatch.setattr('runtime.daemon.paths.read_token', lambda: 'synthetic-health-token')
     state = DaemonState.idle(Settings())
     original_store = state.metrics_store
     state.metrics_store = store
-    state.orgs['synthetic'] = SimpleNamespace(slug='synthetic', db=SimpleNamespace(db_path=audit_db))
     app = FastAPI()
     app.state.daemon = state
     app.include_router(router, prefix='/api/v1')
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic') as client:
-            assert (await client.get('/api/v1/metrics/launch-attempts', params={'org': 'synthetic'})).status_code == 401
+            assert (await client.get('/api/v1/metrics/history')).status_code == 401
             client.headers['Authorization'] = 'Bearer synthetic-health-token'
             store.append_snapshot('2026-11-01T00:00:00Z', sample(7))
             body = (await client.get('/api/v1/metrics/history', params={'since': '2026-11-01T00:00:00Z', 'until': '2026-11-02T00:00:00Z'})).json()
@@ -214,36 +174,11 @@ async def test_metrics_routes_pinned_pagination_raw_and_validation(store, audit_
             for params in ({'buckets': 401}, {'since': '2026-11-02', 'until': '2026-11-01'},
                            {'since': '2026-11-02T00:00:00Z', 'until': '2026-11-01T00:00:00Z'}):
                 assert (await client.get('/api/v1/metrics/history', params=params)).status_code == 422
-            query = {'org': 'synthetic', 'kind': 'unresolved', 'since': '2025-12-31T00:00:00Z'}
-            first = (await client.get('/api/v1/metrics/launch-attempts', params=query)).json()
-            assert len(first['items']) == 50 and first['more_results_available'] is True
-            assert first['observed_at'] == '2026-01-01T00:00:00+00:00'
-            # New events above the pinned watermark do not evict that window.
-            with sqlite3.connect(audit_db) as connection:
-                connection.execute('INSERT INTO audit_log(task_id,agent,action,payload) '
-                    'SELECT task_id,agent,action,payload FROM audit_log WHERE id=1')
-            second = (await client.get('/api/v1/metrics/launch-attempts', params={**query, 'cursor': first['next_cursor']})).json()
-            assert len(second['items']) == 2 and second['more_results_available'] is False
-            assert not ({item['attempt_id'] for item in first['items']} & {item['attempt_id'] for item in second['items']})
-            assert 'total' not in first and 'total' not in second
-            assert (await client.get('/api/v1/metrics/launch-attempts', params={**query, 'kind': 'failed_before_start', 'cursor': first['next_cursor']})).status_code == 422
             assert (await client.get('/api/v1/metrics/receipts', params={'cursor': 'malformed'})).status_code == 422
             current = (await client.get('/api/v1/metrics')).json()
-            assert current['launch_attempts']['counts'] is None
-            state.metrics_registry.launch_attempts._worker.join(2)
-            current = (await client.get('/api/v1/metrics')).json()
-            assert current['launch_attempts']['counts']['eligible'] == 53
-            assert current['sources']['launch_attempts']['status'] == 'stale'
-            assert current['launch_attempts']['observed_at'] == first['observed_at']
-            # Evict part of the pinned source, then the whole retained window.
-            # Neither loss may masquerade as a complete empty/later page.
-            for deletion in ('DELETE FROM audit_log WHERE id=(SELECT MIN(id) FROM audit_log)',
-                             'DELETE FROM audit_log'):
-                with sqlite3.connect(audit_db) as connection:
-                    connection.execute(deletion)
-                expired = await client.get('/api/v1/metrics/launch-attempts',
-                    params={**query, 'cursor': first['next_cursor']})
-                assert expired.status_code == 409
+            assert 'launch_attempts' not in current
+            assert 'launch_attempts' not in current['sources']
+            assert not any(name.startswith('launch_') for name in body['series'])
             state.metrics_store = None
             assert (await client.get('/api/v1/metrics/history')).status_code == 503
     finally:
@@ -252,67 +187,59 @@ async def test_metrics_routes_pinned_pagination_raw_and_validation(store, audit_
         state.direct_connect_authority_store.close()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('event_clock', ['empty', 'dated', 'unknown'])
-async def test_launch_writer_counter_source_time(audit_db, monkeypatch, event_clock):
-    monkeypatch.setattr('runtime.daemon.paths.read_token', lambda: 'synthetic-health-token')
-    if event_clock == 'empty':
-        with sqlite3.connect(audit_db) as connection:
-            connection.execute('DELETE FROM audit_log')
-    elif event_clock == 'unknown':
-        with sqlite3.connect(audit_db) as connection:
-            connection.execute("UPDATE audit_log SET payload=json_remove(payload,'$.observed_at')")
-    state = DaemonState.idle(Settings())
-    state.orgs['synthetic'] = SimpleNamespace(slug='synthetic', db=SimpleNamespace(db_path=audit_db))
-    app = FastAPI()
-    app.state.daemon = state
-    app.include_router(router, prefix='/api/v1')
+def test_upgrade_with_retired_projection_columns(tmp_path):
+    path = tmp_path / 'upgrade.db'
+    # Actual pre-removal CREATE TABLE shape, including the five retired columns.
+    schema = 'CREATE TABLE metrics_history_samples (\n        snapshot_id INTEGER PRIMARY KEY, captured_epoch REAL NOT NULL,\n        valid INTEGER NOT NULL, boot_id TEXT, daemon_started_at TEXT, tasks REAL, tasks_internal_carrier REAL, tasks_executing REAL, tasks_parked_delegated REAL, tasks_human_waiting REAL, tasks_waiting_on_jobs REAL, tasks_waiting_control REAL, tasks_queued_eligible REAL, tasks_unknown REAL, jobs REAL, jobs_live REAL, jobs_unknown REAL, executor_sessions REAL, run_step_queue REAL, host_active REAL, host_cap REAL, host_queue REAL, host_oldest_wait_seconds REAL, receipts_published REAL, receipts_with_residue REAL, launch_eligible REAL, launch_started REAL, launch_failed_before_start REAL, launch_unresolved REAL, launch_failure_after_start REAL)'
+    old = dict(sample(9), launch_attempts={'counts': {'eligible': 7}})
+    old['sources'] = {'launch_attempts': {'status': 'fresh', 'observed_at': '2026-11-01T00:00:00Z'}}
+    encoded = json.dumps(old)
+    with sqlite3.connect(path) as connection:
+        connection.execute(schema)
+        connection.execute('CREATE TABLE metrics_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,captured_at TEXT NOT NULL,snapshot_json TEXT NOT NULL)')
+        connection.execute('INSERT INTO metrics_snapshots VALUES(1,?,?)', ('2026-11-01T00:00:00+00:00', encoded))
+        connection.execute('INSERT INTO metrics_history_samples(snapshot_id,captured_epoch,valid,tasks,launch_eligible) VALUES(1,?,1,9,7)',
+                           (datetime(2026, 11, 1, tzinfo=timezone.utc).timestamp(),))
+        # An unprojected old row exercises lazy conversion too.
+        connection.execute('INSERT INTO metrics_snapshots VALUES(2,?,?)', ('2026-11-01T00:01:00+00:00', encoded))
+    value = MetricsStore(str(path))
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic',
-                headers={'Authorization': 'Bearer synthetic-health-token'}) as client:
-            await client.get('/api/v1/metrics')
-            state.metrics_registry.launch_attempts._worker.join(2)
-            initial = (await client.get('/api/v1/metrics')).json()
-            assert initial['launch_attempts']['source_available'] is True
-            assert (initial['sources']['launch_attempts']['status'] == 'missing') == (event_clock == 'unknown')
-            before = launch_attempt_audit.WRITER.not_measured
-            started = datetime.now(timezone.utc)
-            def failing_sink(action, payload):
-                raise RuntimeError('synthetic audit sink failure')
-            launch_attempt_audit.WRITER.submit(failing_sink, 'native_launch_attempt_eligible',
-                                               {'attempt_id': '0' * 32})
-            deadline = time.monotonic() + 2
-            while launch_attempt_audit.WRITER.not_measured == before:
-                assert time.monotonic() < deadline
-                time.sleep(.005)
-            body = (await client.get('/api/v1/metrics')).json()
-            launch = body['launch_attempts']
-            assert launch['not_measured'] == before + 1
-            stamp = launch['not_measured_observed_at']
-            assert started <= datetime.fromisoformat(stamp) <= datetime.now(timezone.utc)
-            if event_clock == 'dated':
-                assert launch['observed_at'] == '2026-01-01T00:00:00+00:00'
-                assert body['sources']['launch_attempts']['status'] == 'stale'
-            elif event_clock == 'empty':
-                assert launch['counts'] == dict.fromkeys(launch['counts'], 0)
-                assert launch['observed_at'] == stamp
-                assert body['sources']['launch_attempts']['status'] == 'fresh'
-            else:
-                assert launch['counts']['eligible'] == 53
-                assert launch['observed_at'] is None
-                assert body['sources']['launch_attempts']['status'] == 'missing'
-            # Repeating the request and refreshing the audit cache cannot
-            # renew either the writer's counter evidence or old event clocks.
-            state.metrics_registry.launch_attempts._last_attempt = float('-inf')
-            await client.get('/api/v1/metrics')
-            state.metrics_registry.launch_attempts._worker.join(2)
-            again = (await client.get('/api/v1/metrics')).json()['launch_attempts']
-            assert again['observed_at'] == launch['observed_at']
-            assert again['not_measured_observed_at'] == stamp
+        value.append_snapshot('2026-11-01T00:02:00Z', sample(11))
+        history = value.history('2026-11-01T00:00:00Z', '2026-11-01T00:03:00Z', 3)
+        assert history['series']['tasks']['max'] == [9, 9, 11]
+        assert not any(name.startswith('launch_') for name in history['series'])
+        assert len(value.query()) == 3
+        assert value._conn.execute('SELECT snapshot_json FROM metrics_snapshots WHERE id=1').fetchone()[0] == encoded
+        assert value._conn.execute('SELECT launch_eligible FROM metrics_history_samples WHERE snapshot_id=1').fetchone()[0] == 7
+        assert value._conn.execute('SELECT launch_eligible FROM metrics_history_samples WHERE snapshot_id=3').fetchone()[0] is None
     finally:
-        state.orgs.clear()
-        state.metrics_store.close()
-        state.direct_connect_authority_store.close()
+        value.close()
+
+
+@pytest.mark.asyncio
+async def test_raw_history_omits_retired_fields_without_rewriting_store(store, monkeypatch):
+    monkeypatch.setattr('runtime.daemon.paths.read_token', lambda: 'synthetic-health-token')
+    legacy = dict(sample(8), launch_attempts={'counts': {'eligible': 7}})
+    legacy['sources'] = {'tasks': {'status': 'fresh'}, 'launch_attempts': {'status': 'fresh'}}
+    encoded = json.dumps(legacy)
+    with store._conn:
+        store._conn.execute('INSERT INTO metrics_snapshots(captured_at,snapshot_json) VALUES(?,?)',
+                            ('2026-11-01T00:00:00+00:00', encoded))
+    app = FastAPI()
+    app.state.daemon = SimpleNamespace(metrics_store=store)
+    app.include_router(router, prefix='/api/v1')
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://synthetic',
+            headers={'Authorization': 'Bearer synthetic-health-token'}) as client:
+        response = await client.get('/api/v1/metrics/history', params={'mode': 'raw'})
+        assert response.status_code == 200
+        raw = json.loads(response.json()['snapshots'][0]['snapshot_json'])
+        assert 'launch_attempts' not in raw and 'launch_attempts' not in raw['sources']
+        assert raw['tasks']['pending_and_in_flight'] == 8 and raw['sources']['tasks']['status'] == 'fresh'
+    assert store.query()[0]['snapshot_json'] == encoded
+    store.append_snapshot('2026-11-01T00:01:00Z', legacy)
+    new = json.loads(store.query()[0]['snapshot_json'])
+    assert 'launch_attempts' not in new and 'launch_attempts' not in new['sources']
+    assert legacy['launch_attempts']['counts']['eligible'] == 7
 
 
 def test_history_legacy_cost(tmp_path):

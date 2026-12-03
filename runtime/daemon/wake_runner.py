@@ -407,7 +407,6 @@ async def _run_wake(
                 AdmissionRequest(
                     org=org_state.slug,
                     invocation_kind="wake",
-                    launch_audit_sink=AuditLogger(org_state.db).native_launch_sink(f"wake:{work_hour_id}", session_id),
                     move_reservation=_move_owner,
                     on_started=(lambda _pid: _move_owner.on_started()) if _move_owner is not None else None,
                     agent_id=record.agent_name,

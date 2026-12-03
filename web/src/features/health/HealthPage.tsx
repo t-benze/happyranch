@@ -5,12 +5,11 @@
  *   - GET /api/v1/metrics          (live snapshot + pull-gauges, 15s)
  *   - GET /api/v1/metrics/history  (bounded bucketed history, 60s)
  *
- * THR-408 hierarchy: context band → warnings → investigation (first in
- * reading order) beside work now (W1) → time-axis trends with inspector →
+ * THR-408 hierarchy: context band → warnings → work now with cleanup →
+ * time-axis trends with inspector →
  * supporting diagnostics (W2: HealthTrends.tsx, HealthDiagnostics.tsx); W3
  * evidence drawers, destination limits and back/close return state live in
  * HealthEvidence.tsx.
- * No launch-failure rate or percentage widget exists (Founder design5).
  *
  * Honesty fence: every value below is a field the routes actually return
  * (see runtime/daemon/routes/metrics.py + metrics_store.py). No invented
@@ -22,7 +21,6 @@ import { useMemo, useState, useCallback, useEffect, useRef } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   CURRENT_REFRESH_MS,
-  HISTORY_WINDOWS,
   useMetrics,
   useMetricsHistory,
   useNow,
@@ -37,10 +35,9 @@ import { SegmentedControl } from '@/design-system/primitives/SegmentedControl';
 import { formatCount } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useTranslation } from '@/hooks/i18n';
-import { useOrgSlugOptional } from '@/lib/orgSlug';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
 import { formatDateShapeFor } from '@/lib/i18n/format';
-import { ContextBand, HealthWarnings, InvestigationPanel, WorkNowPanel, type LiveClock } from './HealthPanels';
+import { ContextBand, HealthWarnings, WorkNowPanel, type LiveClock } from './HealthPanels';
 import { TrendsSection } from './HealthTrends';
 import { HTTP_RING_SIZE, LateLoopsCard, ReceiptsCard, RunStepBackendCard } from './HealthDiagnostics';
 import {
@@ -318,12 +315,10 @@ const EV_SCOPE_PARAM = 'evidenceScope';
 
 export function HealthPage(): JSX.Element {
   const { t, locale } = useTranslation();
-  const org = useOrgSlugOptional();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [winIdx, setWinIdx] = useState<number>(loadWindowIdx);
   const win = WINDOWS[winIdx]!;
-  const windowMs = HISTORY_WINDOWS[win.token].ms;
 
   // W3 (S15): a one-shot snapshot written just before a canonical link left
   // Health. Back to the same URL restores list page/cursors, inspector time,
@@ -333,10 +328,9 @@ export function HealthPage(): JSX.Element {
     if (restored) return restored;
     const kind = searchParams.get(EV_PARAM);
     if (!isEvidenceKind(kind)) return null;
-    const scope = searchParams.get(EV_SCOPE_PARAM) === 'window' ? 'window' : 'all';
-    return { view: startView(kind, searchParams.get(EV_ORG_PARAM) ?? org, scope, windowMs), selectedAt: null, pageScroll: null, listScroll: 0, focus: null };
+    return { view: startView(), selectedAt: null, pageScroll: null, listScroll: 0, focus: null };
   });
-  const [view, setView] = useState<EvidenceView | null>(initial?.view && (initial.view.kind === 'receipts' || initial.view.org) ? initial.view : null);
+  const [view, setView] = useState<EvidenceView | null>(initial?.view && isEvidenceKind(initial.view.kind) ? initial.view : null);
   const [selectedAt, setSelectedAt] = useState<number | null>(initial?.selectedAt ?? null);
   const [listRestore, setListRestore] = useState(view && initial && 'href' in initial ? { listScroll: initial.listScroll, focus: initial.focus } : null);
   const pageRestore = useRef(initial && 'href' in initial ? { scroll: initial.pageScroll, focus: view ? null : initial.focus } : null);
@@ -360,15 +354,13 @@ export function HealthPage(): JSX.Element {
   const snapshot = liveQ.data;
   const loading = liveQ.isLoading;
 
-  // Keep the open list's kind/org/scope in the URL (replace, no new entry) so
-  // the history entry a canonical link leaves from carries it.
+  // Keep the receipt drawer in the URL without adding a history entry.
+  // Discard obsolete launch org/scope parameters from older bookmarks.
   useEffect(() => {
     const next = new URLSearchParams(searchParams);
     next.delete(EV_PARAM); next.delete(EV_ORG_PARAM); next.delete(EV_SCOPE_PARAM);
     if (view) {
       next.set(EV_PARAM, view.kind);
-      if (view.org) next.set(EV_ORG_PARAM, view.org);
-      if (view.scope === 'window') next.set(EV_SCOPE_PARAM, 'window');
     }
     if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
   }, [view, searchParams, setSearchParams]);
@@ -386,11 +378,11 @@ export function HealthPage(): JSX.Element {
   }, [snapshot, historyQ.data]);
 
   const openEvidence = useCallback((kind: EvidenceKind, triggerId: string) => {
-    if (kind !== 'receipts' && !org) return;
+    if (!isEvidenceKind(kind)) return;
     setReturnFocusId(triggerId);
     setListRestore(null);
-    setView(startView(kind, org, 'all', windowMs));
-  }, [org, windowMs]);
+    setView(startView());
+  }, []);
 
   const leave = useCallback((focusId: string, listScroll = 0) => {
     saveReturn({
@@ -442,17 +434,7 @@ export function HealthPage(): JSX.Element {
         <HealthWarnings live={liveQ} history={historyQ} clock={clock} />
         <CleanupNotice host={snapshot?.host_sessions} unavailable={liveQ.isError} />
 
-        {/* 2. Investigation first in reading order; 3. work now beside it at
-            desktop, one column on phone (Founder THR-408 design8). */}
-        <div className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <InvestigationPanel
-            snapshot={snapshot}
-            loading={loading}
-            clock={clock}
-            org={org}
-            onOpenEvidence={openEvidence}
-            onLeave={leave}
-          />
+        <div className="mb-8">
           <WorkNowPanel snapshot={snapshot} loading={loading} clock={clock} />
         </div>
 
@@ -479,8 +461,6 @@ export function HealthPage(): JSX.Element {
       <EvidenceDrawer
         view={view}
         snapshot={snapshot}
-        windowLabel={windowLabel}
-        windowMs={windowMs}
         onChange={setView}
         onClose={() => { setView(null); setListRestore(null); }}
         onLeave={leave}

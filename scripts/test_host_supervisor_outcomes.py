@@ -1,0 +1,205 @@
+"""Supervisor/executor preservation after withdrawing Health launch recording.
+
+Supported standalone venue, disposable DBs and synthetic executable children.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from runtime.infrastructure.database import Database
+from runtime.orchestrator.host_supervisor import AdmissionRequest, LaunchResult, build_default_host_supervisor
+from runtime.platform.passthrough_backend import PassthroughBackend
+from runtime.platform.session_backend import BackendLaunchError, LaunchSpec, TerminalReason
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setattr('runtime.infrastructure.org_access_fence.original_org_fence', lambda _: None)
+    monkeypatch.setattr('runtime.daemon.sessions.OrgFenceGuardian',
+                        lambda _: SimpleNamespace(close_confirmed=lambda: None))
+    value = Database(tmp_path / 'happyranch.db')
+    yield value
+    value.close()
+
+
+def request(kind='task'):
+    return AdmissionRequest(org='synthetic', invocation_kind=kind, logical_id='TASK-SYNTHETIC',
+                            executor_profile='synthetic', agent_id='worker')
+
+
+def rows(db):
+    return [dict(row, payload=json.loads(row['payload'])) for row in db._conn.execute(
+        "SELECT * FROM audit_log WHERE action LIKE 'native_launch_attempt_%' ORDER BY id")]
+
+
+@pytest.mark.parametrize('kind', ['task', 'thread', 'dream', 'wake', 'schedule'])
+@pytest.mark.parametrize('case', ['success', 'spawn_failure', 'retry', 'cancel_before', 'cancel_after'])
+def test_supervisor_outcome_start_and_release_preserved(db, monkeypatch, kind, case):
+    events = []
+    monkeypatch.setattr('runtime.daemon.sessions.OrgFenceGuardian',
+                        lambda _: SimpleNamespace(close_confirmed=lambda: events.append('guardian_close')))
+    req = request(kind)
+
+    class Backend(PassthroughBackend):
+        def prepare(self, request, policy):
+            events.append('prepare')
+            if case == 'cancel_before':
+                request.cancellation.cancel()
+            return super().prepare(request, policy)
+
+        def launch(self, pending, spec):
+            events.append('launch')
+            if case == 'spawn_failure':
+                raise BackendLaunchError('synthetic spawn failure')
+            return replace(super().launch(pending, spec), root_pid=424242)
+
+        def abandon(self, pending):
+            events.append('abandon')
+            return super().abandon(pending)
+
+        def finish(self, *args, **kwargs):
+            events.append('finish')
+            return super().finish(*args, **kwargs)
+
+    started = []
+    req = replace(req, on_started=started.append)
+    supervisor = build_default_host_supervisor(backend=Backend(),
+        publisher=lambda _: events.append('publish'), max_retry_attempts=1, backoff_seconds=(0,))
+    bodies = []
+    def body(_):
+        bodies.append(True)
+        if case == 'cancel_after':
+            req.cancellation.cancel()
+        retry = case == 'retry' and len(bodies) == 1
+        return LaunchResult(success=not retry, rate_limited=retry, duration_seconds=0)
+
+    outcome = supervisor.run(req, launch_spec=LaunchSpec(argv=('synthetic-never-executed',)), launch_body=body)
+    expected = {'success': TerminalReason.SUCCESS, 'spawn_failure': TerminalReason.SPAWN_FAILURE,
+                'retry': TerminalReason.SUCCESS, 'cancel_before': TerminalReason.CANCELLED,
+                'cancel_after': TerminalReason.CANCELLED}[case]
+    assert outcome.terminal_reason is expected
+    attempts = 2 if case == 'retry' else 1
+    assert outcome.attempt == attempts - 1
+    assert supervisor._admission.released_total() == attempts
+    assert supervisor._admission.active_count() == 0
+    assert started == ([424242] * attempts if case in ('success', 'retry', 'cancel_after') else [])
+    assert len(bodies) == (attempts if started else 0)
+    assert events == ({
+        'success': ['prepare', 'launch', 'finish', 'publish', 'guardian_close'],
+        'spawn_failure': ['prepare', 'launch', 'abandon'],
+        'retry': ['prepare', 'launch', 'finish', 'publish', 'guardian_close'] * 2,
+        'cancel_before': ['prepare', 'abandon', 'guardian_close'],
+        'cancel_after': ['prepare', 'launch', 'finish', 'publish', 'guardian_close'],
+    }[case])
+    assert rows(db) == []
+
+
+@pytest.mark.parametrize('executor_kind', ['generic', 'custom'])
+def test_passthrough_executor_preserves_on_started(db, tmp_path, monkeypatch, executor_kind):
+    import hashlib
+    import os
+    from runtime.orchestrator import executors
+    from runtime.orchestrator.throttle import ProviderThrottle
+    monkeypatch.setattr('runtime.orchestrator.throttle.get_throttle',
+                        lambda: ProviderThrottle(ceiling_default=1, backoff_seconds=()))
+    # Only synthetic child environment, with actual executable validation and
+    # Popen/communicate/result parsing retained. No live CLI or credentials.
+    monkeypatch.setattr(executors, '_callee_env', lambda **kw: {'PATH': os.defpath})
+    monkeypatch.setattr('runtime.org_secrets.session.admit_session_values', lambda *a, **kw: {})
+    monkeypatch.setattr(executors, '_session_preamble', lambda *a, **kw: '')
+    child = tmp_path / 'synthetic-adapter'
+    child.write_text(f'#!{sys.executable}\nimport json,sys\n'
+        'value=json.load(sys.stdin)\n'
+        'print(json.dumps(dict(success=True,duration_seconds=0,returncode=0,stdout_tail="",stderr_tail="",'
+        'session_id=value["invocation"]["invocation_id"],'
+        'adapter_metadata=dict(adapter="synthetic",adapter_version="1",contract_version=1))))\n')
+    child.chmod(0o700)
+    adapter = executors.CustomAdapterExecutor(profile_name='synthetic', adapter_entry_id='synthetic',
+        adapter_executable=str(child), adapter_hash=hashlib.sha256(child.read_bytes()).hexdigest(),
+        adapter_version='1', adapter_contract_version=1, provider='synthetic',
+        invocation_context={'agent': 'worker', 'org': 'synthetic', 'invocation_kind': 'task'})
+    observed = []
+    def body(_):
+        if executor_kind == 'generic':
+            result = executors._run_command([sys.executable, '-c', 'print("synthetic")'], tmp_path,
+                'sess-synthetic', 5, provider='synthetic', on_started=observed.append)
+        else:
+            result = adapter.run(tmp_path, 'synthetic', 'sess-synthetic', 5, on_started=observed.append)
+        assert result.success, result.error
+        return LaunchResult(success=result.success, duration_seconds=0)
+    supervisor = build_default_host_supervisor(backend=PassthroughBackend())
+    outcome = supervisor.run(request(), launch_spec=LaunchSpec(argv=('synthetic',)), launch_body=body)
+    assert outcome.terminal_reason is TerminalReason.SUCCESS, outcome.error
+    assert len(observed) == 1 and observed[0] > 0
+    assert rows(db) == []
+
+
+@pytest.mark.parametrize('observed_session', ['sess-origin', 'sess-recovery'])
+def test_human_failed_recovery_history_accepts_native_observations(tmp_path, monkeypatch, observed_session):
+    from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+    from runtime.models import TaskRecord, TaskStatus
+    from runtime.orchestrator.teams import TeamsRegistry
+
+    monkeypatch.setattr('runtime.infrastructure.org_access_fence.original_org_fence', lambda _: None)
+    monkeypatch.setattr('runtime.daemon.sessions.OrgFenceGuardian',
+                        lambda _: SimpleNamespace(close_confirmed=lambda: None))
+    agents = tmp_path / 'org/agents'
+    agents.mkdir(parents=True)
+    for name in ('parent', 'worker'):
+        (agents / f'{name}.md').write_text(
+            f'---\nname: {name}\nrole: worker\nteam: human_team\nexecutor: claude\n---\nSynthetic agent.\n')
+    (tmp_path / 'org/teams.yaml').write_text(
+        'teams:\n  human_team:\n    manager: {kind: human, principal: founder}\n    workers: [parent, worker]\n')
+    teams = TeamsRegistry.load(tmp_path)
+    db = initialize_fresh_org_database(tmp_path / 'happyranch.db', expected_org_slug='synthetic')
+    org = SimpleNamespace(root=tmp_path, slug='synthetic', teams=teams)
+    org.orchestrator = SimpleNamespace(_db=db, teams=teams)
+    org.orchestrator._workflow_sequential_dispatch = db._workflow_sequential_dispatch = SimpleNamespace(org=org)
+    try:
+        db.insert_task(TaskRecord(id='TASK-parent', assigned_agent='parent', team='human_team', brief='Synthetic parent'))
+        db.insert_task(TaskRecord(id='TASK-child', assigned_agent='worker', team='human_team',
+            brief='Synthetic child', task_type='subtask', parent_task_id='TASK-parent',
+            status=TaskStatus.IN_PROGRESS, current_session_id='sess-recovery'))
+        stamp = '2026-01-01T00:00:00+00:00'
+        result_id = db._conn.execute(
+            'INSERT INTO task_results(task_id,agent,session_id,status,output_summary,confidence_score,created_at) '
+            'VALUES(?,?,?,?,?,?,?)',
+            ('TASK-child', 'worker', 'sess-recovery', 'blocked', 'Synthetic blocked recovery', 90, stamp)).lastrowid
+        db._conn.execute(
+            'INSERT INTO task_completion_recoveries(task_id,agent,origin_session_id,recovery_session_id,'
+            'provider_session_id,claimed_at,expires_at,state,accepted_result_id,accepted_result_session_id) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?)',
+            ('TASK-child', 'worker', 'sess-origin', 'sess-recovery', 'synthetic-provider', stamp,
+             '2026-01-01T01:00:00+00:00', 'callback_accepted', result_id, 'sess-recovery'))
+        db._conn.commit()
+        for sid, purpose in [('sess-origin', 'worker_execution'), ('sess-recovery', 'unattributed')]:
+            db.insert_audit_log('TASK-child', 'worker', 'session_start', dict(
+                workspace=str(tmp_path), session_id=sid, invocation_purpose=purpose, executor='synthetic', model=None))
+        params = dict(task_id='TASK-child', agent='worker', session_id='sess-recovery',
+                      result_row_id=result_id, allow_unbound_live=True)
+        assert db.human_failed_recovery_context(**params)[0] == 'eligible'
+
+        # Rows written by the pre-removal build; the reader must keep them informational.
+        for action in ('eligible', 'started', 'failed_before_start'):
+            db.insert_audit_log('TASK-child', 'worker', 'native_launch_attempt_' + action,
+                                {'session_id': observed_session, 'attempt_id': 'synthetic-historical'})
+        evidence = rows(db)
+        disposition, context = db.human_failed_recovery_context(**params)
+        assert disposition == 'eligible', 'observational native rows must not block selected recovery'
+        assert context['selected_row']['id'] == result_id
+        assert context['episode']['recovery_session_id'] == 'sess-recovery'
+        for changed in ({'agent': 'foreign'}, {'session_id': 'sess-foreign'}, {'result_row_id': result_id + 1}):
+            assert db.human_failed_recovery_context(**{**params, **changed}) == ('lost_owner', None)
+
+        # A near-prefix action must not acquire an informational exemption.
+        db.insert_audit_log('TASK-child', 'foreign', 'native_launch_attempt_unknown',
+                            {'session_id': 'sess-foreign'})
+        assert db.human_failed_recovery_context(**params) == ('ambiguous_history', None)
+        assert rows(db)[:3] == evidence, 'recovery reads must preserve native audit rows and payloads'
+    finally:
+        db.close()

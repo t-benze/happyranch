@@ -1,5 +1,13 @@
 # Health reliability — decision ledger and single sign-off packet
 
+> **Superseded in part, 2026-12-03 (Founder THR-408 seq58):** launch tiles,
+> launch series/evidence and attempt recording below are withdrawn, including the
+> controlled failed-launch and post-start-failure scenarios. Keep capacity wait,
+> stopped collector, freshness/unknowns, accessibility and D3 size/speed targets.
+> Cleanup now belongs in Work now with host_residue freshness. Per Product Lead
+> seq62, investigation-link requirements apply to links that remain. See the
+> [PRD amendment](2026-11-28-health-metrics-reliability-prd.md#2026-12-03-decision-amendment--thr-408-seq58--seq62).
+
 2026-11-28 · Product Lead · TASK-19790 · **draft / analysis-only**
 
 Review together: [PRD v1.1](2026-11-28-health-metrics-reliability-prd.md) and [Claude Design handoff v1.1](2026-11-28-health-metrics-claude-design-handoff.md), in existing draft PR1924. This packet updates the v1.0 pending-decisions attachment at THR-408 seq20. It records choices and seeks one final Founder sign-off; it records no new approval.

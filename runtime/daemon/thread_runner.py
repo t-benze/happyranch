@@ -1973,7 +1973,6 @@ async def _run_invocation_owned(
                 AdmissionRequest(
                     org=org_state.slug,
                     invocation_kind="thread",
-                    launch_audit_sink=AuditLogger(org_state.db).native_launch_sink(f"thread:{inv.thread_id}", session_id),
                     agent_id=move_owner.identity.agent_id,
                     move_reservation=move_owner,
                     on_started=_on_started,

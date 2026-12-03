@@ -760,7 +760,7 @@ const VIEW_ROUTES = [
       // so the late-loop block says lateness is unknown and lists the raw tick.
       'health.diagnostics.title', 'health.diag.loops.title', 'health.diag.loops.unknown', 'health.loops.column.lastDuration',
       'health.http.title', 'health.http.allRoutes', ['health.diag.http.window', { count: '1,024' }],
-      'health.context.scope', 'health.inv.title', 'health.work.title',
+      'health.context.scope', 'health.work.cleanup', 'health.work.title',
       ['health.trends.title', { window: '@health.window.24h' }], ['health.trends.snapshots', { count: 3 }],
       'health.trends.inspect.titleNone', 'health.trends.def.title',
       ['health.uptime.hours', { hours: 3, minutes: 14 }], ['health.loops.interval', { value: 60 }],

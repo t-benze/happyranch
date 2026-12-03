@@ -1,10 +1,10 @@
 /**
  * Mirror of runtime/daemon/routes/metrics.py (THR-066).
  *
- * Bearer-authed daemon metrics; launch evidence selects its actual source org:
+ * Bearer-authed daemon-global metrics:
  *   - GET /api/v1/metrics          — live snapshot + pull-gauges
  *   - GET /api/v1/metrics/history  — bucketed by default; explicit raw compatibility
- *   - GET /api/v1/metrics/launch-attempts and /receipts — paged evidence
+ *   - GET /api/v1/metrics/receipts — paged session receipts
  *
  * Honesty fence: the shapes below mirror the EXACT server payloads
  * (compose_metrics_snapshot + MetricsRegistry.snapshot). No invented fields.
@@ -48,7 +48,6 @@ export interface MetricsSnapshot {
   format_version?: number;
   http_route_label_count?: number;
   host_sessions?: HostSessionBlock;
-  launch_attempts?: LaunchAttemptCounts;
   /* THR-408 P1 additive fields (compose_metrics_snapshot). Optional: older
    * daemons and legacy persisted rows omit them, which means unknown. */
   /** UTC server composition time. Never a source observation time. */
@@ -64,7 +63,7 @@ export interface MetricsSnapshot {
 }
 
 export type MetricsSourceName =
-  | 'tasks' | 'jobs' | 'executor_sessions' | 'launch_attempts' | 'run_step_queue' | 'http' | 'loops'
+  | 'tasks' | 'jobs' | 'executor_sessions' | 'run_step_queue' | 'http' | 'loops'
   | 'host_receipts' | 'host_admission' | 'host_residue' | 'backend_probe';
 
 /** `fresh`/`stale` (>45s at `as_of`), `missing` (never observed), `unavailable` (read failed/unwired). */
@@ -324,56 +323,15 @@ export const getBucketedMetricsHistory = (
   params: { since?: string; until?: string; buckets?: number } = {},
 ): Promise<BucketedMetricsHistory> => request('/metrics/history', { params: { ...params, mode: 'bucketed' } });
 
-export interface LaunchAttemptCounts {
-  counts: null | Record<'eligible' | 'started' | 'failed_before_start' | 'unresolved' | 'failure_after_start', number>;
-  source_available: boolean;
-  observed_at: string | null;
-  not_measured: number;
-  not_measured_observed_at: string | null;
-  counter_scope: 'process_lifetime';
-  recording: 'forward_only_partial';
-  scope: 'daemon_all_loaded_orgs_retained_audit';
-  refresh_seconds: number;
-  failure_after_start_basis: string;
-}
-
-export type LaunchAttemptKind = 'recent_attempts' | 'unresolved' | 'failed_before_start' | 'post_start_failure_evidence';
 export interface HealthEvidencePage<T> {
   items: T[];
   more_results_available: boolean | null;
   next_cursor: string | null;
   observed_at: string | null;
   source_available: boolean;
-  /** Launch pages echo their fixed org/kind/normalized since. */
-  org?: string;
-  kind?: LaunchAttemptKind;
-  since?: string | null;
-  recording?: 'forward_only_partial';
-  unavailable_reason?: string;
   /** Receipt pages: 'retained receipt window only'. */
   coverage?: string;
 }
-
-export interface LaunchAttemptEvidence {
-  attempt_id: string;
-  audit_id: number;
-  scope_id: string;
-  agent: string;
-  invocation_kind: string | null;
-  logical_id: string | null;
-  session_id: string | null;
-  retry_ordinal: number | null;
-  state: 'unresolved' | 'failed_before_start';
-  first_observed_at: string;
-  started_at: string | null;
-  terminal_reason: string | null;
-  links: Record<string, string>;
-  evidence?: { source: 'task_results'; row_id: number; observed_at: string; correlation: 'session'; status: 'failed' };
-}
-
-export const getMetricsLaunchAttempts = (
-  params: { org: string; kind?: LaunchAttemptKind; cursor?: string; since?: string },
-): Promise<HealthEvidencePage<LaunchAttemptEvidence>> => request('/metrics/launch-attempts', { params: { ...params } });
 
 export const getMetricsReceipts = (
   cursor?: string,

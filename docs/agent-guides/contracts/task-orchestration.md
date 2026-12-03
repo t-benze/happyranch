@@ -320,7 +320,8 @@ rows are outside this task history; collection acceptance/invalidation controls
 are not informational recovery exemptions. The exact native launch/refusal
 observation `task_native_launch_boundary` is also informational; it does not
 select or consume the recovery result. The three task-scoped native attempt
-observations `native_launch_attempt_eligible`, `native_launch_attempt_started`
+historical observations (recorder removed by THR-408 seq58, 2026-12-03)
+`native_launch_attempt_eligible`, `native_launch_attempt_started`
 and `native_launch_attempt_failed_before_start` are likewise informational,
 whether emitted for the original or selected recovery session. They remain in
 the task audit history with their native payloads and do not select a result or

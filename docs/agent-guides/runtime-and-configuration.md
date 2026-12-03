@@ -1833,21 +1833,18 @@ restart/unknown epochs and sample-slot/legacy conversion coverage. Startup adds
 only an empty scalar projection; requests lazily convert at most 256 matching
 old rows each without rewriting their JSON. Incomplete conversion is partial,
 never measured full history. Existing consumers can request `mode=raw` for the
-old inclusive/newest-first shape; the current web adapter does so explicitly.
+inclusive/newest-first envelope (retired launch fields omitted); Health uses
+bucketed history.
 
-Current `launch_attempts` exposes cached read-only recorded counts and the
-process-lifetime `not_measured` counter, with partial coverage and a separate
-`not_measured_observed_at` clock (initial zero observation or last increment).
-Original audit event time remains the source clock when present; a successfully
-read zero-event org uses the counter clock, and unavailable sources stay unknown.
-Failed task-session evidence is separate from attempt outcomes;
-unresolved remains unresolved. Evidence endpoints `/metrics/launch-attempts`
-(required source org and kind, optional since/cursor) and `/metrics/receipts`
-return at most 50 items with `more_results_available`/`next_cursor`, no exact
-list total. Both endpoints return HTTP 409 when a pinned source window is
-evicted. Receipt publication, audit event and writer counter clocks are not
-renewed by refresh. No launch-failure rate is computed. See the complete
-[Health API and migration contract](contracts/observability.md#bounded-health-history-and-evidence-thr-408-p5).
+Founder THR-408 seq58 (2026-12-03) removed launch Health metrics, the launch
+evidence endpoint and their exclusive recorder. Historical audit rows remain
+visible and keep their recovery exemptions; native Pause/refusal boundaries are
+unchanged. History inserts explicitly name active columns, leaving old scalar
+columns unused. Raw responses omit old launch fields without rewriting stored
+JSON; bucketed history exposes only retained series. `/metrics/receipts` still
+returns at most 50 retained items per page, with `more_results_available`,
+`next_cursor` and the original publication clock. Evicted cursors return 409.
+See [Health history](contracts/observability.md#bounded-health-history-and-evidence-thr-408-p5).
 
 `jobs_in_flight` is the exact count of jobs with `status=running` across all
 loaded orgs, without the job list's pagination limit.

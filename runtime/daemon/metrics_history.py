@@ -31,8 +31,6 @@ SERIES = {
     'host_oldest_wait_seconds': ('host_sessions', 'admission', 'oldest_wait_seconds'),
     'receipts_published': ('host_sessions', 'receipts', 'published_total'),
     'receipts_with_residue': ('host_sessions', 'receipts', 'with_residue_count'),
-    **{f'launch_{name}': ('launch_attempts', 'counts', name) for name in (
-        'eligible', 'started', 'failed_before_start', 'unresolved', 'failure_after_start')},
 }
 
 
@@ -62,7 +60,6 @@ def project(connection: sqlite3.Connection, row_id: int, captured_at: str,
             value = value.get(key) if isinstance(value, dict) else None
         source = ('tasks' if name.startswith('tasks') else 'jobs' if name.startswith('jobs') else
                   'host_admission' if name.startswith('host_') else 'host_receipts' if name.startswith('receipts_') else
-                  'launch_attempts' if name.startswith('launch_') else
                   'executor_sessions' if name == 'executor_sessions' else 'run_step_queue')
         sources = snapshot.get('sources', {}) if snapshot else {}
         observation = sources.get(source) if isinstance(sources, dict) else None
@@ -79,7 +76,10 @@ def project(connection: sqlite3.Connection, row_id: int, captured_at: str,
     if not isinstance(started, str) or len(started) > 64:
         started = None
     placeholders = ','.join('?' for _ in range(5 + len(SERIES)))
-    connection.execute(f'INSERT OR IGNORE INTO metrics_history_samples VALUES ({placeholders})',
+    # Existing stores retain retired series columns. Explicit columns also
+    # permit lazy projection of old snapshots without altering their tables.
+    columns = ','.join(('snapshot_id', 'captured_epoch', 'valid', 'boot_id', 'daemon_started_at', *SERIES))
+    connection.execute(f'INSERT OR IGNORE INTO metrics_history_samples ({columns}) VALUES ({placeholders})',
                        (row_id, utc(captured_at).timestamp(), int(snapshot is not None),
                         boot, started, *values))
 
@@ -87,6 +87,9 @@ def project(connection: sqlite3.Connection, row_id: int, captured_at: str,
 def compact_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Persist aggregates, never repeated receipt/evidence or route-label lists."""
     result = dict(snapshot)
+    result.pop('launch_attempts', None)
+    if isinstance(result.get('sources'), dict):
+        result['sources'] = {key: value for key, value in result['sources'].items() if key != 'launch_attempts'}
     result['format_version'] = 3
     http = snapshot.get('http', {})
     result['http_route_label_count'] = snapshot.get('http_route_label_count', len(http) - int('__all__' in http))
