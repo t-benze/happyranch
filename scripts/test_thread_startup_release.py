@@ -3801,7 +3801,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 remaining=compiled.definition.limits)[0]
 
     async def scenario(self, *, workflow: bool = False, fault: bool = False,
-                       retry: bool = False, unsafe: str = '', visit_fault: bool | None = None) -> Any:
+                       retry: bool = False, unsafe: str = '', visit_fault: bool | None = None,
+                       visit_unsafe: str = '', diagnostic_payload: bool = False,
+                       visit_diagnostic_payload: bool = False) -> Any:
         import asyncio
         from runtime.platform.linux_systemd import _LaunchState
         from runtime.models import TaskRecord
@@ -3819,6 +3821,15 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                     'terminal-session', final_prompt=lambda: spec)
                 invocation.prepare()
                 published, hooks, bodies, ids = [], [], [], []
+                source_before, visit_before = [], []
+
+                def snapshot() -> dict:
+                    tables = ('workflow_seq_evidence', 'workflow_seq_runs', 'workflow_seq_visits',
+                        'tasks', 'workflow_seq_events', 'workflow_seq_inbox')
+                    rows = {table: [tuple(row) for row in org.db.execute('SELECT * FROM ' + table + ' ORDER BY 1')]
+                        for table in tables}
+                    rows['journal'] = invocation.store.row_uncommitted(invocation.task.id)['journal']
+                    return rows
 
                 def launch(*args: Any) -> Any:
                     native.backend._launched[native.running.token] = _LaunchState(
@@ -3843,7 +3854,13 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         rate_limited=retry and len(bodies) == 1)
 
                 def terminal(outcome: Any) -> None:
+                    source_before.append(snapshot())
                     hooks.append(outcome)
+                    if unsafe == 'missing':
+                        outcome = dataclasses.replace(outcome, receipt=None)
+                    elif diagnostic_payload:
+                        outcome = dataclasses.replace(outcome,
+                            receipt=dataclasses.replace(outcome.receipt, sample_gaps=(object(),)))
                     invocation.host_terminal(outcome)
 
                 def settle(owner: Any) -> None:
@@ -3868,6 +3885,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         publisher=published.append, max_retry_attempts=int(retry), backoff_seconds=(0,))
                     if fault:
                         invocation.native_terminal_observation = dict(stale_positive=True)
+                        invocation.native_terminal_capture = dict(stale_positive=True)
                         stack.enter_context(patch('runtime.workflows.coding_dispatch.terminal_observation',
                             side_effect=ValueError('synthetic encoding failure')))
                     outcome = await asyncio.to_thread(supervisor.run,
@@ -3877,7 +3895,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNotNone(outcome.receipt.cleanup_observation, 'must use real Linux finish receipt')
                     self.assertIs(outcome.receipt, published[-1], 'the full published receipt must remain unchanged')
                     await asyncio.to_thread(settle, invocation)
+                    source_after = snapshot()
                     visit_evidence = []
+                    visit_after = None
                     if visit_fault is not None:
                         dispatcher = org.workflow_sequential_dispatch
                         owner = await asyncio.to_thread(dispatcher.queue_started, ids[0].visit_task_id)
@@ -3886,12 +3906,32 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         request = AdmissionRequest(org=org.slug, agent_id=visit.agent, invocation_kind='task',
                             logical_id=visit.draft_request_key, executor_profile='synthetic', on_started=visit.started)
                         visit.coding_request = request
+                        if visit_fault:
+                            visit.native_terminal_capture = dict(stale_positive=True)
                         native.running = dataclasses.replace(native.running, request_id=request.logical_id)
 
                         def visit_terminal(outcome: Any) -> None:
+                            visit_before.append(snapshot())
+                            if visit_unsafe == 'missing':
+                                outcome = dataclasses.replace(outcome, receipt=None)
+                            elif visit_diagnostic_payload:
+                                outcome = dataclasses.replace(outcome,
+                                    receipt=dataclasses.replace(outcome.receipt, sample_gaps=(object(),)))
                             visit.host_terminal(outcome)
                             dispatcher.terminal(visit.task.id, visit.agent, visit.session_id,
                                 outcome, expected_request=request)
+
+                        def visit_body(_: Any) -> Any:
+                            if visit_unsafe == 'active':
+                                native.terminal_at = native.clock[0] + 10000.0
+                            elif visit_unsafe == 'unreadable':
+                                (native.cg/'cgroup.procs').write_text('unreadable-pid\n')
+                            elif visit_unsafe == 'survivor':
+                                from runtime.platform.process_census import ProcessObservation
+                                native.processes[456] = ProcessObservation(456, 1, 456, '22', state='S')
+                                (native.cg/'cgroup.procs').write_text('456\n')
+                                (native.cg/'cgroup.events').write_text('populated 1\n')
+                            return LaunchResult(success=True, duration_seconds=0)
 
                         from runtime.orchestrator.task_pause import _invocation
                         binding = _invocation.set(visit)
@@ -3899,9 +3939,10 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                             with (patch('runtime.workflows.coding_dispatch.terminal_observation',
                                     side_effect=ValueError('synthetic visit encoding failure')) if visit_fault else nullcontext()):
                                 await asyncio.to_thread(supervisor.run, request, launch_spec=spec,
-                                    launch_body=lambda _: LaunchResult(success=True, duration_seconds=0),
+                                    launch_body=visit_body,
                                     final_prelaunch_validator=visit, on_terminal=visit_terminal)
                                 await asyncio.to_thread(settle, visit)
+                                visit_after = snapshot()
                         finally:
                             _invocation.reset(binding)
                         await asyncio.to_thread(dispatcher.queue_finished, visit.task.id, owner)
@@ -3914,6 +3955,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 queued = list(org.orchestrator._queue._queue._queue)
                 return SimpleNamespace(entries=entries, evidence=evidence, queued=queued, ids=ids,
                     outcome=outcome, hooks=hooks, bodies=bodies, visit_evidence=visit_evidence,
+                    source_before=source_before[-1], source_after=source_after,
+                    visit_before=None if not visit_before else visit_before[-1], visit_after=visit_after,
                     observation=getattr(invocation, 'native_terminal_observation', None),
                     quiescent=invocation.move_reservation.quiescent,
                     cleanup_failed=invocation.move_reservation.cleanup_failed)
@@ -3953,8 +3996,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.entries, [])
         self.assertTrue(result.quiescent)
         self.assertFalse(result.cleanup_failed)
-        self.assertEqual([e['positive'] for e in result.evidence], [False])
-        self.assertEqual(result.queued, [])
+        self.assertEqual([e['positive'] for e in result.evidence], [True])
+        self.assertEqual(result.queued, [(result.outcome.request.org, result.ids[0].visit_task_id, None)])
 
     async def test_retry_worthy_linux_outcome_retries(self) -> None:
         result = await self.scenario(retry=True)
@@ -3969,12 +4012,59 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 with (self.assertLogs('runtime.orchestrator.task_pause', level='ERROR') if fault else nullcontext()):
                     result = await self.scenario(workflow=True, visit_fault=fault)
                 self.assertEqual(result.entries, [])
-                if fault:
-                    self.assertEqual(result.visit_evidence, [], 'encoding failure must yield no visit terminal/outer proof')
-                else:
-                    evidence = dict(result.visit_evidence)
-                    self.assertEqual(evidence['terminal']['receipt']['survivors'], [])
-                    self.assertTrue(evidence['outer']['positive'])
+                evidence = dict(result.visit_evidence)
+                self.assertIn('terminal', evidence, 'a clean actual receipt retains its terminal proof despite diagnostic failure')
+                self.assertEqual(evidence['terminal']['receipt']['survivors'], [])
+                self.assertTrue(evidence['outer']['positive'])
+
+    async def test_encoding_failure_with_unsafe_or_missing_receipt_has_no_positive_proof(self) -> None:
+        for unsafe in ('active', 'survivor', 'unreadable', 'missing'):
+            with self.subTest(source=unsafe):
+                with self.assertLogs('runtime.orchestrator.task_pause', level='ERROR'):
+                    result = await self.scenario(workflow=True, fault=True, unsafe=unsafe)
+                self.assertIsNone(result.observation)
+                self.assertEqual([e['positive'] for e in result.evidence], [False])
+                self.assertEqual(result.queued, [])
+                self.assertEqual(len(result.entries), 1)
+                self.assertEqual(result.entries[0]['phase'], 'unknown')
+                for table in ('workflow_seq_runs', 'workflow_seq_visits', 'tasks', 'workflow_seq_events', 'workflow_seq_inbox'):
+                    self.assertEqual(result.source_before[table], result.source_after[table], table)
+                self.assertEqual(len(result.source_after['workflow_seq_evidence']),
+                    len(result.source_before['workflow_seq_evidence']) + 1, 'only the permanent negative source row is added')
+                self.assertEqual(len(result.source_after['journal']['entries']), 1)
+            with self.subTest(visit=unsafe):
+                with self.assertLogs('runtime.orchestrator.task_pause', level='ERROR'):
+                    result = await self.scenario(workflow=True, visit_fault=True, visit_unsafe=unsafe)
+                self.assertEqual(result.visit_evidence, [])
+                for table in ('workflow_seq_evidence', 'workflow_seq_runs', 'workflow_seq_visits',
+                        'tasks', 'workflow_seq_events', 'workflow_seq_inbox'):
+                    self.assertEqual(result.visit_before[table], result.visit_after[table], table)
+                self.assertEqual(len(result.visit_after['journal']['entries']), 1)
+                self.assertEqual(result.visit_after['journal']['entries'][0]['phase'], 'unknown')
+
+    async def test_unencodable_nonproof_receipt_field_preserves_proofs(self) -> None:
+        with self.assertLogs('runtime.orchestrator.task_pause', level='ERROR'):
+            source = await self.scenario(workflow=True, diagnostic_payload=True)
+        self.assertIsNone(source.observation)
+        self.assertEqual(source.entries, [])
+        self.assertEqual([e['positive'] for e in source.evidence], [True])
+        self.assertEqual(source.queued, [(source.outcome.request.org, source.ids[0].visit_task_id, None)])
+        for table in ('workflow_seq_runs', 'workflow_seq_visits', 'tasks', 'workflow_seq_events', 'workflow_seq_inbox'):
+            self.assertEqual(source.source_before[table], source.source_after[table], table)
+        self.assertEqual(len(source.source_after['workflow_seq_evidence']),
+            len(source.source_before['workflow_seq_evidence']) + 1)
+        self.assertEqual(source.source_after['journal']['entries'], [])
+        with self.assertLogs('runtime.orchestrator.task_pause', level='ERROR'):
+            visit = await self.scenario(workflow=True, visit_fault=False, visit_diagnostic_payload=True)
+        self.assertEqual(visit.entries, [])
+        evidence = dict(visit.visit_evidence)
+        self.assertIn('terminal', evidence)
+        self.assertEqual(set(evidence['terminal']['receipt']),
+            {'backend', 'terminal_reason', 'cleanup_status', 'quiescent', 'survivors'})
+        self.assertTrue(evidence['outer']['positive'])
+        self.assertEqual(len(visit.visit_after['workflow_seq_evidence']),
+            len(visit.visit_before['workflow_seq_evidence']) + 2)
+        self.assertEqual(visit.visit_after['journal']['entries'], [])
 
     def test_maximum_observation_fits_native_metadata(self) -> None:
         from runtime.orchestrator.host_supervisor import AdmissionRequest, SessionOutcome

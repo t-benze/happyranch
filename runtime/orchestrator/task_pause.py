@@ -648,14 +648,27 @@ class TaskInvocation:
 
     def host_terminal(self, outcome: Any) -> None:
         from runtime.workflows.coding_dispatch import terminal_observation
-        # Encoding is fallible evidence, independent of actual native cleanup.
-        # Clear the previous attempt BEFORE trying; no stale positive proof.
+        # Capture the current receipt before fallible diagnostic encoding. Only
+        # these scalar facts feed engine-2 proof predicates; nonempty survivors
+        # remain explicitly nonempty without copying their diagnostic payload.
+        # Clear both observations first, including on an unobserved terminal.
+        self.native_terminal_capture = None
         self.native_terminal_observation = None
+        if outcome is not None:
+            request, receipt = outcome.request, outcome.receipt
+            self.native_terminal_capture = dict(
+                request=dict(org=request.org, invocation_kind=request.invocation_kind,
+                    logical_id=request.logical_id, agent_id=request.agent_id, retry_attempt=request.retry_attempt),
+                terminal_reason=outcome.terminal_reason.value, attempt=outcome.attempt,
+                cleanup_error=None if outcome.cleanup_error is None else True,
+                receipt=None if receipt is None else dict(backend=receipt.backend,
+                    terminal_reason=receipt.terminal_reason, cleanup_status=receipt.cleanup_status.value,
+                    quiescent=receipt.quiescent, survivors=[] if not receipt.survivors else [dict(count=len(receipt.survivors))]))
         try:
             self.native_terminal_observation = terminal_observation(outcome)
         except Exception as exc:
             logging.getLogger(__name__).error(
-                "task %s session %s terminal observation encoding failed (%s); workflow proof unavailable",
+                "task %s session %s terminal observation encoding failed (%s); diagnostic unavailable",
                 self.task.id, self.session_id, type(exc).__name__)
         if outcome is not None and outcome.cleanup_error is not None:
             # Failed native backend cleanup can precede first commitment. The

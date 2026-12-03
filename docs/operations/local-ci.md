@@ -420,7 +420,11 @@ without lifespan, a real provider, serving daemon or live storage. The productio
 Linux `finish` receipt passes through the supervisor hook and `settle_live`/close:
 ordinary journal removal, generic @2 positive source/first queue publication,
 real first-visit terminal/outer evidence, active/survivor/unreadable negative
-evidence, source/visit encoding-fault settlement and retry.
+evidence, source/visit encoding-fault settlement and retry. Encoding failure alone
+preserves positive engine-2 visit and source-outer evidence for an actual clean
+receipt; encoding failure with active, surviving, unreadable or missing receipt
+facts produces no positive proof. These cases use the genuine invocation,
+supervisor terminal hook and original outer settlement, with native I/O faked.
 The same selection checks maximum legal cleanup-observation cardinalities and
 paths plus large receipt collections against the unchanged native metadata cap.
 The retired Python unit suite, general integration suite, full workflow schema

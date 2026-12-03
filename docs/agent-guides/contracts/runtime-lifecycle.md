@@ -1652,9 +1652,15 @@ count/digest summaries; `survivors == []` remains true only for an actually empt
 collection. The existing 16,384-byte native metadata ceiling is unchanged.
 Encoding errors clear any previous attempt's observation to `None` and are logged.
 They cannot interrupt failed-cleanup handling, reservation terminal settlement or
-the journal phase write: those use the actual full receipt. Missing encoding
-cannot provide positive source, visit or cancellation evidence. It does not
-change cleanup recovery's full-model inspection or repair earlier lost proofs.
+the journal phase write: those use the actual full receipt. Engine-2 visit
+and source-outer predicates read a separate small capture taken before encoding:
+the current request/attempt, terminal reason, cleanup-error presence and five
+receipt fields (backend, terminal reason, cleanup status, quiescence and survivor
+emptiness). A diagnostic failure alone therefore cannot prevent their positive
+proof for a clean actual receipt. Unsafe or missing receipts still provide no
+positive proof, and both captures clear any previous attempt first. Retained
+engine-1 and cancellation evidence keep their diagnostic requirements. Cleanup
+recovery's full-model inspection and earlier lost proofs remain unchanged.
 
 Run identity stays U3b's identity of org/source principal/operation key. Carrier
 and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
@@ -1746,7 +1752,7 @@ settlement remain UNVERIFIED; labelled fixtures do not close those gaps.
 
 ## U3e-1b-ii source outer producer (ROOT TASK-14640)
 
-The existing settle_live finally path reaches a new early original-source-only branch in SequentialDispatcher.outer_settled. It reads the same TaskInvocation/native terminal observation and committed close/release dispositions: same org/task/agent/SID/owner, successful supported containment, Boolean True quiescence, no survivors/cleanup error, safe cleanup, result_processing, no execution_unknown, tracker clear, and positive original-owner removal/release with no live/failed cleanup ownership. Ordinary final retry ordinal is retained rather than forced to zero.
+The existing settle_live finally path reaches a new early original-source-only branch in SequentialDispatcher.outer_settled. It reads the same TaskInvocation (the small original terminal capture for engine-2, the bounded diagnostic for retained engine-1) and committed close/release dispositions: same org/task/agent/SID/owner, successful supported containment, Boolean True quiescence, no survivors/cleanup error, safe cleanup, result_processing, no execution_unknown, tracker clear, and positive original-owner removal/release with no live/failed cleanup ownership. Ordinary final retry ordinal is retained rather than forced to zero.
 
 Inside the existing writer, cancellation/result/command pins are rechecked and the existing null-visit outer evidence is selected by PK, inserted and validated. The first-visit queue notification occurs after COMMIT only. An exact re-observation is a no-op; divergent evidence refuses and rolls back. Neither ended SID nor process/tracker absence reconstructs proof. Missing evidence after a crash stays a native recovery hold. Returned-only rediscovery, unknown-owner handling and the no-nonterminal-sequential-Pause rollback rule remain unchanged. Real host settlement, launch and restart/races remain UNVERIFIED(V3); U5 remainder remains open.
 

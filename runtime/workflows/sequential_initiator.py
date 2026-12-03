@@ -512,7 +512,8 @@ def settle_source_runs(dispatcher: Any, invocation: Any, *, failed: bool, cleanu
         if not selected:
             return  # A later ordinary SID has no source batch to release.
         positive = _source_outer_positive(dispatcher, invocation, failed=failed, cleanup=cleanup,
-            native_entry=native_entry, close_disposition=close_disposition, release_disposition=release_disposition)
+            native_entry=native_entry, close_disposition=close_disposition, release_disposition=release_disposition,
+            use_capture=True)
         if positive:
             _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=True)
         for run in selected:

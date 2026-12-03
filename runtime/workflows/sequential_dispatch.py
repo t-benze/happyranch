@@ -340,6 +340,20 @@ class SequentialDispatcher:
                and invocation is invocation.store._live.get(invocation.identity))
         return invocation
 
+    def _terminal_facts(self, invocation: Any) -> dict | None:
+        """Select engine-2 receipt capture; retained engine-1 keeps its observer.
+
+        This keyed lookup only routes the observation. The proof writers still
+        authenticate the original invocation and durable selected visit.
+        """
+        with self._reader() as conn:
+            kind, visit_id, _ = selected_owner(conn, invocation.task.id, self.org.slug)
+            _check(kind == 'seq_visit')
+            row = conn.execute('SELECT engine_version FROM workflow_seq_runs WHERE id='
+                '(SELECT run_id FROM workflow_seq_visits WHERE id=?)', (visit_id,)).fetchone()
+            _check(row is not None)
+        return getattr(invocation, 'native_terminal_capture' if row[0] == 2 else 'native_terminal_observation', None)
+
     @asynccontextmanager
     async def callback_admission(self, task_id: str) -> AsyncIterator[Any]:
         with self._reader() as conn:
@@ -458,9 +472,9 @@ class SequentialDispatcher:
         # D6: same original request/attempt gate and line-parallel safe predicate.
         _check(request is not None and outcome is not None and outcome.request is expected_request
                and expected_request is request and outcome.attempt == 0)
-        terminal = getattr(invocation, 'native_terminal_observation', None)
+        terminal = self._terminal_facts(invocation)
         if type(terminal) is not dict:
-            return  # Encoding failure cannot produce visit terminal/outer proof.
+            return  # An unobserved end cannot produce visit terminal/outer proof.
         receipt = terminal.get('receipt')
         _check(receipt is None or receipt['terminal_reason'] == outcome.terminal_reason.value)
         host = dict(handle_id=None if running is None else running.token,
@@ -547,7 +561,7 @@ class SequentialDispatcher:
                 and not release_disposition['owner_live'] and not release_disposition['cleanup_failed']
                 and (not release_disposition['possible_launch'] or release_disposition['quiescent']))
         tracker_clear = self.org.sessions.get_active(invocation.task.id, invocation.agent) is None
-        safe = safe and tracker_clear and type(getattr(invocation, 'native_terminal_observation', None)) is dict
+        safe = safe and tracker_clear and type(self._terminal_facts(invocation)) is dict
         if not safe:
             return
         _check(native_entry['id'] == invocation.identity and native_entry['task_id'] == invocation.task.id
