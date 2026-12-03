@@ -464,6 +464,37 @@ def sources_for(row, e, source, mapping):
         location = row['id'][4:]
         root = source / 'web' / relative(location)
         paths = original_files(root)
+        if not paths and row['component'] == '@napi-rs/canvas-darwin-arm64':
+            # This exact native tarball omits LICENSE. Its same-release parent
+            # publishes the complete MIT + Chromium original, also verified at
+            # Brooooooklyn/canvas commit 040880ce4d72e7353319657d816536878fd478f8.
+            pins = {
+                '@napi-rs/canvas-darwin-arm64': (
+                    'https://registry.npmjs.org/@napi-rs/canvas-darwin-arm64/-/canvas-darwin-arm64-1.2.1.tgz',
+                    'sha512-DazlaWwTa1xIdROpA8e95ttU4yNedl6brXbqBm+upoQ/1WIpmDu4zwanYp6ftGIbrjMld/OjJK15kFrDPWLoEQ==',
+                    '82a7e22b99af5e1994edff23cad63281748c41b819940b663a8d88329cf551d9'),
+                '@napi-rs/canvas': (
+                    'https://registry.npmjs.org/@napi-rs/canvas/-/canvas-1.2.1.tgz',
+                    'sha512-dTFJYKi4eE9Yr9FlLi7hN/Q+15VVmpnA1HrKkTzGQuWiVw5MWBL2reLXAaXUMENmzKxtlqYCtCp1NIeQqx+uEA==',
+                    'f091f9ce3b65ec42f1e413811ff554828fd14f03a51a4e7061b53bb13894d06d'),
+            }
+            require(location == 'node_modules/@napi-rs/canvas-darwin-arm64'
+                    and row['version'] == '1.2.1'
+                    and row['source'] == pins[row['component']][0],
+                    row['id'], 'canvas original association identity mismatch')
+            for name, (url, integrity, metadata_sha) in pins.items():
+                loc = 'node_modules/' + name
+                locked = e['npm_lock']['packages'].get(loc, {})
+                package = source / 'web' / loc / 'package.json'
+                require((locked.get('version'), locked.get('resolved'), locked.get('integrity'))
+                        == ('1.2.1', url, integrity)
+                        and sha(read(package, source)) == metadata_sha,
+                        row['id'], 'canvas original association lock/metadata mismatch: ' + name)
+            original = source / 'web/node_modules/@napi-rs/canvas/LICENSE'
+            require(sha(text(original, source))
+                    == '0b8e3b4f0042f33677406344854c1dcce3a2878eb3a3f6baee58c6f5752655ce',
+                    row['id'], 'canvas parent original digest mismatch')
+            return [(original, source)]
         if not paths and row['component'].startswith('@radix-ui/'):
             helpers = runpy.run_path(str(source / 'packaging/notice-data/retained_notices.py'))
             inputs = []

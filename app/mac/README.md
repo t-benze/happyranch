@@ -1688,6 +1688,13 @@ vendor owners and included font/icon/public assets. Unknown required native
 owners or missing/corrupt originals refuse. All required original associations,
 including multiple versions/locations and multiple texts, survive into the app.
 
+For the license-less `@napi-rs/canvas-darwin-arm64` 1.2.1 tarball, the collector
+uses the complete installed same-release `@napi-rs/canvas/LICENSE`, including
+MIT and Chromium terms. Exact lock URLs/integrities, published metadata hashes
+and the original text hash gate this one association. Other versions, changed
+or missing source text and unrelated missing originals still refuse. See the
+[pinned notice association](../../packaging/manifest-notices.md).
+
 Basic inspection checks Info.plist executable/package/identifier, versions,
 minimum14.0, source identities, required resources/licenses/README, executable
 presence/modes and actual Mach-O arm64 headers. The wrapper also exercises
