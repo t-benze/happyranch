@@ -273,8 +273,12 @@ notification list and query indexes, recognized as a complete second layout
 under marker 2. Installed readers accept both exact shapes; existing org startup
 never upgrades. Pending keys have no authority; immutable inbox/consumption
 receipts keep custody. This stage retains current replay, run cap and all budgets.
-Per-run reading, offline migration and cap removal are separate work. No live
-migration, deployment or restart authority follows from recognizing the layout.
+The explicit offline operator script defaults to a write-free check and requires
+`--apply --confirm-cooperative-offline` to install/backfill in one transaction;
+see docs/operations/workflow-pending-layout.md. Existing rows are preserved,
+both key differences and foreign keys checked, and reruns verify without writes.
+Per-run reading and cap removal are separate work. No live migration, deployment
+or restart authority follows from this source delivery.
 
 Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
 It is process memory only, bounded to256 run entries per org/DB object, lost

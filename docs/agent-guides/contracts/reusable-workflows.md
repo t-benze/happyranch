@@ -119,9 +119,13 @@ add no second obligation or blocker.
 No workflow index is added to native `tasks` by generic startup. Existing UNIQUE/
 primary keys supply engine-1 lookup and list keysets; live-child lookup can be driven
 from the bounded join ids. Stage 2A does not mount the planned indexed operation
-readers, narrow replay,
-change a budget/reservation or remove the run cap. The offline migration is a
-separate delivery; no automatic upgrade or live migration is authorized.
+readers, narrow replay, change a budget/reservation or remove the run cap.
+The explicit [offline operator migration](../../operations/workflow-pending-layout.md)
+checks without writing by default. Apply creates only the literal suffix and
+backfills its keys in one transaction, proving both key differences empty and
+all foreign keys valid before exact target recognition and commit. Existing
+rows, engine-1 and retained behavior remain unchanged; a rerun verifies without
+writes. No automatic upgrade or live migration is authorized.
 
 Generic install-time physical integrity primitives and daily I1b advisory checks
 remain with their current owners; inline physical checks stay removed under

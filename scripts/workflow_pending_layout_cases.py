@@ -509,7 +509,10 @@ def _pending_growth(ns: dict[str, Any]) -> None:
 
 
 def run_layout_cases(ns: dict[str, Any], selected: str) -> None:
-    if selected == 'metadata-limit':
+    if selected == 'migration':
+        from scripts.workflow_pending_migration_cases import run_migration_cases
+        run_migration_cases(ns)
+    elif selected == 'metadata-limit':
         _metadata_limit(ns)
     elif selected == 'compatibility':
         outcomes = []

@@ -1,0 +1,66 @@
+# Workflow pending layout — offline operator procedure
+
+Source delivery only. The Founder separately authorizes backup, stop, migration
+and restart for a named org and maintenance window. Agents implementing this
+script use private synthetic copies only. Startup never calls the script.
+
+The marker stays `2`. The classic and pending layouts are distinguished by their
+complete exact shapes. This migration adds the key-only WITHOUT ROWID pending
+table, two triggers and seven indexes; no existing table definition or row is
+changed. It does not change replay, engine-1/retained behavior, settings, roles,
+admission, run caps or budgets.
+
+1. Prepare a verified backup using the SQLite backup/checkpoint steps in the
+   [operator checklist](sequential-coding-cutover.md#happyranch-operator-checklist-separate-operating-authority-required)
+   for the explicit org. Retain the binary version, backup digest and original
+   database/sidecars; do not copy a changing main DB without its recovery data.
+2. Stop the daemon using the maintained stop procedure for its configured home
+   and confirm stopped status and lock release. Exclude every other daemon,
+   automatic start and writer for the entire window. This is cooperative
+   exclusion, not same-user isolation. Do not remove lock or lifecycle files
+   to make a check pass. Resolve any nonempty WAL/rollback journal through the
+   normal SQLite backup/checkpoint procedure before retrying.
+3. From the candidate checkout with locked Python 3.14 dependencies, check the
+   explicit absolute runtime and org (replace the example values):
+
+   ```bash
+   uv run --frozen --python 3.14 python scripts/migrate_workflow_pending_layout.py --runtime-root /absolute/runtime --org example
+   ```
+
+   Set `HAPPYRANCH_DAEMON_HOME` to the actual configured daemon home when it is
+   nondefault. Its existing `runtimes.yaml` must register that runtime. A held
+   or unsafe daemon lock, any remaining serving PID/port, path alias/symlink,
+   nonempty recovery sidecar, unknown/partial layout or foreign-key defect
+   refuses. Default check opens immutable read-only and creates no DB sidecars,
+   checkpoints, lock files or schema objects. `migration_required` is a
+   successful check of the classic layout; it has not migrated anything.
+4. During the same stopped window, apply explicitly:
+
+   ```bash
+   uv run --frozen --python 3.14 python scripts/migrate_workflow_pending_layout.py --runtime-root /absolute/runtime --org example --apply --confirm-cooperative-offline
+   ```
+
+   Apply takes the maintained cooperative exclusive org fence and one SQLite
+   transaction: exact classic recognition, literal object creation, backfill
+   from inbox minus consumption, both composite-key differences empty (therefore
+   exact per source), foreign-key check, exact pending recognition, commit.
+   Any exception or interruption before commit rolls back the entire suffix
+   and its rows. Equal counts alone never satisfy verification. Retained or
+   engine-1 rows stay intact; migration is storage recognition, not permission
+   to accept unsupported historical business data.
+5. Run the check again. Expect `layout: pending`, `action: verified`,
+   `changed: false`. Applying again also verifies and writes nothing. Retain
+   the command, result, binary SHA and backup identity. A failed command is
+   not a migration receipt: inspect the exact layout with the check before
+   deliberately retrying. Never drop a partial object or edit keys as recovery.
+6. Start only the accepted binary that recognizes the pending layout, using
+   the normal operator start procedure; verify ordinary org load/status. This
+   document grants no permission to start or stop the live host.
+
+Backout requires a reader that recognizes the pending shape. The pre-PR2 main
+reader at `cd835cad5cf1e1ac5473800b7104f9142df4b21d` refuses a migrated synthetic
+copy with `workflow_seq_complete_layout_mismatch`; it does not ignore the new
+objects. A marker of `2` does not make that binary compatible. Do not remove
+triggers/table/indexes or restore an old backup over newer admitted history.
+Restoring a pre-migration backup is a separate operator decision requiring the
+entire stopped-state procedure and proof that later work will not be lost.

@@ -1556,6 +1556,7 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layo
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=readers
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=plans
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=metadata-limit
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=migration
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-classic --fresh-catalog=registration
 ```
 
@@ -1573,6 +1574,13 @@ passed to replay, operations or load. They do not prove flat operation cost.
 `metadata-limit` diagnoses the baseline's separate finished-history refusal with
 the original failed allowance/callers; it does not change a gate or declare its
 fixture's observed run count a product contract.
+`migration` invokes the real operator script on private synthetic copies: empty,
+three-source consumed/unconsumed/mixed real-writer history, retained preservation,
+equal-count missing/extra keys, interruption rollback, zero-write check/rerun,
+partial shape and stopped-state/path refusal. Every original schema definition,
+typed cell and rowid is compared. The final job sets the test-only
+`PR2_OLD_READER_ROOT` to its authenticated unchanged-main archive, proving that
+the older reader refuses a migrated copy. No live daemon/systemd is used.
 Use a durable job for the complete final selector union and local CI; no full
 schema, retired Python unit suite or ad hoc Product E2E run is authorized here.
 

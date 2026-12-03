@@ -46,8 +46,10 @@ The marker remains 2; a separate recognized-layout field distinguishes the two
 complete shapes. Existing orgs retain their exact old shape, complete readers,
 cap and engine-1 behavior. Startup installs no suffix or native tasks index.
 Partial/extra/altered suffix objects refuse. This stage changes storage
-recognition and trigger maintenance only; per-run reading and migration remain
-separate work and this text grants no operator action.
+recognition, trigger maintenance and an explicit stopped-daemon
+[operator migration script](../operations/workflow-pending-layout.md); per-run
+reading remains separate work. The migration defaults to a write-free check;
+startup never invokes it. This text grants no live operator action.
 
 Startup diagnostics measure the full ordinary interval without upgrade-time
 subtraction; `workflow_upgrade` is no longer emitted. PR1925's pre-worker
