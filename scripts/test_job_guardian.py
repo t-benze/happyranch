@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
@@ -633,6 +634,85 @@ asyncio.run(main())
                         await self.stop(org, client, accepted=True, session=session,
                                         reason='prior_boot_process_dead', wakes=0 if terminal else 1)
 
+    async def test_audit_fetches_exclude_competing_writer(self) -> None:
+        for lookup in ('start', 'report'):
+            with self.subTest(lookup=lookup):
+                async with self.retained() as (org, client, pids, _ready):
+                    os.kill(pids['pid'], signal.SIGKILL)
+                    await self.reap_pid(pids['pid'])
+                    self.missing_record(org)
+                    self.witness(org)
+                    connection = org.db._conn
+                    fetching, probed, fetched = (threading.Event() for _ in range(3))
+                    overlaps, competing_rows, errors = [], [], []
+                    armed = True
+
+                    def compete() -> None:
+                        acquired = False
+                        try:
+                            if not fetching.wait(5):
+                                raise AssertionError('lookup never reached fetchall')
+                            acquired = org.db._lock.acquire(blocking=False)
+                            overlaps.append(acquired)
+                            if acquired:
+                                # A buggy fetch now overlaps an actual SQLite
+                                # read inside another thread's DB lock hold.
+                                competing_rows.extend(connection.execute('SELECT id FROM jobs').fetchall())
+                            probed.set()
+                            if acquired:
+                                if not fetched.wait(5):
+                                    raise AssertionError('fetch did not complete')
+                            else:
+                                with org.db._lock:
+                                    competing_rows.extend(connection.execute('SELECT id FROM jobs').fetchall())
+                        except BaseException as exc:
+                            errors.append(repr(exc))
+                        finally:
+                            if acquired:
+                                org.db._lock.release()
+                            probed.set()
+
+                    class Cursor:
+                        def __init__(self, cursor: object) -> None:
+                            self.cursor = cursor
+
+                        def fetchall(self) -> list:
+                            fetching.set()
+                            try:
+                                if not probed.wait(5):
+                                    raise AssertionError('competing lock probe did not finish')
+                                return self.cursor.fetchall()
+                            finally:
+                                fetched.set()
+
+                    class Connection:
+                        def __getattr__(self, name: str) -> object:
+                            return getattr(connection, name)
+
+                        def execute(self, sql: str, parameters: object = ()) -> object:
+                            nonlocal armed
+                            cursor = connection.execute(sql, parameters)
+                            needle = ('SELECT id,agent,action,payload' if lookup == 'start'
+                                      else 'INDEXED BY idx_audit_log_action')
+                            if armed and needle in sql:
+                                armed = False
+                                return Cursor(cursor)
+                            return cursor
+
+                    competitor = threading.Thread(target=compete, name='retained-stop-writer')
+                    competitor.start()
+                    try:
+                        with patch.object(org.db, '_conn', Connection()):
+                            await self.stop(org, client, accepted=True, reason='prior_boot_process_dead')
+                    finally:
+                        fetching.set()
+                        fetched.set()
+                        await asyncio.to_thread(competitor.join, 5)
+                    self.assertFalse(competitor.is_alive(), 'competing writer did not finish')
+                    self.assertEqual(errors, [])
+                    self.assertEqual([row['id'] for row in competing_rows], ['JOB-901'])
+                    self.assertEqual(overlaps, [False], f'{lookup} fetch overlapped the competing DB lock holder')
+
     async def test_audit_evidence_negatives(self) -> None:
         boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         invalid = [{}, dict(boot_id=None), dict(boot_id=17), dict(boot_id='bad'),
@@ -767,16 +847,18 @@ asyncio.run(main())
                     await self.stop(org, client, accepted=False)
             # Exhaustion and SQL errors go through the actual helper, not a
             # replacement proof. Never accept results returned after deadline.
-            original_execute = org.db.execute
-            for fault in ('sql', 'busy', 'late'):
+            original_fetch = org.db.fetch_all_readonly
+            for fault in ('sql', 'busy', 'late', 'late_start'):
                 def execute(sql: str, parameters: object = ()) -> object:
-                    if 'INDEXED BY idx_audit_log_action' in sql:
-                        if fault != 'late':
+                    needle = ('SELECT id,agent,action,payload' if fault == 'late_start'
+                              else 'INDEXED BY idx_audit_log_action')
+                    if needle in sql:
+                        if fault in ('sql', 'busy'):
                             import sqlite3
                             raise sqlite3.OperationalError('database is locked' if fault == 'busy' else 'synthetic I/O')
                         time.sleep(2.01)
-                    return original_execute(sql, parameters)
-                with self.subTest(fault=fault), patch.object(org.db, 'execute', side_effect=execute):
+                    return original_fetch(sql, parameters)
+                with self.subTest(fault=fault), patch.object(org.db, 'fetch_all_readonly', side_effect=execute):
                     await self.stop(org, client, accepted=False)
             await self.stop(org, client, accepted=True, reason='prior_boot_process_dead')  # candidate 64
 

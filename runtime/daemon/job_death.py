@@ -77,11 +77,11 @@ def prove_prior_boot_job_dead(db: Any, org_root: Path, job_id: str,
         boot = boot_id()
         # The existing action index orders its rowid tie-breaker. LIMIT applies
         # before JSON/UUID/different-boot filtering, including malformed rows.
-        rows = db.execute("""SELECT id,
+        rows = db.fetch_all_readonly("""SELECT id,
             CASE WHEN length(CAST(payload AS BLOB)) <= 65536 THEN payload END AS payload,
             length(CAST(payload AS BLOB)) AS payload_bytes
             FROM audit_log INDEXED BY idx_audit_log_action
-            WHERE action='task_scratch_report' AND id>? ORDER BY id LIMIT 64""", (start[0],)).fetchall()
+            WHERE action='task_scratch_report' AND id>? ORDER BY id LIMIT 64""", (start[0],))
         charge(0)  # Never accept a late SQLite result.
         # fetchall has returned the entire bounded batch. Charge and validate
         # every payload even when its first row already supplies a witness.

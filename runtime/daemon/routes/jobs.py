@@ -863,12 +863,12 @@ def _retained_job_run_actor(db, record: JobRecord) -> tuple[int, str] | None:
             return None
         # Task-scoped indexed history; a malformed start or multiple matching
         # starts is uncertainty, never authority to choose an actor.
-        starts = db.execute("""SELECT id,agent,action,payload FROM audit_log WHERE task_id=?
+        starts = db.fetch_all_readonly("""SELECT id,agent,action,payload FROM audit_log WHERE task_id=?
             AND action IN ('job_auto_started','job_run_started')
             AND CASE WHEN json_valid(payload) AND json_type(payload)='object'
                 AND json_type(payload,'$.script_request_id')='text'
                 THEN json_extract(payload,'$.script_request_id')=? ELSE 1 END
-            LIMIT 2""", (record.task_id, record.id)).fetchall()
+            LIMIT 2""", (record.task_id, record.id))
         if len(starts) != 1:
             return None
         start = starts[0]
@@ -901,6 +901,8 @@ def _retained_job_death_proof(db: Any, home: Path, root: Path, record: JobRecord
         (root / 'jobs' / f'{record.id}.err.process.json').lstat()
     except FileNotFoundError:
         start = _retained_job_run_actor(db, record)
+        if time.monotonic() >= deadline:
+            return None  # Include the start lookup's lock wait and full fetch.
         return (prove_prior_boot_job_dead(db, root, record.id, start, deadline=deadline)
                 if start is not None else None)
     except OSError:
