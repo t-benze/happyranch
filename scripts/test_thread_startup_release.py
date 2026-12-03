@@ -3857,7 +3857,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                        visit_unsafe: str = '', diagnostic_payload: bool = False,
                        visit_diagnostic_payload: bool = False, visit_inspect: Any = None,
                        visit_callback: str | None = None, source_inspect: Any = None,
-                       batches: int = 1, visit_producer: bool = False, visit_outcome: str = '',
+                       batches: int = 1, source_settled_inspect: Any = None, visit_producer: bool = False, visit_outcome: str = '',
                        visit_sweep: bool = False, visit_failure: str = '') -> Any:
         import asyncio
         from runtime.platform.linux_systemd import _LaunchState
@@ -3961,6 +3961,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         if source_inspect is None:
                             raise
                         source_errors.append(exc)
+                    if source_settled_inspect is not None:
+                        source_settled_inspect(org, invocation, snapshot, stack)
                     source_after = snapshot()
                     visit_evidence = []
                     visit_after = None
@@ -4428,6 +4430,107 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(any('waiting for source fence' in line for line in messages), messages)
                     self.assertFalse(any('sweep_failed' in line for line in messages), messages)
 
+    async def test_state_change_refusals_are_not_damaged_history(self) -> None:
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        from runtime.workflows.sequential_refusals import diagnostic, rollback_refusals
+        cases = ('sequential_repository_observation_changed', 'sequential_repository_selection_changed',
+            'sequential_repository_hold_conflict', 'sequential_queue_unavailable', 'future_unknown_refusal')
+        with tempfile.TemporaryDirectory() as scratch:
+            async with fixture(Path(scratch)/'org') as (org, _):
+                for code in cases:
+                    with self.subTest(code=code):
+                        error = SequentialRefusal(code)
+                        self.assertIsNone(diagnostic(error), 'state movement is not evidence of damaged history')
+                        with self.assertRaises(SequentialRefusal) as caught:
+                            with rollback_refusals(org.db, org.db.coherent_read_view()):
+                                raise error
+                        self.assertIs(caught.exception, error, 'unclassified codes must escape, without containment')
+                        self.assertFalse(org.db._conn.in_transaction)
+
+    async def test_finished_cancel_contains_other_fenced_run_drain_refusal(self) -> None:
+        import time
+        from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+        from runtime.workflows.sequential_engine import _engine_rows
+        from runtime.workflows.sequential_history import _require
+        observed, siblings, stops = {}, [], []
+        def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+            if phase == 'before':
+                dispatcher = org.workflow_sequential_dispatch
+                observed['queued'] = list(org.orchestrator._queue._queue._queue)
+                sibling = org.db.execute('SELECT task_id FROM workflow_seq_visits WHERE task_id!=?', (visit.task.id,)).fetchone()[0]
+                owner = dispatcher.queue_started(sibling)
+                owner['invocation'].cancel_control = lambda: stops.append(sibling)
+                siblings.append((sibling, owner))
+                capture = org.workflow_authority.capture_admission()
+                with org.workflow_authority.admission_writer(capture) as conn:
+                    for task_id in (visit.task.id, sibling):
+                        run, _, compiled = dispatcher._entry(conn, task_id)
+                        native_cancel_fence_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
+                            compiled=compiled, authority=org.workflow_authority, capture=capture,
+                            origin='founder_cancel', deadline=time.monotonic() + 5, native_pending=True)
+                def refuse_other(*args: Any, **kwargs: Any) -> Any:
+                    rows = _engine_rows(*args, **kwargs)
+                    if args[1] == 'workflow_seq_runs' and rows:
+                        observed['inside'] = snapshot()
+                        observed['other_ids'] = [row['id'] for row in rows]
+                        _require(False, 'digest_invalid')
+                    return rows
+                stack.enter_context(patch('runtime.workflows.sequential_cancellation_tail._engine_rows', side_effect=refuse_other))
+            elif phase == 'settled':
+                observed['cleanup_failed'] = visit.move_reservation.cleanup_failed
+                for task_id, owner in siblings:
+                    org.workflow_sequential_dispatch.queue_finished(task_id, owner)
+        result = await self.scenario(workflow=True, batches=2, visit_fault=False, visit_producer=True, visit_inspect=inspect)
+        self.assertEqual(result.visit_errors, [], 'another fenced run must not fail this original cleanup after finish committed')
+        self.assertFalse(observed['cleanup_failed'])
+        self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+        columns = result.visit_after['columns']['workflow_seq_runs']
+        runs = {row[columns.index('id')]: dict(zip(columns, row, strict=True)) for row in result.visit_after['workflow_seq_runs']}
+        self.assertEqual((runs[result.ids[0].run_id]['state'], runs[result.ids[0].run_id]['terminal_outcome']), ('finished', 'cancelled'))
+        self.assertEqual((runs[result.ids[1].run_id]['state'], runs[result.ids[1].run_id]['progress']), ('running', 'cancelling'))
+        self.assertEqual(observed['other_ids'], [result.ids[1].run_id])
+        self.assertEqual(observed['inside']['workflow_seq_evidence'], result.visit_after['workflow_seq_evidence'])
+        self.assertEqual(stops, [])
+        self.assertEqual(result.queued, observed['queued'], 'refused drain must publish no new queue item')
+
+    async def test_pause_release_keeps_refused_source_fence_pending(self) -> None:
+        import asyncio
+        import time
+        from runtime.orchestrator.task_pause import _discover_root_pause_work, eligible
+        from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+        from runtime.workflows.sequential_refusals import HistoryRefusal, RolledBackRefusal, rollback_refusals
+        observed = {}
+        def before(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+            dispatcher = org.workflow_sequential_dispatch
+            capture = org.workflow_authority.capture_admission()
+            with org.workflow_authority.admission_writer(capture) as conn:
+                for (task_id,) in conn.execute('SELECT task_id FROM workflow_seq_visits').fetchall():
+                    run, _, compiled = dispatcher._entry(conn, task_id)
+                    native_cancel_fence_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
+                        compiled=compiled, authority=org.workflow_authority, capture=capture,
+                        origin='founder_cancel', deadline=time.monotonic() + 5, native_pending=False)
+        def after(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+            store = invocation.store
+            source = org.db.get_task(invocation.task.id)
+            self.assertTrue(eligible(org.orchestrator, source), 'the finished run must leave actual source publication work')
+            self.assertTrue(store.control(source.id, held=True, expected_generation=0, actor='founder', sessions=org.sessions))
+            self.assertTrue(store.control(source.id, held=False, expected_generation=1, actor='founder', sessions=org.sessions))
+            def certified(*args: Any, **kwargs: Any) -> None:
+                with rollback_refusals(org.db, org.db.coherent_read_view()):
+                    raise HistoryRefusal('digest_invalid')
+            with patch('runtime.workflows.sequential_mixed_cancel.fence_terminal_source', side_effect=certified):
+                try:
+                    _discover_root_pause_work(org, org.orchestrator._queue, source.id, 2, asyncio.get_running_loop())
+                except Exception as exc:
+                    observed['error'] = exc
+            observed['pending'] = org.db.execute('SELECT release_pending_generation FROM task_pause_controls WHERE root_task_id=?',
+                (source.id,)).fetchone()[0]
+        result = await self.scenario(workflow=True, source_inspect=before, source_settled_inspect=after)
+        self.assertEqual(result.source_errors, [])
+        self.assertEqual(observed['pending'], 2, 'a refused fence is unfinished release work')
+        self.assertIsInstance(observed['error'], RolledBackRefusal)
+        self.assertEqual(observed['error'].diagnostic.cause.value, 'history_invalid')
+
     async def test_failed_timeout_and_killed_results_keep_proofs_before_definition_read(self) -> None:
         from runtime.workflows.sequential_engine import SequentialRefusal
         for failure in ('failed', 'timeout', 'killed'):
@@ -4439,7 +4542,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         def unavailable(*args: Any, **kwargs: Any) -> None:
                             reads.append({row[0] for row in org.db.execute(
                                 'SELECT kind FROM workflow_seq_evidence WHERE visit_id=?', (result_visit[0],))})
-                            raise SequentialRefusal('synthetic_definition_unavailable')
+                            raise SequentialRefusal('sequential_carrier_identity_conflict')
                         result_visit = [org.db.execute('SELECT id FROM workflow_seq_visits WHERE task_id=?',
                             (visit.task.id,)).fetchone()[0]]
                         stack.enter_context(patch.object(org.workflow_sequential_dispatch, '_entry', side_effect=unavailable))
@@ -4488,7 +4591,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                     def inspect(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
                         def refuse(*args: Any, **kwargs: Any) -> None:
                             observed.append(snapshot())
-                            raise SequentialRefusal('synthetic_source_' + seam + '_refusal')
+                            raise SequentialRefusal('synthetic_source_fence_refusal' if seam == 'fence' else 'sequential_carrier_identity_conflict')
                         target = ('runtime.workflows.sequential_mixed_cancel.fence_terminal_source' if seam == 'fence'
                             else 'runtime.workflows.sequential_initiator._validate_write')
                         stack.enter_context(patch(target, side_effect=refuse))
@@ -4636,7 +4739,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                                 side_effect=SequentialRefusal('synthetic_fence_refusal')))
                         else:
                             stack.enter_context(patch.object(org.workflow_sequential_dispatch, '_entry',
-                                side_effect=SequentialRefusal('synthetic_definition_refusal')))
+                                side_effect=SequentialRefusal('sequential_carrier_identity_conflict')))
                         # Observe the real terminal hook before even its full
                         # diagnostic encoder runs. The assertion is made below,
                         # outside the host's intentional hook-error containment.

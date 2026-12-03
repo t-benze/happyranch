@@ -63,6 +63,9 @@ _AUTHORITY_HISTORY = frozenset(('assignment_authority_invalid', 'authority_activ
     'authority_snapshot_version_unsupported', 'authority_staging_snapshot_mismatch', 'authority_team_cache_incoherent',
     'authority_worker_incoherent'))
 _ASSIGNMENT_HISTORY = frozenset(('independence', 'node_key', 'retry_target', 'role_required'))
+_SEQUENTIAL_HISTORY = frozenset(('sequential_carrier_identity_conflict', 'sequential_carrier_invalid',
+    'sequential_evidence_limit_exceeded', 'sequential_result_conflict', 'sequential_operation_conflict',
+    'sequential_output_limit_exceeded', 'sequential_carrier_limit_exceeded'))
 
 
 def diagnostic(error: BaseException) -> RefusalDiagnostic | None:
@@ -106,8 +109,13 @@ def diagnostic(error: BaseException) -> RefusalDiagnostic | None:
     if isinstance(error, AssignmentRefusal):
         return RefusalDiagnostic(RefusalCause.HISTORY_INVALID if error.cause in _ASSIGNMENT_HISTORY else RefusalCause.AUTHORITY_UNAVAILABLE)
     if isinstance(error, SequentialRefusal):
-        return RefusalDiagnostic(RefusalCause.AUTHORITY_UNAVAILABLE if error.code in _AUTHORITY else
-            RefusalCause.HISTORY_INVALID)
+        if error.code in _AUTHORITY:
+            return RefusalDiagnostic(RefusalCause.AUTHORITY_UNAVAILABLE)
+        if error.code in _SEQUENTIAL_HISTORY:
+            return RefusalDiagnostic(RefusalCause.HISTORY_INVALID)
+        # Observation/selection changes can be legitimate races. Unknown codes
+        # grant neither a damaged-history diagnosis nor containment authority.
+        return None
     if isinstance(error, (SequentialContractError, CodingAuthorityHistoryError)):
         return RefusalDiagnostic(RefusalCause.HISTORY_INVALID)
     return None

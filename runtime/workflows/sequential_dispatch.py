@@ -1408,7 +1408,7 @@ class SequentialDispatcher:
                             run=run, compiled=compiled, authority=self.org.workflow_authority, capture=capture)
                 continuation = getattr(self.org.orchestrator, '_workflow_continuation', None)
                 if continuation is not None:
-                    continuation.wake(run['source_task_id'])
+                    continuation.wake(run['source_task_id'], settlement=True)
                 return
             from runtime.workflows.sequential_refusals import _original_settlement
             token = _original_settlement.set(True)

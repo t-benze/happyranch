@@ -446,6 +446,10 @@ publishing that control. Unexpected RuntimeError, naked ValueError, database
 errors and typed post-commit failures still escape. These finite injected
 transaction faults and direct meter charges are not acceptance evidence for
 genuine large shared journals/history; that remains a separate Stage 1A task.
+The cancellation-tail regression also uses two genuinely fenced runs: this
+original finish commits, the other run's drain refuses and this session remains
+clean. Pause rediscovery separately retains its release marker on a refused
+source fence. Retryable SequentialRefusal codes stay unclassified and escape.
 The e keeper authenticates both proofs and observes a waiting diagnostic without
 calling acceptance under a terminal source. Its adjacent case creates a genuine
 prior native cancel fence, refuses the full source fence and requires the same

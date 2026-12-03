@@ -1696,6 +1696,12 @@ Database failures without typed meter attribution, unexpected errors and failure
 at/after COMMIT, control delivery or owner sealing retain their prior handling.
 The proof writer itself is always outside containment. Other refusal surfaces
 and targeted cancel selection remain Stage 1B work.
+A state/selection/observation change is not damaged history: only explicitly
+classified SequentialRefusal codes gain containment. A cancelled run's committed
+finish invokes the continuation in original-settlement mode, including other
+already-fenced runs. Outside original settlement, a refused source fence escapes
+after that drain; Pause retains its pending release marker instead of treating
+the refusal as absent publication work.
 
 For an authenticated closed visit whose source is terminal and whose run has no
 cancel fence yet, the sweep reports `waiting for source fence` and enters no

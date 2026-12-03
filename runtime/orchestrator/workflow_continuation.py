@@ -561,7 +561,12 @@ class WorkflowContinuation:
         return bool(self.wake(source_id, queue=queue, settlement=settlement))
 
     def wake(self, task_id: str, *, queue: Any = None, settlement: bool = False) -> bool | None:
-        """Return delivery, refusal, or None when no publication is needed."""
+        """Return delivery, or None when no publication can be attempted.
+
+        A contained fence refusal returns None only for original settlement.
+        Other callers retain the refusal, so Pause cannot acknowledge release.
+        False means a queue refused delivery (possibly an already pending item).
+        """
         from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
         from runtime.workflows.sequential_refusals import RolledBackRefusal, report
@@ -572,6 +577,8 @@ class WorkflowContinuation:
             # A refused new fence owns no Stop. Existing committed fences can
             # still consume their original proofs in this same wake.
             drain_source_cancellations(self.org, task_id, settlement=settlement)
+            if not settlement:
+                raise
             return None
         drain_source_cancellations(self.org, task_id, settlement=settlement)
         if terminal:
