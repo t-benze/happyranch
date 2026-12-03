@@ -4365,6 +4365,52 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
             {'queued', 'result_pending_settlement'})
         self.assertEqual(len(observed['after']['workflow_seq_events']), 2, 'neither cancellation fence may commit')
 
+    async def test_sweep_waits_for_source_fence_and_drains_already_fenced_run(self) -> None:
+        import logging
+        import time
+        from runtime.workflows.sequential_history import _require
+        for fenced in (False, True):
+            with self.subTest(already_fenced=fenced):
+                observed, messages = {}, []
+                def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+                    if phase == 'before':
+                        if fenced:
+                            from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+                            capture = org.workflow_authority.capture_admission()
+                            with org.workflow_authority.admission_writer(capture) as conn:
+                                run, _, compiled = org.workflow_sequential_dispatch._entry(conn, visit.task.id)
+                                native_cancel_fence_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
+                                    compiled=compiled, authority=org.workflow_authority, capture=capture,
+                                    origin='founder_cancel', deadline=time.monotonic() + 5, native_pending=True)
+                        org.db.execute("UPDATE tasks SET status='failed' WHERE id='TASK-terminal'")
+                        org.db._conn.commit()
+                        observed['accept'] = stack.enter_context(patch.object(org.workflow_sequential_dispatch,
+                            '_accept_generic_uncommitted', wraps=org.workflow_sequential_dispatch._accept_generic_uncommitted))
+                        def refuse(*args: Any, **kwargs: Any) -> None:
+                            _require(False, 'digest_invalid')
+                        stack.enter_context(patch('runtime.workflows.sequential_mixed_cancel.read_mixed_write_history_uncommitted',
+                            side_effect=refuse))
+                        logger = logging.getLogger('happyranch.workflows.sequential_settlement')
+                        stack.enter_context(patch.object(logger, 'info', side_effect=lambda message, *args: messages.append(message % args)))
+                        stack.enter_context(patch.object(logger, 'warning', side_effect=lambda message, *args: messages.append(message % args)))
+                result = await self.scenario(workflow=True, batches=2, visit_fault=False, visit_producer=True,
+                    visit_inspect=inspect, visit_sweep=not fenced)
+                self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+                self.assertEqual(result.visit_errors, [])
+                self.assertEqual(observed['accept'].call_count, 0, 'a terminal source cannot enter acceptance')
+                columns = result.visit_after['columns']['workflow_seq_runs']
+                runs = [dict(zip(columns, row, strict=True)) for row in result.visit_after['workflow_seq_runs']]
+                own = next(row for row in runs if row['id'] == result.ids[0].run_id)
+                other = next(row for row in runs if row['id'] != own['id'])
+                self.assertEqual((other['state'], other['progress']), ('running', 'queued'))
+                if fenced:
+                    self.assertEqual((own['state'], own['terminal_outcome']), ('finished', 'cancelled'),
+                        'the same wake must drain the already-fenced run despite the source fence refusal')
+                else:
+                    self.assertEqual((own['state'], own['progress']), ('running', 'result_pending_settlement'))
+                    self.assertTrue(any('waiting for source fence' in line for line in messages), messages)
+                    self.assertFalse(any('sweep_failed' in line for line in messages), messages)
+
     async def test_source_proofs_precede_refused_publication(self) -> None:
         from runtime.workflows.sequential_engine import SequentialRefusal
         for batches in (1, 3):

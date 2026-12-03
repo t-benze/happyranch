@@ -446,6 +446,10 @@ publishing that control. Unexpected RuntimeError, naked ValueError, database
 errors and typed post-commit failures still escape. These finite injected
 transaction faults and direct meter charges are not acceptance evidence for
 genuine large shared journals/history; that remains a separate Stage 1A task.
+The e keeper authenticates both proofs and observes a waiting diagnostic without
+calling acceptance under a terminal source. Its adjacent case creates a genuine
+prior native cancel fence, refuses the full source fence and requires the same
+continuation wake (without a later sweep) to finish only that fenced run.
 The same selection checks maximum legal cleanup-observation cardinalities and
 paths plus large receipt collections against the unchanged native metadata cap.
 The retired Python unit suite, general integration suite, full workflow schema

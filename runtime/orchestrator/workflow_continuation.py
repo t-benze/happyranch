@@ -564,7 +564,15 @@ class WorkflowContinuation:
         """Return delivery, refusal, or None when no publication is needed."""
         from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
-        terminal = fence_terminal_source(self.org, task_id, settlement=settlement)
+        from runtime.workflows.sequential_refusals import RolledBackRefusal, report
+        try:
+            terminal = fence_terminal_source(self.org, task_id, settlement=True)
+        except RolledBackRefusal as exc:
+            report(exc)
+            # A refused new fence owns no Stop. Existing committed fences can
+            # still consume their original proofs in this same wake.
+            drain_source_cancellations(self.org, task_id, settlement=settlement)
+            return None
         drain_source_cancellations(self.org, task_id, settlement=settlement)
         if terminal:
             return None

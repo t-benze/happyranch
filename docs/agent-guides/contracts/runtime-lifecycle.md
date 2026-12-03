@@ -1697,6 +1697,13 @@ at/after COMMIT, control delivery or owner sealing retain their prior handling.
 The proof writer itself is always outside containment. Other refusal surfaces
 and targeted cancel selection remain Stage 1B work.
 
+For an authenticated closed visit whose source is terminal and whose run has no
+cancel fence yet, the sweep reports `waiting for source fence` and enters no
+acceptance path. A certified refusal of a terminal-source fence still allows the
+same wake to drain that source's already-fenced runs from their original proofs.
+Unfenced members stay unfinished; no source wake or new acceptance follows that
+refusal. Unexpected and post-commit fence failures retain their handling.
+
 Run identity stays U3b's identity of org/source principal/operation key. Carrier
 and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
 `[run_id,"visit",1]` respectively; collisions refuse. The single business COMMIT
