@@ -6561,7 +6561,12 @@ joins across a restart, a bucket missing ≥2 minute slots or a bucket where the
 source value is missing from some samples (hollow, unconnected points).
 Restarts: explicit ▼ when the boot ID changed inside a bucket or between
 adjacent sampled buckets; inferred ▽ when it changed across a gap (moment
-unknown) or only `daemon_started_at` changed. The inspector reads a boundary
+unknown), only `daemon_started_at` changed, or the API reports
+`inferred_from_uptime`. Uptime inference compares valid finite non-Boolean
+values >=0 in snapshot ID order (not timestamp order), skipping examined
+unusable rows and looking before the selected range when needed. The later
+observation's recorded time determines the bucket; no exact time/event count
+is implied. Explicit evidence wins within a bucket. The inspector reads a boundary
 restart as the previous bucket's last boot → this bucket's last boot and an
 in-bucket restart as first → last; when the earlier boot is unknown it says so
 instead of showing a pair. Invalid samples ✕. Markers are capped at 200 per kind with a
@@ -6596,6 +6601,21 @@ locale check is not weakened.
 Health route with synthetic bucketed history and checks the line joins above
 (4/5 + 4/5 split, one vs two empty minutes) and the restart inspector wording,
 in en/zh-CN, light/dark, 1440x900 and 390x844.
+
+The context band counts the same classified explicit/inferred marked buckets
+as the chart and inspector, including uptime inference. It does not count
+restart events. Optional history coverage `restart_evidence_pending` is scoped
+to the selected range and its predecessor chain; pending keeps usable scalar
+gauges and proven markers, with explicit incomplete text. Once filling ends,
+`restart_evidence_unavailable` qualifies rows with neither boot ID nor usable uptime.
+Absent optional fields use the older payload's conversion/unknown-epoch
+coverage. Loading, empty and unavailable states do not assert restart absence.
+New selections use separate cache entries without previous-range placeholders.
+
+Work now translates `capacity_full` as all session slots being in use in en
+and zh-CN. Other reasons remain verbatim and null keeps the older-daemon text.
+HTTP method badges use local `text-text-primary` on `bg-info-soft`, retaining
+the shared design-system tokens and shared StatusBadge behavior elsewhere.
 
 ## Health receipt evidence (THR-408 seq58)
 

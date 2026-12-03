@@ -6,13 +6,18 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from runtime.infrastructure.database import Database
-from runtime.orchestrator.host_supervisor import AdmissionRequest, LaunchResult, build_default_host_supervisor
+from runtime.orchestrator.host_supervisor import (
+    AdmissionController, AdmissionRequest, GateVerdict, HostSessionSupervisor,
+    LaunchResult, build_default_host_supervisor, canary_policy,
+)
 from runtime.platform.passthrough_backend import PassthroughBackend
 from runtime.platform.session_backend import BackendLaunchError, LaunchSpec, TerminalReason
 
@@ -35,6 +40,95 @@ def request(kind='task'):
 def rows(db):
     return [dict(row, payload=json.loads(row['payload'])) for row in db._conn.execute(
         "SELECT * FROM audit_log WHERE action LIKE 'native_launch_attempt_%' ORDER BY id")]
+
+
+def test_capacity_reason_two_waiters_and_gate_replacement():
+    """C1-C4: diagnostics observe real FIFO transitions, never drive admission."""
+    class Gate:
+        allowed = True
+        calls = 0
+
+        def evaluate(self):
+            self.calls += 1
+            return GateVerdict(self.allowed, None if self.allowed else 'synthetic_pressure')
+
+    gate = Gate()
+    admission = AdmissionController(cap=1, gates=(gate,))
+    supervisor = HostSessionSupervisor(backend=PassthroughBackend(), policy=canary_policy(),
+                                       publisher=lambda _: None, admission=admission)
+    first = admission.acquire(replace(request(), logical_id='first'), timeout=3)
+    releases = [threading.Event(), threading.Event()]
+    granted = [threading.Event(), threading.Event()]
+    order, failures, threads = [], [], []
+
+    def wait_for(predicate):
+        deadline = time.monotonic() + 3
+        while not predicate() and time.monotonic() < deadline:
+            time.sleep(.005)
+        assert predicate(), 'bounded wait for real admission transition expired'
+
+    def waiter(index):
+        try:
+            lease = admission.acquire(replace(request(), logical_id=f'waiter-{index}'), timeout=5)
+            assert lease is not None
+            order.append(index)
+            granted[index].set()
+            try:
+                assert releases[index].wait(5)
+            finally:
+                lease.release()
+        except BaseException as exc:
+            failures.append(exc)
+
+    def observed():
+        return supervisor.health_snapshot()['admission']
+
+    try:
+        for index in range(2):
+            thread = threading.Thread(target=waiter, args=(index,))
+            threads.append(thread)
+            thread.start()
+            wait_for(lambda: admission.queue_depth() == index + 1)
+        calls = gate.calls
+        for _ in range(3):
+            view = observed()
+            assert (view['active'], view['cap'], view['queue_depth']) == (1, 1, 2)
+            assert view['head_stall_reason'] == 'capacity_full', 'C1 full queue must report capacity_full'
+        assert gate.calls == calls and not order, 'diagnostic reads must not evaluate gates or grant'
+        first.release()
+        first = None
+        assert granted[0].wait(3)
+        assert observed()['head_stall_reason'] == 'capacity_full', 'C2 new head needs no extra wake'
+        assert order == [0] and admission.queue_depth() == 1
+        gate.allowed = False
+        releases[0].set()
+        wait_for(lambda: admission.head_stall_reason() == 'synthetic_pressure')
+        assert observed()['active'] == 0
+        assert observed()['head_stall_reason'] == 'synthetic_pressure', 'C3 free slot uses the current gate'
+        calls = gate.calls
+        observed()
+        assert gate.calls == calls
+        gate.allowed = True
+        admission.wake()  # Real pressure-gate change, not a wake on head grant.
+        assert granted[1].wait(3)
+        assert observed()['active'] == 1 and observed()['queue_depth'] == 0
+        assert observed()['head_stall_reason'] is None, 'C4 empty queue with active lease'
+        releases[1].set()
+        wait_for(lambda: admission.active_count() == 0)
+        assert observed()['head_stall_reason'] is None
+        assert order == [0, 1]
+        assert admission.admitted_total() == admission.released_total() == 3
+        assert admission.cancelled_queued_total() == 0 and admission.ownerships_snapshot() == ()
+    finally:
+        if first is not None:
+            first.release()
+        for event in releases:
+            event.set()
+        admission.shutdown()
+        for thread in threads:
+            thread.join(3)
+            assert not thread.is_alive()
+    assert not failures, failures
 
 
 @pytest.mark.parametrize('kind', ['task', 'thread', 'dream', 'wake', 'schedule'])

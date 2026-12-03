@@ -1134,7 +1134,7 @@ census or live DB):
 
 ```bash
 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_metrics_history.py scripts/test_host_supervisor_outcomes.py -q --tb=short
-HEALTH_LEGACY_ROWS=40000 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_metrics_history.py -q --tb=short -s -k history_legacy_cost
+HEALTH_LEGACY_ROWS=43200 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_metrics_history.py -q --tb=short -s -k history_legacy_cost
 ```
 
 The first command checks DST fall-back and half-open boundaries, sampled maxima,
@@ -1156,18 +1156,34 @@ host_residue source, and eight locale/theme/viewport combinations. The short
 exclusive browser profile directory avoids Unix singleton socket path limits;
 no live daemon is accessed. This adds no CI trigger or Product E2E invocation.
 
-The second command creates **40,000** oversized **48,825-byte** legacy JSON
-rows (1,953,000,000 payload bytes, approximately 30 days at minute cadence) in
-task-tmp. It measures store initialization and first projection query separately,
-records every <=256-row conversion request's maximum latency, completes lazy
-conversion, then measures **100 warm calls including JSONResponse serialization**
-at 400 buckets/25 series. It reports p95 by linear interpolation at index 94.05,
-response bytes, DB bytes, and each target's PASS/MISS. Seeding leaves the OS
-page cache warm: first-query time is cold projection, not cold storage. It never
-copies a live DB or runs VACUUM. Test scratch follows pytest's documented policy.
-Any D3 miss remains a miss. This command is a short standalone observation on
-the measured venue (~20s); use a durable job if expected runtime exceeds one
-minute on another machine. Required CI remains lint/static only.
+The standalone history cases extend the same fixtures for C1-C4 FIFO/capacity,
+R1-R16 uptime comparison/negative/pending/ordering/older-writer/concurrency and
+rollback contracts. They create old schemas and projections using pinned base
+owners in a separate sequential process, never a daemon. The browser slice
+also accepts `--ht-case HT-PR2` for the eight locale/theme/viewport combinations
+of capacity, inferred inspector and all method badges, plus old, pending,
+unknown, loading, empty, unavailable and denied payloads. `HT-CONTRAST` isolates
+base/candidate measurements. Create an exclusive short profile root with
+`mktemp -d /tmp/hr-TASK-XXXXXX`, mode 0700, set that invocation's TMPDIR to it,
+and remove only it after the runner reaps Chrome. All DB data stays in task-tmp.
+
+The second command creates **43,200** oversized approximately **49 KiB** legacy
+JSON rows without boot IDs but with valid uptime, using the old schema and
+half-population scalar projection. It checks free disk first, hashes retained
+JSON, and records actual min/max row and total payload bytes, base SHA/runtime,
+startup time, host load and conversion populations. Run as a durable job with
+no own build/lint/browser workload concurrently. Every filling read (including
+first and final), then **100 settled reads**, includes JSONResponse
+serialization at 400 buckets/20 series. Separate distributions retain every
+duration, response byte count, examined-row count and pending status, with p95
+by linear interpolation at `(n-1)*0.95`, maximum times/bytes and PASS/MISS
+against <=500ms and <=1MiB. `HEALTH_COST_REPORT=/absolute/task-output/cost.json`
+optionally retains the small measurement record. Seeding warms OS page cache:
+this is cold evidence/projection, not cold disk. The fixture and its sidecars
+are deleted in `finally`. No live DB copy, VACUUM, ad hoc Product E2E or CI
+test/build trigger is added.
+Any D3 miss remains a miss. Run this full cost measurement through a durable
+job and inspect the actual result receipt. Required CI remains lint/static only.
 
 The existing startup driver below also measures format 3 persisted bytes. Its
 reference excludes the maintainer and two Health evidence routes. The exact

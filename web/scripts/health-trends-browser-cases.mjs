@@ -24,6 +24,7 @@ const BOOT_A = 'a1a1a1a1-0000-4000-8000-000000000001';
 const BOOT_B = 'b2b2b2b2-0000-4000-8000-000000000002';
 const BOOT_C = 'c3c3c3c3-0000-4000-8000-000000000003';
 const SERIES = ['tasks', 'executor_sessions', 'host_queue', 'run_step_queue', 'jobs'];
+const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'BREW'];
 
 /** Bucketed history ending at the current minute; `shape(i)` overrides a bucket. */
 function history({ buckets, seconds, shape = () => ({}) }) {
@@ -63,6 +64,8 @@ function history({ buckets, seconds, shape = () => ({}) }) {
 }
 
 const FIXTURES = {
+  repair: { window: '0', body: () => repairHistory() },
+  contrast: { window: '0', body: () => repairHistory() },
   removal: { window: '1', body: () => history({ buckets: 288, seconds: 300 }) },
   // Buckets 10 and 11: 4 of 5 slots each (the 190s split). 9 -> 10 is a full
   // bucket next to a 4/5 one (bound exactly 180s, joined).
@@ -76,6 +79,17 @@ const FIXTURES = {
         : i > 50 ? { boot: BOOT_C } : i > 30 ? { boot: BOOT_B } : {}) }) },
 };
 
+function repairHistory({ pending = 0, unknown = 0, markers = true, buckets = 60, seconds = 60 } = {}) {
+  const body = history({ buckets, seconds, shape: i => i === 29 ? { gap: true } : {} });
+  for (const [i, bucket] of body.buckets.entries()) if (bucket.restart) {
+    Object.assign(bucket.restart, { epoch_count: 0, unknown_samples: bucket.samples,
+      first_boot_id: null, last_boot_id: null, inferred_from_uptime: markers && (i === 0 || i === 30) });
+  }
+  Object.assign(body.coverage, { status: pending ? 'partial' : 'observed', restart_evidence_pending: pending,
+    restart_evidence_unavailable: unknown, legacy_json_rows_examined: pending ? 256 : 0 });
+  return body;
+}
+
 export function createHealthTrendsFixture() {
   function handle(request, response, p, ref) {
     if (p === '/api/v1/metrics/receipts' && ref.searchParams.get('trendsFixture') === 'removal') {
@@ -85,23 +99,48 @@ export function createHealthTrendsFixture() {
     }
     if (p !== '/api/v1/metrics/history' && p !== '/api/v1/metrics') return false;
     const fixture = FIXTURES[ref.searchParams.get('trendsFixture')];
-    if (!fixture || (p === '/api/v1/metrics' && ref.searchParams.get('trendsFixture') !== 'removal')) return false;
+    const repair = ['repair', 'contrast'].includes(ref.searchParams.get('trendsFixture'));
+    if (!fixture || (p === '/api/v1/metrics' && !repair && ref.searchParams.get('trendsFixture') !== 'removal')) return false;
+    const state = ref.searchParams.get('repairState') || 'normal';
+    if (repair && p === '/api/v1/metrics/history' && state === 'denied') {
+      response.writeHead(403, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ detail: 'synthetic denial' }));
+      return true;
+    }
     response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     const now = new Date().toISOString();
     const source = { status: 'fresh', observed_at: now };
-    response.end(JSON.stringify(p === '/api/v1/metrics' ? {
+    let body = fixture.body();
+    if (repair) {
+      if (state === 'pending') body = repairHistory({ pending: 333 });
+      if (state === 'unknown') body = repairHistory({ unknown: 59, markers: false });
+      if (state === 'old') body = history({ buckets: 60, seconds: 60, shape: i => ({ boot: i >= 30 ? BOOT_B : BOOT_A, changed: i === 30 }) });
+      if (state === 'empty' || state === 'unavailable') {
+        body = history({ buckets: 60, seconds: 60, shape: () => ({ gap: true }) });
+        body.coverage.status = state;
+        body.coverage.samples = 0;
+      }
+      if (new URL(request.url, 'http://127.0.0.1').searchParams.get('buckets') === '288') {
+        body = repairHistory({ pending: 2000, markers: false, buckets: 288, seconds: 300 });
+      }
+    }
+    const payload = JSON.stringify(p === '/api/v1/metrics' ? {
       as_of: now, uptime_seconds: 100, boot_id: BOOT_A, daemon_started_at: now,
       tasks: { pending_and_in_flight: 3 }, jobs_in_flight: 0, executor_sessions_active: 2, run_step_queue_depth: 1,
-      loops: {}, http: {}, sources: Object.fromEntries(['tasks', 'jobs', 'executor_sessions', 'host_admission', 'host_residue', 'host_receipts', 'loops', 'http', 'run_step_queue', 'backend_probe', 'launch_attempts'].map(k => [k, source])),
+      loops: {}, http: repair ? Object.fromEntries(METHODS.map(method => [`${method} /synthetic/${method.toLowerCase()}`, {count: 1, p50: .01, p95: .02, max: .03}])) : {}, sources: Object.fromEntries(['tasks', 'jobs', 'executor_sessions', 'host_admission', 'host_residue', 'host_receipts', 'loops', 'http', 'run_step_queue', 'backend_probe'].map(k => [k, source])),
       persistence: { status: 'fresh', last_success_at: now, failures_total: 0 },
       host_sessions: { wired: true, backend: { name: 'synthetic', healthy: true, version: '1', probed_at: 0, capabilities: {} },
-        admission: { active: 2, cap: 4, queue_depth: 0, oldest_wait_seconds: 0, head_stall_reason: null, shutdown: false },
+        admission: repair ? { active: 1, cap: 1, queue_depth: 2, oldest_wait_seconds: 12,
+          head_stall_reason: state === 'null' ? null : state === 'gate' ? 'synthetic_pressure' : state === 'code' ? 'unknown_synthetic_code' : 'capacity_full', shutdown: false }
+          : { active: 2, cap: 4, queue_depth: 0, oldest_wait_seconds: 0, head_stall_reason: null, shutdown: false },
         residue: { admission_blocked: true, block_reason: 'evidence_pending', survivors_count: 1,
           cleanup_recovery: {state:'publishing_evidence', outstanding_count:2, cause_count:1, last_checked_at:now, next_check_at:null, reason:'evidence_pending', host_cause:null} },
         receipts: { published_total: 0, window_size: 0, observed_at: now, by_terminal_reason: {}, by_cleanup_status: {}, cleanup_duration_seconds: { max: null, last: null }, quiescent_count: 0, with_residue_count: 0 } },
       // An older daemon's extra fields must be ignored by a newer bundle.
-      launch_attempts: { source_available: true, counts: { eligible: 4, started: 3, failed_before_start: 1, unresolved: 2, failure_after_start: 1 }, not_measured: 0, observed_at: now },
-    } : fixture.body()));
+      ...(!repair ? { launch_attempts: { source_available: true, counts: { eligible: 4, started: 3, failed_before_start: 1, unresolved: 2, failure_after_start: 1 }, not_measured: 0, observed_at: now } } : {}),
+    } : body);
+    if (repair && state === 'loading' && p === '/api/v1/metrics/history') setTimeout(() => response.end(payload), 4000);
+    else response.end(payload);
     return true;
   }
   return { handle };
@@ -120,13 +159,16 @@ const joinedExpr = (chartLabel, a, b) => `(() => {
 })()`;
 
 export async function runHealthTrendsCases(h, { org, only = '' }) {
-  const { cdp, openPage, closePage, capture, check, beginCase, endCase, evaluate, waitTrue, base, tr } = h;
+  const { cdp, openPage, closePage, capture, check, beginCase, endCase, evaluate, waitTrue, base, tr, crossTabSwitch, ledger } = h;
   const press = async (page, key, code, vk) => {
     for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk }, page.sessionId);
   };
   const short = (id) => id.slice(0, 8);
   const seed = (locale, theme, window) => `try { localStorage.setItem('happyranch.ui.locale', ${JSON.stringify(locale)}); localStorage.setItem('happyranch.theme', ${JSON.stringify(theme)}); localStorage.setItem('hr-health-window', ${JSON.stringify(window)}); } catch (e) {}`;
   const cases = [
+    ['HT-PR2', 'repair', 'capacity, uptime evidence, incomplete ranges and HTTP method contrast'],
+    ['HT-MARKER', 'repair', 'base/candidate inferred marker and pending-text regression proof'],
+    ['HT-CONTRAST', 'contrast', 'all HTTP method badges in both themes, base/candidate measurement'],
     ['HT-REMOVAL', 'removal', 'obsolete drawer URLs and cleanup in Work now'],
     ['HT-SPLIT', 'split', 'line breaks across a possibly >180s gap split between adjacent 4/5-slot buckets'],
     ['HT-MINUTE', 'minute', 'one empty minute joined (<180s provable); two empty minutes broken'],
@@ -142,6 +184,86 @@ export async function runHealthTrendsCases(h, { org, only = '' }) {
       const chartLabel = tr(locale, 'health.trends.chartLabel', { series: tr(locale, 'health.metric.tasks') });
       await evaluate(page, `(() => { const gaps = ${JSON.stringify(gaps)}; window.__htValuedIndex = (i) => gaps.slice(0, i).filter((g) => !g).length; return true; })()`);
       check(`${tag} chart rendered`, await waitTrue(page, `(() => { const s = [...document.querySelectorAll('[role="slider"]')].find((el) => el.getAttribute('aria-label') === ${JSON.stringify(chartLabel)}); return !!s && !!s.querySelector('svg polyline'); })()`, 'tasks chart'), true);
+      if (name === 'repair' || name === 'contrast') {
+        const context = `document.getElementById('health-context-title').closest('section')`;
+        const work = `document.getElementById('health-work-title').closest('section')`;
+        if (name === 'repair') {
+          check(`${tag} C5 localized capacity reason`, await evaluate(page, `${work}.textContent.includes(${JSON.stringify(tr(locale, 'health.work.capacityFull'))})`), true);
+          await evaluate(page, `${work}.scrollIntoView({block:'center'})`);
+          await capture(page, `pr2-capacity-${tag}`, {locale, theme, viewport:`${width}x${height}`});
+          check(`${tag} R2-R5/R11 context counts two inferred buckets`, await evaluate(page, `${context}.textContent.includes(${JSON.stringify(tr(locale, 'health.coverage.restarts', {count:2}))})`), true);
+          await evaluate(page, `(() => { const slider=[...document.querySelectorAll('[role="slider"]')].find(el=>el.getAttribute('aria-label')===${JSON.stringify(chartLabel)}); slider.scrollIntoView({block:'center'}); slider.focus(); })()`);
+          await press(page, 'Home', 'Home', 36);
+          const inspector = `document.querySelector('section[aria-labelledby="health-inspector-title"]')`;
+          check(`${tag} R11 first-bucket inspector inferred`, await waitTrue(page, `${inspector}?.textContent.includes(${JSON.stringify(tr(locale, 'health.trends.inspect.restartInferred'))})`, 'inferred inspector', id === 'HT-MARKER' ? 1000 : 15000), true);
+          await evaluate(page, `${inspector}.scrollIntoView({block:'center'})`);
+          await capture(page, `pr2-inferred-${tag}`, {locale, theme, viewport:`${width}x${height}`});
+        }
+        if (id === 'HT-MARKER') {
+          await closePage(page);
+          const pendingPage = await openPage(`${base}/orgs/${org}/health?trendsFixture=repair&repairState=pending`, {init:seed(locale,theme,'0'),width,height});
+          await waitTrue(pendingPage, `!!document.querySelector('[role="slider"] svg')`, 'pending gauges');
+          check(`${tag} R10/R16 pending text without erasing gauges`, await evaluate(pendingPage, `${context}.textContent.includes(${JSON.stringify(tr(locale,'health.coverage.restartPending',{count:333}))}) && !!document.querySelector('[role="slider"] svg polyline')`), true);
+          await closePage(pendingPage);
+          continue;
+        }
+        // Measure actual sRGB pixels, including alpha composition through ancestors.
+        const measurements = await evaluate(page, `(() => {
+          const canvas=document.createElement('canvas'); canvas.width=canvas.height=1;
+          const ctx=canvas.getContext('2d',{willReadFrequently:true});
+          const rgba=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].map(v=>v/255);};
+          const over=(a,b)=>a.slice(0,3).map((v,i)=>v*a[3]+b[i]*(1-a[3]));
+          const lum=c=>c.map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
+          return ${JSON.stringify(METHODS)}.map(method=>{
+            const el=[...document.querySelectorAll('table span')].find(el=>el.textContent===method);
+            if(!el)return {method,ratio:0,error:'missing badge'};
+            let bg=[1,1,1]; const ancestors=[]; for(let p=el;p;p=p.parentElement)ancestors.unshift(p);
+            for(const p of ancestors)bg=over(rgba(getComputedStyle(p).backgroundColor),bg);
+            const style=getComputedStyle(el),fg=over(rgba(style.color),bg),a=lum(fg),b=lum(bg);
+            return {method,ratio:(Math.max(a,b)+.05)/(Math.min(a,b)+.05),color:style.color,background:style.backgroundColor,foreground:fg,composedBackground:bg,fontSize:style.fontSize};
+          });
+        })()`);
+        for (const measurement of measurements) check(`${tag} U1 contrast ${JSON.stringify(measurement)}`, measurement.ratio >= 4.5, true);
+        await evaluate(page, `[...document.querySelectorAll('table span')].find(el=>el.textContent==='GET').closest('table').scrollIntoView({block:'start'})`);
+        await capture(page, `pr2-methods-${tag}`, {locale, theme, viewport:`${width}x${height}`});
+        check(`${tag} U2 no overflow`, await evaluate(page, 'document.scrollingElement.scrollWidth <= document.scrollingElement.clientWidth'), true);
+        if (name === 'contrast') {
+          await closePage(page);
+          continue;
+        }
+        // Locale switching preserves the selected interval/control and adds no traffic.
+        await evaluate(page, `(() => { const s=[...document.querySelectorAll('[role="slider"]')].find(el=>el.getAttribute('aria-label')===${JSON.stringify(chartLabel)}); s.focus(); window.pr2Slider=s; window.pr2Value=s.getAttribute('aria-valuenow'); })()`);
+        const from = ledger.length;
+        const nextLocale = locale === 'en' ? 'zh-CN' : 'en';
+        const { localeEnd } = await crossTabSwitch(page, nextLocale);
+        check(`${tag} U2 locale has no API traffic`, ledger.slice(from, localeEnd), []);
+        check(`${tag} U2 focus and interval survive locale`, await evaluate(page, `document.activeElement===window.pr2Slider && window.pr2Slider.getAttribute('aria-valuenow')===window.pr2Value`), true);
+        const choose24 = `(() => { const b=[...document.querySelectorAll('[role="radio"]')].find(el=>el.textContent.includes(${JSON.stringify(tr(nextLocale,'health.window.24h'))})); b.click(); })()`;
+        await evaluate(page, choose24);
+        check(`${tag} R16 new 24h range has pending text, no previous markers`, await waitTrue(page, `${context}.textContent.includes(${JSON.stringify(tr(nextLocale,'health.coverage.restartPending',{count:2000}))}) && !${context}.textContent.includes(${JSON.stringify(tr(nextLocale,'health.coverage.restarts',{count:2}))})`, 'range-scoped pending'), true);
+        await closePage(page);
+        // Old/null/gate codes plus loading, empty, unavailable, denial and unknown evidence.
+        for (const state of ['null','gate','code','pending','unknown','old','loading','empty','unavailable','denied']) {
+          const other = await openPage(`${base}/orgs/${org}/health?trendsFixture=repair&repairState=${state}`, {init:seed(locale,theme,'0'),width,height});
+          await waitTrue(other, `!!document.getElementById('health-work-title')`, 'Health state');
+          if (['null','gate','code'].includes(state)) {
+            const expected = state === 'null' ? tr(locale,'health.work.headNone') : state === 'gate' ? 'synthetic_pressure' : 'unknown_synthetic_code';
+            check(`${tag} C5 ${state} preserved`, await waitTrue(other, `${work}.textContent.includes(${JSON.stringify(expected)})`, state), true);
+          } else if (state === 'old') {
+            check(`${tag} R10 old optional fields absent`, await waitTrue(other, `${context}.textContent.includes(${JSON.stringify(tr(locale,'health.coverage.restarts',{count:1}))})`, 'old explicit restart'), true);
+          } else {
+            const expected = state === 'pending' ? tr(locale,'health.coverage.restartPending',{count:333})
+              : state === 'unknown' ? tr(locale,'health.coverage.restartIncomplete')
+                : state === 'loading' ? tr(locale,'health.context.windowPending',{window:tr(locale,'health.window.1h')})
+                  : state === 'empty' ? tr(locale,'health.coverage.empty')
+                    : state === 'denied' ? tr(locale,'health.trends.error') : tr(locale,'health.coverage.unavailable');
+            check(`${tag} R10/R16 ${state} honest text`, await waitTrue(other, `document.querySelector('main').textContent.includes(${JSON.stringify(expected)})`, state), true);
+            check(`${tag} ${state} no unqualified absence`, await evaluate(other, `!${context}.textContent.includes(${JSON.stringify(tr(locale,'health.coverage.noRestarts'))})`), true);
+          }
+          await closePage(other);
+        }
+        continue;
+      }
       if (name === 'removal') {
         check(`${tag} obsolete bookmarked drawer opens plain Health`, await evaluate(page, `!document.querySelector('[role="dialog"]') && !new URL(location.href).searchParams.has('evidence')`), true);
         check(`${tag} retired investigation and launch series absent`, await evaluate(page, `!document.getElementById('health-investigation-title') && document.querySelectorAll('[role="slider"]').length === 5`), true);

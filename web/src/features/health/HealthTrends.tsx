@@ -75,7 +75,7 @@ export function classifyBuckets(history: BucketedMetricsHistory): BucketView[] {
       if (r.changed_since_previous && adjacentKnown) restartFrom = previous.restart!.last_boot_id;
       else if (r.spans_restart) restartFrom = r.first_boot_id;
       if (r.spans_restart || (r.changed_since_previous && adjacentKnown)) restart = 'explicit';
-      else if (r.changed_since_previous) restart = 'inferred';
+      else if (r.changed_since_previous || r.inferred_from_uptime) restart = 'inferred';
       else if (
         r.earliest_daemon_started_at && r.latest_daemon_started_at &&
         (r.earliest_daemon_started_at !== r.latest_daemon_started_at ||
