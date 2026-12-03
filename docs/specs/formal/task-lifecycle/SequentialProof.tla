@@ -1,14 +1,17 @@
 -------------------------- MODULE SequentialProof --------------------------
 EXTENDS Naturals, TLC
 CONSTANT ProofFirst
+VARIABLES batchPhase, batchOwnerLive, batchSafe, batchProofs, batchReached,
+          batchPublished, batchLiveAtPublish, contained, cleanupFailed, retrySucceeded
 VARIABLES phase, launched, live, safeReceipt, readFits, sourceLive, fenced,
           terminal, outer, terminalReached, outerReached, accepted, finished,
           acceptedWithLiveSource, launchedWithLiveSource, original
 vars == <<phase, launched, live, safeReceipt, readFits, sourceLive, fenced,
           terminal, outer, terminalReached, outerReached, accepted, finished,
           acceptedWithLiveSource, launchedWithLiveSource, original>>
+BatchModel == INSTANCE SequentialSourceProof
 
-Init == /\ phase \in {"executing", "pristine", "held"}
+VisitInit == /\ phase \in {"executing", "pristine", "held"}
         /\ launched = (phase = "executing") /\ live = launched
         /\ safeReceipt \in BOOLEAN /\ readFits \in BOOLEAN
         /\ sourceLive = TRUE /\ fenced = FALSE
@@ -87,15 +90,27 @@ Restart == /\ live /\ live' = FALSE
            /\ UNCHANGED <<phase, launched, safeReceipt, readFits, sourceLive, fenced,
                           terminal, outer, terminalReached, outerReached, accepted,
                           finished, acceptedWithLiveSource, launchedWithLiveSource, original>>
-BudgetChange == /\ readFits' \in BOOLEAN
+\* Availability can improve through the shared obligation's original close,
+\* or worsen through a new obligation. No fairness/eventual-fit assumption.
+ObligationCloses == /\ ~readFits /\ readFits' = TRUE
+                /\ UNCHANGED <<phase, launched, live, safeReceipt, sourceLive, fenced,
+                               terminal, outer, terminalReached, outerReached, accepted,
+                               finished, acceptedWithLiveSource, launchedWithLiveSource, original>>
+ObligationAdded == /\ readFits /\ readFits' = FALSE
                 /\ UNCHANGED <<phase, launched, live, safeReceipt, sourceLive, fenced,
                                terminal, outer, terminalReached, outerReached, accepted,
                                finished, acceptedWithLiveSource, launchedWithLiveSource, original>>
 Replay == UNCHANGED vars
-Next == Launch \/ Observe \/ TerminalIngress \/ NativeCloseRelease \/ OuterIngress
+VisitNext == Launch \/ Observe \/ TerminalIngress \/ NativeCloseRelease \/ OuterIngress
         \/ SourceFailure \/ Fence \/ Accept \/ Finish \/ RefuseFence \/ RefuseAccept
-        \/ RefuseFinish \/ Restart \/ BudgetChange \/ Replay
-Spec == Init /\ [][Next]_vars
+        \/ RefuseFinish \/ Restart \/ ObligationCloses \/ ObligationAdded \/ Replay
+batchVars == <<batchPhase, batchOwnerLive, batchSafe, batchProofs, batchReached,
+               batchPublished, batchLiveAtPublish, contained, cleanupFailed, retrySucceeded>>
+allVars == <<vars, batchVars>>
+Init == VisitInit /\ BatchModel!Init
+Next == (VisitNext /\ UNCHANGED batchVars)
+        \/ (BatchModel!Next /\ UNCHANGED vars)
+Spec == Init /\ [][Next]_allVars
 IngressRetained == (terminalReached => terminal = "original") /\ (outerReached => outer = "original")
 BothProofs == (accepted \/ (finished /\ launched)) => terminal = "original" /\ outer = "original"
 NoTerminalAdvance == acceptedWithLiveSource /\ launchedWithLiveSource
@@ -103,4 +118,13 @@ OriginalOnly == ~original => terminal = "absent" /\ outer = "absent"
 ProofsPersist == [][(terminal = "original" => terminal' = "original") /\ (outer = "original" => outer' = "original")]_vars
 NoReconstruction == [][~live => UNCHANGED <<terminal, outer>>]_vars
 NoUnsafeProof == ~safeReceipt => terminal = "absent" /\ outer = "absent"
+SourceIngressRetained == BatchModel!IngressRetained
+SourceBatchOnly == BatchModel!BatchOnly
+SourcePublicationProof == BatchModel!PublicationProof
+NoUnsafeSourcePositive == BatchModel!NoUnsafePositive
+NoTerminalSourcePublication == BatchModel!NoTerminalPublication
+ContainedOwnCleanup == BatchModel!OwnCleanup
+SourceProofsPersist == BatchModel!ProofsPersist
+NoSourceReconstruction == BatchModel!NoReconstruction
+NoRetryWitness == BatchModel!NoRetryWitness
 =============================================================================
