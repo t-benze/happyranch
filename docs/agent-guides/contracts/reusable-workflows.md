@@ -930,8 +930,15 @@ run-progress projections; outer adds only evidence. Acceptance, finish and the
 fence keep their full replay and authority checks. Retained engine-1 proof
 writers retain their existing transactions. Engine-2 source-outer proofs use the
 same narrow module for only the original result's indexed batch, then fence and
-validate publication separately as described above. Typed rollback-refusal containment and sweep refinements are
-pending in PR1 Stage1A; this checkpoint does not claim them.
+validate publication separately as described above. Original proof/continuation
+settlement now contains only typed business refusals certified after rollback,
+with no Stop published; named causes and integer journal charges are diagnostic.
+The sweep reports a proved unfenced terminal-source run as waiting for its source
+fence, while the same wake can finish already-fenced runs. Non-success sessions
+keep their original proof path before definition reads; prelaunch unknowns keep
+uncertainty. Full genuine-exhaustion/identity/restart/flat-cost acceptance and the
+source-batch/contained-refusal model remain required for Stage1A. Stage1B's other
+refusal surfaces and targeted cancel selection have not started.
 Consumption still requires actual SID delivery; held/returned wakes and original
 receipt/result replay remain unchanged. The native start callback now stays on
 scoped validation through its initiator tail. Earlier phase timings do not
