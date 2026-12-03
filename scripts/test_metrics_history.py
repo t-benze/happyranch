@@ -338,7 +338,7 @@ def test_sparse_restart_evidence_never_moves_marker(tmp_path, middle, expected):
         store.close()
 
 
-def test_restart_older_writer_reuse_and_boot_pair_authority(tmp_path):
+def test_restart_older_writer_reuse_and_boot_pair_authority(tmp_path, monkeypatch):
     # R14: old appends include projected rows earlier than a previous time frontier.
     path = tmp_path / 'reuse.db'
     since, until = legacy_uptime_database(path, list(range(10000, 10600)))
@@ -360,12 +360,17 @@ def test_restart_older_writer_reuse_and_boot_pair_authority(tmp_path):
     known = tmp_path / 'known.db'
     base_operation(known, {'append': [((START + timedelta(minutes=i)).isoformat(), sample(1, 'a' if i < 300 else 'b'))
                                      for i in range(600)]})
+    from runtime.daemon import metrics_history
+    parsed = []
+    loads = json.loads
+    monkeypatch.setattr(metrics_history.json, 'loads', lambda value: (parsed.append(value), loads(value))[1])
     store = MetricsStore(str(known))
     try:
         # All selected pairs are boot/boot; do not read their old JSON or call them pending.
         body = store.history((START + timedelta(minutes=1)).isoformat(), until)
         assert body['coverage']['legacy_json_rows_examined'] == 0
         assert body['coverage']['restart_evidence_pending'] == 0
+        assert parsed == [], 'boot/boot pairs and startup must not parse old JSON'
         assert any(b['restart'] and (b['restart']['spans_restart'] or b['restart']['changed_since_previous']) for b in body['buckets'])
     finally:
         store.close()
@@ -378,8 +383,15 @@ def test_restart_concurrent_fill_append_and_prune(tmp_path, monkeypatch):
     since, until = legacy_uptime_database(path, list(range(10000, 10400)) + list(range(200)))
     store = MetricsStore(str(path))
     parsed = []
+    parsed_by_thread = {}
     loads = json.loads
-    monkeypatch.setattr(metrics_history.json, 'loads', lambda value: (parsed.append(value), loads(value))[1])
+
+    def observe_load(value):
+        parsed.append(value)
+        parsed_by_thread.setdefault(threading.get_ident(), []).append(value)
+        return loads(value)
+
+    monkeypatch.setattr(metrics_history.json, 'loads', observe_load)
     barrier = threading.Barrier(4)
     errors, responses = [], []
 
@@ -406,6 +418,8 @@ def test_restart_concurrent_fill_append_and_prune(tmp_path, monkeypatch):
             assert not thread.is_alive()
         assert not errors, errors
         assert len(responses) == 2
+        assert len(parsed_by_thread) == 2
+        assert all(len(values) <= 256 for values in parsed_by_thread.values()), 'independent per-caller JSON read budget'
         assert all(r['coverage']['legacy_json_rows_examined'] <= 256 for r in responses)
         assert all(r['coverage']['restart_evidence_pending'] > 0 for r in responses)
         body, _ = settle(store, since, until)
@@ -618,7 +632,7 @@ async def test_raw_history_omits_retired_fields_without_rewriting_store(store, m
     assert legacy['launch_attempts']['counts']['eligible'] == 7
 
 
-def test_history_legacy_cost(tmp_path):
+def test_history_legacy_cost(tmp_path, monkeypatch):
     # F8 replaces P1/P2: measure filling and settled distributions separately.
     count = int(os.environ.get('HEALTH_LEGACY_ROWS', '600'))
     free = shutil.disk_usage(tmp_path).free
@@ -640,15 +654,27 @@ def test_history_legacy_cost(tmp_path):
         converted = store._conn.execute('SELECT COUNT(*) FROM metrics_history_samples').fetchone()[0]
         filling, settled = [], []
         load_before = os.getloadavg()
+        from runtime.daemon import metrics_history
+        parsed = [0]
+        loads = json.loads
+
+        def observe_load(value):
+            parsed[0] += 1
+            return loads(value)
+
+        monkeypatch.setattr(metrics_history.json, 'loads', observe_load)
 
         def measure():
             started = time.perf_counter()
+            parsed_before = parsed[0]
             body = store.history(since, until)
             size = len(JSONResponse(body).body)
             elapsed = (time.perf_counter() - started) * 1000
             coverage = body['coverage']
-            record = dict(ms=elapsed, bytes=size, examined=coverage['legacy_json_rows_examined'],
+            record = dict(ms=elapsed, bytes=size, examined=parsed[0]-parsed_before,
+                          reported_examined=coverage['legacy_json_rows_examined'],
                           pending=coverage['restart_evidence_pending'], scalar_pending=coverage['legacy_rows_pending'])
+            assert record['examined'] == record['reported_examined']
             assert record['examined'] <= 256
             assert all(len(item['max']) <= 400 for item in body['series'].values())
             return body, record
