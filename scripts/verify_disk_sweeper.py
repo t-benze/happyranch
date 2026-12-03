@@ -1590,7 +1590,7 @@ def registration_signature_diagnostic(kind: str) -> dict:
     with fixture() as f:
         started = time.monotonic()
         deadline = started + 20
-        commands, events, pairs, reads = [], [], [], []
+        commands, events, pairs, reads, preserved = [], [], [], [], []
 
         def fixture_git(root: Path, *args: str) -> str:
             ds.check(deadline)
@@ -1633,6 +1633,7 @@ def registration_signature_diagnostic(kind: str) -> dict:
             assert old != new, (kind, old, new)
             pairs.append(dict(before=old, after=new))
             events.append(seam)
+            if kind == 'report': preserved.append(candidate_contents(a, b, repo / '.git'))
 
         real_snapshot, real_metadata, real_git, real_registrations = ds.snapshot, ds._registration_metadata, ds.git, ds.registrations
         census_count = 0
@@ -1699,7 +1700,16 @@ def registration_signature_diagnostic(kind: str) -> dict:
                     assert json.loads(saved[0][3]) == payload and json.loads(summary.read_text()) == projected, observed
                     reason = row(report, a)['reason']
                     assert reason == reads[0][str(a)], observed
-                    assert report['discovery'] == 'partial' and report['outcome'] == 'incomplete', observed
+                    # Spec coverage table: proven mapped metadata holds only its owner.
+                    assert report['discovery'] == 'partial' and report['outcome'] == 'complete', observed
+                    assert report['coverage'] == dict(complete=True, reasons=[], unknown_discovery=False,
+                                                      candidate_count=2, unreached=0), observed
+                    assert report['scope_classifications'][str(a)] == dict(
+                        finding='mapped_metadata', hold='item', located_inspected=True), observed
+                    retained(report, a, reason)
+                    assert preserved == [candidate_contents(a, b, repo / '.git')], observed
+                    assert not any(c['args'][:2] in (('worktree', 'remove'), ('worktree', 'prune'))
+                                   for c in commands), observed
                     assert report['known_candidate_count'] == 2 and report['known_unreached_count'] == 0, observed
                     assert report['unreached'] is None and report['physical_freed_bytes'] is None, observed
                     assert report['retained_count'] == 1 and report['retained_reasons'] == {'metadata_changed': 1}, observed
@@ -2135,7 +2145,7 @@ def c23():
 
 
 def c19():
-    """Git exit0 omissions must not create empty/complete inventories."""
+    """Git omissions retain uncertain scopes; proven local keeps allow coverage."""
     observed=[registration_lock_peer(), *registration_local_peers(), *residue_cases()]
     for kind in ('unreadable_admin','unreadable_entry','unreadable_gitdir','missing_admin','missing_entry','missing_gitdir','missing_commondir','malformed_head','malformed_gitdir','extra_entry'):
         with fixture() as f:
@@ -2177,28 +2187,73 @@ def c19():
         held = f.base / 'held-baseline'
         baseline.rename(held)
         corrupted = candidate_contents(outer, held, repo / '.git/worktrees', repo / '.git/info/exclude')
+        preview_before = candidate_contents(p, z, outer, held, repo / '.git', safe / '.git')
+        refs = {root: f.git(root, 'show-ref') for root in (repo, safe)}
         calls = []; real = ds.git
         def trace(root, deadline, *args):
             calls.append((str(root), args)); return real(root, deadline, *args)
         try:
             diagnostic = f.git(repo, 'worktree', 'list', '--porcelain')
             assert 'prunable' in diagnostic, diagnostic
-            with patch.object(ds, 'git', trace), refuse_mutations(): dry = f.sweep('dry_run')
-            with patch.object(ds, 'git', trace): report = f.sweep()
+            with patch.object(ds, 'git', trace), refuse_mutations():
+                projected, summary = policy_sweep(f, dry_run=True)
+                ds._manual_audit(projected, [str(f.org)], summary)
+            dry = projected['orgs'][0]
+            saved = f.db.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='disk_sweep_summary'").fetchall()
+            assert len(saved) == 1 and saved[0][:2] == ('', 'daemon'), saved
+            assert json.loads(saved[0][2]) == ds._audit_payload(projected, dry, summary), saved
+            assert json.loads(summary.read_text()) == projected
+            assert preview_before == candidate_contents(p, z, outer, held, repo / '.git', safe / '.git')
+            assert all(row(dry, x)['state'] == 'eligible' for x in (p, z)), dry
+            dry_calls = list(calls)
+            with patch.object(ds, 'git', trace):
+                projected, summary = policy_sweep(f)
+                ds._manual_audit(projected, [str(f.org)], summary)
+            report = projected['orgs'][0]
+            saved = f.db.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='disk_sweep_summary' ORDER BY id").fetchall()
+            assert len(saved) == 2 and saved[-1][:2] == ('', 'daemon'), saved
+            assert json.loads(saved[-1][2]) == ds._audit_payload(projected, report, summary), saved
+            assert json.loads(summary.read_text()) == projected
             for result in (dry, report):
-                assert result['discovery'] == 'partial' and result['outcome'] == 'incomplete', result
-                assert result['unreached'] is None and result['known_candidate_count'] == 2, result
-                assert any(scope['path'] == str(repo) and scope['candidate_count'] is None for scope in result['discovery_scopes']), result
-                assert all(c['path'] != str(outer) for c in result['candidates']), result
+                # Spec coverage: missing final folder is local and still protects its container.
+                assert result['discovery'] == 'partial' and result['outcome'] == 'complete', result
+                assert result['coverage'] == dict(complete=True, reasons=[], unknown_discovery=False,
+                                                 candidate_count=3, unreached=0), result
+                assert result['unreached'] is None and result['known_candidate_count'] == 3, result
+                assert result['known_unreached_count'] == 0 and result['retained_count'] == 1, result
+                assert result['discovery_scopes'] == [dict(path=str(baseline), candidate_count=None,
+                    reason='missing_worktree_folder:' + str(baseline))], result
+                assert result['scope_classifications'][str(baseline)] == dict(
+                    finding='missing_folder', hold='item', located_inspected=True), result
+                retained(result, outer, 'linked_descendant:' + str(baseline))
+                assert row(result, outer)['reason'] == 'linked_descendant:' + str(baseline), result
+                assert ds._classification(row(result, outer)['reason']) == dict(
+                    finding='preservation', hold='item', located_inspected=True), result
+                assert held.is_dir() and not os.path.lexists(baseline)
             assert all(row(report, x)['state'] == 'removed' and not x.exists() for x in (p, z)), report
-            assert not any(root == str(repo) for root, args in calls), calls
+            assert any(root == str(repo) for root, args in calls), calls
+            assert all(args == ('worktree', 'list', '--porcelain', '-z')
+                       for root, args in calls if root == str(repo)), calls
+            assert {root for root, args in calls} == {str(repo), str(safe), str(z)}, calls
+            allowed = {
+                str(safe): {('worktree', 'list', '--porcelain', '-z'), ('worktree', 'remove', str(z)),
+                            ('rev-parse', '--verify', 'refs/heads/task/TASK-3^{commit}')},
+                str(z): {('rev-parse', '--path-format=absolute', '--git-common-dir'),
+                         ('rev-parse', '--show-toplevel'), ('status', '--porcelain=v1', '-z', '--untracked-files=all'),
+                         ('rev-list', '-n1', 'HEAD', '--not', '--branches', '--remotes')},
+            }
+            assert all(args in allowed[root] for root, args in calls if root != str(repo)), calls
+            assert not any(args[:2] == ('worktree', 'remove') for root, args in dry_calls), dry_calls
+            removes = [(root, args) for root, args in calls if args[:2] == ('worktree', 'remove')]
+            assert removes == [(str(safe), ('worktree', 'remove', str(z)))], calls
             assert not any(args[:2] == ('worktree', 'prune') for root, args in calls), calls
+            assert all(refs[root] == f.git(root, 'show-ref') for root in refs)
             assert corrupted == candidate_contents(outer, held, repo / '.git/worktrees', repo / '.git/info/exclude')
         finally:
             held.rename(baseline)
         assert valid == descendant_snapshot(f, repo, outer, baseline)
-        observed.append(dict(case='C4_nested_missing_path', unknown_candidate_count=None,
-                             safe_scopes_removed=2, bad_repo_git_calls=0, exact_move_restored=True,
+        observed.append(dict(case='C4_nested_missing_path', known_candidate_count=3,
+                             safe_scopes_removed=2, kept_repo_git_calls='read-only worktree list', exact_move_restored=True,
                              restoration='bytes/types/modes/backlinks/HEAD/refs/porcelain; ctime excluded'))
     return observed
 
