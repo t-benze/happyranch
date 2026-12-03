@@ -263,7 +263,8 @@ class WorkflowContinuation:
                 definitions.add(setting['definition_id'])
                 settings.add(setting['id'])
             selected = read_write_history(conn, expected_org_slug=self.org.slug, deadline=budget.deadline,
-                source_ids=frozenset((task_id,)), definition_ids=frozenset(definitions), settings_ids=frozenset(settings))
+                source_ids=frozenset((task_id,)), definition_ids=frozenset(definitions), settings_ids=frozenset(settings),
+                run_write=True)
             headroom = read_cancellation_headroom(conn, expected_org_slug=self.org.slug,
                 metadata=selected.metadata, budget=budget)
             runs, visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']

@@ -48,7 +48,11 @@ cap and engine-1 behavior. Startup installs no suffix or native tasks index.
 Partial/extra/altered suffix objects refuse. This stage changes storage
 recognition, trigger maintenance and an explicit stopped-daemon
 [operator migration script](../operations/workflow-pending-layout.md); per-run
-reading remains separate work. The migration defaults to a write-free check;
+reading is now selected for explicit run-owned writers only when indexed
+operational checks exclude engine-1 and retained/unsupported work. Complete
+load/readers, source-session writers, settings Save and registration keep their
+previous reads. Source-session narrowing, journal sharing, the history allowance
+and cap removal remain later work. The migration defaults to a write-free check;
 startup never invokes it. This text grants no live operator action.
 
 Startup diagnostics measure the full ordinary interval without upgrade-time

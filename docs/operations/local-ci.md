@@ -64,6 +64,38 @@ meter records compressed while writing. Use a durable job for the full matrix.
 The notification selector covers the large consumed/sparse query campaign;
 full-operation flat-cost assertions belong to the later PR 2 stages.
 
+The per-run core adds `--pr2-run=damage`: a real native cancel fence accepts a
+healthy run beside a damaged earlier source run; own-run damage and the classic
+layout still refuse with the original cause and no committed effects. Complete
+history remains the damage oracle. `--pr2-run=flat-source` measures start,
+advance and single-run cancel at the original 0/1/3 earlier-batch sizes;
+`--pr2-run=flat` extends those operations across all seven baseline dimensions.
+Both reuse the original nested/reset meter observer. They require exact bytes,
+work and rows outside the deliberately linear ancestor dimension, with at most
+10,000 charged SQL steps' spread for nested 1,000-step tick rounding and index
+depth. This is preliminary core evidence, not the >=40 finished/consumed source
+or complete 2B acceptance campaign. The full dimensional selection uses a job.
+`--pr2-run=damage-core` adds 86 own/other/classic cases across admission pins,
+hash/sequence/projection, native closure, outputs, recovery, batch, ownership and
+pending custody. Each refused native cancel preserves the complete storage
+snapshot; each eligible other-run case commits cancellation. Flat fixtures hold
+the owned Save receipt shape and callback INTEGER width constant while the
+original historical dimensions grow; raw earlier failed measurements remain
+separate evidence.
+
+`--pr2-run=choice` traces the two compatibility questions across real run
+validators and cancel, checks a new transaction acquires them again, compares
+classic/engine-1/retained fallback data and costs, and propagates a denied
+question. Its paired cost connections disable prepared-statement caching so
+cumulative VM tick phases match; product meters and nested accounting remain
+unchanged. `--pr2-run=mixed-pins` requires a healthy two-definition original
+batch to admit atomically, retaining native metadata and all original batch pin checks.
+`--pr2-run=mixed-lifecycle` extends it with each run's advance/hold/retry/cancel
+and same-batch versus other-batch definition/settings/receipt damage.
+`--pr2-run=batch-width` records fixed-width costs at one and eight distinct pins.
+Eight unfinished runs still refuse the unchanged reservation on main and this
+branch; a successful eight-run cancellation is deferred until PR3's cap change.
+
 ## Focused OpenCode v2 transport
 
 ```bash
@@ -5545,7 +5577,8 @@ broken mark inside the closure. Temporary mutations remove the stamp's status
 condition, share fence deadlines and remove query_only; each must fail its
 named keeper, then be restored byte-exactly. The walk uses targeted ownership
 and selected native rows; it no longer certifies unrelated family history.
-Per-run fences remain source-history replays until PR2. Several independent
+Eligible PR2 per-run fences use the run and its original batch; old-layout,
+engine-1 and retained paths keep source-history replay. Several independent
 fence deadlines may hold one atomic request's writer beyond five seconds.
 `--s6b=targeted_source` pins failed/cancelled/superseded source fencing in
 ordinary and original-settlement modes: exact member stamps, source cause and

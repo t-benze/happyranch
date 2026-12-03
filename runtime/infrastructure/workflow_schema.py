@@ -957,6 +957,25 @@ def _coding_document_exclusions(conn: sqlite3.Connection) -> frozenset[str]:
     return frozenset(present)
 
 
+RETIRED_DOCUMENT_TABLES = (
+    'workflow_binding_snapshots', 'workflow_contexts', 'workflow_instances',
+    'workflow_instance_tasks', 'workflow_events', 'workflow_activations',
+    'workflow_active_activations', 'workflow_activation_operations',
+    'workflow_draft_dispatch_intents', 'workflow_draft_dispatch_events',
+    'workflow_submissions', 'workflow_submission_contributors',
+    'workflow_instance_contributors', 'workflow_rounds',
+    'workflow_review_requests', 'workflow_review_receipts',
+    'workflow_task_results', 'workflow_current_assignments',
+    'workflow_receipt_evidence', 'workflow_operation_replays',
+    'workflow_dispatch_operations', 'workflow_request_task_bridges',
+    'workflow_dispatch_outbox', 'workflow_dispatch_events',
+    'workflow_dispatch_callbacks', 'workflow_dispatch_effects',
+    'workflow_recovery_claims', 'workflow_submission_operations',
+    'workflow_submission_result_links', 'workflow_author_handoffs',
+    'workflow_document_revision_operations',
+)
+
+
 def _read_installed(
     conn: sqlite3.Connection, *, expected_org_slug: str | None,
     validate_data: bool = True, budget: _Budget | None = None,
@@ -1004,23 +1023,7 @@ def _read_installed(
     # literal schemas and bytes, but refuse positive work instead of inventing
     # an empty inventory or replaying the removed dispatch/review grammar.
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    for table in (
-        'workflow_binding_snapshots', 'workflow_contexts', 'workflow_instances',
-        'workflow_instance_tasks', 'workflow_events', 'workflow_activations',
-        'workflow_active_activations', 'workflow_activation_operations',
-        'workflow_draft_dispatch_intents', 'workflow_draft_dispatch_events',
-        'workflow_submissions', 'workflow_submission_contributors',
-        'workflow_instance_contributors', 'workflow_rounds',
-        'workflow_review_requests', 'workflow_review_receipts',
-        'workflow_task_results', 'workflow_current_assignments',
-        'workflow_receipt_evidence', 'workflow_operation_replays',
-        'workflow_dispatch_operations', 'workflow_request_task_bridges',
-        'workflow_dispatch_outbox', 'workflow_dispatch_events',
-        'workflow_dispatch_callbacks', 'workflow_dispatch_effects',
-        'workflow_recovery_claims', 'workflow_submission_operations',
-        'workflow_submission_result_links', 'workflow_author_handoffs',
-        'workflow_document_revision_operations',
-    ):
+    for table in RETIRED_DOCUMENT_TABLES:
         if table in tables and conn.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone() is not None:
             raise ValueError('workflow_document_data_unsupported: ' + table)
     from runtime.infrastructure.workflow_task_ownership import ownership_storage_present, validate_ownership_data

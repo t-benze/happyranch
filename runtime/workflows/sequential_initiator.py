@@ -358,9 +358,9 @@ def hold_and_wake_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: st
             capture=capture, unavailable=unavailable, launch_refused=launch_refused)
 
 
-def source_owner(conn: sqlite3.Connection, run: dict) -> bool:
+def source_owner(conn: sqlite3.Connection, run: dict, *, targeted: bool = False) -> bool:
     """Version-selected source relation; a wait set never selects one member."""
-    owner = selected_owner(conn, run['source_task_id'], run['org_slug'])
+    owner = selected_owner(conn, run['source_task_id'], run['org_slug'], targeted=targeted)
     if owner == ('legacy', None, None):
         return True  # Retained unmounted S3/S4 singleton histories.
     if owner[0] != 'seq_source_wait_set':
@@ -370,16 +370,16 @@ def source_owner(conn: sqlite3.Connection, run: dict) -> bool:
     return row is not None and tuple(row) == (run['source_task_id'], run['source_result_id'], run['start_operation_key'])
 
 
-def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict, visits: dict,
-                               events: dict, definitions: dict, budget: _ReadBudget, org_slug: str) -> None:
-    """Authenticate S5 normalized rows on the original complete-read budget."""
+def validate_batch_history(conn: sqlite3.Connection, data: dict, runs: dict,
+                           budget: _ReadBudget, org_slug: str, *, targeted: bool = False) -> None:
+    """Original wait-set and complete original-batch predicates, unchanged."""
     waits = {row['id']: row for row in data['workflow_seq_source_wait_sets']}
     members = {row['run_id']: row for row in data['workflow_seq_source_memberships']}
     groups: dict[tuple[str, int], list[dict]] = {}
     for wait in waits.values():
         budget.step()
         _require(wait['org_slug'] == org_slug and wait['id'] == _id('wait-set', org_slug, wait['source_task_id'])
-            and selected_owner(conn, wait['source_task_id'], org_slug) == ('seq_source_wait_set', wait['id'], None),
+            and selected_owner(conn, wait['source_task_id'], org_slug, targeted=targeted) == ('seq_source_wait_set', wait['id'], None),
             'initiator_wait_set_conflict')
         _require(any(row['wait_set_id'] == wait['id'] for row in members.values()), 'initiator_membership_missing')
     for row in members.values():
@@ -407,6 +407,12 @@ def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict,
         originals = {run['start_bytes'] for run in group}
         _require(len(originals) == len(group) and {_bytes(item) for item in value['workflows']} == originals,
             'initiator_batch_result_conflict')
+
+
+def validate_run_inbox(data: dict, runs: dict, visits: dict, events: dict,
+                       definitions: dict, budget: _ReadBudget) -> dict:
+    """Original event/wake equality, scoped to the selected runs."""
+    members = {row['run_id']: row for row in data['workflow_seq_source_memberships']}
     expected = {}
     for event in events.values():
         run = runs[event['run_id']]
@@ -426,6 +432,28 @@ def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict,
             'initiator_wake_conflict')
         actual[row['notification_id']] = body
     _require(actual.keys() == expected.keys(), 'initiator_wake_missing')
+    return actual
+
+
+def validate_run_pending(conn: sqlite3.Connection, data: dict, budget: _ReadBudget) -> None:
+    """Only existence facts for each own inbox key; no session-history replay."""
+    for row in data['workflow_seq_inbox']:
+        key = (row['initiator_task_id'], row['notification_id'])
+        budget.step()
+        consumed = conn.execute('SELECT 1 FROM workflow_seq_consumed_notifications '
+            'WHERE initiator_task_id=? AND notification_id=?', key).fetchone() is not None
+        budget.step()
+        pending = conn.execute('SELECT 1 FROM workflow_seq_pending '
+            'WHERE initiator_task_id=? AND notification_id=?', key).fetchone() is not None
+        budget.reserve(64)
+        _require(pending == (not consumed), 'initiator_pending_conflict')
+
+
+def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict, visits: dict,
+                               events: dict, definitions: dict, budget: _ReadBudget, org_slug: str) -> None:
+    """Authenticate S5 normalized rows on the original complete-read budget."""
+    validate_batch_history(conn, data, runs, budget, org_slug)
+    actual = validate_run_inbox(data, runs, visits, events, definitions, budget)
     deliveries = set()
     pages: dict[tuple[str, str], list[str]] = {}
     for row in data['workflow_seq_inbox_deliveries']:
@@ -466,7 +494,8 @@ def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict,
         _require(pending == inbox - consumed, 'initiator_pending_conflict')
 
 
-def validate_source_outer(conn: sqlite3.Connection, run: dict, rows: list[dict], budget: _ReadBudget) -> None:
+def validate_source_outer(conn: sqlite3.Connection, run: dict, rows: list[dict], budget: _ReadBudget, *,
+                          targeted: bool = False) -> None:
     """A source outer record retains its native source meaning, never a SID page."""
     _require(len(rows) <= 1, 'initiator_source_outer_conflict')
     for row in rows:
@@ -479,7 +508,7 @@ def validate_source_outer(conn: sqlite3.Connection, run: dict, rows: list[dict],
             and type(value['invocation_id']) is str and bool(value['invocation_id'])
             and type(value['positive']) is bool and value['cause'] == (None if value['positive'] else 'source_outer_unsettled')
             and _bytes(value) == row['evidence_bytes'], 'initiator_source_outer_conflict')
-        _require(source_owner(conn, run), 'initiator_source_outer_conflict')
+        _require(source_owner(conn, run, targeted=targeted), 'initiator_source_outer_conflict')
 
 
 def source_released(conn: sqlite3.Connection, run: dict) -> bool:

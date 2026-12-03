@@ -197,7 +197,7 @@ def validate_sequential_ownership_guards(conn: sqlite3.Connection, *, budget: _B
 
 
 def read_sequential_owner(conn: sqlite3.Connection, *, task_id: str,
-                          org_slug: str) -> tuple[str, str | None, str | None]:
+                          org_slug: str, targeted: bool = False) -> tuple[str, str | None, str | None]:
     """Selected scalar consistency only; never allocation/execution authority.
 
     The caller owns a validated complete layout and a read snapshot. Ordinary
@@ -211,8 +211,8 @@ def read_sequential_owner(conn: sqlite3.Connection, *, task_id: str,
     if mark is None or mark[0] != org_slug or type(mark[1]) is not int:
         raise ValueError('workflow_seq_ownership_missing')
     if mark[1] == 1:
-        return selected_owner(conn, task_id, org_slug)
+        return selected_owner(conn, task_id, org_slug, targeted=targeted)
     if not ((mark[1] == 2 and mark[2] in SEQUENTIAL_KINDS)
             or (mark[1] == 3 and mark[2] == 'seq_source_wait_set')):
         raise ValueError('workflow_seq_ownership_unsupported')
-    return _selected_sequential_owner(conn, task_id, org_slug)
+    return _selected_sequential_owner(conn, task_id, org_slug, targeted=targeted)

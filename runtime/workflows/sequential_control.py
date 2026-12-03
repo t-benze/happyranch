@@ -382,7 +382,8 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
         return
     from runtime.workflows.sequential_task_history import read_write_history, read_cancellation_headroom
     selected = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
-        run_ids=run_ids, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids)
+        run_ids=run_ids, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
+        run_write=bool(run_ids))
     if reserve_cancellation:
         headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
             metadata=selected.metadata, budget=selected.budget)

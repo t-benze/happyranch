@@ -284,8 +284,10 @@ def validate_selected_run_uncommitted(conn: sqlite3.Connection, *, org_slug: str
                               'workflow_seq_outbox', 'workflow_seq_outputs', 'workflow_seq_evidence',
                               'workflow_seq_controls', 'workflow_seq_node_counters')}
             _require(not evidence_ids, 'generic_lifecycle_unavailable')
+            from runtime.workflows.sequential_run_read_set import use_run_read_set
             _generic_admission_history(conn, org_slug=org_slug, run=run, compiled=compiled, settings=setting,
-                snapshot=snapshot, data=generic, budget=budget)
+                snapshot=snapshot, data=generic, budget=budget,
+                targeted_ownership=use_run_read_set(conn, 'workflow_seq_pending' in metadata, budget))
             # Full affected source/wait-set replay and all-unfinished scalar H.
             # Original admission replay and native checks above remain mandatory.
             from runtime.workflows.sequential_control import validate_control_write
@@ -467,6 +469,16 @@ def _validate_lifecycle(conn: sqlite3.Connection, *, org_slug: str, run_id: str,
         _require(len(runs) == 1 and runs[0]['org_slug'] == org_slug, 'run_missing')
         run = runs[0]
         if run.get('engine_version', 1) == 2:
+            from runtime.workflows.sequential_run_read_set import cancellation_read_set, use_run_read_set
+            if use_run_read_set(conn, 'workflow_seq_pending' in metadata, budget):
+                from runtime.workflows.sequential_task_history import _replay
+                data, batch = cancellation_read_set(conn, metadata, budget,
+                    run_ids=frozenset((run_id,)), definition_ids=frozenset(), settings_ids=frozenset())
+                _require(set(evidence_ids) <= {row['id'] for row in data['workflow_seq_evidence']}, 'evidence_missing')
+                _replay(conn, metadata, data, expected_org_slug=org_slug,
+                    budget=budget, schema_budget=budget, run_batch=batch)
+                budget.check()
+                return budget
             compiled, settings, snapshot = _original_pins(conn, metadata, org_slug=org_slug,
                 definition_id=run['definition_id'], settings_id=run['settings_id'], budget=budget)
             data = {table: _read_selected(conn, metadata, table, budget, 'run_id=?', (run_id,))
@@ -639,7 +651,8 @@ def _validate_lifecycle(conn: sqlite3.Connection, *, org_slug: str, run_id: str,
 
 def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: dict,
                                compiled: object, settings: dict, snapshot: object,
-                               data: dict[str, list[dict]], budget: _ReadBudget) -> None:
+                               data: dict[str, list[dict]], budget: _ReadBudget,
+                               targeted_ownership: bool = False) -> None:
     """Inert S3 admission and S4a lifecycle; no S5 wait-set authority."""
     from runtime.infrastructure.workflow_task_ownership import selected_owner
     from runtime.workflows.sequential_assignments import validate_assignment_snapshot
@@ -669,7 +682,8 @@ def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: 
     if run['event_count'] > 1 or any(row['run_id'] == run['id'] and row['session_id'] is not None
             for row in data['workflow_seq_visits']) or any(row['run_id'] == run['id'] for row in data['workflow_seq_evidence']):
         _generic_control_history(conn, org_slug=org_slug, run=run, compiled=compiled,
-                                 data=data, resolved=resolved, budget=budget)
+                                 data=data, resolved=resolved, budget=budget,
+                                 targeted_ownership=targeted_ownership)
         return
     selected = {}
     for table in ('workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_assignments', 'workflow_seq_outbox'):
@@ -715,14 +729,14 @@ def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: 
     # Retained singleton sources stay ordinary; S5 batches authenticate the
     # stable wait set and this run's normalized membership instead of @1 adoption.
     from runtime.workflows.sequential_initiator import source_owner
-    _require(source_owner(conn, run), 'generic_source_conflict')
+    _require(source_owner(conn, run, targeted=targeted_ownership), 'generic_source_conflict')
     source_rows = _native_rows(conn, 'tasks', ('assigned_agent', 'team'), (('text',), ('text',)), run['source_task_id'], budget)
     _require(source_rows == [(run['source_principal'], resolved['team'])], 'generic_source_conflict')
     for task, kind, owner, parent, principal in (
         (run['carrier_task_id'], 'seq_carrier', run['id'], run['source_task_id'], run['source_principal']),
         (visit['task_id'], 'seq_visit', visit['id'], run['carrier_task_id'], entry['principal']),
     ):
-        _require(selected_owner(conn, task, org_slug) == (kind, owner, 'running' if kind == 'seq_carrier' else 'queued'),
+        _require(selected_owner(conn, task, org_slug, targeted=targeted_ownership) == (kind, owner, 'running' if kind == 'seq_carrier' else 'queued'),
                  'ownership_relation_conflict')
         native = _native_rows(conn, 'tasks', ('parent_task_id', 'assigned_agent', 'team', 'task_type', 'status',
             'current_session_id', 'active_chain', 'active_fanout', 'model_override', 'reasoning_effort_override', 'override_source'),
@@ -736,7 +750,8 @@ def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: 
 
 
 def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: dict, compiled: object,
-                             data: dict[str, list[dict]], resolved: dict, budget: _ReadBudget) -> None:
+                             data: dict[str, list[dict]], resolved: dict, budget: _ReadBudget,
+                             targeted_ownership: bool = False) -> None:
     """Authenticate immutable holds/controls and reconstruct their mutable projection."""
     import hashlib
     from runtime.infrastructure.workflow_task_ownership import selected_owner
@@ -1007,7 +1022,7 @@ def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: di
                                                  and event['source_result_id'] == visit['result_id'] for event in events))
             and len(generic_selection(visit, budget)) <= 32,
             'generic_visit_conflict')
-        _require(selected_owner(conn, visit['task_id'], org_slug) == ('seq_visit', visit['id'], visit['state']), 'ownership_relation_conflict')
+        _require(selected_owner(conn, visit['task_id'], org_slug, targeted=targeted_ownership) == ('seq_visit', visit['id'], visit['state']), 'ownership_relation_conflict')
         assignment = assignments.get(visit['assignment_id'])
         _require(assignment is not None and assignment['node_id'] == visit['node_id']
             and assignment['generation'] == visit['assignment_generation'] and assignment['principal'] == visit['principal'],
@@ -1022,7 +1037,8 @@ def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: di
             'generic_native_selection_conflict')
     _require(all(any(visit['id'] == row['visit_id'] and visit['result_id'] is not None for visit in visits)
         for row in selected['workflow_seq_outputs']), 'generic_output_conflict')
-    _generic_native_history(conn, run, visits, selected['workflow_seq_evidence'], budget, closed_visits, resolved)
+    _generic_native_history(conn, run, visits, selected['workflow_seq_evidence'], budget, closed_visits, resolved,
+                            targeted_ownership=targeted_ownership)
     _auxiliary(conn, selected, {run['id']: run}, {visit['id']: visit for visit in visits},
                {event['id']: event for event in events}, budget, {run['definition_id']: compiled})
 
@@ -1065,14 +1081,15 @@ def generic_result_state(conn: sqlite3.Connection, run: dict, visit: dict, compi
 
 
 def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[dict],
-                            evidence: list[dict], budget: _ReadBudget, closed_visits: set[str], resolved: dict) -> None:
+                            evidence: list[dict], budget: _ReadBudget, closed_visits: set[str], resolved: dict, *,
+                            targeted_ownership: bool = False) -> None:
     """Bound native sessions and original proof prefixes, including before outer."""
     from runtime.infrastructure.workflow_task_ownership import selected_owner
     from runtime.workflows.sequential_business_hold import _proof, generic_closed_visit
     _result(conn, run['source_result_id'], run['source_task_id'], run['source_principal'], run['source_session_id'], budget)
     from runtime.workflows.sequential_initiator import source_owner, validate_source_outer
-    _require(source_owner(conn, run), 'generic_source_conflict')
-    _require(selected_owner(conn, run['carrier_task_id'], run['org_slug']) == ('seq_carrier', run['id'], run['state']),
+    _require(source_owner(conn, run, targeted=targeted_ownership), 'generic_source_conflict')
+    _require(selected_owner(conn, run['carrier_task_id'], run['org_slug'], targeted=targeted_ownership) == ('seq_carrier', run['id'], run['state']),
              'ownership_relation_conflict')
     source = _native_rows(conn, 'tasks', ('assigned_agent', 'team'), (('text',), ('text',)), run['source_task_id'], budget)
     # The caller authenticated this assignment snapshot in the same read.
@@ -1085,7 +1102,8 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
     _require(carrier in [[(run['source_task_id'], run['source_principal'], resolved['team'], 'subtask', status, None)]
                          for status in carrier_statuses],
              'generic_native_selection_conflict')
-    validate_source_outer(conn, run, [row for row in evidence if row['visit_id'] is None], budget)
+    validate_source_outer(conn, run, [row for row in evidence if row['visit_id'] is None], budget,
+                          targeted=targeted_ownership)
     for row in evidence:
         if row['visit_id'] is None:
             continue

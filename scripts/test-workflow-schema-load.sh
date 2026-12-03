@@ -170,6 +170,15 @@ S5_CASES = ('batch_all_or_none', 'source_outer_all_runs', 'hold_A_run_B', 'retur
 s5_case = None
 pr2_baseline_case = None
 pr2_layout_case = None
+pr2_run_case = None
+if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-run='):
+    pr2_run_case = sys.argv[1].split('=', 1)[1]
+    assert pr2_run_case in ('damage', 'damage-core', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width')
+    if pr2_run_case == 'choice':
+        s7a_case = 'read_set_choice'
+    else:
+        s5_case = 'pr2-run'
+    sys.argv[1:] = ['--assignments']
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-layout='):
     pr2_layout_case = sys.argv[1].split('=', 1)[1]
     assert pr2_layout_case in ('compatibility', 'triggers', 'rollback', 'corruption', 'readers', 'plans', 'metadata-limit', 'migration')
@@ -4342,6 +4351,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         run_baseline(globals(), pr2_baseline_case)
         raise SystemExit(0)
 
+    if pr2_run_case is not None and pr2_run_case != 'choice':
+        from scripts.workflow_run_write_cases import run_write_cases
+        run_write_cases(globals(), pr2_run_case)
+        raise SystemExit(0)
+
     if pr2_layout_case is not None:
         from scripts.workflow_pending_layout_cases import run_layout_cases
         run_layout_cases(globals(), pr2_layout_case)
@@ -6140,6 +6154,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     team='engineering', task_type='subtask', brief='Retained visit'),
                 authority=f.org.workflow_authority, capture=capture)
         return ids
+
+    if pr2_run_case == 'choice':
+        from scripts.workflow_run_write_cases import run_write_cases
+        run_write_cases(globals(), pr2_run_case)
+        raise SystemExit(0)
 
     # S6b reuses S5/S6a's private SQLite/native fixtures. Real production cancel
     # writers and original source-result identities are exercised; no provider
@@ -10582,10 +10601,13 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             try:
                                 receipt = act()
                             except (ValueError, RuntimeError) as exc:
-                                assert defect in ('selected_event', 'sibling_event') and 'digest' in str(exc), (case, action, defect, str(exc))
+                                # Clause (c): own damage still refuses; sibling
+                                # event damage is outside the new run read set.
+                                assert (defect == 'selected_event' or (pr2_classic and defect == 'sibling_event')) \
+                                    and str(exc) == 'workflow_seq_digest_invalid', (case, action, defect, str(exc))
                                 assert s5snap(f) == before, (case, 'refusal leaked rows')
                             else:
-                                assert defect in ('valid', 'unrelated'), (case, 'accepted selected damage')
+                                assert defect in ('valid', 'unrelated') or (not pr2_classic and defect == 'sibling_event'), (case, 'accepted selected damage')
                                 run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
                                 assert run['cas'] == value['expected_cas']+1
                                 assert run['state'] == ('running' if action != 'cancel' else 'finished')
@@ -10688,10 +10710,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         try:
                             act()
                         except (ValueError, RuntimeError) as exc:
-                            assert defect == 'sibling_event' and 'digest' in str(exc), (case, defect, str(exc))
+                            # Clause (c); classic input keeps the original veto.
+                            assert pr2_classic and defect == 'sibling_event' and str(exc) == 'workflow_seq_digest_invalid', (case, defect, str(exc))
                             assert s5snap(f) == before, (case, 'refusal leaked transition/wake')
                         else:
-                            assert defect != 'sibling_event', (case, 'ignored affected sibling corruption')
+                            assert not pr2_classic or defect != 'sibling_event', (case, 'ignored affected sibling corruption')
                             run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
                             assert run['state'] == ('finished' if case == 'dispatch_scope' else 'held')
                             wake = json.loads(f.conn.execute('SELECT notification_bytes FROM workflow_seq_inbox').fetchone()[0])
@@ -10826,9 +10849,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                     f.db._workflow_continuation.preflight_start_uncommitted(f.source.id)
                         except ValueError as exc:
                             expected = dict(affected_hash='digest', affected_pin='foreign_key', capacity='read_bytes_exhausted', other_source='read_bytes_exhausted')
+                            assert pr2_classic or defect not in ('affected_hash', 'affected_pin'), ('new run read earlier batch', defect, str(exc))
                             assert defect in expected and expected[defect] in str(exc), (defect, str(exc))
                         else:
-                            assert defect in ('valid', 'unrelated'), 'preflight accepted ' + defect
+                            # Clause (c): new admission does not replay older runs.
+                            assert defect in ('valid', 'unrelated') or (not pr2_classic and defect in ('affected_hash', 'affected_pin')), 'preflight accepted ' + defect
                         finally:
                             _start_capture.reset(token)
                         assert s5snap(f) == before, 'preflight changed native/workflow rows'
@@ -10844,10 +10869,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             ids = f.batch()
                         except ValueError as exc:
                             expected = dict(affected_hash='digest', affected_pin='foreign_key', capacity='read_bytes_exhausted', other_source='read_bytes_exhausted')
+                            assert pr2_classic or defect not in ('affected_hash', 'affected_pin'), ('new batch read earlier batch', defect, str(exc))
                             assert defect in expected and expected[defect] in str(exc), ('batch', defect, str(exc))
                             assert s5snap(f) == before, 'affected/capacity batch refusal leaked allocations'
                         else:
-                            assert defect in ('valid', 'unrelated'), 'batch admitted ' + defect
+                            assert defect in ('valid', 'unrelated') or (not pr2_classic and defect in ('affected_hash', 'affected_pin')), 'batch admitted ' + defect
                             assert len(ids) == 1 and len(f.conn.execute('SELECT 1 FROM workflow_seq_source_memberships WHERE source_task_id=?',
                                 (f.source.id,)).fetchall()) == 3, 'three-run admission lost source memberships'
                             assert s4row(f, 'workflow_seq_runs', ids[0].run_id)['source_result_id'] == result

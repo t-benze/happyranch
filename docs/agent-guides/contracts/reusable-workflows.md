@@ -118,8 +118,24 @@ Cutover and downgrade blockers count that immutable history; derived pending key
 add no second obligation or blocker.
 No workflow index is added to native `tasks` by generic startup. Existing UNIQUE/
 primary keys supply engine-1 lookup and list keysets; live-child lookup can be driven
-from the bounded join ids. Stage 2A does not mount the planned indexed operation
-readers, narrow replay, change a budget/reservation or remove the run cap.
+from the bounded join ids.
+
+PR2's per-run core selects the new reading only on the exact pending layout
+after two indexed operational questions exclude engine-1 runs and retained or
+unsupported work. Admission and dispatch share that choice only within the
+original transaction; the next transaction asks again. A refusal never selects
+another reader. Explicit run-owned
+writes replay the addressed run in full, validate its original 1–8-command batch
+separately, and read every original batch command's pinned definition, settings and receipt. Native metadata
+discrimination keeps its original checks and limits over that run and batch.
+Each own inbox row has point consumption/pending equivalence checks; source
+delivery, consumption and receipt history is outside run replay. Other runs'
+events and old settings generations no longer veto that run's write. Complete
+org/task/mixed readers and settings SAVE/registration retain their existing
+validators. Source-session writers and source questions still have their
+previous reads at this core checkpoint. Journal sharing, per-run history
+allowance and cap removal remain separate stages. No budget or reservation
+constant changes; run-owned writers retain the org-wide reservation until PR3.
 The explicit [offline operator migration](../../operations/workflow-pending-layout.md)
 checks without writing by default. Apply creates only the literal suffix and
 backfills its keys in one transaction, proving both key differences empty and
@@ -1005,13 +1021,14 @@ The 64-visit cost comparison remains unverified. Closed-launch-failure native
 absence checks attribute their existing journal reservations to
 `root_journal_exhausted` with the integer charged bytes. The remaining refusal
 surfaces now carry the same categorical diagnostics. Targeted family cancellation
-is described below; run-owned replay remains source-wide until PR2.
+is described below; eligible run-owned replay now uses the per-run core above.
 Consumption still requires actual SID delivery; held/returned wakes and original
 receipt/result replay remain unchanged. The native start callback now stays on
 scoped validation through its initiator tail. Earlier phase timings do not
 certify full callback latency. THR-404 group 4 scopes direct controls, native
 cancel fence, positive-closure finish and never-launched close to their actual
-run/source, including all sibling members, historical proofs and settings chains.
+run/source. Complete readers retain sibling members and settings chains;
+eligible run-owned writers retain their own proofs, original batch and pins.
 Exact original control replay now authenticates affected history before returning
 its original receipt; actor/result/key/body and CAS/Held-event checks remain.
 Replacement controls retain all-unfinished H; cancellation and inert receipt
@@ -3013,8 +3030,9 @@ ceiling is absent only on the pure engine-2 path; all finite meters remain.
 This gives up the whole-family integrity check on unrelated rows and the single
 five-second deadline for a family request. Unrelated damage is no longer found
 by that cancel, and a multi-run request can hold the writer longer than five
-seconds. Each run's fence still replays its source's history until PR2; fence
-cost is not flat. The unfinished-run cap, native journal bounds and compatibility
+seconds. Eligible run fences now replay the addressed run and its own batch;
+source-session operations and journal acquisition still need their later PR2
+work. The unfinished-run cap, native journal bounds and compatibility
 readers remain unchanged. Member-only capture uses the same selected-task owner
 lookup for exactly its carrier and visits, excluding the source, siblings and
 ordinary descendants from its captured native set.

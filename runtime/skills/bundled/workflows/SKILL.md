@@ -262,7 +262,10 @@ attachment, COMMIT precedes Stop. Planning cannot write, and stamps check the
 status read and row count. Each fence has its own post-lock counters/deadline;
 one request can therefore hold the writer beyond five seconds total.
 Unrelated whole-family damage is no longer discovered by this cancel. Each
-run's fence still reads its source's history until PR2, so fence cost still grows.
+run's fence uses the per-run core on the exact pending layout only after indexed
+checks exclude engine-1 and retained/unsupported work. It replays that run in
+full, validates its original batch and every command's definition/settings/receipt pins, and point-checks
+its own inbox pending facts. Other runs' events are outside this write's scope.
 The run cap and native journal limits stay. Retained/engine-1/old-layout families
 select their unchanged compatibility path before mutation; refusal never causes
 fallback. Member-only capture uses the same lookup for exactly its own carrier
@@ -272,12 +275,15 @@ PR2 stage 2A fresh org storage has a trigger-maintained, key-only pending
 notification list and query indexes, recognized as a complete second layout
 under marker 2. Installed readers accept both exact shapes; existing org startup
 never upgrades. Pending keys have no authority; immutable inbox/consumption
-receipts keep custody. This stage retains current replay, run cap and all budgets.
+receipts keep custody. Eligible run-owned writers now use that core; complete
+readers, source-session writers, settings Save and registration retain their
+previous reads. The run cap, org-wide reservation and all budgets stay.
 The explicit offline operator script defaults to a write-free check and requires
 `--apply --confirm-cooperative-offline` to install/backfill in one transaction;
 see docs/operations/workflow-pending-layout.md. Existing rows are preserved,
 both key differences and foreign keys checked, and reruns verify without writes.
-Per-run reading and cap removal are separate work. No live migration, deployment
+Source-session narrowing, shared journal reads, history allowance and cap removal
+remain separate work. No live migration, deployment
 or restart authority follows from this source delivery.
 
 Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
