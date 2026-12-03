@@ -159,6 +159,13 @@ S5_CASES = ('batch_all_or_none', 'source_outer_all_runs', 'hold_A_run_B', 'retur
     'settlement_delivery', 'settlement_alarm', 'settlement_safety', 'settlement_receipt',
     'settlement_unknown', 'settlement_success_cancel')
 s5_case = None
+pr2_baseline_case = None
+if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-baseline='):
+    pr2_baseline_case = sys.argv[1].split('=', 1)[1]
+    assert pr2_baseline_case in ('meters', 'smoke', 'matrix', 'cap', 'notifications', 'notifications-smoke')
+    # Reuse the private S3/S4/S5 fixture definitions, with no aggregate cases.
+    s5_case = 'pr2-baseline'
+    sys.argv[1:] = ['--assignments']
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s5='):
     s5_case = sys.argv[1].split('=', 1)[1]
     assert s5_case in ('all', 'pilot_copy', *S5_CASES)
@@ -4309,6 +4316,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         except BaseException:
             f.conn.rollback()
             raise
+
+    if pr2_baseline_case is not None:
+        from scripts.workflow_run_baseline import run_baseline
+        run_baseline(globals(), pr2_baseline_case)
+        raise SystemExit(0)
 
     # The P1 worker cases reuse S5's real initiator/batch fixture. Run the
     # S4b table after that fixture is defined, including in the full aggregate.

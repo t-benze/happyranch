@@ -22,6 +22,48 @@ the old fresh-install/reopen API is removed. Their SQL shape and stored workflow
 input bytes are unchanged. Fresh-org tests use the current creator, and reopened
 knowledge fixtures use the complete read-only validator.
 
+## PR 2 workflow baseline measurements
+
+The existing private schema venue accepts
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-baseline=meters`
+for the nested/reset meter observer check, `--pr2-baseline=smoke` for one healthy
+input across fourteen operations/readers, `--pr2-baseline=matrix` for the
+three-size dimensional measurements, and `--pr2-baseline=cap` for the unchanged
+fourth-unfinished-run refusal. The matrix finishes historical runs through the
+real writers before starting more; native callbacks and closure observations
+remain synthetic. It does not start a provider or daemon.
+
+`--pr2-baseline=notifications` measures real delivery/default consumption and
+done checks while finishing runs one at a time until the original writer
+refuses (or 100 finish). It also checks a two-run page, default whole-page
+consumption and unacknowledged redelivery to later synthetic current sessions.
+The separate 100 / 1,000 / 10,000 / 100,000 notification probes are **QUERY
+ONLY**: bulk rows satisfy canonical SQL checks, primary/unique keys and foreign
+keys, but their run histories and receipts are not replay-certified. No writer,
+startup or whole-history validator is called on those bulk rows. Their results
+measure the current delivery-candidate and done-pending queries, not the full
+operation. `--pr2-baseline=notifications-smoke` checks the same preparation at
+100 rows and up to three real completed runs. Full-source operations at larger
+sizes remain refused or unmeasured, as reported. No product gate is disabled.
+
+`settlement_candidate_page` is the original settlement discovery page;
+`publication_rediscovery` measures the actual continuation rediscovery call,
+including wake validation. They are separate readers. The fourth-run case also
+measures both readers with one, two and three Held runs and no publishable visit.
+
+These selectors report the operation's own bytes, work, rows and charged SQL
+steps across every observed ledger, including nested or reset meters. SQL totals
+include cancellation reservations and the original progress handler's 1,000-step
+ticks; they are not an independent exact count of executed VM instructions.
+Aggregated totals can exceed one ledger's ceiling. Inputs use fresh private
+orgs per dimension/size and fixture-warm connections, with database restoration
+between operations. Wall time is descriptive. The measurement selectors do not
+assert flat cost yet; refusals and input-preparation failures are labelled.
+An optional absolute `WORKFLOW_BASELINE_OUTPUT` ending in `.gz` saves the full
+meter records compressed while writing. Use a durable job for the full matrix.
+The notification selector covers the large consumed/sparse query campaign;
+full-operation flat-cost assertions belong to the later PR 2 stages.
+
 ## Focused OpenCode v2 transport
 
 ```bash
