@@ -343,6 +343,100 @@ def allocated(tree: dict[str, os.stat_result], seen: set[tuple]) -> tuple[int, i
     return total, exclusive
 
 
+def socket_snapshot(path: Path, workspace: Path, expected: tuple, parent_identity: tuple,
+                    deadline: float, now: float | None) -> dict[str, os.stat_result]:
+    """One root socket leaf; never open it or broaden recursive scratch policy."""
+    mountpoints = mounts(deadline)
+    with directory(workspace, deadline) as owner, directory(path.parent, deadline) as parent:
+        if identity(os.fstat(parent)) != tuple(parent_identity):
+            raise Retain('socket_parent_changed')
+        check(deadline)
+        info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        observe('entry')
+        if not stat.S_ISSOCK(info.st_mode) or signature(info) != tuple(expected):
+            raise Retain('socket_identity_changed')
+        if info.st_dev != os.fstat(parent).st_dev or info.st_dev != os.fstat(owner).st_dev or str(path) in mountpoints:
+            raise Retain('filesystem_boundary')
+        if info.st_nlink != 1:
+            raise Retain('socket_hardlinks')
+        if max(info.st_mtime, info.st_ctime) > (time.time() if now is None else now) - 3600:
+            raise Retain('changed_within_hour')
+        return {'': info}
+
+
+def socket_liveness(path: Path, deadline: float) -> dict:
+    """Own-namespace pathname veto only. Absence is not process absence proof."""
+    result = dict(source='/proc/net/unix', scope='reader_network_namespace', result='clear')
+    exact = ambiguous = False
+    try:
+        check(deadline)
+        with open('/proc/net/unix', 'rb') as stream:
+            if stream.readline(65537).split() != [b'Num', b'RefCount', b'Protocol', b'Flags', b'Type', b'St', b'Inode', b'Path']:
+                raise ValueError('header')
+            while True:
+                check(deadline)
+                line = stream.readline(65537)
+                if not line:
+                    break
+                # Split ONLY the fixed columns. The kernel adds one separator
+                # after Inode; all remaining pathname bytes, even spaces, stay.
+                match = re.fullmatch(rb'([0-9a-fA-F]+):[ \t]+([0-9a-fA-F]+)[ \t]+([0-9a-fA-F]+)[ \t]+([0-9a-fA-F]+)[ \t]+([0-9a-fA-F]+)[ \t]+([0-9a-fA-F]+)[ \t]+([0-9]+)(?: ([^\n]*))?\n', line)
+                if match is None:
+                    raise ValueError('row')
+                raw = match[8]
+                if not raw or raw.startswith(b'@'):
+                    continue
+                if raw == os.fsencode(path):
+                    exact = True
+                elif raw.rsplit(b'/', 1)[-1] == os.fsencode(path.name):
+                    ambiguous = True
+        check(deadline)
+    except Expired:
+        raise
+    except (OSError, ValueError) as exc:
+        raise Retain('socket_liveness_unavailable') from exc
+    # Validate the whole table first. Ambiguity also wins over a located hit.
+    result['result'] = 'ambiguous' if ambiguous else 'exact' if exact else 'clear'
+    return result
+
+
+@observed('mutation')
+def unlink_socket(path: Path, workspace: Path, tree: dict, parent_identity: tuple,
+                  deadline: float, now: float | None, started: Callable[[], None]) -> None:
+    """Refresh boundary/parent then stat immediately before one unlink by name.
+
+    No candidate open, permission repair or retry. The final stat/unlink pair
+    retains the same non-atomic POSIX observation gap as the general sweeper.
+    """
+    socket_snapshot(path, workspace, signature(tree['']), parent_identity, deadline, now)
+    with directory(path.parent, deadline) as parent:
+        if identity(os.fstat(parent)) != tuple(parent_identity):
+            raise Retain('socket_parent_changed')
+        mountpoints = mounts(deadline)
+        if str(path) in mountpoints:
+            raise Retain('filesystem_boundary')
+        with directory(path.parent, deadline) as current:
+            if identity(os.fstat(current)) != identity(os.fstat(parent)):
+                raise Retain('socket_parent_changed')
+        device = os.fstat(parent).st_dev
+        cutoff = (time.time() if now is None else now) - 3600
+        check(deadline)
+        final = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        if (signature(final) != signature(tree['']) or not stat.S_ISSOCK(final.st_mode)
+                or final.st_nlink != 1 or final.st_dev != device):
+            raise Retain('socket_identity_changed')
+        if max(final.st_mtime, final.st_ctime) > cutoff:
+            raise Retain('changed_within_hour')
+        started()  # Local effect tracking only; no I/O between last stat/unlink.
+        os.unlink(path.name, dir_fd=parent)
+        check(deadline)
+        try:
+            os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        raise Retain('root_remains_after_remove')
+
+
 @observed('mutation')
 def mutate(path: Path, tree: dict, deadline: float, *, remove: bool, scratch: bool = False) -> dict:
     """One admitted operation: contained permission repair and optional removal.

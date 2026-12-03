@@ -5707,3 +5707,53 @@ Cancellation followed by native failure must stop subsequent sweep stages.
 Existing schema-load settlement cases retain real atomic writer/publication
 coverage. Full lint/static and publication use the durable jobs contract;
 behavioral exercises add no required check or trigger.
+
+
+## Focused root sockets and worktree coverage (THR307 seq445)
+
+Use the existing locked Python environment and task-owned `TMPDIR`; all roots,
+SQLite rows, Git repositories and endpoints below are newly created fixtures.
+Do not run the driver against live workspaces or the live database, or run the
+full historical driver. The existing isolation helper is unchanged.
+
+```bash
+python3 scripts/verify_disk_sweeper.py --cases 67 68 69 70 71 72 73 74
+python3 scripts/verify_disk_sweeper.py --candidate-baseline cd835cad5cf1e1ac5473800b7104f9142df4b21d --cases 67
+python3 scripts/verify_disk_sweeper.py --candidate-baseline cd835cad5cf1e1ac5473800b7104f9142df4b21d --cases 71
+python3 scripts/verify_disk_sweeper.py --cases 12 27 31 32 33 34 35 38 40 41 45 47 49 51 62 63 64
+```
+
+67 owns A01–A07/A07b (prefix ownership and unknown precedence); 68 owns A08–A11/
+A16 (age, links, types, replacements); 69 owns A12–A14/A12b/A13b (complete raw
+endpoint-table parsing and bound child endpoints); 70 owns A17–A18 (public
+preview and current invalidation/expiry); 71 owns B01–B06 (proof-bearing Git
+movement and raw/aggregate negative controls); 72 owns B07–B12 (metadata,
+shared/tree/post-effect uncertainty, latches and mixed verdicts); 73 owns A19
+(20k tasks, indexed ranges, installed team-move layout with an active sweep
+writer and 2400 native-writer audit rows, total/per-socket times and original-
+deadline exhaustion); 74 owns A20–A23 (device/mount evidence through test-side observation
+injection, **not native mount proof**). A15 is dropped, no namespace case is added.
+C67/C73 trace and authorize the whole admission before connection entry: only
+the guard's exact `team_move_native_writer` audit SELECT is allowed; socket
+ownership reads no session history. C67 also checks missing writer evidence
+keeps the socket, has no effect and blocks the night.
+Every executed row checks persisted summary JSON, the audit projection and the
+night verdict, including missing supervisor closure and over-budget controls.
+
+A01 needs a real 107-byte absolute pathname in an authorized short task-owned
+venue; a relative or fd-alias bind cannot substitute. When unavailable, it is
+UNAVAILABLE/PARTIAL (exit77), never PASS. Native exact absolute endpoint cases
+also need a short path; long-path runs cover their deterministic table branch
+and actual relative child endpoints separately. Native macOS is NOT RUN without
+an available Mac; injected missing-table coverage is labelled as injection.
+Positive deletion cases read the host's real table. Table faults/rows and late
+mount/stat observations are test-side injections; no production test export is
+added. Baseline loading pins both `disk_sweeper.py` and `_disk_sweep_fs.py` to the
+exact supplied commit, so failures cannot result from mixed helper versions.
+C38's moved HEAD/detach/unique-commit rows keep their state/reason/effect veto and
+now require the typed located finding; mapping replacements still block.
+
+Run expected-over-one-minute checks and `scripts/local_ci.sh all` as durable
+jobs under the existing jobs contract. General integration stays SKIPPED
+(THR243), retired Python units and Product E2E are not run here; required CI
+checks and independent reviewer/QA/manager gates do not change.

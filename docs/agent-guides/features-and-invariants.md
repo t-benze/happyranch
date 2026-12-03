@@ -3500,8 +3500,10 @@ Traps:
 
 Stop200 acknowledges an owned Stop signal request, or the proven-dead retained
 job settlement in [the jobs contract](contracts/jobs-and-cleanup.md#independent-runtime-budgets-and-retained-job-diagnostics-1699).
-The latter sends no signal and records `failed/orphaned_process_dead` with NULL
-exit/duration only after bounded exact-job death/fence proof and original run
+The latter sends no signal and records `failed/orphaned_process_dead` after
+bounded exact-job death/fence proof, or `failed/prior_boot_process_dead` for a
+genuinely absent process record with a later native audit witnessing a different
+kernel boot. Both use NULL exit/duration and require original run
 attribution validated against its persisted start audit. Missing or inconsistent
 attribution refuses without writes. Terminal hint/owner wake follow commit;
 unknown journals and holds remain intact. CLI says “Stop requested”; inspect

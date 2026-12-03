@@ -43,7 +43,7 @@ from runtime.orchestrator.task_scratch import SEQUENTIAL_TASK_ID_PATTERN
 
 from runtime.daemon._disk_sweep_fs import (
     Expired, Retain, allocated, check, directory, identity, mutate, names,
-    signature, snapshot, trees_equal,
+    signature, snapshot, trees_equal, socket_snapshot, socket_liveness, unlink_socket,
     _observer, measurement_clock, measurement_elapsed, observe, observed, observing,
 )
 
@@ -51,7 +51,7 @@ LOG = logging.getLogger(__name__)
 BUDGET_SECONDS = 1800
 MANUAL_BACKLOG_BUDGET_SECONDS = 7200
 MANUAL_BACKLOG_MARGIN_SECONDS = 120
-PROCESS_SCOPE = 'not checked under THR307 seq117; ended task and structural root required; no process absence or authentication claim'
+PROCESS_SCOPE = 'no general process check under THR307 seq117; root sockets use an own-network-namespace /proc/net/unix pathname veto only; ended possible owners and structural roots required; no process absence or authentication claim'
 # Worker-only exit after its final report was published with a non-complete
 # outcome. Distinct from 1 (uncaught exception) and 2 (argument error), so the
 # supervisor can tell an orderly incomplete sweep from a crash.
@@ -184,6 +184,8 @@ def observe_system_tmp(tmp_root: Path, deadline: float) -> dict:
 # Unknown findings keep their item and veto completeness; they grant no clearance.
 _CLASSIFICATION = {
     'mapped_metadata': ('item', True),
+    'worktree_in_use': ('item', True),
+    'socket_activity': ('item', True),
     'arrival': ('item', True),
     'unknown_location_residue': ('entry', False),
     'missing_folder': ('item', True),
@@ -214,6 +216,28 @@ class _LineageUnknown(Retain):
     def __init__(self, reason: str, finding: str) -> None:
         super().__init__(reason)
         self.finding = finding
+
+
+class _SocketKeep(Retain):
+    """Located socket activity after the complete ownership/table evaluation."""
+    finding = 'socket_activity'
+
+
+class _WorktreeInUse(Retain):
+    """Coverage-only certificate from complete, stable own mapping/Git proof."""
+    finding = 'worktree_in_use'
+
+    def __init__(self, reason: str, before: tuple, after: tuple) -> None:
+        super().__init__(reason)
+        self.proof = dict(before=dict(head=before[0], branch=before[1]),
+                          after=dict(head=after[0], branch=after[1]),
+                          mapping='unchanged_literal_ancestors_and_reciprocal_pointers')
+
+
+def _git_movement(reason: str, before: tuple, after: tuple, inventory: _Registrations | None) -> Retain:
+    if inventory is not None and before[:2] != after[:2] and before[2:4] == after[2:4]:
+        return _WorktreeInUse(reason, before, after)
+    return Retain(reason)
 
 
 def _classification(reason: str, finding: str | None = None) -> dict:
@@ -1353,7 +1377,9 @@ def _candidate_registration(repo: Path, path: Path, deadline: float, *, inventor
     if head.startswith('ref: ') and row.get('branch') != head[5:].strip() or not head.startswith('ref: ') and row.get('HEAD') != head.strip():
         raise _RegistrationUnknown(f'unknown_git_registration_head:{entry}')
     if inventory is not None and (row.get('HEAD'), row.get('branch')) != (inventory[str(path)].get('HEAD'), inventory[str(path)].get('branch')):
-        raise Retain('git_identity_changed_since_inventory')
+        raise _WorktreeInUse('git_identity_changed_since_inventory',
+                             (inventory[str(path)].get('HEAD'), inventory[str(path)].get('branch')),
+                             (row.get('HEAD'), row.get('branch')))
     rows.require(path, deadline)
     expected = inventory.metadata[str(path)] if inventory is not None else metadata
     if metadata != expected:
@@ -1431,33 +1457,52 @@ class Evidence:
             conn.close()
             fence.close()
 
+    def _ancestry(self, conn: sqlite3.Connection, owner: str, finding: str, records: dict) -> str:
+        tasks = records.setdefault('tasks', {})
+        roots = records.setdefault('roots', {})
+        if owner in roots:
+            return roots[owner]
+        seen = set()
+        while True:
+            check(self.deadline)
+            if not isinstance(owner, str) or not owner:
+                raise _LineageUnknown('unknown_malformed_job_or_task_lineage', finding)
+            if owner in seen:
+                raise _LineageUnknown('unknown_missing_or_cyclic_lineage', finding)
+            if owner not in tasks:
+                row = conn.execute('SELECT id,parent_task_id,status,assigned_agent FROM tasks WHERE id=?', (owner,)).fetchone()
+                if row is None:
+                    raise _LineageUnknown('unknown_missing_or_cyclic_lineage', finding)
+                tasks[owner] = dict(row)
+            seen.add(owner)
+            row = tasks[owner]
+            parent = row['parent_task_id']
+            if parent is None:
+                for member in seen:
+                    roots[member] = owner
+                return owner
+            if not isinstance(parent, str) or not parent:
+                raise _LineageUnknown('unknown_conflicting_lineage', finding)
+            owner = parent
+
+    def _unfinished_jobs(self, conn: sqlite3.Connection, records: dict) -> list:
+        if 'jobs' not in records:
+            jobs = []
+            for status, in conn.execute('SELECT DISTINCT status FROM jobs'):
+                check(self.deadline)
+                if status not in ('completed', 'failed', 'rejected'):
+                    for row in conn.execute('SELECT rowid,task_id,status FROM jobs WHERE status IS ?', (status,)):
+                        check(self.deadline)
+                        jobs.append(row)
+            jobs.sort(key=lambda row: row['rowid'])
+            records['jobs'] = jobs
+        return records['jobs']
+
     def _ownership(self, conn: sqlite3.Connection, workspace: Path, task_id: str, records: dict) -> None:
         """Same evaluator for refusal inventory and fresh, independent admission."""
         tasks = records.setdefault('tasks', {})
 
-        def ancestry(owner, finding):
-            seen = set()
-            while True:
-                check(self.deadline)
-                if not isinstance(owner, str) or not owner:
-                    raise _LineageUnknown('unknown_malformed_job_or_task_lineage', finding)
-                if owner in seen:
-                    raise _LineageUnknown('unknown_missing_or_cyclic_lineage', finding)
-                if owner not in tasks:
-                    row = conn.execute('SELECT id,parent_task_id,status,assigned_agent FROM tasks WHERE id=?', (owner,)).fetchone()
-                    if row is None:
-                        raise _LineageUnknown('unknown_missing_or_cyclic_lineage', finding)
-                    tasks[owner] = dict(row)
-                seen.add(owner)
-                row = tasks[owner]
-                parent = row['parent_task_id']
-                if parent is None:
-                    return owner
-                if not isinstance(parent, str) or not parent:
-                    raise _LineageUnknown('unknown_conflicting_lineage', finding)
-                owner = parent
-
-        root = ancestry(task_id, 'candidate_lineage_unknown')
+        root = self._ancestry(conn, task_id, 'candidate_lineage_unknown', records)
         owner = tasks[task_id]
         if owner['assigned_agent'] != workspace.name:
             raise Retain('unknown_owner_workspace')
@@ -1478,17 +1523,7 @@ class Evidence:
         # the existing status index. Only unfinished rows need owner reads.
         # Preserve the old table traversal's rowid order: an earlier active
         # job refusal must not be replaced by a later unknown-job refusal.
-        if 'jobs' not in records:
-            jobs = []
-            for status, in conn.execute('SELECT DISTINCT status FROM jobs'):
-                check(self.deadline)
-                if status not in ('completed', 'failed', 'rejected'):
-                    for row in conn.execute('SELECT rowid,task_id,status FROM jobs WHERE status IS ?', (status,)):
-                        check(self.deadline)
-                        jobs.append(row)
-            jobs.sort(key=lambda row: row['rowid'])
-            records['jobs'] = jobs
-        jobs = records['jobs']
+        jobs = self._unfinished_jobs(conn, records)
         # Task rows above are memoized within this transaction only. Every
         # ownership call opens a new current read, including after scans,
         # before removal, and on the existing repair/retry admissions.
@@ -1496,9 +1531,72 @@ class Evidence:
             check(self.deadline)
             if row['status'] not in ('pending', 'queued', 'running'):
                 raise Retain('unknown_job_status')
-            job_root = ancestry(row['task_id'], 'job_lineage_unknown')
+            job_root = self._ancestry(conn, row['task_id'], 'job_lineage_unknown', records)
             if job_root == root:
                 raise Retain('active_job:' + row['status'])
+
+    def _socket_ownership(self, conn: sqlite3.Connection, workspace: Path, prefix: str, records: dict, candidate: dict) -> None:
+        """All numeric extensions across ALL agents; unknown defeats activity.
+
+        No audit membership or exact-ID shortcut. Cache only in this current
+        transaction, with the original deadline on every streamed owner/job.
+        """
+        roots, ids, root_ids, activity = set(), [], [], None
+        count, assigned, unknown = 0, False, None
+        for row in conn.execute('SELECT id,parent_task_id,status,assigned_agent FROM tasks WHERE id>=? AND id<?', (prefix, prefix + ':')):
+            check(self.deadline)
+            owner = dict(row)
+            if not TASK.fullmatch(owner['id']) or not owner['id'].startswith(prefix):
+                continue
+            count += 1
+            if len(ids) < 32:
+                ids.append(owner['id'])
+            records.setdefault('tasks', {})[owner['id']] = owner
+            assigned |= owner['assigned_agent'] == workspace.name
+            try:
+                root = self._ancestry(conn, owner['id'], 'candidate_lineage_unknown', records)
+                roots.add(root)
+                if len(root_ids) < 32 and root not in root_ids:
+                    root_ids.append(root)
+                for member in (owner, records['tasks'][root]):
+                    status = member['status']
+                    if status in ('pending', 'in_progress', 'escalated'):
+                        activity = activity or f"socket_owner_active:{member['id']}:{status}"
+                    elif status not in TERMINAL:
+                        raise Retain('unknown_socket_task_status:' + str(status))
+            except Expired:
+                raise
+            except Exception as exc:
+                unknown = unknown or exc
+        # Evaluate every unfinished job, including foreign/unknown lineages.
+        # Finished jobs are ignored before lineage, exactly as for directories.
+        for row in self._unfinished_jobs(conn, records):
+            check(self.deadline)
+            try:
+                if row['status'] not in ('pending', 'queued', 'running'):
+                    raise _LineageUnknown('unknown_job_status', 'job_lineage_unknown')
+                root = self._ancestry(conn, row['task_id'], 'job_lineage_unknown', records)
+                if root in roots:
+                    activity = activity or f"socket_active_job:{row['task_id']}:{row['status']}"
+            except Expired:
+                raise
+            except Exception as exc:
+                # Org/job uncertainty takes precedence over candidate uncertainty.
+                if unknown is None or isinstance(exc, _LineageUnknown) and exc.finding == 'job_lineage_unknown':
+                    unknown = exc
+        candidate['socket_owners'] = dict(prefix=prefix, count=count, ids=ids, root_ids=root_ids,
+                                           diagnostic_truncated=count > len(ids) or len(roots) > len(root_ids))
+        if unknown is not None:
+            raise unknown
+        if not assigned:
+            raise Retain('unknown_owner_workspace')
+        if activity:
+            raise _SocketKeep(activity)
+
+    @observed('ownership')
+    def socket_ownership(self, candidate: dict) -> None:
+        with self._connection() as conn:
+            self._socket_ownership(conn, Path(candidate['workspace']), Path(candidate['path']).name, {}, candidate)
 
     @observed('ownership')
     def ownership(self, path: Path, workspace: Path, task_id: str) -> None:
@@ -1521,7 +1619,10 @@ class Evidence:
                 for candidate in candidates:
                     check(self.deadline)
                     try:
-                        self._ownership(conn, Path(candidate['workspace']), Path(candidate['path']).name, records)
+                        if candidate.get('kind') == 'stray_socket':
+                            self._socket_ownership(conn, Path(candidate['workspace']), Path(candidate['path']).name, records, candidate)
+                        else:
+                            self._ownership(conn, Path(candidate['workspace']), Path(candidate['path']).name, records)
                     except Expired:
                         raise
                     except Exception as exc:
@@ -1576,8 +1677,17 @@ def _worktree_location(path: Path, repo: Path, rows: _Registrations, deadline: f
 
 def _recent_root_keep(candidate: dict, deadline: float, now: float | None) -> None:
     """A recent root is a final keep; an old root supplies no clearance."""
-    with directory(Path(candidate['path']), deadline) as fd:
-        root = os.fstat(fd)
+    path = Path(candidate['path'])
+    if candidate.get('kind') == 'stray_socket':
+        with directory(path.parent, deadline) as fd:
+            if identity(os.fstat(fd)) != tuple(candidate['socket_parent_identity']):
+                raise Retain('socket_parent_changed')
+            root = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISSOCK(root.st_mode) or signature(root) != tuple(candidate['socket_signature']):
+            raise Retain('socket_identity_changed')
+    else:
+        with directory(path, deadline) as fd:
+            root = os.fstat(fd)
     check(deadline)
     cutoff = (time.time() if now is None else now) - 3600
     if max(root.st_mtime, root.st_ctime) > cutoff:
@@ -1711,12 +1821,39 @@ def _retain_registered_scratch_worktrees(path: Path, tree: dict[str, os.stat_res
             raise Retain(reason) from exc
 
 
+def _socket_endpoint(candidate: dict, deadline: float) -> None:
+    try:
+        result = socket_liveness(Path(candidate['path']), deadline)
+    except Retain:
+        candidate['socket_endpoint'] = dict(source='/proc/net/unix', scope='reader_network_namespace', result='unavailable')
+        raise
+    candidate['socket_endpoint'] = result
+    if result['result'] == 'ambiguous':
+        raise Retain('socket_endpoint_ambiguous')
+    if result['result'] == 'exact':
+        raise _SocketKeep('socket_endpoint_live')
+
+
+def _admit_socket(candidate: dict, evidence: Evidence, deadline: float, now: float | None) -> dict:
+    path, workspace = Path(candidate['path']), Path(candidate['workspace'])
+    tree = socket_snapshot(path, workspace, candidate['socket_signature'], candidate['socket_parent_identity'], deadline, now)
+    evidence.socket_ownership(candidate)
+    _socket_endpoint(candidate, deadline)
+    latest = socket_snapshot(path, workspace, candidate['socket_signature'], candidate['socket_parent_identity'], deadline, now)
+    if not trees_equal(tree, latest, deadline):
+        raise Retain('socket_identity_changed')
+    evidence.socket_ownership(candidate)
+    return tree
+
+
 def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | None = None, repairs: dict | None = None, retained: dict | None = None, topology: dict | None = None) -> dict:
     """Fresh common gates before each candidate mutation/retry admission."""
     path, workspace = Path(candidate['path']), Path(candidate['workspace'])
     task_id = path.name
     if not TASK.fullmatch(task_id):
         raise Retain('unknown_task_identity')
+    if candidate.get('kind') == 'stray_socket':
+        return _admit_socket(candidate, evidence, deadline, now)
     # Ancestor no-follow check also covers evidence sidecars' parents.
     with directory(workspace, deadline):
         pass
@@ -1735,7 +1872,8 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
         if topology is not None:
             inventoried = topology[candidate['repo']][str(path)]
             if git_identity[:2] != (inventoried.get('HEAD'), inventoried.get('branch')):
-                raise Retain('git_identity_changed_since_inventory')
+                raise _WorktreeInUse('git_identity_changed_since_inventory',
+                                     (inventoried.get('HEAD'), inventoried.get('branch')), git_identity[:2])
     tree = snapshot(path, deadline, scratch=candidate['phase'] == 'scratch')
     if candidate['phase'] == 'scratch':
         _retain_registered_scratch_worktrees(path, tree, deadline)
@@ -1762,8 +1900,10 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
             raise Retain('changed_within_hour')
     # Re-read durable state after slow filesystem/Git observations.
     evidence.ownership(path, workspace, task_id)
-    if candidate['phase'] == 'worktree' and _worktree_gate(candidate, deadline, retained, inventory) != git_identity:
-        raise Retain('git_identity_changed_during_admission')
+    if candidate['phase'] == 'worktree':
+        latest_git = _worktree_gate(candidate, deadline, retained, inventory)
+        if latest_git != git_identity:
+            raise _git_movement('git_identity_changed_during_admission', git_identity, latest_git, inventory)
     latest = snapshot(path, deadline, scratch=candidate['phase'] == 'scratch')
     if candidate['phase'] == 'scratch':
         _retain_registered_scratch_worktrees(path, latest, deadline)
@@ -1785,8 +1925,10 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
     with directory(path, deadline) as fd:
         if signature(os.fstat(fd)) != signature(tree['']):
             raise Retain('identity_changed')
-    if candidate['phase'] == 'worktree' and _worktree_gate(candidate, deadline, retained, inventory) != git_identity:
-        raise Retain('git_identity_changed_before_action')
+    if candidate['phase'] == 'worktree':
+        latest_git = _worktree_gate(candidate, deadline, retained, inventory)
+        if latest_git != git_identity:
+            raise _git_movement('git_identity_changed_before_action', git_identity, latest_git, inventory)
     # Both the final recursive snapshot and Git gate can be slow. Their
     # successful observations cannot carry an earlier ownership answer forward.
     evidence.ownership(path, workspace, task_id)
@@ -1840,7 +1982,10 @@ def discover(org: Path, deadline: float, *, inventory: dict | None = None, check
                             if TASK.fullmatch(name):
                                 with _discovery_scope(tmp / name, inventory, deadline, checkpoint):
                                     s = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                                    candidates.append(dict(phase='scratch', path=str(tmp / name), workspace=str(workspace), oldest=s.st_mtime_ns, state='unreached'))
+                                    candidate = dict(phase='scratch', path=str(tmp / name), workspace=str(workspace), oldest=s.st_mtime_ns, state='unreached')
+                                    if stat.S_ISSOCK(s.st_mode):
+                                        candidate.update(kind='stray_socket', socket_signature=signature(s), socket_parent_identity=identity(os.fstat(fd)))
+                                    candidates.append(candidate)
                 repos = workspace / 'repos'
                 with _discovery_scope(repos, inventory, deadline, checkpoint, missing_ok=True):
                     with directory(repos, deadline) as fd:
@@ -2064,9 +2209,18 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
                 if not trees_equal(tree, fresh, deadline):
                     raise Retain('tree_changed_before_mutation')
                 if candidate['phase'] == 'scratch':
-                    evidence.ownership(Path(candidate['path']), Path(candidate['workspace']), Path(candidate['path']).name)
-                    mutation_started = True
-                    mutate(Path(candidate['path']), fresh, deadline, remove=True, scratch=True)
+                    if candidate.get('kind') == 'stray_socket':
+                        evidence.socket_ownership(candidate)
+                        _socket_endpoint(candidate, deadline)
+                        def socket_started() -> None:
+                            nonlocal mutation_started
+                            mutation_started = True
+                        unlink_socket(Path(candidate['path']), Path(candidate['workspace']), fresh,
+                                      candidate['socket_parent_identity'], deadline, now, socket_started)
+                    else:
+                        evidence.ownership(Path(candidate['path']), Path(candidate['workspace']), Path(candidate['path']).name)
+                        mutation_started = True
+                        mutate(Path(candidate['path']), fresh, deadline, remove=True, scratch=True)
                 else:
                     repo, path = Path(candidate['repo']), Path(candidate['path'])
                     # Last local metadata check after fresh tree comparisons;
@@ -2131,9 +2285,11 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
                 if not mutation_started and candidate['phase'] == 'worktree':
                     exc = _dirty_unknown_owner(candidate, topology, deadline, exc)
                 classification = _classification(str(exc), 'registration_unknown' if isinstance(exc, _RegistrationUnknown) else
-                                                 exc.finding if isinstance(exc, _LineageUnknown) else
+                                                 exc.finding if isinstance(exc, _LineageUnknown) or not mutation_started and isinstance(exc, (_SocketKeep, _WorktreeInUse)) else
                                                  'org_unavailable' if isinstance(exc, sqlite3.Error) else None)
-                if isinstance(exc, _LineageUnknown):
+                if isinstance(exc, _LineageUnknown) or not mutation_started and isinstance(exc, (_SocketKeep, _WorktreeInUse)):
+                    if isinstance(exc, _WorktreeInUse):
+                        classification['proof'] = exc.proof
                     result.setdefault('scope_classifications', {})[candidate['path']] = classification
                 if classification['hold'] == 'org': result['org_hold'] = str(exc)
                 if classification['hold'] == 'clone':

@@ -277,10 +277,12 @@ Every admission, including permission repair and the one Git retry, requires:
   retains; known unrelated active roots do not block. Missing evidence is not an
   empty job set. Applies to both phases and refreshed Git repair/retry gates;
   stored rows are never repaired or archived.
-* OS-process usage is **not checked** under Founder seq117. There is no process
+* General OS-process usage is **not checked** under Founder seq117. Seq445 adds
+  only the root-socket pathname veto described below. There is no process
   census, namespace/cwd/root/exe/fd/environment eligibility scan, exemption,
   authentication or absence claim, including on fresh repair/retry admission.
-  Top-level JSON and org/audit `process_scope` state this policy. The existing
+  Top-level JSON and org/audit `process_scope` state the general policy and
+  narrow root-socket exception. The existing
   org `process_exemptions` field remains empty and unused for compatibility;
   no synthetic exemptions are emitted. This supersedes the former four-name
   and zombie rules, not another cleanup owner's process gates. Filesystem
@@ -1240,7 +1242,8 @@ case pairs terminal positives with dirty-worktree and recent-write refusals;
 positive measured allocation and zero removed bytes are asserted. Candidate
 files/modes, registrations/branches and excluded output/manifest/lock siblings
 stay unchanged by each sweep. The actual JSON and org/audit projection report
-process usage unchecked with no applied exemptions. C1/C2 keep their task/job
+general process usage unchecked with no applied exemptions, with the separate
+seq445 root-socket endpoint-veto wording. C1/C2 keep their task/job
 semantics without the obsolete synthetic proc-reader dependency. Task/job SQLite
 inputs and the advanced wall clock are synthetic; filesystem/Git/config gates,
 JSON serialization and audit projection are real. C1–C3 establish no actual host
@@ -1371,3 +1374,86 @@ superseded, not newly validated. Protected proof remains unauthorized.
 I1b cross-reference: the existing future-local 03:00 wake also launches the
 independent [daily read-only workflow integrity advisory](2026-11-14-automatic-workflow-setup.md#i1b-daily-read-only-advisory-report)
 before sweep stop/marker/reservation work, with separate custody and budgets.
+
+
+## Root sockets and candidate Git movement (THR307 seq445)
+
+A Unix socket directly under a workspace's literal `.happyranch/task-tmp/`
+with a `TASK-[0-9]+` name is a separate `stray_socket` scratch candidate. Regular
+files, directories, symlinks, FIFOs and devices retain their existing behavior;
+recursive scratch and worktree `_ownership` results do not change. This socket
+leaf needs no directory manifest. It must still be the discovered socket inode,
+have exactly one hardlink, share the workspace and task-tmp filesystem, be off
+mountpoints, and have both mtime and ctime at least one hour old. Discovery,
+both independent admissions, final current ownership/endpoint checks, parent
+identity and refreshed mount evidence precede removal. Immediately before the
+single fd-relative unlink, stat the name without following links and compare
+its full signature. Only that name is unlinked, without candidate open, chmod,
+repair or retry. Confirm ENOENT through the verified parent; uncertain effects
+remain `partial_or_unknown`, without invented removal credit.
+
+The name can have been cut short, so it never identifies one owner. Read every
+task whose ID is the name plus zero or more digits, across **all agents**, with
+the task primary-key range `[name, name + ':')` and the numeric TASK grammar.
+Every owner and its structural root must have ended, no unfinished job may
+belong to any of those root trees, and at least one matching task must be
+assigned to this workspace's agent. The socket owner decision reads no
+`session_start` or other workspace/session history from `audit_log`. Every `Evidence._connection` still runs the unchanged
+native-writer guard, including its exact `team_move_native_writer` audit SELECT
+on installed layouts. Missing writer evidence or an active move keeps the
+socket and blocks the night. Evaluate the whole set and all unfinished jobs
+before deciding:
+unknown status, ancestry, job evidence or database errors win over known live
+owners. No assigned match is `unknown_owner_workspace`. Diagnostic IDs/root IDs
+are bounded to 32 each, with counts and `diagnostic_truncated`; evaluation is
+never truncated. Caches live only within the read transaction and the original
+deadline/progress handler always applies. Folder/worktree audit membership and
+refusal ordering remain unchanged.
+
+Read the worker's `/proc/net/unix` as an **extra veto**, in every socket type
+and state. Parse seven fixed columns and preserve the remaining path bytes,
+including spaces. An exact absolute-path match is a located keep. An equal
+last path component at another/relative/alias path is ambiguous and blocks the
+night. Validate the whole table before deciding: missing/unreadable files,
+bad headers or any malformed row retain `socket_liveness_unavailable` and block.
+A valid header-only table is readable evidence. Abstract and unnamed rows are
+ignored. There is no netlink, namespace census, connect/open/bind probe against
+the candidate or socket-owner session-history read. Native macOS lacks this
+table and keeps the socket with unavailable evidence.
+
+Plain-words limits: this check does not see a process in another network
+namespace, or a bound socket renamed afterwards. Such a socket is still kept
+while any possible owner, root or job is live. If all have ended, its name can
+be removed. Removing the name does not stop a process that already has the
+socket open. Between the last stat and unlink there is the existing non-atomic
+POSIX gap. Replacement inside that gap has no immunity. This is one narrow
+endpoint check for root-level sockets, **no general process check**; the
+compatibility `process_exemptions` remains empty.
+
+Known socket owner/root/job activity, an exact endpoint hit and recentness are
+located keeps that can satisfy coverage. Missing/ambiguous ownership or endpoint
+evidence, changed identity/type and socket hardlinks remain blocking unknowns.
+Proven filesystem boundaries remain located; unavailable boundary evidence blocks.
+No deletion gate, deadline, budget, schedule, stop control or existing report key
+changes. Socket diagnostics accompany the existing candidate/phase/state/reason
+in summary JSON and the existing `disk_sweep_summary` audit projection.
+
+For worktrees, a typed `worktree_in_use` finding carries observed before/after
+HEAD/branch values after complete unchanged literal ancestry, unique registration,
+reciprocal pointers and own Git-row/HEAD reconciliation against discovery. It
+only classifies a pre-mutation refusal for night coverage. The worktree remains
+kept and listed with the original identity-change reason, including a valid
+branch switch or detach; it never becomes new deletion clearance. A raw reason
+string has no such effect. Existing mapped ordinary metadata stays located.
+Shared/mapping/row/partly observed metadata uncertainty, generic tree/root changes,
+org/discovery holds and anything after a first attempted effect still block.
+A separate socket unknown also blocks a night with an otherwise located Git keep.
+
+Finite disposable verifier selections are documented in
+[local CI](../operations/local-ci.md#focused-root-sockets-and-worktree-coverage-thr307-seq445).
+The baseline loader pins **both** shipping modules to the supplied commit.
+No namespace fixture or isolation-helper change is involved. Short-path 107-byte
+and native macOS venues are NOT RUN when unavailable, never counted as passed.
+The daemon parent also imports `PROCESS_SCOPE` for parent-produced reports;
+release needs its normal restart to refresh that wording and module state, in
+addition to freshly started workers. This change grants no deploy/restart authority.

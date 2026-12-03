@@ -146,7 +146,7 @@ these readers never change rows, kill, adopt, clear holds or release descriptors
 
 For a retained running job with no live registration, the existing online
 `happyranch jobs stop JOB-NNN` can settle **already-dead** processes on Linux.
-It requires a readable valid identity sidecar for that exact job, including
+When a process record is present, it requires a readable valid identity sidecar for that exact job, including
 positive integer PID/PGID/SID/start ticks, the original session-leader equality,
 an aware timestamp and a valid boot UUID. A different current boot proves the
 recorded processes dead. On the same boot, the leader must be absent or have
@@ -158,13 +158,39 @@ fence observation must additionally be `observed` with no matching holder;
 records cannot hold current-boot descriptors; a reused leader outside the original
 group/session no longer hides an otherwise available advisory observation.
 
-The proof runs once before admission and again immediately before the existing
+When the process record is genuinely absent, Stop instead requires the unique
+authenticated start audit id S and a later native `task_scratch_report` audit W
+with a canonical kernel `boot_id` different from the current kernel boot UUID.
+The start audit precedes launch; a running row is never relaunched after reboot.
+The report collects its boot UUID afresh before insertion, so a later witness
+from another boot proves that execution and all descendants are dead. Its task
+and report decision (including `unavailable`) do not affect the boot evidence.
+No clock, age, task-terminal condition, process census or fence scan is used by
+this branch. Only the first 64 reports after S, in ascending audit id order, are
+eligible; the indexed candidate limit applies before JSON/UUID filtering. Each
+payload is limited to 64 KiB in SQL before decoding and charged to the shared
+16 MiB/two-second proof envelope. Evidence outside that window grants nothing.
+SQL/read errors, oversized payloads, exhausted budgets and late results refuse;
+an admitted blocking OS/SQLite read may itself return after the deadline, but
+its late result cannot grant settlement.
+
+Only leaf ENOENT beneath verified real, unchanged parents selects this proof.
+Malformed, unreadable, unsafe, dangling or nonregular records never fall through.
+Missing or only-current-boot witnesses preserve409, even for a known dead process;
+daemon UUIDs and `origin_boot_id` are not kernel evidence. Both branches trust
+local recorded history and the genuine kernel proc source; forged history or a
+database moved between hosts has the existing recorded-identity exposure.
+
+The selected proof runs once before admission and again immediately before the existing
 running-only CAS in the root/DB terminal transaction. Each pass allows two seconds,
 65536 proc entries and 16 MiB of stat/boot reads; the existing fence observation
-keeps its own smaller bounds. Read errors, exhaustion, missing/invalid identity,
+keeps its own smaller bounds. The absent-record branch repeats authenticated S,
+selected W, both boot UUIDs and verified parent/absence identity; any change or
+source switch refuses. Read errors, exhaustion, invalid required evidence,
 unsupported platforms or surviving members preserve409 `job_liveness_unknown`
 and the running row. This path sends **no signals**. It records `failed` with
-`reason=orphaned_process_dead`, NULL exit code/duration and a genuine finish time,
+`reason=orphaned_process_dead` for a recorded identity or
+`reason=prior_boot_process_dead` for audit boot evidence, NULL exit code/duration and a genuine finish time,
 never script success. It atomically adds the existing `job_run_failed` audit
 (actual owner task scope, `script_request_id` job ID). Its actor is the original
 run initiator: `reviewed_by` must agree with exactly one original start audit,
@@ -175,14 +201,14 @@ After commit it emits the terminal hint and invokes the existing
 all-blocking-jobs-terminal owner wake path. A racing terminal winner owns the
 audit and wake. Unknown producer/Pause journals and all holds remain intact;
 terminal status grants no fence release,
-setup retry or cleanup authority. Legacy rows without the sidecar remain refused.
+setup retry or cleanup authority. Same-boot rows without the sidecar remain refused.
 
 ### Operator stop with the daemon down
 
 There is no offline settlement CLI. Once the daemon is online, use the existing
 Stop path above to settle a positively proven dead retained job; live or unproven
-retained jobs remain refused without signalling. Legacy jobs lack the required
-identity and remain refused. An operator with separate stop authority can use
+retained jobs remain refused without signalling. Missing-record jobs require
+the positive audit boot proof above. An operator with separate stop authority can use
 the following manual Linux procedure while the daemon is down:
 
 1. Read the exact job's `.err.process.json`; compare its `boot_id` with
@@ -485,9 +511,10 @@ stoppable worker process group. Only actual terminal-owner/terminal-root scratch
 and registered clean retained-ref worktrees can pass fresh jobs/recursive-age/containment
 checks; unknown retains. THR307seq85/88 includes superseded for BOTH owner/root
 and skips recognized finished jobs before owner-lineage lookup. Founder seq117
-removes OS-process eligibility for this nightly sweeper, including namespace,
+removes general OS-process eligibility for this nightly sweeper, including namespace,
 cwd/root/exe/fd/environment inspection and the former four-name/zombie policy.
-JSON and org audit `process_scope` say usage is not checked; `process_exemptions`
+Seq445 adds only a root-level socket `/proc/net/unix` pathname veto;
+JSON and org audit `process_scope` distinguish it from unchecked general usage; `process_exemptions`
 is an unused empty compatibility field. Filesystem containment remains:
 Linux reads `/proc/self/mountinfo` unchanged; Darwin validates a bounded native
 getmntinfo/statfs table against pinned public XNU xnu-11417.101.15 LP64 size/layout
@@ -759,3 +786,33 @@ Its60-second budget,250-row keysets,04:00 org-local current window and mandatory
 rollout/source-verification gates do not alter either existing scheduler.
 It creates routine tagless system inbox notices without dispatching an agent
 reply or creating a user Schedule. No live activation or deployment is included.
+
+
+### Nightly root sockets and worktree activity (THR307 seq445)
+
+Only a direct task-tmp `TASK-<digits>` Unix socket uses the new leaf path:
+single hardlink, same filesystem, no mount/link, unchanged discovery identity,
+one-hour mtime/ctime floor and a final no-follow inode/signature stat before
+unlinking only that name. All numeric prefix matches across every agent must
+have ended owners and roots, no unfinished root-tree jobs, and at least one
+assignment to this workspace. The socket owner decision reads no session
+history. Every Evidence connection still runs the unchanged native-writer guard, including its
+`team_move_native_writer` audit SELECT on installed layouts; refusal keeps the
+socket and blocks the night.
+Unknown evidence wins over live-owner evidence. Other object types and ordinary
+folder/worktree ownership, age, admission and cleanup gates retain their behavior.
+
+The worker reads only its own `/proc/net/unix` as an extra veto. An exact path
+keeps locally; an equal last component elsewhere is ambiguous and blocks.
+Missing/malformed/unreadable tables block (including native macOS). This does
+not see renamed binds or another network namespace. Live possible owners/roots/
+jobs still keep those sockets; after all end, removing a name does not stop an
+already open process. The existing last-stat/unlink POSIX race gap remains.
+There is no general process check or new manual cleanup authority.
+
+A fully proven movement of a candidate's own Git HEAD/branch is kept and listed
+with a typed coverage finding; it no longer alone makes a night incomplete.
+Raw reason strings, shared/ambiguous mapping, generic tree/root uncertainty,
+org/discovery holds and post-effect partial/unknown outcomes still block. This
+finding never feeds deletion admission. Details and reporting limits are in the
+maintained nightly disk sweeper spec; supervisor closure remains mandatory.

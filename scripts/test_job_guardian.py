@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
@@ -448,7 +449,7 @@ class RetainedJobStopTests(unittest.IsolatedAsyncioTestCase):
 
     @asynccontextmanager
     async def retained(self, *, member: bool = False, separate_group: bool = False,
-                       automatic: bool = False) -> AsyncIterator[tuple[object, object, dict, Path]]:
+                       automatic: bool = False, detached: bool = False) -> AsyncIterator[tuple[object, object, dict, Path]]:
         from runtime.config import Settings
         from runtime.daemon.app import create_app
         from runtime.daemon.state import DaemonState
@@ -461,6 +462,14 @@ from pathlib import Path
 signal.signal(signal.SIGTERM, lambda *_: Path({str(ready) + '.signalled'!r}).touch())
 child = os.fork() if {member!r} else 0
 if {member!r} and not child and {separate_group!r}: os.setpgid(0, 0)
+if {member!r} and not child and {detached!r}:
+    os.setsid()
+    os.chdir('/')
+    os.environ.clear()
+    os.closerange(3, 1024)
+    fd = os.open('/dev/null', os.O_RDWR)
+    for target in (0, 1, 2): os.dup2(fd, target)
+    if fd > 2: os.close(fd)
 if not {member!r} or child:
     Path({str(ready)!r}).write_text(json.dumps(dict(pid=os.getpid(), member=child)))
 while True: time.sleep(.1)
@@ -540,15 +549,19 @@ asyncio.run(main())
             if state is not None:
                 await state.close_all()
 
-    async def stop(self, org: object, client: object, *, accepted: bool, session: bool = False) -> object:
+    async def stop(self, org: object, client: object, *, accepted: bool, session: bool = False,
+                   reason: str = 'orphaned_process_dead', wakes: int = 1) -> object:
         before = org.db.get_job('JOB-901').model_dump()
+        audit_count = org.db.execute('SELECT count(*) FROM audit_log').fetchone()[0]
+        output = {name: Path(before[name]).read_bytes() for name in ('stdout_path', 'stderr_path')}
         journals = [tuple(r) for r in org.db.execute('SELECT * FROM task_pause_controls').fetchall()]
         request = {}
         if session:
             org.sessions.set_active('TASK-901', 'worker', 'sess-synthetic-retained', org_slug='alpha')
             request = dict(headers={'Authorization': ''},
                            params=dict(task_id='TASK-901', session_id='sess-synthetic-retained'))
-        with patch('os.killpg', wraps=os.killpg) as group_signal, patch('os.kill', wraps=os.kill) as pid_signal:
+        with patch('os.killpg', wraps=os.killpg) as group_signal, patch('os.kill', wraps=os.kill) as pid_signal, \
+                patch.object(org.event_bus, 'publish', wraps=org.event_bus.publish) as hints:
             result = await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop', **request)
             group_signal.assert_not_called()
             pid_signal.assert_not_called()
@@ -560,10 +573,10 @@ asyncio.run(main())
         self.assertEqual([tuple(r) for r in org.db.execute('SELECT * FROM task_pause_controls').fetchall()], journals)
         if accepted:
             self.assertEqual(result.status_code, 200, result.text)
-            self.assertEqual((row.status.value, row.reason, row.exit_code), ('failed', 'orphaned_process_dead', None))
+            self.assertEqual((row.status.value, row.reason, row.exit_code, row.duration_ms), ('failed', reason, None, None))
             self.assertIsNotNone(row.finished_at)
             queue = org.orchestrator._queue._queue
-            self.assertEqual(queue.qsize(), 1, 'existing terminal path did not wake owner')
+            self.assertEqual(queue.qsize(), wakes, 'existing terminal path wake count')
             audits = org.db.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='job_run_failed'").fetchall()
             self.assertEqual(len(audits), 1)
             start = org.db.execute("SELECT agent FROM audit_log WHERE task_id='TASK-901' "
@@ -573,18 +586,594 @@ asyncio.run(main())
             self.assertEqual(tuple(audits[0][:2]), ('TASK-901', start[0]['agent']),
                              'terminal audit must preserve original run initiator')
             self.assertEqual(json.loads(audits[0]['payload']), dict(script_request_id='JOB-901',
-                exit_code=None, duration_ms=None, reason='orphaned_process_dead'))
+                exit_code=None, duration_ms=None, reason=reason))
             again = await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop')
             self.assertEqual(again.status_code, 409)
             self.assertEqual(again.json()['detail']['code'], 'not_running')
-            self.assertEqual(queue.qsize(), 1)
+            self.assertEqual(queue.qsize(), wakes)
         else:
+            hints.assert_not_called()
             self.assertEqual(result.status_code, 409, result.text)
             self.assertEqual(result.json()['detail']['code'], 'job_liveness_unknown')
             self.assertEqual(row.model_dump(), before)
+            self.assertEqual(org.db.execute('SELECT count(*) FROM audit_log').fetchone()[0], audit_count)
             self.assertEqual(org.orchestrator._queue._queue.qsize(), 0)
             self.assertFalse(org.db.execute("SELECT 1 FROM audit_log WHERE action='job_run_failed'").fetchall())
+        self.assertEqual({name: Path(before[name]).read_bytes() for name in output}, output)
         return result
+
+    def missing_record(self, org: object) -> None:
+        (org.root / 'jobs/JOB-901.err.process.json').unlink()
+
+    def set_job(self, org: object, **values: object) -> None:
+        for key, value in values.items():
+            org.db.execute(f'UPDATE jobs SET {key}=? WHERE id=?', (value, 'JOB-901'))
+        org.db._conn.commit()
+
+    def witness(self, org: object, payload: object = None, *, action: str = 'task_scratch_report') -> int:
+        # Synthetic native audit history; never copied to a live org.
+        witness = org.db.insert_audit_log('TASK-999', 'worker', action,
+            payload if payload is not None else dict(boot_id='00000000-0000-4000-8000-000000000001',
+                                                     decision='unavailable'))
+        if payload is not None:  # Preserve falsy malformed/nonobject fixtures.
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (json.dumps(payload), witness))
+            org.db._conn.commit()
+        return witness
+
+    async def test_audit_prior_boot_stop(self) -> None:
+        for automatic, session, terminal in ((False, False, False), (True, True, False), (False, False, True)):
+            with self.subTest(automatic=automatic, session=session, terminal=terminal):
+                async with self.retained(automatic=automatic) as (org, client, pids, _ready):
+                    os.kill(pids['pid'], signal.SIGKILL)
+                    await self.reap_pid(pids['pid'])
+                    self.missing_record(org)
+                    self.witness(org)
+                    if terminal:
+                        org.db.update_task('TASK-901', status=TaskStatus.COMPLETED)
+                    with patch('runtime.daemon.job_fence_observation._read', side_effect=PermissionError('unrelated proc denial')):
+                        await self.stop(org, client, accepted=True, session=session,
+                                        reason='prior_boot_process_dead', wakes=0 if terminal else 1)
+
+    async def test_audit_fetches_exclude_competing_writer(self) -> None:
+        for lookup in ('start', 'report'):
+            with self.subTest(lookup=lookup):
+                async with self.retained() as (org, client, pids, _ready):
+                    os.kill(pids['pid'], signal.SIGKILL)
+                    await self.reap_pid(pids['pid'])
+                    self.missing_record(org)
+                    self.witness(org)
+                    connection = org.db._conn
+                    fetching, probed, fetched = (threading.Event() for _ in range(3))
+                    overlaps, competing_rows, errors = [], [], []
+                    armed = True
+
+                    def compete() -> None:
+                        acquired = False
+                        try:
+                            if not fetching.wait(5):
+                                raise AssertionError('lookup never reached fetchall')
+                            acquired = org.db._lock.acquire(blocking=False)
+                            overlaps.append(acquired)
+                            if acquired:
+                                # A buggy fetch now overlaps an actual SQLite
+                                # read inside another thread's DB lock hold.
+                                competing_rows.extend(connection.execute('SELECT id FROM jobs').fetchall())
+                            probed.set()
+                            if acquired:
+                                if not fetched.wait(5):
+                                    raise AssertionError('fetch did not complete')
+                            else:
+                                with org.db._lock:
+                                    competing_rows.extend(connection.execute('SELECT id FROM jobs').fetchall())
+                        except BaseException as exc:
+                            errors.append(repr(exc))
+                        finally:
+                            if acquired:
+                                org.db._lock.release()
+                            probed.set()
+
+                    class Cursor:
+                        def __init__(self, cursor: object) -> None:
+                            self.cursor = cursor
+
+                        def fetchall(self) -> list:
+                            fetching.set()
+                            try:
+                                if not probed.wait(5):
+                                    raise AssertionError('competing lock probe did not finish')
+                                return self.cursor.fetchall()
+                            finally:
+                                fetched.set()
+
+                    class Connection:
+                        def __getattr__(self, name: str) -> object:
+                            return getattr(connection, name)
+
+                        def execute(self, sql: str, parameters: object = ()) -> object:
+                            nonlocal armed
+                            cursor = connection.execute(sql, parameters)
+                            needle = ('SELECT id,agent,action,payload' if lookup == 'start'
+                                      else 'INDEXED BY idx_audit_log_action')
+                            if armed and needle in sql:
+                                armed = False
+                                return Cursor(cursor)
+                            return cursor
+
+                    competitor = threading.Thread(target=compete, name='retained-stop-writer')
+                    competitor.start()
+                    try:
+                        with patch.object(org.db, '_conn', Connection()):
+                            await self.stop(org, client, accepted=True, reason='prior_boot_process_dead')
+                    finally:
+                        fetching.set()
+                        fetched.set()
+                        await asyncio.to_thread(competitor.join, 5)
+                    self.assertFalse(competitor.is_alive(), 'competing writer did not finish')
+                    self.assertEqual(errors, [])
+                    self.assertEqual([row['id'] for row in competing_rows], ['JOB-901'])
+                    self.assertEqual(overlaps, [False], f'{lookup} fetch overlapped the competing DB lock holder')
+
+    async def test_audit_evidence_negatives(self) -> None:
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        invalid = [{}, dict(boot_id=None), dict(boot_id=17), dict(boot_id='bad'),
+                   dict(boot_id=boot.upper()), [], 'text', dict(origin_boot_id='00000000-0000-4000-8000-000000000001'),
+                   dict(boot_id=boot)]
+        async with self.retained(member=True, detached=True) as (org, client, pids, ready):
+            self.missing_record(org)
+            async def detached() -> None:
+                while os.getsid(pids['member']) != pids['member']:
+                    await asyncio.sleep(.01)
+            await asyncio.wait_for(detached(), 2)
+            # Old/contradictory wall times never create a kernel-boot witness.
+            org.db.execute("UPDATE jobs SET created_at='1900-01-01T00:00:00Z', reviewed_at='1900-01-01T00:00:01Z', "
+                           "started_at='1900-01-01T00:00:02Z' WHERE id='JOB-901'")
+            org.db._conn.commit()
+            await self.stop(org, client, accepted=False)
+            start = org.db.execute("SELECT id FROM audit_log WHERE action='job_run_started'").fetchone()[0]
+            for payload in invalid:
+                with self.subTest(payload=payload):
+                    witness = self.witness(org, payload)
+                    await self.stop(org, client, accepted=False)
+                    org.db.execute('DELETE FROM audit_log WHERE id=?', (witness,))
+                    org.db._conn.commit()
+            for raw in ('{', '[' * 1100 + '0' + ']' * 1100):
+                witness = self.witness(org)
+                org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (raw, witness))
+                org.db._conn.commit()
+                await self.stop(org, client, accepted=False)
+                org.db.execute('DELETE FROM audit_log WHERE id=?', (witness,))
+                org.db._conn.commit()
+            for action in ('memory_added', 'repository_preparation'):
+                self.witness(org, dict(boot_id='00000000-0000-4000-8000-000000000001'), action=action)
+            # W before S grants nothing. A separate W=S cannot exist under
+            # audit_log's unique id and single-action row contract.
+            org.db.execute("INSERT INTO audit_log(id,task_id,agent,action,payload,timestamp) "
+                           "VALUES(0,'TASK-999','worker','task_scratch_report',?, '1900-01-01')",
+                           (json.dumps(dict(boot_id='00000000-0000-4000-8000-000000000001')),))
+            org.db._conn.commit()
+            self.assertGreater(start, 0)
+            await self.stop(org, client, accepted=False)  # live leader
+            os.kill(pids['pid'], signal.SIGKILL)
+            await self.reap_pid(pids['pid'])
+            await self.stop(org, client, accepted=False)  # surviving separate group
+            self.assertTrue(Path(f"/proc/{pids['member']}").exists())
+            self.assertFalse(Path(str(ready) + '.signalled').exists())
+            os.kill(pids['member'], signal.SIGKILL)
+            await self.reap_pid(pids['member'])
+            await self.stop(org, client, accepted=False)  # positively reaped execution
+
+    async def test_audit_bounds_and_platform(self) -> None:
+        from runtime.daemon import job_death
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        async with self.retained() as (org, client, pids, _ready):
+            os.kill(pids['pid'], signal.SIGKILL)
+            await self.reap_pid(pids['pid'])
+            self.missing_record(org)
+            # A production-shaped indexed history. Only the finite suffix may
+            # be decoded, regardless of its size or the negative result.
+            org.db.execute("""WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000)
+                INSERT INTO audit_log(task_id,agent,action,payload,timestamp)
+                SELECT 'TASK-999','worker','task_scratch_report',?, '1900-01-01' FROM n""",
+                (json.dumps(dict(boot_id=boot)),))
+            org.db._conn.commit()
+            start = org.db.execute("SELECT id FROM audit_log WHERE action='job_run_started'").fetchone()[0]
+            candidates = org.db.execute("SELECT id FROM audit_log WHERE action='task_scratch_report' AND id>? "
+                                        "ORDER BY id LIMIT 65", (start,)).fetchall()
+            old = json.dumps(dict(boot_id='00000000-0000-4000-8000-000000000001'))
+            plan = org.db.execute("EXPLAIN QUERY PLAN SELECT id FROM audit_log INDEXED BY idx_audit_log_action "
+                                 "WHERE action='task_scratch_report' AND id>? ORDER BY id LIMIT 64", (start,)).fetchall()
+            print('bounded query plan:', [tuple(row) for row in plan])
+            self.assertTrue(any('idx_audit_log_action' in row['detail'] and 'rowid>?' in row['detail'] for row in plan))
+            original_loads = json.loads
+            with patch.object(job_death.json, 'loads', wraps=original_loads) as decoded:
+                await self.stop(org, client, accepted=False)
+                # Shared json module also serves ASGI and actor validation;
+                # count only these known witness payloads.
+                self.assertEqual(sum(call.args[0] == json.dumps(dict(boot_id=boot)) for call in decoded.call_args_list), 64)
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (old, candidates[0]['id']))
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', ('x' * 65537, candidates[63]['id']))
+            org.db._conn.commit()
+            await self.stop(org, client, accepted=False)  # Charge/validate the whole returned batch.
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id IN (?,?)',
+                           (json.dumps(dict(boot_id=boot)), candidates[0]['id'], candidates[63]['id']))
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (old, candidates[64]['id']))
+            org.db._conn.commit()
+            await self.stop(org, client, accepted=False)  # candidate 65 grants nothing
+            # 64 maximum-sized candidates total 4 MiB, below the inherited
+            # 16 MiB cap. Candidate and per-payload bounds make aggregate byte
+            # exhaustion unreachable for admitted data, even with boot reads.
+            maximum = json.dumps(dict(boot_id=boot, padding=''))
+            maximum = json.dumps(dict(boot_id=boot, padding='x' * (65536 - len(maximum))))
+            self.assertEqual(len(maximum.encode()), 65536)
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id BETWEEN ? AND ?',
+                           (maximum, candidates[0]['id'], candidates[63]['id']))
+            org.db._conn.commit()
+            await self.stop(org, client, accepted=False)
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id BETWEEN ? AND ?',
+                           (json.dumps(dict(boot_id=boot)), candidates[0]['id'], candidates[63]['id']))
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (old, candidates[63]['id']))
+            org.db._conn.commit()
+            first = candidates[0]['id']
+            for payload in ('x' * 65537, '{'):
+                org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (payload, first))
+                org.db._conn.commit()
+                if len(payload) > 65536:
+                    with patch.object(job_death.json, 'loads', wraps=original_loads) as decoded:
+                        await self.stop(org, client, accepted=False)
+                        self.assertFalse(any(call.args[0] == payload for call in decoded.call_args_list))
+                else:
+                    # Malformed JSON consumes a candidate but is not a witness.
+                    org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (json.dumps(dict(boot_id=boot)), first))
+                    org.db._conn.commit()
+            for platform in ('darwin',):
+                with patch.object(job_death.sys, 'platform', platform):
+                    await self.stop(org, client, accepted=False)
+            original_open = Path.open
+            for fault in ('unreadable', 'malformed', 'changed'):
+                reads = 0
+
+                def boot_read(path: Path, *args: object, **kwargs: object) -> object:
+                    nonlocal reads
+                    if path == Path('/proc/sys/kernel/random/boot_id'):
+                        import io
+                        reads += 1
+                        if fault == 'unreadable':
+                            raise PermissionError('synthetic boot denial')
+                        return io.BytesIO(b'bad' if fault == 'malformed' else
+                            (boot.encode() if reads == 1 else b'00000000-0000-4000-8000-000000000002'))
+                    return original_open(path, *args, **kwargs)
+
+                with self.subTest(boot=fault), patch.object(Path, 'open', boot_read):
+                    await self.stop(org, client, accepted=False)
+            # Exhaustion and SQL errors go through the actual helper, not a
+            # replacement proof. Never accept results returned after deadline.
+            original_fetch = org.db.fetch_all_readonly
+            for fault in ('sql', 'busy', 'late', 'late_start'):
+                def execute(sql: str, parameters: object = ()) -> object:
+                    needle = ('SELECT id,agent,action,payload' if fault == 'late_start'
+                              else 'INDEXED BY idx_audit_log_action')
+                    if needle in sql:
+                        if fault in ('sql', 'busy'):
+                            import sqlite3
+                            raise sqlite3.OperationalError('database is locked' if fault == 'busy' else 'synthetic I/O')
+                        time.sleep(2.01)
+                    return original_fetch(sql, parameters)
+                with self.subTest(fault=fault), patch.object(org.db, 'fetch_all_readonly', side_effect=execute):
+                    await self.stop(org, client, accepted=False)
+            await self.stop(org, client, accepted=True, reason='prior_boot_process_dead')  # candidate 64
+
+    async def test_audit_final_proof_changes(self) -> None:
+        from runtime.daemon.routes import jobs
+        from runtime.daemon import jobs_runner
+        async with self.retained() as (org, client, pids, _ready):
+            os.kill(pids['pid'], signal.SIGKILL)
+            await self.reap_pid(pids['pid'])
+            path = org.root / 'jobs/JOB-901.err.process.json'
+            original_record = path.read_bytes()
+            self.missing_record(org)
+            witness = self.witness(org)
+            start = dict(org.db.execute("SELECT * FROM audit_log WHERE action='job_run_started'").fetchone())
+            proof = jobs._retained_job_death_proof
+            # The barrier is the existing to_thread boundary, before acquisition
+            # of the real writer. Every result is still proved by shipping code.
+            for change in ('start_removed', 'start_duplicated', 'start_replaced', 'witness_removed', 'witness_boot',
+                           'current_boot', 'valid_record', 'malformed_record', 'dangling_record',
+                           'parent_replaced', 'job_changed', 'org_changed', 'attachment', 'registration'):
+                before = org.db.get_job('JOB-901')
+                calls = 0
+                extra = None
+                moved = path.parent.with_name('jobs-held')
+                saved_db = org.db
+                saved_slug = org.slug
+
+                def collect(*args: object) -> dict | None:
+                    nonlocal calls, extra
+                    calls += 1
+                    result = proof(*args)
+                    if calls == 1:
+                        if change == 'start_removed':
+                            org.db.execute('DELETE FROM audit_log WHERE id=?', (start['id'],))
+                        elif change == 'start_duplicated':
+                            extra = org.db.insert_audit_log_uncommitted('TASK-901', start['agent'], start['action'], json.loads(start['payload']))
+                        elif change == 'start_replaced':
+                            org.db.execute('UPDATE audit_log SET id=id+10000 WHERE id=?', (start['id'],))
+                        elif change == 'witness_removed':
+                            org.db.execute('DELETE FROM audit_log WHERE id=?', (witness,))
+                        elif change == 'witness_boot':
+                            org.db.execute('UPDATE audit_log SET payload=? WHERE id=?',
+                                (json.dumps(dict(boot_id='00000000-0000-4000-8000-000000000003')), witness))
+                        elif change == 'valid_record':
+                            path.write_bytes(original_record)
+                        elif change == 'malformed_record':
+                            path.write_text('{')
+                        elif change == 'dangling_record':
+                            path.symlink_to('not-present')
+                        elif change == 'parent_replaced':
+                            path.parent.rename(moved)
+                            path.parent.mkdir()
+                        elif change == 'job_changed':
+                            self.set_job(org, stdout_head='changed')
+                        elif change == 'org_changed':
+                            org.slug = 'changed'
+                        elif change == 'attachment':
+                            org.db = SimpleNamespace()
+                        elif change == 'registration':
+                            jobs_runner._RUNNER_TASKS[(org.db, 'JOB-901')] = SimpleNamespace(org_slug='wrong')
+                        saved_db._conn.commit()
+                    elif change == 'current_boot' and result is not None:
+                        # A real boot-file change is supplied in the separate
+                        # boot fault table; here compare its changed identity.
+                        result = result | dict(boot_id='00000000-0000-4000-8000-000000000004')
+                    return result
+
+                with self.subTest(change=change), patch.object(jobs, '_retained_job_death_proof', side_effect=collect):
+                    response = await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop')
+                    self.assertIn(response.status_code, (404, 409), response.text)
+                org.db, org.slug = saved_db, saved_slug
+                self.assertIsNone(org.db.get_job('JOB-901').finished_at)
+                self.assertFalse(org.db.execute("SELECT 1 FROM audit_log WHERE action='job_run_failed'").fetchall())
+                self.assertEqual(org.orchestrator._queue._queue.qsize(), 0)
+                jobs_runner._RUNNER_TASKS.pop((org.db, 'JOB-901'), None)
+                if path.is_symlink() or path.exists():
+                    path.unlink()
+                if moved.exists():
+                    path.parent.rmdir()
+                    moved.rename(path.parent)
+                if extra is not None:
+                    org.db.execute('DELETE FROM audit_log WHERE id=?', (extra,))
+                if change == 'start_replaced':
+                    org.db.execute('UPDATE audit_log SET id=? WHERE id=?', (start['id'], start['id'] + 10000))
+                if change == 'start_removed':
+                    org.db.execute('INSERT INTO audit_log(id,task_id,agent,action,payload,timestamp) VALUES(?,?,?,?,?,?)',
+                        tuple(start[key] for key in ('id', 'task_id', 'agent', 'action', 'payload', 'timestamp')))
+                if change == 'witness_removed':
+                    org.db.execute("INSERT INTO audit_log(id,task_id,agent,action,payload,timestamp) "
+                        "VALUES(?,'TASK-999','worker','task_scratch_report',?, '1900-01-01')",
+                        (witness, json.dumps(dict(boot_id='00000000-0000-4000-8000-000000000001'))))
+                org.db.execute('UPDATE audit_log SET payload=? WHERE id=?',
+                    (json.dumps(dict(boot_id='00000000-0000-4000-8000-000000000001')), witness))
+                self.set_job(org, stdout_head=before.stdout_head)
+                org.db._conn.commit()
+            # An unrelated append cannot invalidate the same stable witness.
+            def append(*args: object) -> dict | None:
+                result = proof(*args)
+                self.witness(org, dict(boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip()))
+                return result
+            with patch.object(jobs, '_retained_job_death_proof', side_effect=append):
+                await self.stop(org, client, accepted=True, reason='prior_boot_process_dead')
+
+    async def test_audit_selector_and_auth(self) -> None:
+        import errno
+        async with self.retained() as (org, client, pids, _ready):
+            os.kill(pids['pid'], signal.SIGKILL)
+            await self.reap_pid(pids['pid'])
+            path = org.root / 'jobs/JOB-901.err.process.json'
+            original = path.read_bytes()
+            self.missing_record(org)
+            self.witness(org)
+            real_lstat = Path.lstat
+            for number in (errno.EACCES, errno.EIO):
+                def lstat(value: Path, *args: object, **kwargs: object) -> object:
+                    if value == path:
+                        raise OSError(number, 'synthetic leaf metadata failure')
+                    return real_lstat(value, *args, **kwargs)
+                with self.subTest(errno=number), patch.object(Path, 'lstat', lstat):
+                    await self.stop(org, client, accepted=False)
+            for kind in ('malformed', 'wrong_job', 'truncated', 'dangling', 'directory', 'unreadable', 'fifo'):
+                with self.subTest(record=kind):
+                    if kind == 'dangling':
+                        path.symlink_to('missing')
+                    elif kind == 'directory':
+                        path.mkdir()
+                    elif kind == 'fifo':
+                        os.mkfifo(path)
+                    else:
+                        path.write_bytes(b'{' if kind in ('malformed', 'truncated') else original.replace(b'JOB-901', b'JOB-902'))
+                    if kind == 'unreadable':
+                        with patch('runtime.daemon.job_guardian.os.open', side_effect=PermissionError('synthetic read denial')):
+                            await self.stop(org, client, accepted=False)
+                    else:
+                        await self.stop(org, client, accepted=False)
+                    path.rmdir() if kind == 'directory' else path.unlink()
+            moved = path.parent.with_name('jobs-held')
+            path.parent.rename(moved)
+            try:
+                # Safe outputs remain accessible for the assertion helper.
+                for kind in ('missing', 'symlink'):
+                    with self.subTest(parent=kind):
+                        if kind == 'symlink':
+                            path.parent.symlink_to(moved, target_is_directory=True)
+                        response = await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop')
+                        self.assertEqual(response.status_code, 409, response.text)
+                        if kind == 'symlink':
+                            path.parent.unlink()
+                self.assertEqual(org.db.get_job('JOB-901').status, JobStatus.RUNNING)
+            finally:
+                moved.rename(path.parent)
+            # Existing start validation owns the actor. Valid witness must not
+            # mask malformed/duplicate/mismatched starts or invalid timestamps.
+            start = dict(org.db.execute("SELECT * FROM audit_log WHERE action='job_run_started'").fetchone())
+            for payload in ('{', '[]', '{}', '[' * 1100 + '0' + ']' * 1100,
+                            json.dumps(json.loads(start['payload']) | dict(reviewer='worker'))):
+                org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (payload, start['id']))
+                org.db._conn.commit()
+                await self.stop(org, client, accepted=False)
+            org.db.execute('UPDATE audit_log SET payload=? WHERE id=?', (start['payload'], start['id']))
+            duplicate = org.db.insert_audit_log_uncommitted('TASK-901', start['agent'], start['action'], json.loads(start['payload']))
+            org.db._conn.commit()
+            await self.stop(org, client, accepted=False)
+            org.db.execute('DELETE FROM audit_log WHERE id=?', (duplicate,))
+            org.db._conn.commit()
+            for actor in (None, 'worker', 'other'):
+                self.set_job(org, reviewed_by=actor)
+                await self.stop(org, client, accepted=False)
+            self.set_job(org, reviewed_by='founder')
+            original_started = org.db.get_job('JOB-901').started_at
+            for stamp in ('2020-01-01T00:00:00', '1900-01-01T00:00:00Z'):
+                self.set_job(org, started_at=stamp)
+                await self.stop(org, client, accepted=False)
+            self.set_job(org, started_at=original_started)
+            for params in ({}, dict(task_id='TASK-901', session_id='wrong')):
+                response = await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop',
+                                             headers={'Authorization': ''}, params=params)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()['detail']['code'], 'session_mismatch')
+            response = await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop', headers={'Authorization': 'Bearer wrong'})
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['detail']['code'], 'session_mismatch')
+            with patch.object(org.sessions, 'is_recovery_session', return_value=True):
+                org.sessions.set_active('TASK-901', 'worker', 'sess-synthetic-retained', org_slug='alpha')
+                response = await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop', headers={'Authorization': ''},
+                    params=dict(task_id='TASK-901', session_id='sess-synthetic-retained'))
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.json()['detail']['code'], 'recovery_purpose_forbidden')
+            await self.stop(org, client, accepted=True, reason='prior_boot_process_dead')
+
+    async def test_audit_winner_rollback_and_notifications(self) -> None:
+        async with self.retained() as (org, client, pids, _ready):
+            os.kill(pids['pid'], signal.SIGKILL)
+            await self.reap_pid(pids['pid'])
+            self.missing_record(org)
+            self.witness(org)
+            before = org.db.get_job('JOB-901')
+            with patch.object(org.db, 'insert_audit_log_uncommitted', side_effect=OSError('synthetic audit failure')):
+                with self.assertRaisesRegex(OSError, 'synthetic audit failure'):
+                    await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop')
+            self.assertEqual(org.db.get_job('JOB-901'), before)
+            self.assertEqual(org.orchestrator._queue._queue.qsize(), 0)
+            with patch.object(org.event_bus, 'publish', side_effect=OSError('synthetic hint failure')):
+                responses = await asyncio.gather(*(client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop') for _ in range(2)))
+            self.assertEqual(sorted(r.status_code for r in responses), [200, 409])
+            self.assertEqual(org.db.get_job('JOB-901').reason, 'prior_boot_process_dead')
+            self.assertEqual(org.orchestrator._queue._queue.qsize(), 1)
+            self.assertEqual(org.db.execute("SELECT count(*) FROM audit_log WHERE action='job_run_failed'").fetchone()[0], 1)
+
+    async def test_audit_two_job_waiter_and_notification_failure(self) -> None:
+        from runtime.daemon.routes import jobs
+        from runtime.models import BlockKind
+        async with self.retained() as (org, client, pids, _ready):
+            os.kill(pids['pid'], signal.SIGKILL)
+            await self.reap_pid(pids['pid'])
+            self.missing_record(org)
+            self.witness(org)
+            org.db.insert_task(TaskRecord(id='TASK-902', brief='independent waiter', assigned_agent='worker',
+                team='retiring', status=TaskStatus.IN_PROGRESS, current_session_id='sess-other',
+                block_kind=BlockKind.BLOCKED_ON_JOB, blocked_on_job_ids='["JOB-901","JOB-902"]'))
+            org.db.update_task('TASK-902', blocked_on_job_ids='["JOB-901","JOB-902"]')
+            org.db.insert_job(JobRecord(id='JOB-902', task_id='TASK-902', agent_name='worker', title='other',
+                rationale='waiter', script_text='true', interpreter='bash', status=JobStatus.RUNNING,
+                created_at='2026-11-19T00:00:00Z'))
+            with patch.object(jobs, 'fire_resume_check_for_job', side_effect=OSError('synthetic notifier failure')):
+                await self.stop(org, client, accepted=True, reason='prior_boot_process_dead', wakes=0)
+            self.assertEqual(org.db.get_task('TASK-902').block_kind, BlockKind.BLOCKED_ON_JOB)
+            # The existing notification path is idempotent and waits for ALL
+            # jobs; a failed postcommit notification cannot undo the job CAS.
+            jobs.fire_resume_check_for_job(org, 'JOB-901')
+            self.assertEqual(org.orchestrator._queue._queue.qsize(), 1)
+            self.assertEqual(org.db.get_task('TASK-902').block_kind, BlockKind.BLOCKED_ON_JOB)
+            org.db.transition_job_to_terminal('JOB-902', status=JobStatus.COMPLETED, exit_code=0,
+                finished_at='2026-11-19T00:00:01Z', duration_ms=1, stdout_head='', stderr_head='', reason='')
+            jobs.fire_resume_check_for_job(org, 'JOB-902')
+            self.assertEqual(org.orchestrator._queue._queue.qsize(), 2)
+            # Repeat Stop has no new effects; duplicate external notifications
+            # retain their existing queue/CAS semantics.
+            response = await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop')
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(org.orchestrator._queue._queue.qsize(), 2)
+
+    async def test_audit_real_finalizer_wins(self) -> None:
+        from scripts.test_agent_retirement import fixture
+        from runtime.daemon.routes import jobs
+        from runtime.daemon import jobs_runner
+        from runtime.models import BlockKind
+        from runtime.daemon.jobs_runner import JobRunResult
+        from runtime.daemon.queue import TaskQueue
+        from fastapi import HTTPException
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def spawn(**_kwargs: object) -> JobRunResult:
+            entered.set()
+            await finish.wait()
+            return JobRunResult(status='failed', exit_code=23, duration_ms=7,
+                stdout_head='winner', stderr_head='', stdout_bytes=6, stderr_bytes=0,
+                truncated_stdout=False, truncated_stderr=False, reason='timeout')
+
+        async with fixture(self.scratch / 'finalizer') as (org, client):
+            org.orchestrator._queue = TaskQueue()
+            org.orchestrator._main_loop = asyncio.get_running_loop()
+            org.db.insert_task(TaskRecord(id='TASK-901', assigned_agent='worker', team='retiring',
+                brief='finalizer race', status=TaskStatus.IN_PROGRESS, current_session_id='sess-synthetic-finalizer'))
+            org.db.insert_job(JobRecord(id='JOB-901', task_id='TASK-901', agent_name='worker',
+                title='finalizer race', rationale='synthetic execution result', script_text='true', interpreter='bash',
+                created_at='2026-11-19T00:00:00Z'))
+            with patch.object(jobs, '_spawn_job', side_effect=spawn):
+                admitted = await jobs._run_job_core(org, job_id='JOB-901', cwd_override=None, timeout_override=None)
+                self.assertEqual(admitted['status'], 'running', admitted)
+                registration = jobs_runner._RUNNER_TASKS[(org.db, 'JOB-901')]
+                await asyncio.wait_for(entered.wait(), 5)
+                registration = jobs_runner._RUNNER_TASKS.pop((org.db, 'JOB-901'))
+                self.witness(org)
+                org.db.update_task('TASK-901', block_kind=BlockKind.BLOCKED_ON_JOB, blocked_on_job_ids='["JOB-901"]')
+                proof = jobs._retained_job_death_proof
+                loop = asyncio.get_running_loop()
+
+                async def win() -> None:
+                    jobs_runner._RUNNER_TASKS[(org.db, 'JOB-901')] = registration
+                    finish.set()
+                    await asyncio.wait_for(asyncio.shield(registration.task), 5)
+
+                def collect(*args: object) -> dict | None:
+                    result = proof(*args)
+                    self.assertIsNotNone(result, 'initial audit proof must reach the finalizer barrier')
+                    asyncio.run_coroutine_threadsafe(win(), loop).result(timeout=10)
+                    return result
+
+                try:
+                    with patch.object(jobs, '_retained_job_death_proof', side_effect=collect), \
+                            patch.object(org.event_bus, 'publish', wraps=org.event_bus.publish) as hints, \
+                            patch.object(jobs, 'fire_resume_check_for_job', wraps=jobs.fire_resume_check_for_job) as wakes:
+                        # At this existing transaction seam an earlier route
+                        # classification has already admitted unknown liveness.
+                        # The real finalizer wins before writer acquisition.
+                        with self.assertRaises(HTTPException) as caught:
+                            await jobs._stop_dead_retained_job(org, org.db.get_job('JOB-901'),
+                                refusal=HTTPException(409, detail=dict(code='job_liveness_unknown')))
+                        self.assertEqual(caught.exception.status_code, 409)
+                        self.assertEqual(caught.exception.detail['code'], 'not_running')
+                        self.assertEqual(hints.call_count, 1)
+                        self.assertEqual(wakes.call_count, 1)
+                    winner = org.db.get_job('JOB-901')
+                    self.assertEqual((winner.status, winner.reason, winner.exit_code, winner.duration_ms),
+                                     (JobStatus.FAILED, 'timeout', 23, 7))
+                    audits = org.db.execute("SELECT payload FROM audit_log WHERE action='job_run_failed'").fetchall()
+                    self.assertEqual(len(audits), 1)
+                    self.assertEqual(json.loads(audits[0]['payload'])['reason'], 'timeout')
+                    self.assertEqual(org.orchestrator._queue._queue.qsize(), 1)
+                finally:
+                    jobs_runner._RUNNER_TASKS[(org.db, 'JOB-901')] = registration
+                    finish.set()
+                    await asyncio.wait_for(asyncio.shield(registration.task), 5)
+                    jobs_runner._RUNNER_TASKS.pop((org.db, 'JOB-901'), None)
 
     async def test_dead_group_stop_terminalizes_and_wakes_owner(self) -> None:
         for automatic, session in ((False, False), (True, False), (True, True)):

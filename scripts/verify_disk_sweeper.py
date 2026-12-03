@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import builtins
 import fcntl
+import hashlib
 import io
 import json
 import logging
@@ -94,13 +95,13 @@ class Fixture:
         return subprocess.run(['git','-C',str(repo),*args],check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE).stdout.decode()
 
     def sweep(self, mode='on', seconds=12):
-        return ds.sweep_org(self.org,time.monotonic()+seconds,mode=mode,now=NOW)
+        return ds.sweep_org(self.org,time.monotonic()+seconds,mode=mode,now=NOW,writer_id=getattr(self, 'socket_writer_id', None))
 
 
 @contextmanager
-def fixture():
+def fixture(prefix='disk-sweep-disposable-'):
     # Explicit task-owned temp root; never production / historical roots.
-    base = Path(tempfile.mkdtemp(prefix='disk-sweep-disposable-'))
+    base = Path(tempfile.mkdtemp(prefix=prefix))
     f = Fixture(base)
     try:
         with patch.dict(os.environ, HAPPYRANCH_DAEMON_HOME=str(base / 'daemon')):
@@ -2939,7 +2940,7 @@ def correction_processes():
         registered = f.git(repo, 'worktree', 'list', '--porcelain')
         branches = f.git(repo, 'show-ref', '--heads')
         summary = f.base / 'summary.json'
-        expected_scope = 'not checked under THR307 seq117; ended task and structural root required; no process absence or authentication claim'
+        expected_scope = 'no general process check under THR307 seq117; root sockets use an own-network-namespace /proc/net/unix pathname veto only; ended possible owners and structural roots required; no process absence or authentication claim'
         projections = []
         def run(label):
             before = candidate_contents(p, q)
@@ -4027,6 +4028,10 @@ def c26():
 
 def c27():
     """Coverage distinguishes located keeps/exclusions from unknown discovery."""
+    for finding in ('worktree_in_use', 'socket_activity'):
+        assert ds._classification('raw_unknown', finding)['located_inspected']
+    assert not ds._classification('git_identity_changed_since_inventory')['located_inspected']
+    assert not ds._classification('socket_owner_active')['located_inspected']
     observations = []
     failures = []
     for kind in ('candidate_missing', 'candidate_cycle', 'candidate_malformed', 'job_missing', 'job_cycle', 'job_malformed', 'dirty', 'metadata', 'unknown_residue', 'unregistered', 'non_clone', 'configured_missing_git', 'aliased_git', 'unreadable_git', 'unknown_owner', 'shared', 'unknown_job'):
@@ -4995,6 +5000,12 @@ def c38():
                         module.admit(dict(phase='worktree', path=str(path), workspace=str(f.workspace), repo=str(repo)),
                                  module.Evidence(f.org, deadline), deadline, now=NOW)
                         assert row(report, path)['state'] == target['state']
+                        if module is ds:
+                            moved = label in ('head_moved', 'branch_moved', 'new_unpreserved_commit')
+                            assert report['coverage']['complete'] is (moved or label == 'last_preserving_ref_lost'), report
+                            if moved:
+                                assert report['scope_classifications'][str(path)]['finding'] == 'worktree_in_use', report
+                            ab_reporting(f, report, moved or label == 'last_preserving_ref_lost')
                         observations.append(dict(variant=name, result='PASS', state=target['state'], reason=target['reason'].replace(str(f.base), '<fixture>'), actions=removes, events=events, coverage=report['coverage'], outcome=report['outcome']))
                 except Exception as exc:
                     failures.append(dict(variant=name, error=str(exc)[:2000]))
@@ -6325,9 +6336,17 @@ def c49() -> dict[str, object]:
 def candidate_baseline(revision: str):
     """Load exact unmodified production source for attributable before evidence."""
     commit = subprocess.check_output(['git', 'rev-parse', '--verify', revision + '^{commit}'], text=True).strip()
-    source = subprocess.check_output(['git', 'show', commit + ':runtime/daemon/disk_sweeper.py'])
+    def source(path):
+        return subprocess.check_output(['git', 'show', commit + ':' + path])
+    old_fs = ModuleType('candidate_baseline_fs')
+    exec(compile(source('runtime/daemon/_disk_sweep_fs.py'), '<baseline fs ' + commit + '>', 'exec'), old_fs.__dict__)
     module = ModuleType('candidate_baseline_sweeper')
-    exec(compile(source, '<candidate baseline ' + commit + '>', 'exec'), module.__dict__)
+    with patch.dict(sys.modules, {'runtime.daemon._disk_sweep_fs': old_fs}):
+        exec(compile(source('runtime/daemon/disk_sweeper.py'), '<baseline sweeper ' + commit + '>', 'exec'), module.__dict__)
+    module._baseline_fs = old_fs
+    module._baseline_revision = commit
+    module._baseline_modules = {name: hashlib.sha256(source(name)).hexdigest() for name in ('runtime/daemon/disk_sweeper.py', 'runtime/daemon/_disk_sweep_fs.py')}
+    assert module.signature is old_fs.signature and module.Retain is old_fs.Retain
     return module
 
 
@@ -7047,12 +7066,695 @@ def c66() -> dict:
                     deadline='no reads admitted', read_error='report only', sweep_outcome='complete')
 
 
+# THR307 seq445: extend the existing disposable driver; no production test seam.
+def ab_reporting(f, org, complete):
+    """Persist the actual org result, audit projection and supervisor night gate."""
+    report = dict(orgs=[org], outcome=org['outcome'], scheduled_date='2026-12-04',
+                  source_revision='fixture-source', policy='thr307-ended-root-one-hour-all-orgs',
+                  timezone='UTC', timezone_offset='+0000', selected_org_roots=[str(f.org)],
+                  started_at='2026-12-04T03:00:00+00:00', finished_at='2026-12-04T03:00:01+00:00',
+                  unreached_orgs=[], elapsed_seconds=1, worker_group_stop='reaped_fixture', worker_returncode=0)
+    ds._finalize_night(report)
+    assert report['night']['complete'] is complete, report
+    summary = f.base / 'ab-summary.json'
+    ds.atomic_json(summary, report)
+    saved = json.loads(summary.read_text())
+    assert saved['orgs'][0] == json.loads(json.dumps(org)), saved
+    payload = ds._audit_payload(saved, saved['orgs'][0], summary)
+    assert payload['org'] == saved['orgs'][0] and payload['night'] == saved['night'], payload
+    # Persist the shipping projection to the synthetic audit store, read it back.
+    f.db.execute("INSERT INTO audit_log(action,payload) VALUES('disk_sweep_summary',?)", (json.dumps(payload),))
+    f.db.commit()
+    assert json.loads(f.db.execute("SELECT payload FROM audit_log WHERE action='disk_sweep_summary' ORDER BY id DESC LIMIT 1").fetchone()[0]) == payload
+    unclosed = json.loads(json.dumps(saved)); unclosed.pop('worker_group_stop')
+    ds._finalize_night(unclosed)
+    assert not unclosed['night']['complete'] and 'supervisor_closure_unproven' in unclosed['night']['reasons']
+    over = json.loads(json.dumps(saved)); over['elapsed_seconds'] = ds.BUDGET_SECONDS + 1
+    ds._finalize_night(over)
+    assert not over['night']['complete'] and 'budget_closure_unproven' in over['night']['reasons']
+    return dict(state=org['outcome'], night=saved['night'], saved_json=True, audit_projection=True)
+
+
+def root_socket(f, name='TASK-1985', *, absolute=False):
+    parent = f.workspace / '.happyranch/task-tmp'; parent.mkdir(parents=True, exist_ok=True)
+    path = parent / name
+    # Relative fixture creation is allowed even on long task-owned paths. All
+    # deletion positives subsequently read the REAL /proc/net/unix table.
+    previous = os.getcwd()
+    try:
+        os.chdir(parent)
+        with socket.socket(socket.AF_UNIX) as endpoint:
+            endpoint.bind(str(path) if absolute else name)
+    finally:
+        os.chdir(previous)
+    assert stat.S_ISSOCK(path.lstat().st_mode) and path.lstat().st_size == 0
+    return path
+
+
+def socket_owners(f, prefix='TASK-1985'):
+    f.db.execute('INSERT INTO tasks VALUES(?,?,?,?)', (prefix, None, 'completed', 'reviewer'))
+    for digit in range(10):
+        f.db.execute('INSERT INTO tasks VALUES(?,?,?,?)', (prefix + str(digit), None, 'completed', 'maker' if digit == 3 else 'peer'))
+    f.db.commit()
+
+
+def socket_run(f, path, state, reason=None, complete=True, **kwargs):
+    parent_identity = fs.identity(path.parent.lstat())
+    siblings = {entry.name: fs.signature(entry.lstat()) for entry in path.parent.iterdir() if entry != path}
+    unlinks = []
+    original_unlink = os.unlink
+    def unlink(name, *args, **options):
+        unlinks.append(name)
+        return original_unlink(name, *args, **options)
+    with no_endpoint_io(), patch.object(os, 'unlink', unlink), patch.object(os, 'fchmod', side_effect=AssertionError('socket chmod')):
+        report = ds.sweep_org(f.org, time.monotonic() + 20, mode=kwargs.pop('mode', 'on'), now=kwargs.pop('now', NOW), **kwargs)
+    target = row(report, path)
+    assert target['state'] == state, target
+    assert fs.identity(path.parent.lstat()) == parent_identity
+    assert {entry.name: fs.signature(entry.lstat()) for entry in path.parent.iterdir() if entry != path} == siblings
+    assert report['process_scope'] == 'no general process check under THR307 seq117; root sockets use an own-network-namespace /proc/net/unix pathname veto only; ended possible owners and structural roots required; no process absence or authentication claim'
+    assert report['process_exemptions'] == []
+    assert unlinks == ([path.name] if state == 'removed' else []), unlinks
+    if reason is not None: assert reason in target.get('reason', ''), target
+    if state == 'removed': assert not path.exists()
+    else: assert path.exists() or path.is_symlink()
+    return dict(candidate=target, reporting=ab_reporting(f, report, complete))
+
+
+def installed_socket_writer(f: Fixture, audit_rows: int = 1) -> str:
+    """Canonical installed layout and synthetic native lifecycle evidence only."""
+    import threading
+    import runtime.infrastructure.database  # noqa: F401
+    from runtime.infrastructure.db.audit import AuditMixin
+    from runtime.infrastructure.producer_admission import NativeWriterLifecycle, NativeWriterStore
+    from runtime.infrastructure.team_move_store import TEAM_MOVE_SCHEMA_SQL, validate_team_move_schema
+    f.db.row_factory = sqlite3.Row
+    f.db.execute(TEAM_MOVE_SCHEMA_SQL)
+    f.db.execute('CREATE INDEX idx_audit_log_action ON audit_log(action)')
+    class Audit(AuditMixin):
+        def __init__(self) -> None:
+            self._conn, self._lock = f.db, threading.RLock()
+    db = Audit()
+    writer = NativeWriterLifecycle(org_slug=f.org.name, writer_id='synthetic-socket-sweep', publisher='disk_sweep')
+    NativeWriterStore(db, f.org.name).save_uncommitted(writer)
+    # Use valid lifecycle records; avoid quadratic fixture setup from re-reading
+    # every prior writer for every insert. Admission still reads/validates ALL.
+    for index in range((audit_rows - 1) // 2):
+        historical = writer.model_copy(update={'writer_id': f'synthetic-history-{index}'})
+        for state in ('active', 'settled'):
+            value = historical.model_copy(update={'state': state})
+            db.insert_audit_log_uncommitted('config:team-move-writer:' + value.writer_id,
+                'native_writer', 'team_move_native_writer', json.loads(value.model_dump_json()))
+    if audit_rows % 2 == 0:
+        value = writer.model_copy(update={'writer_id': 'synthetic-other-active'})
+        db.insert_audit_log_uncommitted('config:team-move-writer:' + value.writer_id,
+            'native_writer', 'team_move_native_writer', json.loads(value.model_dump_json()))
+    f.db.commit()
+    assert validate_team_move_schema(f.db, org_slug=f.org.name)
+    assert f.db.execute("SELECT COUNT(*) FROM audit_log WHERE action='team_move_native_writer'").fetchone()[0] == audit_rows
+    f.socket_writer_id = writer.writer_id
+    return writer.writer_id
+
+
+@contextmanager
+def socket_admission_trace() -> Iterator[list[str]]:
+    """Observe before BEGIN/native guard, allowing only its exact audit SELECT."""
+    queries, reads = [], []
+    original = sqlite3.connect
+    allowed = "SELECT task_id,agent,payload FROM audit_log WHERE action='team_move_native_writer' ORDER BY id"
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = original(*args, **kwargs)
+        conn.set_trace_callback(queries.append)
+        def authorize(action: int, table: str, column: str | None, *rest: Any) -> int:
+            if action == sqlite3.SQLITE_READ and table == 'audit_log':
+                reads.append(column)
+                if column not in ('task_id', 'agent', 'payload', 'action', 'id'):
+                    return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        conn.set_authorizer(authorize)
+        return conn
+    with patch.object(sqlite3, 'connect', connect):
+        yield queries
+    audit_queries = [query for query in queries if 'audit_log' in query.lower()]
+    assert all(query == allowed for query in audit_queries), audit_queries
+    assert bool(reads) == bool(audit_queries), (reads, audit_queries)
+
+
+def c67():
+    """A01-A07: installed guard, no owner session history, unknown wins."""
+    out = []
+    for variant in ('ended', 'own_live', 'foreign_live', 'root_live', 'pending', 'queued', 'running', 'exact_ended', 'exact_live', 'none', 'all_foreign', 'unknown', 'null', 'missing', 'cycle', 'job_unknown', 'job_missing', 'db_error', 'live_then_unknown', 'neighbours', 'guard_missing'):
+        with fixture() as f:
+            path = root_socket(f); socket_owners(f)
+            writer_id = installed_socket_writer(f)
+            if variant == 'guard_missing':
+                f.db.execute("DELETE FROM audit_log WHERE action='team_move_native_writer'")
+            if variant.startswith('exact_'):
+                f.db.execute('DELETE FROM tasks WHERE id!=?', (path.name,))
+                f.db.execute('UPDATE tasks SET assigned_agent=\'maker\',status=?', ('pending' if variant == 'exact_live' else 'completed',))
+            if variant in ('own_live', 'foreign_live', 'live_then_unknown'):
+                f.db.execute("UPDATE tasks SET status='in_progress' WHERE id=?", ('TASK-19856' if variant == 'foreign_live' else 'TASK-19853',))
+            if variant == 'root_live':
+                f.task('TASK-9', 'in_progress'); f.db.execute("UPDATE tasks SET parent_task_id='TASK-9' WHERE id='TASK-19853'")
+            if variant in ('pending', 'queued', 'running'):
+                f.task('TASK-8', parent='TASK-19853')
+                f.db.execute('INSERT INTO jobs VALUES(?,?)', ('TASK-8', variant))
+            # Finished jobs with bad lineage are still ignored.
+            f.db.execute("INSERT INTO jobs VALUES('missing-finished','completed')")
+            if variant == 'none': f.db.execute('DELETE FROM tasks')
+            if variant == 'all_foreign': f.db.execute("UPDATE tasks SET assigned_agent='peer'")
+            if variant in ('unknown', 'null', 'live_then_unknown'):
+                f.db.execute('UPDATE tasks SET status=? WHERE id=?', (None if variant == 'null' else 'future-status', 'TASK-19859'))
+            if variant in ('missing', 'cycle'):
+                f.db.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', ('missing' if variant == 'missing' else 'TASK-19859', 'TASK-19859'))
+            if variant in ('job_unknown', 'job_missing'):
+                f.db.execute('INSERT INTO jobs VALUES(?,?)', ('missing' if variant == 'job_missing' else 'TASK-19853', 'running' if variant == 'job_missing' else 'future-status'))
+            if variant == 'neighbours':
+                for name in ('TASK-198', 'TASK-1986', 'TASK-29853'): f.task(name, 'in_progress')
+            f.db.commit()
+            with ExitStack() as stack:
+                queries = stack.enter_context(socket_admission_trace())
+                if variant == 'db_error':
+                    stack.enter_context(patch.object(ds.Evidence, '_connection', side_effect=sqlite3.OperationalError('injected fixture DB error')))
+                removed = variant in ('ended', 'exact_ended', 'neighbours')
+                complete = removed or variant in ('own_live', 'foreign_live', 'root_live', 'pending', 'queued', 'running', 'exact_live')
+                observation = socket_run(f, path, 'removed' if removed else 'retained',
+                    reason='team_move_cleanup_owner_unavailable' if variant == 'guard_missing' else None,
+                    complete=complete, writer_id=writer_id)
+            if variant != 'db_error': assert any('FROM audit_log' in query for query in queries), queries
+            observation['native_guard_selects'] = sum('FROM audit_log' in query for query in queries)
+            out.append(dict(case='native_writer_guard' if variant == 'guard_missing' else 'A07b' if variant == 'neighbours' else 'A05' if variant.startswith('exact') else 'A07' if not complete and variant not in ('none', 'all_foreign') else 'A06' if not complete else 'A02-A04', variant=variant, **observation))
+    # Execute the exact absolute 107-byte bind only if the owned venue fits.
+    # A relative bind never substitutes for this row; use an authorized short
+    # private TMPDIR for this selected case when ordinary task paths are long.
+    with fixture(prefix='s-') as f:
+        expected = f.workspace / '.happyranch/task-tmp/TASK-1985'
+        width = len(os.fsencode(expected))
+        if width <= 107:
+            previous = f.workspace
+            f.workspace = previous.with_name(previous.name + 'x' * (107 - width))
+            previous.rename(f.workspace)
+            path = root_socket(f, absolute=True); socket_owners(f)
+            f.db.execute('UPDATE tasks SET assigned_agent=? WHERE assigned_agent=?', (f.workspace.name, 'maker')); f.db.commit()
+            neighbour = path.with_name('neighbour'); neighbour.write_text('untouched')
+            sidecars = f.workspace / '.happyranch/task-scratch-manifests'; sidecars.mkdir()
+            sidecar = sidecars / (path.name + '.json'); sidecar.write_text('untouched')
+            before = (fs.signature(neighbour.lstat()), fs.signature(sidecar.lstat()), fs.identity(path.parent.lstat()))
+            assert len(os.fsencode(path)) == 107
+            writer_id = installed_socket_writer(f)
+            with socket_admission_trace() as queries:
+                observation = socket_run(f, path, 'removed', complete=True, writer_id=writer_id)
+            assert any('FROM audit_log' in query for query in queries), queries
+            out.append(dict(case='A01', absolute_path_bytes=107, **observation))
+            assert before == (fs.signature(neighbour.lstat()), fs.signature(sidecar.lstat()), fs.identity(path.parent.lstat()))
+        else:
+            out.append(dict(case='A01', result='UNAVAILABLE', minimum_absolute_path_bytes=width, reason='107-byte absolute path requires an authorized short task-owned venue; ordinary A05 removal executed'))
+    return {str(i): value for i, value in enumerate(out)}
+
+
+def c68():
+    """A08-A11/A16: leaf type, age, links, replacement and base parity."""
+    out = []
+    for delta in (3599, 3600, 3601, -1):
+        with fixture() as f:
+            path = root_socket(f); socket_owners(f)
+            info = path.lstat(); now = max(info.st_mtime, info.st_ctime) + delta
+            out.append(dict(case='A08', delta=delta, **socket_run(f, path, 'removed' if delta >= 3600 else 'retained', complete=True, now=now)))
+    with fixture() as f:
+        path = root_socket(f); socket_owners(f); other = path.with_name('held-socket')
+        os.link(path, other); before = fs.signature(path.lstat())
+        out.append(dict(case='A09', **socket_run(f, path, 'retained', 'socket_hardlinks', complete=False)))
+        assert before == fs.signature(path.lstat()) == fs.signature(other.lstat())
+    base = candidate_baseline('cd835cad5cf1e1ac5473800b7104f9142df4b21d')
+    for kind in ('file', 'directory', 'unmanifested', 'fifo', 'link', 'dangling', 'device'):
+        decisions = []
+        for module in (base, ds):
+            with fixture() as f:
+                if kind == 'directory': path = f.scratch('TASK-1')
+                else:
+                    f.task('TASK-1'); parent = f.workspace / '.happyranch/task-tmp'; parent.mkdir(parents=True)
+                    path = parent / 'TASK-1'
+                    if kind in ('file', 'device'): path.write_text('preserve')
+                    elif kind == 'unmanifested': path.mkdir()
+                    elif kind == 'fifo': os.mkfifo(path)
+                    else:
+                        target = root_socket(f, 'non-task-socket')
+                        if kind == 'dangling': target.unlink()
+                        path.symlink_to(target)
+                original_stat = os.stat
+                def stat_observation(name, *args, **kwargs):
+                    value = original_stat(name, *args, **kwargs)
+                    if kind == 'device' and name == path.name and kwargs.get('dir_fd') is not None:
+                        fields = {key: getattr(value, key) for key in dir(value) if key.startswith('st_')}
+                        fields['st_mode'] = stat.S_IFCHR | 0o600
+                        return SimpleNamespace(**fields)
+                    return value
+                with patch.object(os, 'stat', stat_observation):
+                    report = module.sweep_org(f.org, time.monotonic() + 15, mode='on', now=NOW)
+                target = row(report, path)
+                decisions.append((target['state'], target.get('reason', '').replace(str(f.base), '<fixture>'), report['coverage']['complete']))
+                ab_reporting(f, report, kind == 'directory')
+                assert target.get('kind') is None
+        assert decisions[0] == decisions[1], (kind, decisions)
+        out.append(dict(case='A10' if kind in ('link', 'dangling') else 'A11', kind=kind, decisions=decisions))
+    for boundary in ('discovered', 'eligible', 'last_admission', 'last_stat', 'parent'):
+        for kind in ('socket', 'file', 'directory', 'link'):
+            with fixture() as f:
+                path = root_socket(f); socket_owners(f)
+                result, events = {}, []
+                held = f.base / 'held-original'; original = ds.admit
+                original_unlink = ds.unlink_socket; original_stat = fs.os.stat
+                def replace():
+                    if events: return
+                    if boundary == 'parent':
+                        path.parent.rename(held); path.parent.mkdir()
+                        events.append(('parent', fs.signature((held / path.name).lstat())))
+                        return
+                    path.rename(held)
+                    if kind == 'socket': root_socket(f)
+                    elif kind == 'file': path.write_text('replacement')
+                    elif kind == 'directory': path.mkdir()
+                    else: path.symlink_to(held)
+                    events.append((kind, fs.signature(held.lstat()), fs.signature(path.lstat())))
+                def checkpoint():
+                    target = next((c for c in result.get('candidates', []) if c['path'] == str(path)), None)
+                    if target and ((boundary in ('discovered', 'parent') and target['state'] == 'unreached') or boundary == 'eligible' and target['state'] == 'eligible'): replace()
+                admissions = []
+                def admit(*args, **kwargs):
+                    tree = original(*args, **kwargs); admissions.append(1)
+                    if boundary == 'last_admission' and len(admissions) == 2: replace()
+                    return tree
+                last = []
+                def stat_observation(name, *args, **kwargs):
+                    if last and name == path.name and kwargs.get('dir_fd') is not None:
+                        last.append(1)
+                        if len(last) == 3 and not events: replace()
+                    return original_stat(name, *args, **kwargs)
+                def unlink(*args, **kwargs):
+                    if boundary == 'last_stat': last.append(1)
+                    return original_unlink(*args, **kwargs)
+                with patch.object(ds, 'admit', admit), patch.object(ds, 'unlink_socket', unlink), patch.object(fs.os, 'stat', stat_observation):
+                    report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW, result=result, checkpoint=checkpoint)
+                target = row(report, path)
+                assert events and target['state'] == 'retained', (boundary, kind, target)
+                if boundary == 'parent': assert fs.signature((held / path.name).lstat()) == events[0][1]
+                else: assert (fs.signature(held.lstat()), fs.signature(path.lstat())) == events[0][1:]
+                assert report['phases']['scratch']['removed_attributable_bytes'] == 0
+                out.append(dict(case='A16', boundary=boundary, kind=kind, reporting=ab_reporting(f, report, False)))
+    return out
+
+
+@contextmanager
+def proc_table(raw=None, error=None):
+    """Test-side observation injection only; other reads remain real."""
+    original = builtins.open
+    def opened(path, *args, **kwargs):
+        if str(path) == '/proc/net/unix':
+            if error is not None: raise error
+            return io.BytesIO(raw)
+        return original(path, *args, **kwargs)
+    with patch('builtins.open', opened): yield
+
+
+PROC_HEADER = b'Num       RefCount Protocol Flags    Type St Inode Path\n'
+
+def proc_row(path):
+    return b'0000000000000000: 00000002 00000000 00000000 0001 01 123 ' + os.fsencode(path) + b'\n'
+
+
+def c69():
+    """A12-A14: full raw path parsing, complete table validation and native veto."""
+    out = []
+    for variant in ('exact', 'unrelated', 'relative', 'other_folder', 'spaced', 'header_only', 'abstract', 'exact_then_bad', 'missing', 'denied', 'header', 'row'):
+        with fixture() as f:
+            path = root_socket(f); socket_owners(f)
+            raw = PROC_HEADER
+            if variant in ('exact', 'exact_then_bad'): raw += proc_row(path)
+            elif variant == 'unrelated': raw += proc_row('/other/TASK-99')
+            elif variant == 'relative': raw += proc_row(path.name)
+            elif variant == 'other_folder': raw += proc_row('/other/' + path.name)
+            elif variant == 'spaced': raw += proc_row('/other/words TASK-1985')
+            elif variant == 'abstract': raw += proc_row('@' + path.name)
+            if variant in ('row', 'exact_then_bad'): raw += b'malformed later row\n'
+            if variant == 'header': raw = b'wrong header\n'
+            error = FileNotFoundError() if variant == 'missing' else PermissionError() if variant == 'denied' else None
+            removed = variant in ('unrelated', 'spaced', 'header_only', 'abstract')
+            with proc_table(raw, error):
+                observation = socket_run(f, path, 'removed' if removed else 'retained', complete=removed or variant == 'exact')
+            out.append(dict(case='A14' if variant in ('missing', 'denied', 'header', 'row', 'exact_then_bad') else 'A13b' if variant == 'spaced' else 'A13' if variant in ('relative', 'other_folder') else 'A12', injection='proc table', variant=variant, **observation))
+    # Real bound child endpoints in each state, relative because TMPDIR can be
+    # long. Read the real table for ambiguous veto; deterministic exact rows
+    # above cover its other branch. Probe endpoint operation after the sweep.
+    child_code = '''import os,signal,socket,sys
+signal.alarm(20)
+s=socket.socket(socket.AF_UNIX,int(sys.argv[2])); s.settimeout(8); s.bind(sys.argv[1])
+if sys.argv[3]=='listen': s.listen(1)
+print('ready',flush=True)
+if sys.stdin.readline().strip()=='probe':
+ if s.type==socket.SOCK_DGRAM: print(s.recv(16).decode(),flush=True)
+ else:
+  if sys.argv[3]!='listen': s.listen(1)
+  print('listening',flush=True); c,_=s.accept(); print(c.recv(16).decode(),flush=True); c.close()
+s.close()
+'''
+    absolute_venue = True
+    for kind, state in ((socket.SOCK_STREAM, 'bound'), (socket.SOCK_STREAM, 'listen'), (socket.SOCK_DGRAM, 'bound'), (socket.SOCK_SEQPACKET, 'listen')):
+        with fixture(prefix='s-') as f:
+            path = root_socket(f); path.unlink(); socket_owners(f)
+            absolute = len(os.fsencode(path)) <= 107
+            absolute_venue &= absolute
+            child = subprocess.Popen([sys.executable, '-c', child_code, str(path) if absolute else path.name, str(kind), state], cwd=path.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                assert child.stdout.readline().strip() == 'ready'
+                out.append(dict(case='A12/A13', native='absolute bound child' if absolute else 'relative bound child, real proc table', kind=kind, endpoint_state=state, **socket_run(f, path, 'retained', 'socket_endpoint_live' if absolute else 'socket_endpoint_ambiguous', complete=absolute)))
+                child.stdin.write('probe\n'); child.stdin.flush()
+                if kind != socket.SOCK_DGRAM: assert child.stdout.readline().strip() == 'listening'
+                previous = os.getcwd()
+                try:
+                    os.chdir(path.parent)
+                    with socket.socket(socket.AF_UNIX, kind) as probe:
+                        probe.settimeout(5)
+                        if kind == socket.SOCK_DGRAM: probe.sendto(b'alive', path.name)
+                        else: probe.connect(path.name); probe.sendall(b'alive')
+                finally: os.chdir(previous)
+                assert child.stdout.readline().strip() == 'alive'
+                assert child.wait(timeout=5) == 0
+            finally:
+                if child.poll() is None: child.terminate(); child.wait(timeout=5)
+                child.stdin.close(); child.stdout.close(); child.stderr.close()
+    if not absolute_venue:
+        out.append(dict(case='A12', result='UNAVAILABLE', reason='Native exact absolute binds need a short authorized task-owned venue; exact-table injections and actual relative child endpoints executed separately'))
+    return {str(i): value for i, value in enumerate(out)}
+
+
+def c70():
+    """A17-A18: public preview, fresh owner/job/endpoint changes and expiry."""
+    out = []
+    with fixture() as f:
+        path = root_socket(f); socket_owners(f)
+        live = root_socket(f, 'TASK-777'); f.task('TASK-777', 'pending')
+        before = fs.signature(path.lstat()); live_before = fs.signature(live.lstat())
+        report = f.sweep(mode='dry_run')
+        assert row(report, path)['state'] == 'eligible' and fs.signature(path.lstat()) == before
+        retained(report, live, 'socket_owner_active')
+        assert fs.signature(live.lstat()) == live_before
+        out.append(dict(case='A17', seam='public sweep preview', reporting=ab_reporting(f, report, False)))
+        # Real CLI uses the actual clock; recent socket is still a kept preview.
+        command = [sys.executable, '-m', 'runtime.daemon.disk_sweeper', '--dry-run', '--runtime-root', str(f.base / 'runtime')]
+        run = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        assert run.returncode == 0, run.stderr
+        envelope = json.loads(run.stdout)
+        public = envelope['report']
+        assert json.loads(Path(envelope['summary_path']).read_text()) == public
+        assert fs.signature(path.lstat()) == before and public['orgs'][0]['mode'] == 'dry_run'
+        assert not public['night']['complete'] and fs.signature(live.lstat()) == live_before
+        assert row(public['orgs'][0], live)['state'] == 'retained'
+        projection = ds._audit_payload(public, public['orgs'][0], Path(public.get('summary_path', f.base / 'preview.json')))
+        assert row(projection['org'], path)['path'] == str(path)
+    for variant in ('owner', 'root', 'job', 'endpoint', 'expiry_owners', 'expiry_table', 'expiry_unlink'):
+        with fixture() as f:
+            path = root_socket(f); socket_owners(f); result, events = {}, []
+            if variant == 'root':
+                f.task('TASK-9'); f.db.execute("UPDATE tasks SET parent_task_id='TASK-9' WHERE id='TASK-19853'"); f.db.commit()
+            original = ds.Evidence.socket_ownership
+            original_endpoint = ds.socket_liveness; original_unlink = ds.unlink_socket
+            def checkpoint():
+                target = next((c for c in result.get('candidates', []) if c['path'] == str(path)), None)
+                if target and target['state'] == 'eligible' and not events:
+                    events.append(variant)
+                    if variant in ('owner', 'root'): f.db.execute("UPDATE tasks SET status='pending' WHERE id=?", ('TASK-9' if variant == 'root' else 'TASK-19853',))
+                    if variant == 'job': f.db.execute("INSERT INTO jobs VALUES('TASK-19853','queued')")
+                    f.db.commit()
+            def ownership(self, *args, **kwargs):
+                if events and variant == 'expiry_owners': raise ds.Expired('injected owner deadline')
+                return original(self, *args, **kwargs)
+            def endpoint(*args, **kwargs):
+                if events and variant == 'expiry_table': raise ds.Expired('injected table deadline')
+                if events and variant == 'endpoint':
+                    with proc_table(PROC_HEADER + proc_row(path)): return original_endpoint(*args, **kwargs)
+                return original_endpoint(*args, **kwargs)
+            def unlink(*args, **kwargs):
+                if variant == 'expiry_unlink': raise ds.Expired('injected last-check deadline')
+                return original_unlink(*args, **kwargs)
+            try:
+                with patch.object(ds.Evidence, 'socket_ownership', ownership), patch.object(ds, 'socket_liveness', endpoint), patch.object(ds, 'unlink_socket', unlink):
+                    report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW, result=result, checkpoint=checkpoint)
+            except ds.Expired: report = result
+            assert events and path.exists(), report
+            if not variant.startswith('expiry'): assert row(report, path)['state'] == 'retained', report
+            out.append(dict(case='A18', variant=variant, reporting=ab_reporting(f, report, not variant.startswith('expiry'))))
+    return out
+
+
+def c71():
+    """B01-B06: complete own Git movement proof; raw-reason negative controls."""
+    out = []
+    for boundary in ('inventory', 'eligible', 'second_gate', 'final_gate', 'outer_registration'):
+        for movement in ('commit', 'branch', 'detach', 'unique_detach'):
+            with fixture() as f:
+                repo, path = f.worktree('TASK-1')
+                head = f.git(repo, 'rev-parse', 'HEAD').strip()
+                tree = f.git(repo, 'rev-parse', 'HEAD^{tree}').strip()
+                new = f.git(repo, 'commit-tree', tree, '-p', head, '-m', 'racing fixture commit').strip()
+                result, events, removes = {}, [], []
+                original_inventory = ds.worktree_inventory; original_gate = ds._worktree_gate
+                original_registration = ds._candidate_registration; original_git = ds.git
+                gates, registrations = [], []
+                def change():
+                    if events: return
+                    if movement == 'commit': f.git(repo, 'update-ref', 'refs/heads/task/TASK-1', new)
+                    elif movement == 'branch':
+                        f.git(repo, 'branch', 'fixture-other', head); f.git(path, 'switch', '-q', 'fixture-other')
+                    else: f.git(path, 'checkout', '--detach', '-q', new if movement == 'unique_detach' else head)
+                    events.append((f.git(path, 'rev-parse', 'HEAD').strip(), f.git(repo, 'show-ref')))
+                def inventory(*args, **kwargs):
+                    value = original_inventory(*args, **kwargs)
+                    assert value is None, value
+                    if boundary == 'inventory': change()
+                    return value
+                def checkpoint():
+                    target = next((c for c in result.get('candidates', []) if c['path'] == str(path)), None)
+                    if target and boundary == 'eligible' and target['state'] == 'eligible': change()
+                def gate(*args, **kwargs):
+                    gates.append(1)
+                    if (boundary == 'second_gate' and len(gates) == 2 or boundary == 'final_gate' and len(gates) == 3): change()
+                    return original_gate(*args, **kwargs)
+                def registration(*args, **kwargs):
+                    registrations.append(1)
+                    if boundary == 'outer_registration' and len(registrations) == 7: change()
+                    return original_registration(*args, **kwargs)
+                def git(root, deadline, *args):
+                    if args[:2] == ('worktree', 'remove'): removes.append(args)
+                    return original_git(root, deadline, *args)
+                with patch.object(ds, 'worktree_inventory', inventory), patch.object(ds, '_worktree_gate', gate), patch.object(ds, '_candidate_registration', registration), patch.object(ds, 'git', git):
+                    report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW, result=result, checkpoint=checkpoint)
+                target = row(report, path)
+                assert events and target['state'] == 'retained' and not removes, (boundary, movement, report, len(registrations))
+                assert target['reason'] == 'git_identity_changed_since_inventory', target
+                finding = report.get('scope_classifications', {}).get(str(path), {})
+                assert finding.get('finding') == 'worktree_in_use' and finding['proof']['before']['head'] == head, (boundary, movement, report)
+                assert f.git(path, 'rev-parse', 'HEAD').strip() == events[0][0] and f.git(repo, 'show-ref') == events[0][1]
+                out.append(dict(case='B01-B06', boundary=boundary, movement=movement, reporting=ab_reporting(f, report, True)))
+    # Real gates already reject movement at the earliest inventory comparison.
+    # Guard controls return successful gate evidence with a changed identity to
+    # cover the redundant/aggregate sites, never a claimed native race witness.
+    for site in ('since_inventory', 'during_admission', 'before_action'):
+        for moved in (True, False):
+            with fixture() as f:
+                repo, path = f.worktree('TASK-1'); result = {}; calls = []
+                original = ds._worktree_gate
+                def gate(*args, **kwargs):
+                    value = original(*args, **kwargs); calls.append(value)
+                    hit = {'since_inventory': 1, 'during_admission': 2, 'before_action': 3}[site]
+                    if len(calls) == hit:
+                        if moved: return ('a' * 40, *value[1:])
+                        if site != 'since_inventory': return (*value[:4], dict(value[4], fixture_metadata=('changed',)))
+                    return value
+                with patch.object(ds, '_worktree_gate', gate):
+                    report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW, result=result)
+                if site == 'since_inventory' and not moved:
+                    assert row(report, path)['state'] == 'removed'
+                    complete = True
+                else:
+                    retained(report, path, 'git_identity_changed_' + site)
+                    complete = moved
+                out.append(dict(case='B04-B06', control='successful-gate tuple boundary injection', site=site, movement=moved, reporting=ab_reporting(f, report, complete)))
+    with fixture() as f:
+        repo, path = f.worktree('TASK-1'); result, gates = {}, []
+        original_admit, original_gate = ds.admit, ds._worktree_gate
+        head = f.git(repo, 'rev-parse', 'HEAD').strip(); tree = f.git(repo, 'rev-parse', 'HEAD^{tree}').strip()
+        new = f.git(repo, 'commit-tree', tree, '-p', head, '-m', 'direct caller move').strip()
+        def gate(*args, **kwargs):
+            value = original_gate(*args, **kwargs); gates.append(value)
+            if len(gates) == 1: f.git(repo, 'update-ref', 'refs/heads/task/TASK-1', new)
+            return value
+        def admit(*args, **kwargs):
+            kwargs.pop('topology', None)
+            return original_admit(*args, **kwargs)
+        with patch.object(ds, '_worktree_gate', gate), patch.object(ds, 'admit', admit):
+            report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW, result=result)
+        retained(report, path, 'git_identity_changed_during_admission')
+        assert not report.get('scope_classifications', {}).get(str(path), {}).get('located_inspected', False)
+        out.append(dict(case='B04', control='real Git movement without discovery topology', reporting=ab_reporting(f, report, False)))
+    for reason in ('git_identity_changed_since_inventory', 'git_identity_changed_during_admission', 'git_identity_changed_before_action'):
+        with fixture() as f:
+            repo, path = f.worktree('TASK-1')
+            with patch.object(ds, 'admit', side_effect=ds.Retain(reason)):
+                report = f.sweep()
+            assert not report.get('scope_classifications', {}).get(str(path), {}).get('located_inspected', False)
+            out.append(dict(case='B04', control='raw reason without proof', reporting=ab_reporting(f, report, False)))
+    return out
+
+
+def c72():
+    """B07-B12: local metadata stays local; incomplete/shared/partial stays unknown."""
+    out = []
+    # Existing C41/C47 own ordinary metadata and C12/C40/C45/C51 safety tables
+    # remain the detailed keepers. These combine their findings with movement,
+    # actual effects, persisted JSON/audit and final-night coverage.
+    for variant in ('ordinary_metadata', 'incomplete_head', 'shared_pointer', 'tree', 'root', 'partial_commit', 'located_peer', 'located_unknown', 'located_org', 'located_socket', 'healed'):
+        with fixture() as f:
+            repo, path = f.worktree('TASK-1'); _, peer = f.worktree('TASK-2')
+            if variant == 'located_socket': root_socket(f)
+            head = f.git(repo, 'rev-parse', 'HEAD').strip(); tree = f.git(repo, 'rev-parse', 'HEAD^{tree}').strip()
+            new = f.git(repo, 'commit-tree', tree, '-p', head, '-m', 'concurrent fixture commit').strip()
+            result, events, removes = {}, [], []
+            original_git = ds.git
+            entry = repo / '.git/worktrees/TASK-1'; held = f.base / 'held-tree'
+            def change():
+                if variant == 'ordinary_metadata': (entry / 'fixture-aux').write_text('writer')
+                elif variant == 'incomplete_head': (entry / 'HEAD').write_text('ref: refs/heads/missing\n')
+                elif variant == 'shared_pointer':
+                    (entry / 'gitdir').write_text(str(peer / '.git') + '\n')
+                    f.git(repo, 'update-ref', 'refs/heads/task/TASK-1', new)
+                elif variant == 'tree':
+                    (path / 'ignored').mkdir(); (path / 'ignored/payload').write_text('racing tree')
+                elif variant == 'root': path.rename(held); shutil.copytree(held, path)
+                else: f.git(repo, 'update-ref', 'refs/heads/task/TASK-1', new)
+                events.append(variant)
+            def checkpoint():
+                target = next((c for c in result.get('candidates', []) if c['path'] == str(path)), None)
+                if target and target['state'] == 'eligible' and not events and variant != 'partial_commit': change()
+                if target and target['state'] == 'retained' and len(events) == 1:
+                    if variant == 'healed': f.git(repo, 'update-ref', 'refs/heads/task/TASK-1', head); events.append('healed')
+                    elif variant == 'located_unknown':
+                        result.setdefault('discovery_scopes', []).append(dict(path=str(repo), reason='unknown_fixture_shared'))
+                        result.setdefault('scope_classifications', {})[str(repo)] = ds._classification('unknown_fixture_shared')
+                        events.append('unknown')
+                    elif variant == 'located_org': result['org_hold'] = 'unknown_fixture_org'; events.append('org_hold')
+            def git(root, deadline, *args):
+                if args[:2] == ('worktree', 'remove') and args[-1] == str(path):
+                    removes.append(args)
+                    if variant == 'partial_commit':
+                        (path / 'source').write_text('controlled dirty Git remove failure\n')
+                        try:
+                            return original_git(root, deadline, *args)
+                        except ds.Retain:
+                            change()
+                            raise
+                return original_git(root, deadline, *args)
+            with patch.object(ds, 'git', git):
+                report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW, result=result, checkpoint=checkpoint)
+            target = row(report, path)
+            complete = variant in ('ordinary_metadata', 'located_peer', 'healed')
+            assert target['state'] == ('partial_or_unknown' if variant == 'partial_commit' else 'retained'), (variant, target)
+            if variant == 'partial_commit':
+                assert len(removes) == 1 and not target.get('removed_attributable_bytes'), report
+                assert report.get('scope_classifications', {}).get(str(path), {}).get('finding') != 'worktree_in_use'
+            else: assert not removes, removes
+            if variant in ('located_peer', 'healed'): assert row(report, peer)['state'] == 'removed'
+            out.append(dict(case='B07-B12', variant=variant, reporting=ab_reporting(f, report, complete)))
+    return out
+
+
+def c73():
+    """A19: installed guard with 2400 audit rows, indexed 20k-task owners."""
+    with fixture() as f:
+        ownership_indexes(f)
+        f.db.executemany('INSERT INTO tasks VALUES(?,?,?,?)', ((f'TASK-{i}', None, 'completed', 'maker' if i % 2 else 'peer') for i in range(20000)))
+        writer_id = installed_socket_writer(f, audit_rows=2400)
+        # Unrelated session/noise history must never be queried by ownership.
+        f.db.executemany("INSERT INTO audit_log(task_id,action,payload) VALUES('TASK-1','noise','{}')", (() for _ in range(20000)))
+        f.db.commit()
+        paths = [root_socket(f, name) for name in ('TASK-1', 'TASK-19', 'TASK-199')]
+        original = ds.Evidence._connection
+        started = time.perf_counter()
+        with socket_admission_trace() as queries: report = f.sweep(seconds=20)
+        elapsed = time.perf_counter() - started
+        assert any('FROM audit_log' in query for query in queries), queries
+        assert all(row(report, path)['state'] == 'removed' for path in paths), report
+        per_socket = {path.name: row(report, path)['measurement']['duration_seconds'] for path in paths}
+        assert row(report, paths[0])['socket_owners']['count'] == 11111, report
+        for path in paths: assert row(report, path)['socket_owners']['diagnostic_truncated']
+        verdict = ab_reporting(f, report, True)
+        range_queries = sorted(set(query for query in queries if 'FROM tasks WHERE id>=' in query))
+        assert range_queries, queries
+        plan = [[tuple(step) for step in f.db.execute('EXPLAIN QUERY PLAN ' + query)] for query in range_queries]
+        assert all(any('INDEX sqlite_autoindex_tasks_1 (id>? AND id<?)' in step[-1] for step in steps) for steps in plan), plan
+        # Exhaust the SAME original deadline from inside the indexed query.
+        # SQLite's actual progress handler interrupts the read; no scan cap or
+        # replacement budget supplies clearance.
+        path = root_socket(f, 'TASK-1'); deadline = time.monotonic() + 10
+        result, expired = {}, []
+        real_clock = time.monotonic
+        @contextmanager
+        def exhausted_connection(self):
+            with original(self) as conn:
+                def trace(query):
+                    if 'FROM tasks WHERE id>=' in query: expired.append(query)
+                conn.set_trace_callback(trace)
+                yield conn
+        def clock(): return deadline + 1 if expired else real_clock()
+        with patch.object(ds.Evidence, '_connection', exhausted_connection), patch.object(time, 'monotonic', clock):
+            try: ds.sweep_org(f.org, deadline, mode='on', now=NOW, result=result, writer_id=writer_id)
+            except ds.Expired: pass
+        assert expired and path.exists() and result['outcome'] == 'incomplete', result
+        exhausted = ab_reporting(f, result, False)
+        return dict(case='A19', tasks=20000, native_writer_audit_rows=2400, unrelated_audit_rows=20000, matched_shortest=11111, query_plan=plan, seconds=elapsed, per_socket_seconds=per_socket, queries=len(queries), native_guard_selects=sum('FROM audit_log' in query for query in queries), owner_session_history_reads=False, reporting=verdict, exhausted=exhausted)
+
+
+def c74():
+    """A20-A23: leaf device/mount detection at admission and final removal."""
+    out = []
+    for variant in ('device', 'mount', 'late_mount', 'missing_first', 'malformed_first', 'missing_last', 'malformed_last'):
+        with fixture() as f:
+            path = root_socket(f); socket_owners(f)
+            sidecar = path.with_name('sidecar'); sidecar.write_text('preserved')
+            before = fs.signature(path.lstat()); side = fs.signature(sidecar.lstat())
+            original_mounts, original_stat = fs.mounts, fs.os.stat
+            calls = []; final = []
+            original_unlink = ds.unlink_socket
+            def unlink(*args, **kwargs): final.append(0); return original_unlink(*args, **kwargs)
+            def mounts(deadline):
+                calls.append(1)
+                if final: final[0] += 1
+                last = bool(final) and final[0] >= 2
+                if variant == 'mount' or variant == 'late_mount' and last: return {str(path)}
+                if variant.startswith('missing') and (last if variant.endswith('last') else True): raise OSError('injected unavailable mount evidence')
+                if variant.startswith('malformed') and (last if variant.endswith('last') else True): raise ds.Retain('unknown_mount_evidence')
+                return original_mounts(deadline)
+            def stat_observation(name, *args, **kwargs):
+                value = original_stat(name, *args, **kwargs)
+                if variant == 'device' and name == path.name and kwargs.get('dir_fd') is not None:
+                    values = {key: getattr(value, key) for key in dir(value) if key.startswith('st_')}
+                    values['st_dev'] += 1
+                    return SimpleNamespace(**values)
+                return value
+            with patch.object(fs, 'mounts', mounts), patch.object(fs.os, 'stat', stat_observation), patch.object(ds, 'unlink_socket', unlink):
+                report = f.sweep()
+            retained(report, path, 'filesystem_boundary' if variant in ('device', 'mount', 'late_mount') else 'mount' if variant.startswith('malformed') else 'injected unavailable')
+            assert fs.signature(path.lstat()) == before and fs.signature(sidecar.lstat()) == side
+            assert report['phases']['scratch']['removed_attributable_bytes'] == 0
+            out.append(dict(case={'device':'A20','mount':'A21','late_mount':'A22'}.get(variant, 'A23'), variant=variant, injection='stat/mount observations, not native mounts', reporting=ab_reporting(f, report, variant in ('device','mount','late_mount'))))
+    return out
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     selection=parser.add_mutually_exclusive_group()
     selection.add_argument('--corrections-only', action='store_true', help='THR307seq117/134: C1-C7, S1-S5 (8-12) and per-org settlement (13); no historical/isolation cases')
     selection.add_argument('--correction-cases', type=int, nargs='+', choices=range(1, 14), help='select finite cases within the corrections lane')
-    selection.add_argument('--cases',type=int,nargs='+',choices=range(1,67))
+    selection.add_argument('--cases',type=int,nargs='+',choices=range(1,75))
     selection.add_argument('--candidate-benchmark', action='store_true')
     parser.add_argument('--candidate-baseline', help='run selected cases against exact production commit')
     parser.add_argument('--benchmark-baseline', default='53391d91b0812a2ef6bd2e7126ea87c9d6991e7d')
@@ -7108,7 +7810,8 @@ if __name__=='__main__':
                          'Manual founder route and CLI transport')
             purposes += ('Registered linked worktrees in scratch and located coverage', 'Uncertain scratch gitfiles fail closed', 'Seq194 non-worktree scratch remains disposable')
             purposes += ('Read-only temp inventory and public JSON', 'Temp inventory bounds and failure isolation')
-            for number,(fn,purpose) in enumerate(zip((c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64,c65,c66),purposes),1):
+            purposes += ('Root socket ownership A01-A07', 'Socket leaf safety A08-A11/A16', 'Endpoint table A12-A14', 'Fresh socket admission A17-A18', 'Proven own Git movement B01-B06', 'Uncertainty precedence B07-B12', 'Production-sized socket owners A19', 'Socket boundaries A20-A23')
+            for number,(fn,purpose) in enumerate(zip((c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,c70,c71,c72,c73,c74),purposes),1):
                 if args.cases is None or number in args.cases:
                     if number in (3, 4):
                         RESULTS.append(dict(case=number, purpose=purpose, result='SUPERSEDED', reason='THR307 seq117 removed OS-process eligibility; historical source not executed'))
@@ -7119,5 +7822,5 @@ if __name__=='__main__':
         import traceback
         traceback.print_exc();status=1
     finally:
-        print(json.dumps({'environment':dict(python=sys.version,platform=sys.platform,uid=os.geteuid(),wall_clock='synthetic now +7200s for old ctime; actual monotonic budget'), 'cases':RESULTS,'limits':'UNAVAILABLE/PARTIAL are missing executable evidence, not PASS. No protected mutation or historical proof executed.'},indent=2))
+        print(json.dumps({'environment':dict(python=sys.version,platform=sys.platform,uid=os.geteuid(),baseline_revision=getattr(ds,'_baseline_revision',None),baseline_modules=getattr(ds,'_baseline_modules',None),wall_clock='synthetic now +7200s for old ctime; actual monotonic budget'), 'cases':RESULTS,'limits':'UNAVAILABLE/PARTIAL are missing executable evidence, not PASS. No protected mutation or historical proof executed.'},indent=2))
     raise SystemExit(status)
