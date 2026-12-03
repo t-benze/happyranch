@@ -565,7 +565,11 @@ class AdmissionController:
 
     def head_stall_reason(self) -> str | None:
         with self._cv:
-            return self._queue[0].stall_reason if self._queue else None
+            if not self._queue:
+                return None
+            if self._active >= self._cap:
+                return "capacity_full"
+            return self._queue[0].stall_reason
 
     def is_shutdown(self) -> bool:
         with self._cv:

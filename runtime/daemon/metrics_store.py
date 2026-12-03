@@ -103,7 +103,7 @@ class MetricsStore:
     # ------------------------------------------------------------------
 
     def append_snapshot(self, captured_at_iso: str, snapshot: dict[str, Any]) -> None:
-        """Atomically append an aggregate snapshot and its scalar projection."""
+        """Atomically append aggregate JSON, scalar projection and uptime evidence."""
         snapshot = metrics_history.compact_snapshot(snapshot)
         encoded = json.dumps(snapshot, separators=(',', ':'), allow_nan=False)
         if len(encoded.encode()) > metrics_history.MAX_SNAPSHOT_BYTES:
@@ -134,11 +134,16 @@ class MetricsStore:
                     "DELETE FROM metrics_snapshots WHERE captured_at < ?",
                     (before_iso,),
                 )
+                # An older daemon can prune without knowing this additive table.
+                self._conn.execute('''DELETE FROM metrics_uptime_evidence
+                    WHERE NOT EXISTS (SELECT 1 FROM metrics_snapshots s
+                                      WHERE s.id=metrics_uptime_evidence.snapshot_id)''')
             return cur.rowcount
 
     def history(self, since: str, until: str, buckets: int = 400) -> dict[str, Any]:
         with self._lock:
-            return metrics_history.query(self._conn, since, until, buckets)
+            with self._conn:
+                return metrics_history.query(self._conn, since, until, buckets)
 
     # ------------------------------------------------------------------
     # Query

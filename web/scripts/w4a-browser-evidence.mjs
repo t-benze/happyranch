@@ -1690,7 +1690,7 @@ async function main() {
     } else if (selectedSlice === 'agents-create') {
       await runAgentsCreateCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr, seedLocale, fixture: acFixture }, { org: ORG, only: arg('ac-case', '') });
     } else if (selectedSlice === 'health-trends') {
-      await runHealthTrendsCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, cdp, base, tr }, { org: ORG, only: arg('ht-case', '') });
+      await runHealthTrendsCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, crossTabSwitch, cdp, ledger: LEDGER, base, tr }, { org: ORG, only: arg('ht-case', '') });
     } else if (selectedSlice === 'feature-flags') {
       await runFeatureFlagsCases({ ...h, openPage, closePage, capture, check, beginCase, endCase, cdp, ledger: LEDGER, base, tr, seedLocale, chineseNavigator: CHINESE_NAVIGATOR, fixture: ffFixture, currentCase: () => current }, { org: ORG, expectProfile, buildLog, distIndexSha256: fingerprint.indexHtmlSha256 });
     } else if (selectedSlice === 'work-hours-reachability') {

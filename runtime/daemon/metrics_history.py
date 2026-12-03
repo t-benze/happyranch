@@ -49,6 +49,10 @@ def initialize(connection: sqlite3.Connection) -> None:
         valid INTEGER NOT NULL, boot_id TEXT, daemon_started_at TEXT, {columns})''')
     connection.execute('''CREATE INDEX IF NOT EXISTS idx_metrics_history_epoch
                           ON metrics_history_samples(captured_epoch)''')
+    # Presence means examined, even for unusable uptime. No watermark: older
+    # writers may append already-projected rows at any recorded timestamp.
+    connection.execute('''CREATE TABLE IF NOT EXISTS metrics_uptime_evidence (
+        snapshot_id INTEGER PRIMARY KEY, uptime_seconds REAL)''')
 
 
 def project(connection: sqlite3.Connection, row_id: int, captured_at: str,
@@ -82,6 +86,106 @@ def project(connection: sqlite3.Connection, row_id: int, captured_at: str,
     connection.execute(f'INSERT OR IGNORE INTO metrics_history_samples ({columns}) VALUES ({placeholders})',
                        (row_id, utc(captured_at).timestamp(), int(snapshot is not None),
                         boot, started, *values))
+    uptime = snapshot.get('uptime_seconds') if snapshot else None
+    if type(uptime) not in (int, float) or not math.isfinite(uptime) or uptime < 0:
+        uptime = None
+    connection.execute('INSERT OR IGNORE INTO metrics_uptime_evidence VALUES (?,?)', (row_id, uptime))
+
+
+def restart_evidence(connection: sqlite3.Connection, bounds: tuple[str, str],
+                     lower: float, width: float) -> tuple[set[int], int, int, int, int]:
+    """Fill the selected view first and prove capture adjacency before marking.
+
+    Read only small metadata from the covering source index. Source joins exclude
+    evidence orphaned by older writers. JSON is read at most once per examined
+    row, sharing BACKFILL_ROWS with scalar conversion and predecessor work.
+    Caller owns the store lock AND transaction (including failed partial fills).
+    """
+    rows = [dict(row) for row in connection.execute('''
+        SELECT s.id,s.captured_at,h.snapshot_id AS projected,h.boot_id,
+               e.snapshot_id AS examined,e.uptime_seconds
+        FROM metrics_snapshots s INDEXED BY idx_metrics_snapshots_captured
+        LEFT JOIN metrics_history_samples h ON h.snapshot_id=s.id
+        LEFT JOIN metrics_uptime_evidence e ON e.snapshot_id=s.id ORDER BY s.id''')]
+    selected = [i for i, row in enumerate(rows) if bounds[0] <= row['captured_at'] < bounds[1]]
+    read_count = converted = 0
+
+    def fill(index: int, encoded: str | None = None) -> bool:
+        nonlocal read_count, converted
+        row = rows[index]
+        if read_count >= BACKFILL_ROWS:
+            return False
+        if encoded is None:
+            encoded = connection.execute('SELECT snapshot_json FROM metrics_snapshots WHERE id=?',
+                                         (row['id'],)).fetchone()[0]
+        try:
+            snapshot = json.loads(encoded)
+            if not isinstance(snapshot, dict):
+                snapshot = None
+        except (ValueError, TypeError):
+            snapshot = None
+        project(connection, row['id'], row['captured_at'], snapshot)
+        read_count += 1
+        converted += int(row['projected'] is None)
+        row.update(connection.execute('''SELECT h.snapshot_id AS projected,h.boot_id,
+            e.snapshot_id AS examined,e.uptime_seconds FROM metrics_history_samples h
+            JOIN metrics_uptime_evidence e ON e.snapshot_id=h.snapshot_id WHERE h.snapshot_id=?''',
+                                      (row['id'],)).fetchone())
+        return True
+
+    def known_pair(index: int) -> bool:
+        return bool(index and rows[index]['boot_id'] and rows[index - 1]['boot_id'])
+
+    # Prioritize newest selected captures. A known boot/boot pair needs neither
+    # uptime JSON nor pending evidence. A neighbouring legacy comparison may
+    # still need that boot row as its predecessor.
+    needed = [i for i in reversed(selected)
+              if rows[i]['projected'] is None or (rows[i]['examined'] is None and not known_pair(i))]
+    batch = needed[:BACKFILL_ROWS]
+    if batch:
+        by_id = {rows[i]['id']: i for i in batch}
+        placeholders = ','.join('?' for _ in batch)
+        payloads = connection.execute(f'''SELECT id,snapshot_json FROM metrics_snapshots
+            WHERE id IN ({placeholders}) ORDER BY id DESC''', tuple(by_id)).fetchall()
+        for payload in payloads:
+            fill(by_id[payload['id']], payload['snapshot_json'])
+
+    # Path compression skips examined unusable rows without quadratic walks.
+    # Unexamined rows are barriers, never silently skipped to a sparse pair.
+    skipped: dict[int, int] = {}
+
+    def predecessor(index: int) -> int:
+        path = []
+        while index >= 0 and rows[index]['examined'] is not None and rows[index]['uptime_seconds'] is None:
+            path.append(index)
+            index = skipped.get(index, index - 1)
+        for visited in path:
+            skipped[visited] = index
+        return index
+
+    pending: set[int] = set()
+    markers: set[int] = set()
+    for index in reversed(selected):
+        row = rows[index]
+        if known_pair(index):
+            continue
+        if row['examined'] is None and not fill(index):
+            pending.add(row['id'])
+            continue
+        if row['uptime_seconds'] is None:
+            continue
+        before = predecessor(index - 1)
+        while before >= 0 and rows[before]['examined'] is None:
+            if not fill(before):
+                pending.add(rows[before]['id'])
+                break
+            before = predecessor(before)
+        if before >= 0 and rows[before]['examined'] is not None:
+            if row['uptime_seconds'] < rows[before]['uptime_seconds']:
+                markers.add(int((utc(row['captured_at']).timestamp() - lower) / width))
+    unavailable = sum(not rows[i]['boot_id'] and rows[i]['examined'] is not None
+                      and rows[i]['uptime_seconds'] is None for i in selected)
+    return markers, len(pending), unavailable, read_count, converted
 
 
 def compact_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -114,17 +218,7 @@ def query(connection: sqlite3.Connection, since: str, until: str,
     pending_sql = '''FROM metrics_snapshots s LEFT JOIN metrics_history_samples h
                      ON h.snapshot_id=s.id WHERE h.snapshot_id IS NULL
                      AND s.captured_at>=? AND s.captured_at<?'''
-    rows = connection.execute('SELECT s.id,s.captured_at,s.snapshot_json ' + pending_sql +
-                              ' ORDER BY s.captured_at,s.id LIMIT ?', (*bounds, BACKFILL_ROWS)).fetchall()
-    for row in rows:
-        try:
-            snapshot = json.loads(row['snapshot_json'])
-            if not isinstance(snapshot, dict):
-                snapshot = None
-        except (ValueError, TypeError):
-            snapshot = None
-        project(connection, row['id'], row['captured_at'], snapshot)
-    connection.commit()
+    inferred, restart_pending, restart_unknown, examined, converted = restart_evidence(connection, bounds, lower, width)
     pending = connection.execute('SELECT COUNT(*) ' + pending_sql, bounds).fetchone()[0]
     aggregates = ','.join(f'MAX({name}) AS {name}_max,AVG({name}) AS {name}_mean,'
                           f'COUNT({name}) AS {name}_n' for name in SERIES)
@@ -163,6 +257,7 @@ def query(connection: sqlite3.Connection, since: str, until: str,
                                  'unknown_samples': row['unknown_epochs'],
                                  'spans_restart': row['epochs'] > 1,
                                  'changed_since_previous': bool(previous_boot and first_boot and first_boot != previous_boot),
+                                 'inferred_from_uptime': index in inferred,
                                  'first_boot_id': first_boot, 'last_boot_id': last_boot,
                                  'earliest_daemon_started_at': row['earliest_start'],
                                  'latest_daemon_started_at': row['latest_start']})
@@ -188,8 +283,11 @@ def query(connection: sqlite3.Connection, since: str, until: str,
     return {'mode': 'bucketed', 'definition_version': 1, 'since': start.isoformat(),
             'until': end.isoformat(), 'interval': '[since,until)', 'bucket_seconds': width,
             'buckets': intervals, 'series': series,
-            'coverage': {'status': 'partial' if pending or invalid else 'observed' if observed else 'empty',
-                         'legacy_rows_pending': pending, 'converted_this_request': len(rows),
+            'coverage': {'status': 'partial' if pending or restart_pending or invalid else 'observed' if observed else 'empty',
+                         'legacy_rows_pending': pending, 'converted_this_request': converted,
+                         'restart_evidence_pending': restart_pending,
+                         'restart_evidence_unavailable': restart_unknown,
+                         'legacy_json_rows_examined': examined,
                          'samples': observed, 'invalid_samples': invalid,
                          'earliest_observed_at': datetime.fromtimestamp(first, timezone.utc).isoformat() if first is not None else None,
                          'latest_observed_at': datetime.fromtimestamp(last, timezone.utc).isoformat() if last is not None else None,
@@ -198,4 +296,5 @@ def query(connection: sqlite3.Connection, since: str, until: str,
                          'cadence_seconds': 60, 'basis': 'sampled UTC minute slots; not uptime',
                          'gaps_may_include_unconverted_legacy': bool(pending)},
             'limitations': ['sampled peaks only', 'legacy epochs may be unknown',
+                            'uptime drops compare retained capture IDs; inferred bucket is not an exact time or event count',
                             'partial conversion maxima are lower bounds']}

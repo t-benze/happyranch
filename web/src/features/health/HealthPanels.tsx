@@ -24,6 +24,7 @@ import { formatCount } from '@/lib/format';
 import { formatDateShapeFor } from '@/lib/i18n/format';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import { classifyBuckets } from './HealthTrends';
 
 type Translate = (key: MessageKey, params?: MessageParams) => string;
 
@@ -170,8 +171,10 @@ export function ContextBand({ live, history, windowLabel, clock, windowControl, 
   const historyAge = coverage?.latest_observed_at
     ? sourceAgeSeconds(coverage.latest_observed_at, null, 0, clock.now)
     : null;
-  const restartBuckets = h ? h.buckets.filter((b) => b.restart && (b.restart.spans_restart || b.restart.changed_since_previous)).length : 0;
-  const unknownEpochSamples = h ? h.buckets.reduce((n, b) => n + (b.restart?.unknown_samples ?? 0), 0) : 0;
+  const restartBuckets = h ? classifyBuckets(h).filter((b) => b.restart !== null).length : 0;
+  const unknownEpochSamples = coverage?.restart_evidence_unavailable ?? (h ? h.buckets.reduce((n, b) => n + (b.restart?.unknown_samples ?? 0), 0) : 0);
+  const restartPending = coverage?.restart_evidence_pending ?? coverage?.legacy_rows_pending ?? 0;
+  const restartIncomplete = restartPending > 0 || unknownEpochSamples > 0 || coverage?.status === 'unavailable' || coverage?.status === 'empty';
 
   const transport = live.isError
     ? live.dataUpdatedAt > 0
@@ -253,7 +256,7 @@ export function ContextBand({ live, history, windowLabel, clock, windowControl, 
                   {t('health.coverage.latest', { time: fmtTime(coverage!.latest_observed_at, locale), age: fmtAge(historyAge, t) })}
                 </span>
               )}
-              {coverage!.status === 'partial' && (
+              {coverage!.status === 'partial' && coverage!.legacy_rows_pending > 0 && (
                 <span className="text-text-muted block">{t('health.coverage.partial', { pending: fmtInt(coverage!.legacy_rows_pending) })}</span>
               )}
             </>
@@ -270,7 +273,9 @@ export function ContextBand({ live, history, windowLabel, clock, windowControl, 
           {uptime && <span className="text-text-muted block">{t('health.metric.uptime')} {uptime}</span>}
           {h && (
             <span className="text-text-muted block">
-              {restartBuckets > 0 ? t('health.coverage.restarts', { count: restartBuckets }) : t('health.coverage.noRestarts')}
+              {restartBuckets > 0 ? t('health.coverage.restarts', { count: restartBuckets })
+                : restartIncomplete ? t('health.coverage.restartIncomplete') : t('health.coverage.noRestarts')}
+              {restartPending > 0 && <span className="block">{t('health.coverage.restartPending', { count: restartPending })}</span>}
               {unknownEpochSamples > 0 && <> · {t('health.coverage.restartsUnknown', { count: unknownEpochSamples })}</>}
             </span>
           )}
@@ -409,7 +414,8 @@ export function WorkNowPanel({ snapshot, loading, clock }: { snapshot: MetricsSn
               <span className="text-text-muted block">{t('health.work.oldestWait', { age: fmtAge(admission.oldest_wait_seconds, t) })}</span>
               <span className="text-text-muted block">
                 {admission.head_stall_reason
-                  ? <>{t('health.work.headReason')} <span className="font-mono">{admission.head_stall_reason}</span></>
+                  ? <>{t('health.work.headReason')} {admission.head_stall_reason === 'capacity_full'
+                    ? t('health.work.capacityFull') : <span className="font-mono">{admission.head_stall_reason}</span>}</>
                   : t('health.work.headNone')}
               </span>
             </>

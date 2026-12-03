@@ -254,7 +254,7 @@ function HttpCard({
                          route that wraps instead of truncating (onto its own line under
                          the badge when the column is narrow). */
                       <span className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
-                        {route.method && <StatusBadge tone="info" label={route.method} />}
+                        {route.method && <span className="bg-info-soft text-text-primary font-sans text-overline inline-flex max-w-full items-center rounded-full px-2.5 py-0.5 font-semibold whitespace-nowrap tabular-nums">{route.method}</span>}
                         <span className="text-text-primary min-w-16 flex-1 wrap-anywhere" title={r.route}>
                           {route.path}
                         </span>

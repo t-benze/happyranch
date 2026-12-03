@@ -331,6 +331,15 @@ enforcement the binding cap (macOS 4) applies — missing enforcement tightens
 admission. Cancellation while queued removes the request without launch.
 Admission is backpressure, not task failure.
 
+Health reads `head_stall_reason()` under the controller lock: nonempty queue
+and `active >= cap` yields `capacity_full`, including a new head whose waiter
+has not woken. With a free slot it returns the head's observed pressure-gate
+reason; an empty queue returns null even while a lease remains active. Reads
+do not evaluate gates, grant, notify, cancel or change ownership. Stored gate
+reasons cannot mask current full capacity. English and zh-CN Health translate
+only `capacity_full`; other diagnostic codes and older-daemon null keep their
+existing display. Admission order and wake behavior are unchanged.
+
 ## Residue and reconciliation
 
 Guaranteed-cleanup residue is an anomaly: it marks containment unhealthy and
