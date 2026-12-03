@@ -7,7 +7,7 @@ Mac still builds and packages this shell through `app/mac/scripts/build-app.sh`.
 The main SPA build also imports this directory's `resource-manifest.ts`, so the
 shared source and `build:connection` command remain.
 
-Current Linux Main adds a separate fixed v2 map for Cancel invite, Retry policy renewal and Recover invite (TASK-19975). Their state/EN/zh-CN copy lives in the SPA, not this retained shell. Exact empty args, terminal-awaited unknown-effect outcomes, fresh interactive helper authorization and newer-read fences apply. A retained own partial terminal plus a newer cancelled read allows a separate Recover across dialog close/locale; cancelled alone offers checking/native guidance with cleanup unverified. ReplaceFailed stays CLI-only/pending, H20 absent, Mac hosting deferred and Mac Relaunch/keep-running dropped. V1 remains unchanged; this note adds no Mac host capability.
+Current Linux Main adds a separate fixed v2 map for Cancel invite, Retry policy renewal and Recover invite (TASK-19975). Their state/EN/zh-CN copy lives in the SPA, not this retained shell. Exact empty args, terminal-awaited unknown-effect outcomes, fresh interactive helper authorization and newer-read fences apply. A retained own partial terminal plus a newer cancelled read allows a separate Recover across dialog close/locale; cancelled alone offers checking/native guidance with cleanup unverified. Linux Main also delivers ReplaceFailed with fresh helper eligibility and native default-Cancel confirmation. B13 and PR3 deliver H20 address observation/recovery and Refresh home address in Linux Main and the controlling-terminal CLI; installed prompts, real network and Mac qualification remain pending. Mac hosting is deferred and Mac Relaunch/keep-running dropped. V1 remains unchanged; this note adds no Mac host capability.
 
 See the maintained [bridge command/event inventory](../../docs/specs/connection-bridge-inventory.md) for current platform and CLI coverage.
 Any PR changing the schema command/event list or a platform's command implementation must update that inventory in the same PR.
@@ -218,7 +218,7 @@ Add a device is not offered while an invite is active and the view discloses tha
 closing the native window does not cancel it; replacing a recognized failed setup
 (H04/X02); observing or refreshing a changed home address (H20); retrying policy
 renewal (H19); or cancelling host setup from the web (setup is cancelled in the
-system prompt). These render nothing fake and remain slice 2 / TASK-16779 work.
+system prompt). These v1 limitations remain in this retained shell. Current Linux Main v2 supplies invite cancel/recovery, failed-setup replacement, address refresh and policy renewal through the fixed helper methods; see the current inventory linked above. Native/live qualification remains pending.
 
 ## Linux native loader (slice 1b-LINUX)
 

@@ -46,6 +46,17 @@
       "error": {
         "$ref": "#/$defs/mainHostActionError"
       }
+    },
+    "host.refreshHomeAddress": {
+      "args": {
+        "$ref": "#/$defs/mainHostEmptyArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/mainHostRefreshHomeAddressResult"
+      },
+      "error": {
+        "$ref": "#/$defs/mainHostRefreshHomeAddressError"
+      }
     }
   },
   "oneOf": [
@@ -62,9 +73,58 @@
     { "$ref": "#/$defs/appLocaleSet" },
     { "$ref": "#/$defs/appLocaleSetResult" },
     { "$ref": "#/$defs/mainHostActionResult" },
-    { "$ref": "#/$defs/mainHostActionError" }
+    { "$ref": "#/$defs/mainHostRefreshHomeAddressError" }
   ],
   "$defs": {
+    "mainHostRefreshHomeAddressResult": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/mainHostActionResult"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "host.refreshHomeAddress"
+            },
+            "code": {
+              "const": "refreshHomeAddressCompleted"
+            }
+          }
+        }
+      ]
+    },
+    "mainHostRefreshHomeAddressError": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/mainHostActionError"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "category",
+            "effect",
+            "recovery"
+          ],
+          "properties": {
+            "code": {
+              "const": "lifecycleFailed"
+            },
+            "category": {
+              "const": "rolled_back"
+            },
+            "effect": {
+              "const": "unknown"
+            },
+            "recovery": {
+              "const": "nativeRecovery"
+            }
+          }
+        }
+      ]
+    },
     "mainHostEmptyArgs": {
       "$ref": "#/$defs/appRelaunch"
     },
@@ -88,7 +148,8 @@
             "host.cancelInvite",
             "host.retryPolicyRenewal",
             "host.recoverInvite",
-            "host.replaceFailed"
+            "host.replaceFailed",
+            "host.refreshHomeAddress"
           ]
         },
         "code": {
@@ -96,7 +157,8 @@
             "cancelInviteCompleted",
             "policyRenewalCompleted",
             "recoverInviteCompleted",
-            "replaceFailedCompleted"
+            "replaceFailedCompleted",
+            "refreshHomeAddressCompleted"
           ]
         },
         "effect": {
@@ -148,6 +210,17 @@
             },
             "code": {
               "const": "replaceFailedCompleted"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "host.refreshHomeAddress"
+            },
+            "code": {
+              "const": "refreshHomeAddressCompleted"
             }
           }
         }

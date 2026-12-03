@@ -328,6 +328,7 @@ export const ACTION_LABEL: Record<ConnectionCommand, MessageKey> = {
   'host.nextDevice': 'connection.host.hNextDevice',
   'host.revokeDevice': 'connection.host.hRevoke',
   'host.cancelInvite': 'connection.host.cancelInvite',
+  'host.refreshHomeAddress': 'connection.host.refreshHomeAddress',
   'host.replaceFailed': 'connection.host.replaceFailed',
   'host.retryPolicyRenewal': 'connection.host.retryPolicyRenewal',
   'host.recoverInvite': 'connection.host.recoverInvite',
@@ -375,6 +376,11 @@ const HOST_STATE_ERROR: Record<string, MessageKey> = {
 };
 
 export function errorKey(command: ConnectionCommand, code: string, category?: ConnectionFailure['category']): MessageKey {
+  if (command === 'host.refreshHomeAddress') {
+    if (code === 'permissionDenied') return 'connection.host.refreshNotStarted';
+    if (category === 'rolled_back') return 'connection.host.refreshRolledBack';
+    if (category === 'refused') return 'connection.host.refreshRefused';
+  }
   if (command === 'host.enable' && code === 'enablePreparationFailed' && category) {
     return ('connection.host.enableFailure.' + category) as MessageKey;
   }
@@ -390,6 +396,7 @@ export function errorKey(command: ConnectionCommand, code: string, category?: Co
 
 /** Commands whose "No" in the native confirmation returns `effect: "none"`. */
 const NOTHING_CHANGED: readonly ConnectionCommand[] = [
+  'host.refreshHomeAddress',
   'client.cancelAttempt',
   'client.disconnect',
   'client.removeSaved',
@@ -469,6 +476,11 @@ export function outcomeView(
       { key: errorKey(command, failure.code, failure.category) }, { key: 'connection.client.effectUnknown' }],
       tone: 'danger', checkAgain: true, retry: false, hints: [], components: false };
   }
+  if (command === 'host.refreshHomeAddress' && (failure.code === 'permissionDenied'
+      || ['rolled_back', 'refused'].includes(failure.category ?? ''))) {
+    return { lines: [{ key: errorKey(command, failure.code, failure.category) }], tone: 'attention',
+      checkAgain: true, retry: false, hints: [], components: false };
+  }
   const lines: OutcomeLine[] = [{ key: 'connection.client.failedAction', action: true }, { key: errorKey(command, failure.code, failure.category), name: true }];
   if (failure.effect === 'unknown' && failure.code !== 'outcomeUnknown') lines.push({ key: 'connection.client.effectUnknown' });
   const hints: MessageKey[] = [];
@@ -488,6 +500,8 @@ export function outcomeView(
 
 export interface HostView {
   addressChanged: boolean;
+  addressNotice: MessageKey | null;
+  refreshHomeAddress: boolean;
   badge: MessageKey;
   tone: Tone;
   title: MessageKey;
@@ -568,6 +582,11 @@ export function hostView(snapshot: HostSnapshot, unconfirmed: boolean, partialAc
   if (phase === 'failed' && snapshot.canReplaceFailed !== true) hints.push('connection.host.hRepairUnavailable', 'connection.client.nativeRecoveryHint');
   if (phase === 'paused') hints.push('connection.host.hRenewUnavailable');
   return {
+    addressNotice: !unconfirmed && snapshot.observation === 'known' ? ({
+      changed: 'connection.host.addressChanged', uncertain: 'connection.host.refreshUncertain',
+      refreshing: 'connection.host.refreshSettling',
+    } as Partial<Record<NonNullable<HostSnapshot['addressState']>, MessageKey>>)[snapshot.addressState ?? 'unknown'] ?? null : null,
+    refreshHomeAddress: !unconfirmed && snapshot.observation === 'known' && ['changed', 'uncertain'].includes(snapshot.addressState ?? ''),
     addressChanged: !unconfirmed && snapshot.observation === 'known' && snapshot.addressState === 'changed',
     badge,
     tone,
@@ -576,7 +595,8 @@ export function hostView(snapshot: HostSnapshot, unconfirmed: boolean, partialAc
     requester,
     enable: ['off', 'prepared_no_receipt', 'failed_uncertain', 'runtime_unavailable'].includes(phase),
     approve: requester !== null,
-    createInvite: phase === 'ready' && requester === null && !issued,
+    createInvite: phase === 'ready' && requester === null && !issued
+      && !['refreshing', 'uncertain'].includes(snapshot.addressState ?? ''),
     cancelInvite: !unconfirmed && snapshot.observation === 'known' && phase === 'ready' && issued
       && snapshot.expiresAt !== null && Date.parse(snapshot.expiresAt) > Date.now(),
     replaceFailed: !unconfirmed && snapshot.observation === 'known' && snapshot.canReplaceFailed === true,
@@ -585,7 +605,7 @@ export function hostView(snapshot: HostSnapshot, unconfirmed: boolean, partialAc
       && (['used', 'expired', 'minting', 'encoding', 'pairing', 'refused', 'uncertain'].includes(snapshot.inviteState)
         || (partialActive && snapshot.inviteState === 'cancelled')),
     checkAgain: (phase !== 'off' && phase !== 'ready') || snapshot.inviteState === 'unknown'
-      || snapshot.inviteState === 'cancelled' || partialActive,
+      || snapshot.inviteState === 'cancelled' || partialActive || ['refreshing', 'uncertain'].includes(snapshot.addressState ?? ''),
     manage: phase === 'ready' || phase === 'paused',
     turnOff: ['ready', 'paused', 'failed_uncertain', 'runtime_unavailable', 'partial_cleanup', 'setup_unverified', 'renewal_failed'].includes(phase),
     invite: phase !== 'ready' ? null : issued ? 'issued' : snapshot.inviteState === 'expired' ? 'expired' : snapshot.inviteState === 'used' ? 'used' : null,

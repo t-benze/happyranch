@@ -339,14 +339,19 @@ class HostBridge:
                                    terminal_current=terminal_live if method == "Enable" else None,
                                    main_action=main_action)
 
-        if main_action and method == 'ReplaceFailed':
+        if main_action and method in ('ReplaceFailed', 'RefreshHomeAddress'):
             # ClientUI.dialog is app-owned GTK, with Cancel as its default.
             # Only its live response can start the fresh helper/polkit action.
             confirmation_pending = True
-            self.client.dialog(self.tr("Replace failed setup", "替换失败的设置"),
-                self.tr("Replace failed remote access; existing pairings will be lost",
-                        "替换失败的远程访问设置；现有配对将丢失"),
-                self.tr("Replace failed setup", "替换失败的设置"), begin)
+            if method == 'RefreshHomeAddress':
+                title = self.tr("Refresh home address", "刷新家庭地址")
+                body = self.tr("Remote devices will disconnect briefly. Unused invites will stop working. Approved devices will stay approved.",
+                               "远程设备会短暂断开。尚未使用的邀请将失效。已批准的设备仍会保持批准状态。")
+            else:
+                title = self.tr("Replace failed setup", "替换失败的设置")
+                body = self.tr("Replace failed remote access; existing pairings will be lost",
+                               "替换失败的远程访问设置；现有配对将丢失")
+            self.client.dialog(title, body, title, begin)
         else:
             begin()
 

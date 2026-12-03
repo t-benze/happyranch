@@ -516,8 +516,10 @@ private key is never read/copied by the installer and home-ca/ survives cleanup.
 Every new member uses exclusive pending and atomic no-replace publication,
 exact custody checks and owned-only cleanup before receipt retirement. Unchanged
 reruns write nothing; interrupted extension/renewal refuses without repair.
-Inert renewal retains the CA and never reloads a service. Authenticated
-RefreshHomeAddress and running-service coordination remain later work. See the
+Inert renewal retains the CA and never reloads a service. B13 separately delivers
+authenticated RefreshHomeAddress and its running-service coordination; PR3 adds
+the Linux Main and CLI consumers. This inert path still does neither. Installed
+prompts, real network and Mac qualification remain NOT RUN. See the
 [full publication/crash contract](../../../docs/agent-guides/contracts/remote-access-and-remote-jobs.md#inert-linux-headscale-config-publication-3b-2f-2-prefix).
 
 Account ownership is distinct from its shape. An exact-shape pre-existing

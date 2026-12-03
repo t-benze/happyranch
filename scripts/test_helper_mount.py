@@ -2619,6 +2619,7 @@ def test_thr327_live_setup_status(composition: Any, mount: Any, monkeypatch: pyt
     def setup_status(remaining: float) -> dict:
         assert not m.helper.lock._is_owned(), 'Status reads must not hold the lifecycle mutation lock'
         return v.lifecycle.dispatch('Enable', uid, 'status', None)
+    m.reader.address_status = lambda remaining: v.lifecycle.dispatch('Enable', uid, 'address', None)['address']
     m.reader.setup_status = setup_status
     m.reader.current_generation.side_effect = lambda _: v.lifecycle.capture('Enable', uid)
     m.helper.generations = SimpleNamespace(current_generation=lambda _: None)
@@ -2647,6 +2648,7 @@ def test_thr327_live_setup_status(composition: Any, mount: Any, monkeypatch: pyt
         assert result['phase'] == legacy and result['ready'] is (setup == 'ready')
     else:
         assert result['setup']['state'] == setup
+        assert result['address']['state'] == v.lifecycle.address_status(uid)['address']
         assert result['runtime']['state'] == ('available' if setup == 'ready' else 'unavailable')
     assert staged_inventory(v.fixture) == before and v.calls == calls and v.mints == mints
     assert not m.helper.authority.call.called and not m.reader.effect.called
@@ -3614,6 +3616,13 @@ raise SystemExit(refresh.hold_refresh(io,request['deadline'],dispatch))
         assert sent[:4] == (':1.42', v.h.OBJECT_PATH, v.h.INTERFACE, 'LifecycleCompleted')
         assert json.loads(sent[4].unpack()[0]) == dict(method='RefreshHomeAddress',
             correlation=dict(serial=17, owner=':1.100'), outcome='failed', category='refused')
+        target = os.environ.get('REFRESH_TERMINAL_TRACE')
+        if target:
+            trace = Path(target)
+            frames = json.loads(trace.read_text()) if trace.exists() else []
+            frames.append(sent[4].unpack()[0])
+            trace.write_text(json.dumps(frames) + '\n')
+
         if retiring:
             # A fresh invocation retires either residue and proves its own
             # failed fork durably. Run the same real holder with only the
@@ -3763,6 +3772,12 @@ raise SystemExit(hold_refresh(io,request['deadline'],dispatch))
             return result
         finally:
             if case == 'boot-unreadable': boot.chmod(0)
+    if case.startswith('boot-'):
+        expected_address = ('refreshing' if case == 'boot-same' else 'uncertain' if case == 'boot-nonterminal'
+            else 'current' if case == 'boot-committed' else 'changed' if case == 'boot-rolled_back' else 'failed')
+        readonly_before, readonly_calls = inventory(), list(host.calls)
+        assert host.lifecycle.address_status(os.getuid()) == {'address': expected_address}
+        assert inventory() == readonly_before and host.calls == readonly_calls
     before = inventory()
     refused = case in ('running', 'missing-expected', 'digest-drift', 'corrupt',
                        'mode', 'symlink', 'hardlink', 'pending-mode', 'boot-same', 'boot-missing',
@@ -4200,6 +4215,31 @@ def test_refresh_public_generation_recovery(refresh_composition: Any, mount: Any
         assert processes and all(process.poll() == 0 for process in processes)
         if cut != 'success': assert reached.read_text() == cut
         first = v.helper.lifecycle_result
+        # C06: consume the exact (s) bytes from the production emitter, not a
+        # hand-built terminal frame or a backend outcome dictionary.
+        from importlib.util import spec_from_file_location, module_from_spec
+        contract_path = Path(__file__).resolve().parents[1] / 'packaging/linux/desktop/connection_contract.py'
+        contract_spec = spec_from_file_location('refresh_wire_contract', contract_path)
+        native_contract = module_from_spec(contract_spec)
+        contract_spec.loader.exec_module(native_contract)
+        for emitted in v.helper.connection.emit_signal.call_args_list:
+            wire = emitted.args[4].unpack()[0]
+            parsed = native_contract.enable_terminal_frame(wire)
+            assert parsed['method'] == 'RefreshHomeAddress'
+            assert parsed['correlation'] == {'serial': 17, 'owner': ':1.100'}
+            if first['outcome'] == 'rolled_back': assert parsed['category'] == 'rolled_back'
+            for method in ('Enable', 'Disable', 'CancelInvite'):
+                if parsed.get('category') == 'rolled_back':
+                    with pytest.raises(ValueError):
+                        native_contract.enable_terminal_frame(wire.replace('RefreshHomeAddress', method))
+        if cut in ('success', 'ordinary-error', 'producer-exit'):
+            assert v.helper.connection.emit_signal.called
+        wire_target = os.environ.get('REFRESH_TERMINAL_TRACE')
+        if wire_target and v.helper.connection.emit_signal.called:
+            trace_path = Path(wire_target)
+            frames = json.loads(trace_path.read_text()) if trace_path.exists() else []
+            frames.extend(call.args[4].unpack()[0] for call in v.helper.connection.emit_signal.call_args_list)
+            trace_path.write_text(json.dumps(frames) + '\n')
         record = refresh.read_record(host.io)
         committed = cut in ('success', 'lost-reply', 'audit-outcome', 'terminal-signal')
         terminal = committed or cut == 'ordinary-error'

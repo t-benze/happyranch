@@ -17,7 +17,7 @@ class ConnectionBoundaryTests(unittest.TestCase):
         except ValueError:
             self.fail("The fixed literal Main resource must be admissible")
         pairs = (("host.cancelInvite", "cancelInviteCompleted"), ("host.retryPolicyRenewal", "policyRenewalCompleted"),
-                 ("host.recoverInvite", "recoverInviteCompleted"), ("host.replaceFailed", "replaceFailedCompleted"))
+                 ("host.recoverInvite", "recoverInviteCompleted"), ("host.replaceFailed", "replaceFailedCompleted"), ("host.refreshHomeAddress", "refreshHomeAddressCompleted"))
         self.assertEqual(set(protocol.commands), {command for command, _ in pairs})
         for command, code in pairs:
             good = dict(schema=2, command=command, code=code, effect="unknown", recovery="refresh")
@@ -28,7 +28,7 @@ class ConnectionBoundaryTests(unittest.TestCase):
             self.assertEqual(actual, good)
             self.assertNotIn(command, self.protocol.commands)
             for changes in (dict(schema=True), dict(schema="2"), dict(code="enableCompleted"),
-                            dict(command="host.refreshHomeAddress"), dict(effect="confirmed"), dict(extra="synthetic")):
+                            dict(command="host.unsupportedAction"), dict(effect="confirmed"), dict(extra="synthetic")):
                 with self.subTest(command=command, changes=changes), self.assertRaises(ValueError):
                     protocol.result(command, good | changes)
             for other, _ in pairs:
@@ -42,6 +42,11 @@ class ConnectionBoundaryTests(unittest.TestCase):
                             dict(message="SYNTHETIC_PRIVATE_CANARY")):
                 with self.assertRaises(ValueError):
                     protocol.error(good | changes)
+        rollback = dict(code="lifecycleFailed", category="rolled_back", effect="unknown", recovery="nativeRecovery")
+        self.assertEqual(protocol.error(rollback, "host.refreshHomeAddress"), rollback)
+        for command, _ in pairs:
+            if command != "host.refreshHomeAddress":
+                with self.assertRaises(ValueError): protocol.error(rollback, command)
         for value in (None, [], {"schema": 2}, {"target": "synthetic"}):
             with self.assertRaises(ValueError):
                 protocol.validate(value, protocol.commands["host.cancelInvite"]["args"])
@@ -53,7 +58,7 @@ class ConnectionBoundaryTests(unittest.TestCase):
         resource.write_bytes(original)
         MainHostProtocol(resource)
         corrupt = json.loads(original)
-        corrupt["mainHostCommands"]["host.refreshHomeAddress"] = corrupt["mainHostCommands"]["host.cancelInvite"]
+        corrupt["mainHostCommands"]["host.unsupportedAction"] = corrupt["mainHostCommands"]["host.cancelInvite"]
         unsupported = json.loads(original)
         unsupported["$defs"]["mainHostActionResult"]["if"] = {}
         open_result = json.loads(original)
