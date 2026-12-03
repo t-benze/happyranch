@@ -22,6 +22,15 @@ from contextlib import redirect_stdout, redirect_stderr
 import hashlib
 import io
 
+# Clause (a): keep the exact pre-pending fresh layout as a named compatibility
+# input for the same existing selectors. Only test-side creation is replaced.
+pr2_classic = '--pr2-classic' in sys.argv
+if pr2_classic:
+    assert len(sys.argv) == 3 and sys.argv[1] == '--pr2-classic'
+    sys.argv.remove('--pr2-classic')
+    from scripts.workflow_pending_layout_cases import _classic_fixture
+    patch('runtime.infrastructure.workflow_schema.initialize_fresh_org_database', _classic_fixture).start()
+
 # All new fence filesystem effects, including legacy fixture loads, stay private.
 _schema_home = tempfile.TemporaryDirectory(prefix="workflow-schema-home-")
 os.environ["HAPPYRANCH_DAEMON_HOME"] = str(Path(_schema_home.name).resolve())
@@ -160,6 +169,12 @@ S5_CASES = ('batch_all_or_none', 'source_outer_all_runs', 'hold_A_run_B', 'retur
     'settlement_unknown', 'settlement_success_cancel')
 s5_case = None
 pr2_baseline_case = None
+pr2_layout_case = None
+if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-layout='):
+    pr2_layout_case = sys.argv[1].split('=', 1)[1]
+    assert pr2_layout_case in ('compatibility', 'triggers', 'rollback', 'corruption', 'readers', 'plans', 'metadata-limit')
+    s5_case = 'pr2-layout'
+    sys.argv[1:] = ['--assignments']
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-baseline='):
     pr2_baseline_case = sys.argv[1].split('=', 1)[1]
     assert pr2_baseline_case in ('meters', 'smoke', 'matrix', 'cap', 'notifications', 'notifications-smoke')
@@ -676,8 +691,13 @@ def storage_snapshot(conn):
         for kind, table, _, _ in schema:
             if kind == 'table':
                 quoted = '"' + table.replace('"', '""') + '"'
+                # Clause (a): the new key-only work list has no rowid. All old
+                # tables retain the exact original rowid + typed-cell snapshot.
+                query = ('SELECT * FROM ' + quoted + ' ORDER BY initiator_task_id,notification_id'
+                         if table == 'workflow_seq_pending' else
+                         'SELECT _rowid_,* FROM ' + quoted + ' ORDER BY _rowid_')
                 rows = tuple(tuple((type(value).__name__, value) for value in row)
-                             for row in cursor.execute('SELECT _rowid_,* FROM ' + quoted + ' ORDER BY _rowid_'))
+                             for row in cursor.execute(query))
                 tables[table] = (len(rows), rows)
         return schema, tables
     finally:
@@ -4320,6 +4340,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     if pr2_baseline_case is not None:
         from scripts.workflow_run_baseline import run_baseline
         run_baseline(globals(), pr2_baseline_case)
+        raise SystemExit(0)
+
+    if pr2_layout_case is not None:
+        from scripts.workflow_pending_layout_cases import run_layout_cases
+        run_layout_cases(globals(), pr2_layout_case)
         raise SystemExit(0)
 
     # The P1 worker cases reuse S5's real initiator/batch fixture. Run the
@@ -9678,7 +9703,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     return original(conn,**kwargs)
                 def business():
                     tables=[r[0] for r in f.conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND (name GLOB 'workflow_seq_*' OR name IN ('tasks','task_results')) ORDER BY name")]
-                    return {table:tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in tables}
+                    return {table:tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+
+                        (' ORDER BY initiator_task_id,notification_id' if table == 'workflow_seq_pending' else ' ORDER BY rowid'))) for table in tables}
                 before=business()
                 with patch.object(owner,'read_write_history',after_insert):
                     await setup_put(f,setup_admission(first,'unit-a-rollback',5),expected=409,code='sequential_history_unverified')
@@ -10954,7 +10980,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             ('' if defect == 'missing' else ' AND version=2'), ('release/happyranch/coding',))
                         tables = [r[0] for r in f.conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
                         def inventory():
-                            return {table: tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in tables}
+                            return {table: tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+
+                                (' ORDER BY initiator_task_id,notification_id' if table == 'workflow_seq_pending' else ' ORDER BY rowid'))) for table in tables}
                         before, changes = inventory(), f.conn.total_changes
                         authority = f.org.workflow_authority
                         pointer = authority._pointer
@@ -14157,7 +14184,7 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                         db, conn = org.db, org.db._conn
                         history = read_sequential_history(conn, expected_org_slug='scratch')
                         assert history.layout.document == 'J' and history.layout.sequential and history.layout.ownership == 2 and history.layout.schema_version == 2, 'A2 route must initialize fresh combined J+Coding+sequential+ownership2'
-                        assert _layout(conn) == _canonical_sequential_layout('J', coding_extension=True, owner_indexed=True, ownership=2, schema_version=2), 'A2 route differs from independent combined reference'
+                        assert _layout(conn) == _canonical_sequential_layout('J', coding_extension=True, owner_indexed=True, ownership=2, schema_version=2, pending=not pr2_classic), 'A2 route differs from independent combined reference'
                         assert list(org.teams.teams()) == ['default']
                         manager = org.teams.manager_for_team('default')
                         assert manager.kind == 'human' and manager.principal == 'founder' and manager.workers == ()

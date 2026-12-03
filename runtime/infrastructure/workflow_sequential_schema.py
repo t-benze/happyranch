@@ -374,6 +374,44 @@ CREATE TRIGGER workflow_seq_node_counters_monotonic BEFORE UPDATE ON workflow_se
 """
 
 
+# A second exact layout within marker 2. Existing tables and the marker's CHECK
+# are frozen; this suffix is installed only by fresh creation or offline migration,
+# after ownership exists. It is never applied by an installed-layout reader.
+SEQUENTIAL_PENDING_OBJECTS = frozenset((
+    'workflow_seq_pending', 'workflow_seq_pending_inbox_insert',
+    'workflow_seq_pending_consumption_insert', 'workflow_seq_unfinished_org',
+    'workflow_seq_unfinished_source', 'workflow_seq_evidence_run',
+    'workflow_seq_outputs_run', 'workflow_seq_outbox_run', 'workflow_seq_inbox_run',
+    'workflow_seq_retained_owners',
+))
+
+CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL = """\
+CREATE TABLE workflow_seq_pending (
+  initiator_task_id TEXT NOT NULL,
+  notification_id TEXT NOT NULL,
+  PRIMARY KEY(initiator_task_id,notification_id),
+  FOREIGN KEY(initiator_task_id,notification_id)
+    REFERENCES workflow_seq_inbox(initiator_task_id,notification_id)
+) WITHOUT ROWID;
+CREATE TRIGGER workflow_seq_pending_inbox_insert AFTER INSERT ON workflow_seq_inbox BEGIN
+  INSERT INTO workflow_seq_pending(initiator_task_id,notification_id)
+    VALUES (NEW.initiator_task_id,NEW.notification_id);
+END;
+CREATE TRIGGER workflow_seq_pending_consumption_insert AFTER INSERT ON workflow_seq_consumed_notifications BEGIN
+  DELETE FROM workflow_seq_pending
+    WHERE initiator_task_id=NEW.initiator_task_id AND notification_id=NEW.notification_id;
+  SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'sequential pending key missing') END;
+END;
+CREATE INDEX workflow_seq_unfinished_org ON workflow_seq_runs(org_slug,id) WHERE state IN ('running','held');
+CREATE INDEX workflow_seq_unfinished_source ON workflow_seq_runs(source_task_id) WHERE state IN ('running','held');
+CREATE INDEX workflow_seq_evidence_run ON workflow_seq_evidence(run_id);
+CREATE INDEX workflow_seq_outputs_run ON workflow_seq_outputs(run_id);
+CREATE INDEX workflow_seq_outbox_run ON workflow_seq_outbox(run_id);
+CREATE INDEX workflow_seq_inbox_run ON workflow_seq_inbox(run_id);
+CREATE INDEX workflow_seq_retained_owners ON workflow_task_ownership(kind,task_id) WHERE version=1 AND kind!='legacy';
+"""
+
+
 def sequential_ddl(version: int) -> str:
     """Finite reviewed reference selection, never candidate-derived DDL."""
     if type(version) is not int or version != 2:
@@ -381,6 +419,6 @@ def sequential_ddl(version: int) -> str:
     return CANONICAL_WORKFLOW_SEQUENTIAL_V2_DDL
 
 
-def sequential_tables(version: int) -> tuple[str, ...]:
+def sequential_tables(version: int, *, pending: bool = False) -> tuple[str, ...]:
     sequential_ddl(version)
-    return SEQUENTIAL_V2_TABLES
+    return SEQUENTIAL_V2_TABLES + (('workflow_seq_pending',) if pending else ())

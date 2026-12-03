@@ -458,6 +458,12 @@ def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict,
             expected_consumed.add((row['initiator_task_id'], key, row['session_id'], row['id']))
     _require({tuple(row[key] for key in ('initiator_task_id', 'notification_id', 'session_id', 'receipt_id'))
         for row in data['workflow_seq_consumed_notifications']} == expected_consumed, 'initiator_consumption_conflict')
+    if 'workflow_seq_pending' in data:
+        budget.work(len(data['workflow_seq_pending']) + len(data['workflow_seq_inbox']) + len(expected_consumed))
+        pending = {(row['initiator_task_id'], row['notification_id']) for row in data['workflow_seq_pending']}
+        inbox = {(row['initiator_task_id'], row['notification_id']) for row in data['workflow_seq_inbox']}
+        consumed = {(task, notification) for task, notification, _, _ in expected_consumed}
+        _require(pending == inbox - consumed, 'initiator_pending_conflict')
 
 
 def validate_source_outer(conn: sqlite3.Connection, run: dict, rows: list[dict], budget: _ReadBudget) -> None:

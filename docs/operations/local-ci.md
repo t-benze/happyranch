@@ -1546,6 +1546,36 @@ comparison; its successful capacity gate moves to I2. All caps/checks remain.
 
 ### S9 reader parity keepers
 
+PR2 stage 2A uses the existing private schema venue on Python 3.14:
+
+```bash
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=compatibility
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=triggers
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=rollback
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=corruption
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=readers
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=plans
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=metadata-limit
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-classic --fresh-catalog=registration
+```
+
+`--pr2-classic` selects the frozen pre-pending creation input for the same
+existing selector; it changes no production reader. Canonical fresh assertions
+compare the corresponding complete independent reference, and snapshots retain
+all typed cells with the pending composite key in place of its nonexistent
+rowid. Compatibility compares genuine old/new business answers and retained
+operational refusals, with no automatic upgrade. Corruption checks missing/extra/
+altered objects and both key differences, including one missing plus one extra
+key at equal counts. Plans record exact VM steps and projected bytes at several
+sizes, positive and empty compatibility answers and sparse/empty pending answers
+through 100,000 notifications. Bulk rows are SQL-valid query inputs only, never
+passed to replay, operations or load. They do not prove flat operation cost.
+`metadata-limit` diagnoses the baseline's separate finished-history refusal with
+the original failed allowance/callers; it does not change a gate or declare its
+fixture's observed run count a product contract.
+Use a durable job for the complete final selector union and local CI; no full
+schema, retired Python unit suite or ad hoc Product E2E run is authorized here.
+
 Use the existing commands, with frozen Python3.14:
 
 ```bash

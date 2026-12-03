@@ -40,6 +40,15 @@ migration warning. Existing backups, evidence, dormant old tables and bundled
 Coding v1 seeds remain untouched. Positively fresh org creation remains direct
 schema2, with current definition-only bundled-preset registration.
 
+PR2 stage 2A extends fresh schema2 with the exact pending-notification/index
+suffix described in the [current storage contract](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
+The marker remains 2; a separate recognized-layout field distinguishes the two
+complete shapes. Existing orgs retain their exact old shape, complete readers,
+cap and engine-1 behavior. Startup installs no suffix or native tasks index.
+Partial/extra/altered suffix objects refuse. This stage changes storage
+recognition and trigger maintenance only; per-run reading and migration remain
+separate work and this text grants no operator action.
+
 Startup diagnostics measure the full ordinary interval without upgrade-time
 subtraction; `workflow_upgrade` is no longer emitted. PR1925's pre-worker
 nonpublishing sequential settlement, publication after wiring with

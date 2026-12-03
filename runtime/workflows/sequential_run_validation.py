@@ -11,7 +11,9 @@ from typing import Any
 from collections.abc import Iterator
 
 from runtime.infrastructure.workflow_schema import _candidate_reserve, _execute_ddl, _schema_snapshot, _structure_cells
-from runtime.infrastructure.workflow_sequential_schema import sequential_ddl
+from runtime.infrastructure.workflow_sequential_schema import (
+    sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, SEQUENTIAL_PENDING_OBJECTS,
+)
 from runtime.infrastructure.workflow_sequential_ownership import (
     sequential_ownership_ddl, read_sequential_owner, sequential_binding_view_ddl,
 )
@@ -22,7 +24,7 @@ from runtime.workflows.sequential_reducer import ActiveVisit, AuthenticatedResul
 from runtime.workflows.sequential_history import (
     StorageSettings, _storage_settings, _settings_bindings, _ReadBudget, _auxiliary, _bytes, _decode, _definitions,
     _event_payload, _hashed, _native_contract, _native_rows, _parse, _record,
-    _require, _result, _selection, _sql_budget,
+    _require, _result, _selection, _sql_budget, _pending_rows,
 )
 
 
@@ -65,6 +67,10 @@ def _selected_rows(conn: sqlite3.Connection, table: str, metadata: tuple[tuple, 
     metadata = tuple(row for row in metadata if row[1] in columns)
     _require(tuple(row[1] for row in metadata) == columns, 'selected_columns_invalid')
     names = tuple(row[1] for row in metadata)
+    if table == 'workflow_seq_pending':
+        _require(names == ('initiator_task_id', 'notification_id'), 'selected_columns_invalid')
+        yield from _pending_rows(conn, budget, where=where, args=args)
+        return
     kinds = {'TEXT': 'text', 'INTEGER': 'integer', 'BLOB': 'blob'}
     allowed = tuple((kinds[row[2]],) + (() if row[3] else ('null',)) for row in metadata)
     for row in _bounded_rows(conn, table, names, allowed, budget, where=where, args=args):
@@ -93,12 +99,15 @@ def _selected_layout(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str,
     if document == 'I' and coding:
         document = 'J'
     schema_version = 2
+    pending = bool({row[1] for row in actual[0]} & SEQUENTIAL_PENDING_OBJECTS)
     expected = sqlite3.connect(':memory:')
     try:
         with _sql_budget(expected, budget):
             _execute_ddl(expected, sequential_ddl(schema_version))
             expected.execute(sequential_ownership_ddl(schema_version))
             expected.execute(sequential_binding_view_ddl(document, coding_extension=coding, schema_version=schema_version))
+            if pending:
+                _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
             reference = _selected_structure(expected, budget)[0]
             budget.work(sum(len(part) for part in actual) + sum(len(part) for part in reference))
             _require(actual == reference, 'selected_layout_mismatch')

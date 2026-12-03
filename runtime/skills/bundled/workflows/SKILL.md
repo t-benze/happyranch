@@ -268,6 +268,14 @@ select their unchanged compatibility path before mutation; refusal never causes
 fallback. Member-only capture uses the same lookup for exactly its own carrier
 and visits; source, siblings and ordinary descendants stay outside its set.
 
+PR2 stage 2A fresh org storage has a trigger-maintained, key-only pending
+notification list and query indexes, recognized as a complete second layout
+under marker 2. Installed readers accept both exact shapes; existing org startup
+never upgrades. Pending keys have no authority; immutable inbox/consumption
+receipts keep custody. This stage retains current replay, run cap and all budgets.
+Per-run reading, offline migration and cap removal are separate work. No live
+migration, deployment or restart authority follows from recognizing the layout.
+
 Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
 It is process memory only, bounded to256 run entries per org/DB object, lost
 on restart, and superseded when CAS/state/progress/active visit changes.

@@ -112,7 +112,8 @@ def _graph(conn: sqlite3.Connection, metadata: dict, task_id: str | None, budget
         if before == (len(run_ids), len(sources), len(waits)):
             break
     _require(runs.keys() == run_ids, 'orphan_history')
-    data = {table: [] for table in sequential_tables(2 if 'workflow_seq_source_wait_sets' in metadata else 1)}
+    data = {table: [] for table in sequential_tables(2 if 'workflow_seq_source_wait_sets' in metadata else 1,
+                                                  pending='workflow_seq_pending' in metadata)}
     data['workflow_seq_runs'] = list(runs.values())
     data['workflow_seq_schema_versions'] = read('workflow_seq_schema_versions', '1', ())
     if not runs and not waits:

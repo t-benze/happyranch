@@ -101,6 +101,28 @@ five-second deadline and ten-second all-org startup envelope. Selected catalog
 and fresh-creation readers keep their separately documented original contracts.
 No old operational grammar is reconstructed or accepted as empty.
 
+PR2 stage 2A adds a second exact layout under the unchanged marker `2`.
+Fresh creation includes the key-only `workflow_seq_pending` table, two inbox /
+consumption triggers, unfinished-run indexes, run-leading evidence/output/outbox/
+inbox indexes and a retained-kind ownership index. `SequentialLayout.pending`
+reports successful recognition of the complete new shape; any partial, extra or
+altered workflow object refuses. Existing tables and row meanings are unchanged.
+All installed readers recognize the old and new shapes without installing either.
+The pending primary key is `(initiator_task_id, notification_id)`, WITHOUT ROWID,
+with a composite inbox FK. Plain inbox INSERT adds a key; plain consumption INSERT
+deletes exactly one key and aborts if it is missing. Rollback includes both tables.
+Complete validation requires pending = inbox minus consumption in both directions;
+retained readers without a complete enrolled inventory check the key differences
+directly. The immutable inbox, delivery, consumption and receipt rows retain custody.
+Cutover and downgrade blockers count that immutable history; derived pending keys
+add no second obligation or blocker.
+No workflow index is added to native `tasks` by generic startup. Existing UNIQUE/
+primary keys supply engine-1 lookup and list keysets; live-child lookup can be driven
+from the bounded join ids. Stage 2A does not mount the planned indexed operation
+readers, narrow replay,
+change a budget/reservation or remove the run cap. The offline migration is a
+separate delivery; no automatic upgrade or live migration is authorized.
+
 Generic install-time physical integrity primitives and daily I1b advisory checks
 remain with their current owners; inline physical checks stay removed under
 [I2](../../specs/2026-11-14-automatic-workflow-setup.md#i2-load-and-revalidation-policy).

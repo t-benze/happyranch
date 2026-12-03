@@ -33,6 +33,7 @@ from runtime.infrastructure.workflow_sequential_ownership import (
 )
 from runtime.infrastructure.workflow_sequential_schema import (
     SEQUENTIAL_TABLES, sequential_ddl, sequential_tables,
+    CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, SEQUENTIAL_PENDING_OBJECTS,
 )
 from runtime.infrastructure.workflow_task_ownership import (
     OWNERSHIP_DDL, binding_view_ddl,
@@ -128,6 +129,7 @@ class SequentialLayout:
     ownership: int
     sequential: bool
     schema_version: int = 1
+    pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -262,6 +264,9 @@ def _rows(conn: sqlite3.Connection, table: str, metadata: tuple[tuple, ...],
     # after that match. Reuse pre-fetch typeof/length gating, never SELECT *.
     # These exact columns were acquired and matched inside this snapshot by
     # _read_layout. Reacquisition would charge the same metadata rows twice.
+    if table == 'workflow_seq_pending':
+        yield from _pending_rows(conn, budget)
+        return
     names = tuple(row[1] for row in metadata)
     kinds = {'TEXT': 'text', 'INTEGER': 'integer', 'BLOB': 'blob'}
     allowed = tuple((kinds[row[2]],) + (() if row[3] else ('null',)) for row in metadata)
@@ -269,6 +274,47 @@ def _rows(conn: sqlite3.Connection, table: str, metadata: tuple[tuple, ...],
         values = row[:len(names)]
         budget.reserve(512 + 128 * len(names))
         yield dict(zip(names, values, strict=True))
+
+
+def _pending_rows(conn: sqlite3.Connection, budget: _ReadBudget, *,
+                  where: str = '1', args: tuple = ()) -> Iterator[dict]:
+    """Keyset acquisition for the key-only WITHOUT ROWID work list.
+
+    The exact layout is already authenticated. Withhold both keys until their
+    complete storage shape and byte size fit, just as the rowid reader does.
+    Neither SQLite temporary memory nor execution time is a hard RSS bound.
+    """
+    after: tuple[str, str] | None = None
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    try:
+        while True:
+            budget.step()
+            keyset = '' if after is None else ' AND (initiator_task_id,notification_id)>(?,?)'
+            query = ("WITH candidate AS MATERIALIZED (SELECT initiator_task_id,notification_id "
+                "FROM workflow_seq_pending WHERE (" + where + ")" + keyset +
+                " ORDER BY initiator_task_id,notification_id LIMIT 1), "
+                "measured AS MATERIALIZED (SELECT *,typeof(initiator_task_id)='text' AND "
+                "typeof(notification_id)='text' AND length(CAST(initiator_task_id AS BLOB))<=1048576 "
+                "AND length(CAST(notification_id AS BLOB))<=1048576 AS shape,"
+                "length(CAST(initiator_task_id AS BLOB))+length(CAST(notification_id AS BLOB)) AS size "
+                "FROM candidate) SELECT shape,size,"
+                "CASE WHEN shape AND size<=? THEN initiator_task_id END,"
+                "CASE WHEN shape AND size<=? THEN notification_id END FROM measured")
+            cursor.execute(query, args + (() if after is None else after) +
+                           (budget.remaining_bytes, budget.remaining_bytes))
+            row = cursor.fetchone()
+            if row is None:
+                return
+            budget.candidate()
+            _require(row[0] == 1, 'identity_invalid')
+            budget.reserve(row[1])
+            _require(type(row[2]) is str and type(row[3]) is str, 'identity_invalid')
+            budget.reserve(768)
+            after = (row[2], row[3])
+            yield dict(zip(('initiator_task_id', 'notification_id'), after, strict=True))
+    finally:
+        cursor.close()
 
 
 def _native_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...],
@@ -423,7 +469,10 @@ def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
     schema_version = 2 if sequential else 1
     version2 = any(row[1] == 'workflow_task_ownership' and row[3] == companion2 for row in actual[0])
     versions = ((2,) if version2 and sequential else (1,)) if marked else (0,)
+    pending = bool(names & SEQUENTIAL_PENDING_OBJECTS)
     for ownership in versions:
+        if pending and ownership != 2:
+            continue
         reference.step()
         with _canonical_connection(document, coding_extension=coding,
                                    owner_indexed=indexed) as expected:
@@ -436,6 +485,8 @@ def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
                     expected.execute(sequential_ownership_ddl(schema_version) if ownership == 2 else OWNERSHIP_DDL)
                     expected.execute(sequential_binding_view_ddl(document, coding_extension=coding, schema_version=schema_version)
                                      if ownership == 2 else binding_view_ddl(document, coding_extension=coding))
+                if pending:
+                    _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
                 expected_structure = _candidate_structure(expected, reference)[0]
                 reference.work(sum(len(part) for part in actual) + sum(len(part) for part in expected_structure))
                 if actual == expected_structure:
@@ -443,7 +494,7 @@ def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
                     # for row reads in the SAME snapshot; the map consumes C.
                     data.reserve(128 * len(actual[1]))
                     metadata = {table: columns for table, columns, _ in actual[1]}
-                    return SequentialLayout(document, coding, indexed, ownership, sequential, schema_version), metadata
+                    return SequentialLayout(document, coding, indexed, ownership, sequential, schema_version, pending), metadata
     raise ValueError('workflow_seq_complete_layout_mismatch')
 
 
@@ -986,7 +1037,7 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
         with _sql_budget(conn, observed):
             _native_contract(conn, observed)
         with _sql_budget(conn, budget):
-            tables = sequential_tables(layout.schema_version)
+            tables = sequential_tables(layout.schema_version, pending=layout.pending)
             data = {table: list(_rows(conn, table, metadata[table], budget)) for table in tables}
             _require([tuple(row.values()) for row in data['workflow_seq_schema_versions']] == [(layout.schema_version,)],
                      'schema_marker_invalid')
