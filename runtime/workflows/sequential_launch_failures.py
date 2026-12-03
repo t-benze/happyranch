@@ -96,7 +96,9 @@ def closed_proof(conn: sqlite3.Connection, run: dict, visit: dict, budget: _Read
             'FROM task_pause_controls WHERE root_task_id=?', (MAX_JOURNAL_BYTES, current)).fetchone()
         if pause is not None:
             _require(type(pause[0]) is str, 'launch_failure_native_conflict')
-            budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
+            from runtime.workflows._read_exhaustion import journal_charge
+            with journal_charge(budget):
+                budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
             _require(not any(entry['task_id'] == visit['task_id'] for entry in decode_journal(pause[0])['entries']),
                 'launch_failure_unsettled')
         parent = conn.execute('SELECT parent_task_id FROM tasks WHERE id=?', (current,)).fetchone()

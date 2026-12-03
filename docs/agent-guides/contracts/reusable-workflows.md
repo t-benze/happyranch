@@ -947,9 +947,10 @@ both original proofs survive. Original closes shrink the journal, after which
 rediscovery and settlement accept or cancel exactly once. Both fixtures fail on
 unchanged main at missing terminal/outer rows. The larger eight-visit fixture's
 empty-journal fence still refuses; no eventual progress claim is made for it.
-The 64-visit cost comparison remains unverified. Closed-launch-failure journal
-charges still lack causal diagnostic attribution. Stage1B's remaining cause
-surfaces and targeted cancel selection are still to come and have not started.
+The 64-visit cost comparison remains unverified. Closed-launch-failure native
+absence checks attribute their existing journal reservations to
+`root_journal_exhausted` with the integer charged bytes. Stage1B's other cause
+surfaces and targeted cancel selection are still to come.
 Consumption still requires actual SID delivery; held/returned wakes and original
 receipt/result replay remain unchanged. The native start callback now stays on
 scoped validation through its initiator tail. Earlier phase timings do not

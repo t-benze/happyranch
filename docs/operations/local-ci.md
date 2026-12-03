@@ -462,8 +462,11 @@ rows, exhaustion exception, meter or constant are manufactured.
 The initial eight-visit/seven-closed-failure measurement also exhausts but its
 empty-journal fence retry remains refused; that is retained measurement, not a
 successful-retry claim. The four-visit regression keeps the successful-retry
-assertions. Closed-launch-failure journal charge attribution is still missing
-from diagnostics and belongs to Stage1B's remaining cause work.
+assertions. Closed-launch-failure native-absence reads now attribute the same
+existing charge to the journal: the genuine exhaustion reports
+`root_journal_exhausted`, with 75,370,128 journal bytes across three acquisitions.
+A cause-only regression on the preceding head reports the old
+`call_budget_exhausted`/zero value; snapshots, read set and limits are unchanged.
 The cost keeper compares identical callback bytes at one/three admitted runs,
 one/256 native entries and one/eight visits: terminal 32 statements/10,100
 expanded SQL bytes, outer 16/5,866; original visit evidence 1,729 bytes. A

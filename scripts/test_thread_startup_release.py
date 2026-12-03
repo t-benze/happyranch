@@ -4802,6 +4802,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.visit_errors, [])
                 self.assertEqual(result.producer_errors, [])
                 self.assertTrue(any('cause=' + observed['cause'] in line for line in logs.output), logs.output)
+                self.assertEqual(observed['cause'], 'root_journal_exhausted')
+                self.assertEqual(observed['journal_charge'], sum(m['native_absence_journal_charge'] for m in observed['meters']))
 
     async def test_proof_cost_ignores_admitted_siblings_and_native_journal(self) -> None:
         from runtime.models import TaskRecord
