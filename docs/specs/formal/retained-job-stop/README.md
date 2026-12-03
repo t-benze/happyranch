@@ -18,7 +18,7 @@ follows commit and is covered by the focused ASGI/SQLite cases, not this model.
 Use the pinned [TLC recipe](../task-lifecycle/README.md#run-tlc), module
 `RetainedJobStop`, with separate task-scratch metadirs. `safe.cfg` must exit 0
 for all five invariants. `unsafe.cfg` omits the final proof recheck and must
-exit 12 at `SameProofAtCommit` after source replacement. This is review evidence,
+exit 12 at `SameProofAtCommit` after proof identity changes. This is review evidence,
 not a CI lane. Actual command, runtime/jar identity and TLC output are recorded
 in the implementation PR and TASK-20462 evidence.
 
