@@ -15929,6 +15929,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
             ('complete schema', 'ALTER TABLE workflow_seq_evidence ADD COLUMN unexpected TEXT'),
             ('foreign key', "UPDATE workflow_seq_settings SET definition_id='missing'"),
         )
+        from runtime.workflows.sequential_refusals import HistoryRefusal
         refusal_codes = dict.fromkeys((name for name, _ in corruptions), 'workflow_seq_digest_invalid')
         refusal_codes.update(dict.fromkeys(('compiler pin', 'validator pin', 'interpreter pin', 'capability pin'),
                                            'workflow_seq_definition_pin_conflict'))
@@ -16107,7 +16108,10 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                                 error_type = (PauseControlError if name.startswith('Pause ') else
                                               names.NamingError if name.startswith('name ') else TeamMoveError)
                             else:
-                                error_type = ValueError
+                                # The sequential reader raises its typed refusal; these
+                                # owners and the dormant sources keep plain ValueError.
+                                error_type = (HistoryRefusal if name in sequential_names and refusal_codes[name] not in (
+                                    'workflow_seq_ownership_invalid', 'workflow_seq_complete_layout_mismatch') else ValueError)
                             assert expected[1][0] == (error_type, refusal_codes[name]), name + ' missed its semantic boundary: ' + repr(expected)
                             actual = sequential_outcome(lambda: seq_read(db))
                             assert actual == expected, name + ' corruption changed complete refusal'
