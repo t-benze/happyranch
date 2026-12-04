@@ -853,7 +853,10 @@ remain untouched.
 Each pass admits at most 8 running slots (4 per org), 4 persisted waiter slots,
 2 orgs and 64 projected metadata rows, with rotating keyset cursors and a 3:1
 waiter-priority/general job service pattern. One second stops admission of new
-work; a candidate with a positive first proof completes full history validation
+work. Discovery filters eligible task/job states in SQL before ordering and
+limiting each page, so finished history consumes no returned-row slots. The
+8 KiB job-list projection and in-Python state rechecks remain in place. A
+candidate with a positive first proof completes full history validation
 and the final proof/CAS decision even if history is slow. Unprovable rows cause
 no full producer-history read. Busy root/DB admission defers; proof envelopes
 retain their own limits. Native work is joined before database close. An exact-job registration

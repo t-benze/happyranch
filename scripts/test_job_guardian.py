@@ -746,6 +746,48 @@ asyncio.run(main())
                             self.assertEqual([sum(a['action'] == action for a in audits) for action in
                                 ('job_run_failed', 'task_resumed_from_jobs', 'session_start')], [1, 1, 1])
 
+    async def test_recovery_finished_history_does_not_consume_slots(self) -> None:
+        from runtime.daemon import jobs_runner
+        for case in ('startup', 'general', 'lost_delivery'):
+            with self.subTest(case=case):
+                async with self.retained() as (org, client, pids, ready):
+                    os.kill(pids['pid'], signal.SIGKILL)
+                    await self.reap_pid(pids['pid'])
+                    # History sorts before the live fixture in both keysets.
+                    # Insert atomically through the existing private row owners.
+                    with org.db._lock:
+                        org.db._conn.execute('BEGIN IMMEDIATE')
+                        for number in range(2000):
+                            task_id = f'TASK-0{number:04d}'
+                            org.db._insert_task_uncommitted(TaskRecord(id=task_id,
+                                assigned_agent='worker', team='retiring', brief='Finished history',
+                                status=TaskStatus.COMPLETED))
+                            org.db._insert_job_uncommitted(JobRecord(id=f'JOB-0{number:04d}',
+                                task_id=task_id, agent_name='worker', title='Finished history',
+                                rationale='Discovery regression', script_text='true', interpreter='bash',
+                                status=JobStatus.COMPLETED, created_at='2026-11-19T00:00:00Z'))
+                        org.db._conn.commit()
+                    if case == 'general':
+                        # No priority waiter: the running-job keyset must find it.
+                        org.db.update_task('TASK-901', status=TaskStatus.COMPLETED, block_kind=None)
+                    with ExitStack() as faults:
+                        if case == 'lost_delivery':
+                            faults.enter_context(patch.object(jobs_runner, 'retry_terminal_job_waiter',
+                                side_effect=RuntimeError('synthetic first-pass delivery loss')))
+                        async with self.recovery_runtime(org, client) as runtime:
+                            await self.completed_pass(runtime)
+                            faults.close()
+                            await self.tick(runtime)
+                            self.assertEqual(org.db.get_job('JOB-901').status, JobStatus.FAILED,
+                                'finished history must not delay closure beyond the second pass')
+                            if case == 'general':
+                                self.assertEqual(runtime.prompts, [])
+                                self.assertEqual(org.db.get_task('TASK-901').status, TaskStatus.COMPLETED)
+                            else:
+                                await self.assert_recovered(org, runtime)
+                                await self.tick(runtime)
+                                self.assertEqual(len(runtime.prompts), 1)
+
     async def test_recovery_periodic_previous_supervisor(self) -> None:
         async with self.retained() as (org, client, pids, ready):
             async with self.recovery_runtime(org, client) as runtime:

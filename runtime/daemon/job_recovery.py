@@ -55,7 +55,9 @@ class JobRecovery:
         return db.fetch_all_readonly("""SELECT id,status,block_kind,cancelled_at,
             CASE WHEN length(CAST(blocked_on_job_ids AS BLOB))<=8192
                 THEN blocked_on_job_ids END AS jobs
-            FROM tasks WHERE id>? ORDER BY id LIMIT 1""", (cursor,))
+            FROM tasks WHERE id>? AND status='in_progress'
+                AND block_kind='blocked_on_job' AND cancelled_at IS NULL
+            ORDER BY id LIMIT 1""", (cursor,))
 
     def _next_job(self, org: Any, cursor: _Cursor, deadline: float) -> str | None:
         db = org.db
@@ -93,7 +95,7 @@ class JobRecovery:
                 return None
         if time.monotonic() >= deadline:
             return None
-        rows = db.fetch_all_readonly("SELECT id,status FROM jobs WHERE id>? ORDER BY id LIMIT 1",
+        rows = db.fetch_all_readonly("SELECT id,status FROM jobs WHERE id>? AND status='running' ORDER BY id LIMIT 1",
                                      (cursor.general,))
         if not rows:
             cursor.general = ''
