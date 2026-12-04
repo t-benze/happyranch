@@ -10,7 +10,7 @@
     "removal_condition": "Remove once KB compose is accepted for release or retired."
   },
   "task_attributes_ui": {
-    "purpose": "Show Settings › Task attributes (custom task attribute definitions management: list, create/edit, detail with version history, archive) in the web Settings sub-navigation and the desktop Settings dialog, and the Task detail › Attributes card with its value editor and history (PR7). Also gates the Tasks list attribute filters and the bounded root-task export dialog.",
+    "purpose": "Show Settings › Task attributes (custom task attribute definitions management: list, create/edit, detail with version history, archive) in the web Settings sub-navigation and the desktop Settings dialog, and the Task detail › Attributes card with its value editor and history (PR7). Also gates the Tasks list attribute filters.",
     "owner": "engineering_manager",
     "removal_condition": "Remove after the founder confirms v1 release acceptance."
   }

@@ -8,6 +8,38 @@ or merge gate is added.
 
 New risky lifecycle changes must update a model per the [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md).
 
+## Terminal-source targeted layout selection (TASK-20503)
+
+`TerminalSourceLayout.tla` models a terminal source with a Held run, a fixed
+failed-visit proof and an independently unknown source owner. The unrelated
+complete audit history exceeds its original allowance. A periodic tick may
+close recognized F+Coding/J only after membership, native-row and point-stop
+foreign-child checks; it atomically closes the carrier and emits one event.
+Replay leaves state unchanged. Unsupported layouts remain complete-only and
+exhaustion has a typed diagnostic. No action reconstructs a proof or clears the
+unknown source owner. `ClosesSupported` assumes fair periodic ticks, valid kept
+proofs and checks, with no additional authority/storage refusal; it is not an
+unconditional production liveness claim.
+
+Mapping: `Targeted` → `select_cancel`/`select_original` after exact layout
+recognition; `Tick` → the periodic `WorkflowContinuation.rediscover` →
+terminal-source fence transaction; `TypedRefusal` → completion-audit exhaustion
+propagation. Python fixtures additionally observe actual rows, audit cause,
+rollback, original unknown journals and private live-copy deltas.
+
+Pinned TLC2.19 / Java21.0.13.1, 2026-12-04 Asia/Shanghai:
+
+| Configuration | Exit | Generated / distinct | Result |
+| --- | --- | --- | --- |
+| `terminal-source-layout.cfg` | 0 | 144 / 96 | Atomic closure, fail-closed checks, unknown/proof retention, one event, typed cause and supported-layout liveness |
+| `terminal-source-layout-bug.cfg` | 13 expected | 144 / 96 | Old J-only gate leaves a valid F+Coding run Held forever |
+| `terminal-source-layout-cause-bug.cfg` | 12 expected | 81 / 81 | Swallowed exhaustion violates `TypedRefusal` |
+
+Use the pinned TLC recipe below with module `TerminalSourceLayout`. These are
+finite abstraction results, not proof of SQLite execution, native cleanup or
+production deployment; no CI gate is added. Author receipts are in
+`dev_agent/output/TASK-20503/terminal-source-layout*.log`.
+
 ## Independent sequential visit proofs (PR1 Stage1A)
 
 `SequentialProof.tla` composes the original visit lifecycle with

@@ -5986,3 +5986,18 @@ Running cancellation also pins progress and unbound visit state before overwrite
 D26 updates only the source sibling-event assertions under clause(c); each
 now checks that the sibling's own next cancel still refuses unchanged. Classic
 layout keeps the former source refusal. No capacity selector changes.
+
+TASK-20503 terminal-source layout regression uses the existing private schema-shell
+venue (focused only, no providers, network or real systemd):
+
+```sh
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=terminal_layout
+```
+
+It covers F+Coding and J periodic terminal-source closure after a consumed Held
+notification, a completed ordinary child, a failed first visit and an unclosed
+source preparation. An unrelated admitted start with a large native summary
+exhausts the unchanged complete-reader allowance. Membership damage and native
+row drift roll back; a point stop refuses a live foreign child. Replay preserves
+the original unknown journal and proofs. Completion-audit exhaustion retains its
+causal meter for both complete and absence-reader callers.

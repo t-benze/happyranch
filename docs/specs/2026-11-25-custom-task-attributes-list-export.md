@@ -17,6 +17,10 @@ job for real-process proof; unavailable proof is NOT RUN with a reason.
 Q4 records pre-implementation manager acceptance. No schema, decision-model,
 permission/authentication, audit, scoring or web UI change belongs to PR5.
 
+Update 2026-12-04 (Founder, THR-404): the web "Export matching tasks" button
+added later by PR8, and its TypeScript client, were removed. The HTTP export
+route and CLI export in this contract remain unchanged.
+
 ## HTTP filter grammar
 
 Paths have prefix `/api/v1/orgs/{slug}`. Both `GET /tasks/roots` and

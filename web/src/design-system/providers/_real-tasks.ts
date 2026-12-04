@@ -10,7 +10,6 @@ import { useParams } from 'react-router-dom';
 import { ApiError, subscribeSSE, tasks as tasksApi } from '@/lib/api';
 import type { TaskEvent } from '@/lib/api/types';
 import type { AttributeFilter } from '@/lib/api/taskRootsFilters';
-import { exportTaskRoots, type TaskRootsExportParams } from '@/lib/api/taskRootsExport';
 import type {
   CancelTaskArgs,
   CancelTaskResult,
@@ -327,14 +326,6 @@ function useTasksListStreams(
   return useMemo(() => ({ ordinary: ordinaryStreams, attention }), [ordinaryStreams, attention]);
 }
 
-function useTaskRootsExport() {
-  const slug = useRealOrgSlug();
-  return useCallback(
-    (params: TaskRootsExportParams, signal?: AbortSignal) => exportTaskRoots(slug, params, signal),
-    [slug],
-  );
-}
-
 function useTask(taskId: string | undefined) {
   const slug = useRealOrgSlug();
   return useQuery({
@@ -480,7 +471,6 @@ export const realTasksApi: TasksApi = {
   useTasksRoots,
   useTasksRootsInfinite,
   useTasksListStreams,
-  useTaskRootsExport,
   useTask: useTask as TasksApi['useTask'],
   useTaskRecall: useTaskRecall as TasksApi['useTaskRecall'],
   useTaskTailSSE,
