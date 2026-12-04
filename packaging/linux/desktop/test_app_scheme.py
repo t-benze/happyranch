@@ -10,6 +10,8 @@ import unittest
 import errno
 import hashlib
 import json
+import os
+import stat
 import socket
 import struct
 import time
@@ -385,6 +387,8 @@ class AttachmentTests(unittest.TestCase):
                 with self.assertRaises(attachments.AttachmentError):
                     reader.read(0, bad)
 
+        self._reader_pins_target_before_first_slice_and_between_slices()
+
     def test_connector_repeated_close_is_attachment_only_and_framing_stays_strict(self):
         self.mode = "connectorClose"
         self.assertEqual(self.reader(remote=True).read(0, 3), b"aaa")
@@ -473,18 +477,350 @@ class AttachmentTests(unittest.TestCase):
         consent = attachments.destination_identity(self.destination)
         self.assertEqual(self.run_save(consent=consent)["result"], "saved")
         self.assert_clean(self.data)
+        self._exchange_preserves_concurrent_destination_and_in_place_edits()
 
     def test_partial_identity_and_filename_sanitization(self):
         partial = attachments.OwnedPartial(self.destination, None)
         temporary = Path(self.scratch.name) / partial.partial
         temporary.unlink()
         temporary.write_bytes(b"foreign file")
-        partial.close()
+        try:
+            partial.close()
+        except attachments.AttachmentError as error:
+            self.assertEqual(str(error), "cleanupUncertain")
         self.assertTrue(temporary.exists(), "cleanup must retain a foreign replacement inode")
         self.assertEqual(temporary.read_bytes(), b"foreign file")
         temporary.unlink()
         self.assertEqual(attachments.safe_name("../bad\\name\x00\n"), "_bad_name__")
         self.assertLessEqual(len(attachments.safe_name("文" * 200).encode()), 200)
+        self._cleanup_moves_before_verifying_ownership()
+
+    def _cleanup_moves_before_verifying_ownership(self):
+        partial = attachments.OwnedPartial(self.destination, None)
+        root = Path(self.scratch.name)
+        temporary = root / partial.partial
+        real_unlink = os.unlink
+        real_rename = getattr(attachments, "rename_entry", None)
+        injected = False
+        def replace_source():
+            nonlocal injected
+            if not injected:
+                injected = True
+                os.rename(temporary, root / "owned-preserved")
+                temporary.write_bytes(b"foreign update")
+        def unlink(name, **kwargs):
+            if name == partial.partial:
+                replace_source()
+            return real_unlink(name, **kwargs)
+        def rename(directory, source, destination, flags):
+            if source == partial.partial:
+                replace_source()
+            return real_rename(directory, source, destination, flags)
+        with patch.object(attachments.os, "unlink", unlink), patch.object(attachments, "rename_entry", rename, create=True):
+            try:
+                partial.close()
+            except attachments.AttachmentError as error:
+                self.assertEqual(str(error), "cleanupUncertain")
+        self.assertTrue(injected)
+        self.assertIn(b"foreign update", [p.read_bytes() for p in root.iterdir()])
+
+    def test_publication_verifies_moved_source(self):
+        self.data = b"verified attachment"
+        root = Path(self.scratch.name)
+        real_stat = os.stat
+        real_rename = getattr(attachments, "rename_entry", None)
+        replaced = False
+        def replace_source(name):
+            nonlocal replaced
+            if not replaced:
+                replaced = True
+                os.rename(root / name, root / "owned-preserved")
+                (root / name).write_bytes(b"short foreign")
+        def old_stat(name, **kwargs):
+            info = real_stat(name, **kwargs)
+            if real_rename is None and isinstance(name, str) and name.startswith(".happyranch-save-"):
+                replace_source(name)
+            return info
+        def rename(directory, source, destination, flags):
+            if destination == "saved.bin":
+                replace_source(source)
+            return real_rename(directory, source, destination, flags)
+        with patch.object(attachments.os, "stat", old_stat), patch.object(attachments, "rename_entry", rename, create=True):
+            result = self.run_save()
+        self.assertTrue(replaced)
+        self.assertNotEqual(result["result"], "saved")
+        self.assertIn(b"short foreign", [p.read_bytes() for p in root.iterdir()])
+        self.assertFalse(Path(self.destination).exists())
+
+    def _exchange_preserves_concurrent_destination_and_in_place_edits(self):
+        root = Path(self.scratch.name)
+        for event in ("replace", "inPlace", "replaceAgain"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory(dir=root) as case:
+                self.destination = str(Path(case) / "saved.bin")
+                destination = Path(self.destination)
+                destination.write_bytes(b"consented")
+                consent = attachments.destination_identity(self.destination)
+                real_replace = os.replace
+                real_rename = getattr(attachments, "rename_entry", None)
+                swaps = 0
+                def change():
+                    if event == "inPlace":
+                        destination.write_bytes(b"unconsented in-place edit")
+                    else:
+                        update = Path(case) / "update"
+                        update.write_bytes(b"unconsented replacement")
+                        real_replace(update, destination)
+                def replace(source, target, **kwargs):
+                    change()
+                    return real_replace(source, target, **kwargs)
+                def rename(directory, source, target, flags):
+                    nonlocal swaps
+                    if target == "saved.bin" and flags == 2:
+                        swaps += 1
+                        if swaps == 1:
+                            change()
+                        elif event == "replaceAgain":
+                            update = Path(case) / "third"
+                            update.write_bytes(b"second unconsented replacement")
+                            real_replace(update, destination)
+                    return real_rename(directory, source, target, flags)
+                with patch.object(attachments.os, "replace", replace), patch.object(attachments, "rename_entry", rename, create=True):
+                    result = self.run_save(consent=consent)
+                self.assertNotEqual(result["result"], "saved")
+                expected = b"unconsented in-place edit" if event == "inPlace" else b"unconsented replacement"
+                self.assertEqual(destination.read_bytes(), expected)
+                if event == "replaceAgain":
+                    self.assertEqual(result["code"], "saveUncertain")
+                    self.assertIn(b"second unconsented replacement", [p.read_bytes() for p in Path(case).iterdir()])
+                else:
+                    self.assertEqual(result["code"], "destinationChanged")
+
+    def test_unsupported_rename_refuses_before_network(self):
+        cdll = attachments.ctypes.CDLL
+        for unsupported in (1, 2):
+            with self.subTest(unsupported=unsupported), tempfile.TemporaryDirectory(dir=self.scratch.name) as case:
+                self.destination = str(Path(case) / "saved.bin")
+                actual = cdll(None, use_errno=True).renameat2
+                actual.argtypes = [attachments.ctypes.c_int, attachments.ctypes.c_char_p,
+                    attachments.ctypes.c_int, attachments.ctypes.c_char_p, attachments.ctypes.c_uint]
+                actual.restype = attachments.ctypes.c_int
+                class Unsupported:
+                    def __init__(self):
+                        def rename(*args):
+                            if args[-1] == unsupported:
+                                attachments.ctypes.set_errno(errno.EOPNOTSUPP)
+                                return -1
+                            return actual(*args)
+                        self.renameat2 = rename
+                with patch.object(attachments.ctypes, "CDLL", lambda *a, **k: Unsupported()):
+                    result = self.run_save()
+                self.assertEqual(result["code"], "filesystemUnsupported")
+                self.assertEqual(self.requests, [])
+                self.assertFalse(Path(self.destination).exists())
+                entries = list(Path(case).iterdir())
+                self.assertEqual(len(entries), 3 if unsupported == 1 else 0)
+                self.assertTrue(all(p.stat().st_size == 0 for p in entries))
+
+    def test_post_swap_errors_never_claim_saved_or_delete_foreign_files(self):
+        self.data = b"verified attachment"
+        root = Path(self.scratch.name)
+        for event in ("directorySync", "finalReplacement", "displacedReplacement"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory(dir=root) as case:
+                self.destination = str(Path(case) / "saved.bin")
+                destination = Path(self.destination)
+                destination.write_bytes(b"consented")
+                consent = attachments.destination_identity(self.destination)
+                fsync, rename = os.fsync, getattr(attachments, "rename_entry", None)
+                exchanged = False
+                def move(directory, source, target, flags):
+                    nonlocal exchanged
+                    if exchanged and flags == 1 and event == "displacedReplacement":
+                        (Path(case) / source).write_bytes(b"new user edit")
+                    result = rename(directory, source, target, flags)
+                    if flags == 2 and target == "saved.bin":
+                        exchanged = True
+                    return result
+                def sync(fd):
+                    if stat.S_ISDIR(os.fstat(fd).st_mode) and destination.read_bytes() == self.data:
+                        if event == "directorySync":
+                            raise OSError(errno.EIO, "injected directory fsync")
+                        if event == "finalReplacement":
+                            replacement = Path(case) / "replacement"
+                            replacement.write_bytes(b"new final file")
+                            os.replace(replacement, destination)
+                    return fsync(fd)
+                with patch.object(attachments.os, "fsync", sync), patch.object(attachments, "rename_entry", move, create=True):
+                    result = self.run_save(consent=consent)
+                self.assertNotEqual(result["result"], "saved")
+                self.assertEqual(result["code"], "cleanupUncertain" if event == "displacedReplacement" else "saveUncertain")
+                self.assertEqual(destination.read_bytes(), b"new final file" if event == "finalReplacement" else self.data)
+                if event == "displacedReplacement":
+                    self.assertIn(b"new user edit", [p.read_bytes() for p in Path(case).iterdir()])
+
+    def _reader_pins_target_before_first_slice_and_between_slices(self):
+        for remote in (False, True):
+            for after_first in (False, True):
+                for change in ("reset", "endpoint"):
+                    with self.subTest(remote=remote, after_first=after_first, change=change):
+                        reader = self.reader(remote)
+                        if after_first:
+                            reader.read(0, 1)
+                        before = len(self.requests)
+                        if change == "reset":
+                            reader.target.reset()
+                        elif remote:
+                            reader.target.session = self.target(True).session
+                        else:
+                            reader.target.port = self.server.server_port + 1
+                        with self.assertRaisesRegex(attachments.AttachmentError, "targetChanged"):
+                            reader.read(1 if after_first else 0, 1)
+                        self.assertEqual(len(self.requests), before)
+
+    def test_publish_cancel_ordering_and_directory_io(self):
+        self.data = b"verified attachment"
+        real_fsync = os.fsync
+        for after_publish in (False, True):
+            with self.subTest(after_publish=after_publish):
+                reader = self.reader()
+                entered, release = threading.Event(), threading.Event()
+                results = []
+                def fsync(fd):
+                    if stat.S_ISDIR(os.fstat(fd).st_mode) and after_publish and Path(self.destination).exists():
+                        entered.set()
+                        self.assertTrue(release.wait(2))
+                    elif not stat.S_ISDIR(os.fstat(fd).st_mode) and not after_publish:
+                        reader.cancel()
+                    return real_fsync(fd)
+                with patch.object(attachments.os, "fsync", fsync):
+                    worker = threading.Thread(target=lambda: results.append(self.run_save(reader)))
+                    worker.start()
+                    try:
+                        if after_publish:
+                            self.assertTrue(entered.wait(2))
+                            cancelled = threading.Event()
+                            cancel = threading.Thread(target=lambda: (reader.cancel(), cancelled.set()))
+                            cancel.start()
+                            try:
+                                self.assertTrue(cancelled.wait(.2), "cancel must not wait for directory I/O")
+                            finally:
+                                release.set()
+                                cancel.join(2)
+                    finally:
+                        release.set()
+                        worker.join(3)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(results[0]["result"], "saved" if after_publish else "cancelled")
+                self.assert_clean(self.data if after_publish else None)
+                if after_publish:
+                    Path(self.destination).unlink()
+
+    def test_busy_retry_deadline_covers_headers_and_body(self):
+        base = self.server.RequestHandlerClass
+        for remote in (False, True):
+            for stage in ("headers", "body"):
+                with self.subTest(remote=remote, stage=stage):
+                    self.data, self.mode = b"x", "429once"
+                    done, release = threading.Event(), threading.Event()
+                    class Handler(base):
+                        def handle_request(inner):
+                            if "/attachments/" not in inner.path or self.mode == "429once":
+                                return super().handle_request()
+                            try:
+                                if stage == "headers":
+                                    release.wait(.5)
+                                    return super().handle_request()
+                                inner.send_response(206)
+                                inner.send_header("Content-Length", "1")
+                                inner.send_header("Content-Range", "bytes 0-0/1")
+                                inner.send_header("ETag", '\"sha256-' + hashlib.sha256(b"x").hexdigest() + '\"')
+                                inner.end_headers()
+                                release.wait(.5)
+                                inner.wfile.write(b"x")
+                            finally:
+                                done.set()
+                    self.server.RequestHandlerClass = Handler
+                    try:
+                        with patch.object(attachments, "BUSY_SECONDS", 1.2):
+                            with self.assertRaisesRegex(attachments.AttachmentError, "busy"):
+                                self.reader(remote).read(0, 1)
+                    finally:
+                        release.set()
+                        self.assertTrue(done.wait(1))
+        self.server.RequestHandlerClass = base
+
+    def test_first_attempt_deadline_and_cancel_cover_bootstrap_and_connect(self):
+        for stage in ("bootstrap", "connect"):
+            for cancel in (False, True):
+                with self.subTest(stage=stage, cancel=cancel):
+                    reader = self.reader()
+                    reader.target.bootstrap()
+                    entered, release = threading.Event(), threading.Event()
+                    errors = []
+                    connection = reader.target.connection
+                    def delayed_connection():
+                        result = connection()
+                        connect = result.connect
+                        def delayed_connect():
+                            entered.set()
+                            release.wait(1)
+                            return connect()
+                        result.connect = delayed_connect
+                        return result
+                    def read():
+                        try:
+                            reader.read(0, 1)
+                        except attachments.AttachmentError as error:
+                            errors.append(str(error))
+                    before = len(self.requests)
+                    if stage == "bootstrap":
+                        reader.target._lock.acquire()
+                    with patch.object(attachments, "HEADER_TIMEOUT", .12), patch.object(reader.target, "connection", delayed_connection):
+                        worker = threading.Thread(target=read)
+                        worker.start()
+                        try:
+                            if stage == "connect":
+                                self.assertTrue(entered.wait(1))
+                            if cancel:
+                                reader.cancel()
+                            time.sleep(.18)
+                        finally:
+                            release.set()
+                            if stage == "bootstrap":
+                                reader.target._lock.release()
+                            worker.join(2)
+                    self.assertFalse(worker.is_alive())
+                    self.assertEqual(errors, ["cancelled" if cancel else "connectionLost"])
+                    self.assertEqual(len(self.requests), before)
+
+    def _busy_deadline_covers_contended_admission(self):
+        self.data, self.mode = b"x", "429once"
+        reader = self.reader()
+        reader.target.bootstrap()
+        before = len(self.requests)
+        base = self.server.RequestHandlerClass
+        holding = threading.Event()
+        workers = []
+        class Handler(base):
+            def handle_request(inner):
+                if "/attachments/" in inner.path and self.mode == "429once":
+                    def hold():
+                        with reader.target._lock:
+                            holding.set()
+                            time.sleep(1.5)
+                    worker = threading.Thread(target=hold)
+                    workers.append(worker)
+                    worker.start()
+                    self.assertTrue(holding.wait(1))
+                return super().handle_request()
+        self.server.RequestHandlerClass = Handler
+        try:
+            with patch.object(attachments, "BUSY_SECONDS", 1.2):
+                with self.assertRaisesRegex(attachments.AttachmentError, "busy"):
+                    reader.read(0, 1)
+            self.assertEqual(len([p for p, _, _ in self.requests[before:] if "/attachments/" in p]), 1)
+        finally:
+            for worker in workers:
+                worker.join(2)
 
     def test_busy_retry_bounds_and_connection_unsuitable(self):
         for remote in (False, True):
@@ -505,6 +841,8 @@ class AttachmentTests(unittest.TestCase):
                         self.assertEqual(count, 4 if mode in ("429", "503") else 1)
                         self.assert_clean()
                     self.assertLess(time.monotonic() - began, 15)
+
+        self._busy_deadline_covers_contended_admission()
 
     def test_four_process_wide_read_slots_and_cancel_stalled_headers(self):
         self.mode = "stall"

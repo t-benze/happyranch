@@ -713,6 +713,9 @@ class AppScheme:
                 if self.status_stop is not None:
                     self.status_stop.set()
                 self.status_refresh = None
+                active_save = self.attachment_saves.active
+                if active_save is not None and active_save["reader"].target is local:
+                    self.attachment_saves.retire("targetChanged")
                 if local is not None:
                     local.reset()
                 for transfer in self.transfers.values():

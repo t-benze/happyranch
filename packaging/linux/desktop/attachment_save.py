@@ -28,13 +28,19 @@ class SaveBridge:
         self.seen: set[str] = set()
 
     def retire(self, reason: str) -> None:
-        self.subscribed = False
-        self.seen.clear()
-        if self.active is not None:
-            self.active["ownership"]["retired"] = True
-            self.active["reader"].cancel(reason)
-        if self.dialog is not None:
-            self.dialog.response(self.app.Gtk.ResponseType.CANCEL)
+        with self.app.target_lock:
+            self.subscribed = False
+            self.seen.clear()
+            if self.active is not None:
+                self.active["ownership"]["retired"] = True
+                self.active["reader"].cancel(reason)
+            dialog = self.dialog
+        if dialog is not None:
+            def dismiss() -> bool:
+                if self.dialog is dialog:
+                    dialog.response(self.app.Gtk.ResponseType.CANCEL)
+                return False
+            self.app.GLib.idle_add(dismiss)
 
     def command(self, item: dict, value: object, reply: object, parse: object) -> None:
         app = self.app
@@ -134,13 +140,12 @@ class SaveBridge:
                 finish({"result": "cancelled" if reason == "cancelled" else "failed",
                         "code": reason, "bytes": 0, "total": None})
                 return
-            try:
-                consent = _transfer.destination_identity(destination)
-            except (OSError, _transfer.AttachmentError):
-                finish({"result": "failed", "code": "destinationChanged", "bytes": 0, "total": None})
-                return
             def work() -> None:
-                result = _transfer.save(reader, destination, consent, empty=args["sizeBytes"] == 0, progress=progress)
+                try:
+                    consent = _transfer.destination_identity(destination)
+                    result = _transfer.save(reader, destination, consent, empty=args["sizeBytes"] == 0, progress=progress)
+                except (OSError, _transfer.AttachmentError):
+                    result = {"result": "failed", "code": "destinationChanged", "bytes": 0, "total": None}
                 app.GLib.idle_add(finish, result)
             # Process shutdown must let the interrupted worker remove its owned
             # partial. It is never abandoned as a daemon thread.

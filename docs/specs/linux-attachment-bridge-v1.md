@@ -40,28 +40,64 @@ Terminal codes are closed: `cancelled`, `targetChanged`, `documentChanged`, `app
 `ownerChanged`, `busy`, `connectionUnsuitable`, `authenticationRequired`, `accessDenied`,
 `notFound`, `rangeNotSatisfiable`, `invalidRequest`, `invalidResponse`, `sourceChanged`,
 `incompleteBody`, `connectionLost`, `destinationChanged`, `diskFull`, `saveFailed`,
-`saveUncertain`, `cleanupUncertain`; successful Save alone has null code. `busy` means four
-attempts or 15 seconds exhausted; `connectionUnsuitable` means the connector's fixed 502 and
-must not loop. A post-rename directory-sync failure is `saveUncertain`: bytes may be visible,
-but durability was not confirmed, and the destination is never deleted as cleanup.
+`saveUncertain`, `cleanupUncertain`, `filesystemUnsupported`; successful Save alone has null
+code. `busy` means four attempts or 15 seconds exhausted; `connectionUnsuitable` means the
+connector's fixed 502 and must not loop. `filesystemUnsupported` means this Save's own empty sibling probes could not
+exercise both Linux renameat2 NOREPLACE and EXCHANGE before the first GET; there is no overwrite fallback.
+Probe disposal uses the same ownership helper, so unsupported NOREPLACE can leave empty
+random siblings rather than risk deleting an uncertain entry. A post-swap directory-sync
+failure is `saveUncertain` even when the verified final inode is visible: durability is unknown.
+`destinationChanged` means publication was refused or a verified rollback restored the
+concurrently changed destination. `cleanupUncertain` preserves an unproven entry at its old
+or random quarantine name. A second replacement during rollback is `saveUncertain`; every
+remaining entry is kept and no deletion follows that ambiguous exchange.
 
 ## Ownership and ending a Save
 
 Closing a viewer, unsubscribing progress or cancelling a candidate target does not stop Save.
-Explicit Save cancel, a committed target replacement (including disconnect/local service
-replacement), document navigation/reload/integrity retirement, web-process termination,
-document load failure, or app/view close ends it. Access/source/network/disk/validation failure
-also ends it. Target replacement never changes the reader's captured target or replays it.
+Before publishing, explicit Save cancel, committed target replacement (including disconnect/
+local service replacement), document navigation/reload/integrity retirement, web-process
+termination, document load failure, or app/view close ends it. Access/source/network/disk/
+validation failure also ends it. Target replacement never changes the reader's captured target or replays it.
 The same still-admitted Main document receives its one terminal target-change result, with no
 retired progress. Navigation and close discard old-document callbacks; the existing pagehide
 bridge rejection reports retirement, never successful Save. A non-daemon native worker must
-finish owned partial cleanup during process shutdown.
+finish publication or owned partial cleanup during process shutdown; the GTK window never joins it.
+
+The chooser callback starts a worker; its first filesystem operation captures the destination
+consent snapshot. All filesystem and network work runs outside target_lock and other locks
+GTK synchronously acquires. After validated writes/hash/file fsync, `begin_publish()` checks
+ownership/cancel and enters publishing under target_lock, then releases it before any rename
+or directory fsync. If cancellation wins that state transition, no publication occurs. If
+publishing wins, later cancel/target switch/document/app close leaves the disk outcome to the
+worker; document/app retirement can still suppress obsolete callbacks.
+
+For an initially free name, NOREPLACE moves the partial, then the final inode must match the
+open descriptor. A foreign moved source is returned only by NOREPLACE, never deleted. For a
+consented existing file, EXCHANGE preserves the displaced entry; final descriptor identity and
+displaced device/inode/type-mode/size/mtime must both match before disposal. ctime is excluded
+because rename changes it; in-place edits after consent still fail the size/mtime comparison.
+Mismatch exchanges back and verifies both sides. Cleanup/disposal first moves an entry to a
+fresh 128-bit random name with NOREPLACE, verifies identity there, then unlinks; mismatch uses
+NOREPLACE to return it or leaves it preserved if the old name is occupied.
+Linux has no unlink-by-descriptor: a same-user process can replace the fresh unguessable name
+between its verification and unlink. This remaining window is accepted; no broader protection
+is claimed. Saved is returned only after directory fsync and a final descriptor-inode check.
 
 ## Reusable reader for P2-B and parity for P3
 
 `attachment_transfer.RangeReader(target, path, current=predicate, owner_lock=target_lock)`
 provides `read(offset, size=2097152) -> bytearray`, `read_empty()`, `cancel(reason)`, `check()`,
-and the validated `total` / `etag` properties. Offsets are random; size is 1–2,097,152.
+and the validated `total` / `etag` properties. Construction pins the target's transport epoch,
+local endpoint and remote session object, including before the first slice. Reset/readiness
+changes retire the epoch; endpoint or session replacement fails closed even without an owner
+callback. Local service interruption retires only Saves targeting that local daemon, including
+open choosers, under the ordinary transfer cancellation lock before reset/port mutation.
+Remote Saves survive unrelated local restarts. Remote ClientSession is single-use: helper,
+peer and credential are fixed at launch and stop seals dial/credential admission; reconnect
+creates a new session/target. Local 401 clears cached bearer admission for the same service
+instance and returns authenticationRequired without replay; service replacement resets epoch.
+Offsets are random; size is 1–2,097,152.
 One call per reader may run at a time. Four read slots are shared process-wide, including
 across reconstructed modules/views. Returned slices are not cached: consumers must release a
 slice before requesting the next and must include their own queues/copies in the 8 MiB budget.
@@ -83,9 +119,11 @@ representation headers (ETag, Content-Range, Content-Encoding) remain invalid. T
 applies only to exact private attachment GETs; ordinary response parsing is unchanged.
 
 Only exact 429 `attachment_stream_busy` with Retry-After 1 and 503 `attachment_reads_busy`
-retry, one second apart, at most four attempts. Retry headers/backoff share a 15-second
-deadline from the original read. The initial request retains its separate 120-second
-first-hash allowance; a busy answer arriving after the retry deadline returns busy immediately.
+retry, one second apart, at most four attempts. Retry admission/bootstrap, connect, send,
+headers, body and backoff share one absolute 15-second deadline from the original read. Expiry returns busy and forbids a later dial/send;
+header waits use only the remaining time. Both initial and retry watchers keep observing until
+the attempt ends, including before a socket exists; cancellation interrupts blocked bootstrap.
+The initial request retains its separate 120-second first-hash allowance; a busy answer arriving after the retry deadline returns busy immediately.
 401/403/404/416 and 502 `attachment_response_too_large` do not retry. Native slot exhaustion
 returns busy immediately. General remote response cap remains 128 MiB and SSE is unchanged;
 large Save consists of many independent <=2 MiB responses.

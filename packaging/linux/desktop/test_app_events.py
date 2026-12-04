@@ -70,6 +70,60 @@ class EventTests(unittest.TestCase):
         self.app.invalidate_document()
         self.assertFalse(self.app.attachment_saves.subscribed)
 
+    def test_attachment_save_local_readmission_and_remote_independence(self):
+        from test_app_scheme import AttachmentTests
+        first, second = AttachmentTests(), AttachmentTests()
+        first.setUp()
+        second.setUp()
+        self.addCleanup(first.doCleanups)
+        self.addCleanup(second.doCleanups)
+        app = self.app
+        class Dialog:
+            def __init__(self, **_kwargs):
+                pass
+            def __getattr__(self, _name):
+                return lambda *_args: None
+        app.Gtk = SimpleNamespace(FileChooserDialog=Dialog, FileChooserAction=SimpleNamespace(SAVE=1),
+                                 ResponseType=SimpleNamespace(CANCEL=0, ACCEPT=1))
+        app.view.get_toplevel = lambda: None
+        app.attachment_save_enabled = True
+        transfer = native._attachment_save._transfer
+        for remote in (False, True):
+            for before_first in (False, True):
+                with self.subTest(remote=remote, before_first=before_first), tempfile.TemporaryDirectory(dir=first.scratch.name) as case:
+                    first.destination = str(Path(case) / "saved.bin")
+                    second.requests.clear()
+                    app.attachment_saves.active = app.attachment_saves.dialog = None
+                    app.attachment_saves.seen.clear()
+                    app.daemon = first.target(remote)
+                    app.local_daemon = first.target() if remote else app.daemon
+                    args = {"version": 1, "requestId": "00000000-0000-0000-0000-000000000001",
+                            "targetGeneration": app.generation,
+                            "path": "/api/v1/orgs/test/threads/THR-1/attachments/file", "name": "file", "sizeBytes": len(first.data)}
+                    item = {"token": app.bridge_token, "command": "attachment.save", "data": json.dumps(args)}
+                    value = SimpleNamespace(is_string=lambda: True, to_string=lambda: json.dumps(item), get_context=lambda: None)
+                    app.bridge_message(app.controller, value, self.reply)
+                    self.assertEqual(self.errors, [])
+                    reader = app.attachment_saves.active["reader"]
+                    initial = app.generation
+                    def replace_service(*_args):
+                        app.local_service_changed("starting")
+                        app.local_service_changed("running", f"http://127.0.0.1:{second.server.server_port}/", True)
+                    if before_first:
+                        replace_service()
+                    result = transfer.save(reader, first.destination, None, empty=False,
+                                           progress=(lambda *_: None) if before_first else replace_service)
+                    self.assertEqual(result["result"], "saved" if remote else "failed")
+                    self.assertEqual(result["code"], None if remote else "targetChanged")
+                    self.assertEqual(reader.stop.is_set(), not remote)
+                    self.assertEqual(app.generation, initial)
+                    self.assertEqual([p for p, _, _ in second.requests if "/attachments/" in p], [])
+                    if remote:
+                        self.assertEqual(Path(first.destination).read_bytes(), first.data)
+                        Path(first.destination).unlink()
+                    else:
+                        self.assertFalse(Path(first.destination).exists())
+
     def test_relaunch_is_closed_and_only_requests_existing_lifecycle(self):
         calls, replies = [], []
         self.app.relaunch = lambda: calls.append("relaunch")

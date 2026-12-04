@@ -379,6 +379,51 @@ class GTKTests(unittest.TestCase):
                     self.assertFalse(cancelled.exists())
                     self.assertEqual(list(root.glob(".happyranch-save-*.part")), [])
                     evaluate("offProgress();return null;")
+                    # Chooser response performs no lstat on GTK. While the
+                    # worker's first filesystem step stalls, GTK can cancel.
+                    import app_scheme_webkit as native_save
+                    transfer = native_save._attachment_save._transfer
+                    peer.mode = "normal"
+                    entered, released = threading.Event(), threading.Event()
+                    identity = transfer.destination_identity
+                    def slow_identity(path):
+                        entered.set()
+                        released.wait(.6)
+                        return identity(path)
+                    dialog = start(7)
+                    slow = root / (language + "-slow.bin")
+                    dialog.set_current_folder(str(slow.parent))
+                    dialog.set_current_name(slow.name)
+                    self.pump(lambda: dialog.get_filename() == str(slow))
+                    with patch.object(transfer, "destination_identity", slow_identity):
+                        began = time.monotonic()
+                        dialog.response(Gtk.ResponseType.ACCEPT)
+                        try:
+                            self.assertLess(time.monotonic() - began, .3, "chooser response must not wait for lstat")
+                            self.pump(entered.is_set)
+                            self.assertLess(time.monotonic() - began, .3, "GTK must keep pumping while worker lstat stalls")
+                            evaluate("await happyranchConnection.call('attachment.cancelSave','{\"version\":1,\"requestId\":\"00000000-0000-0000-0000-000000000007\"}');return null;")
+                        finally:
+                            released.set()
+                        self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].code;"), "cancelled")
+                    self.assertFalse(slow.exists())
+                    evaluate("offProgress();return null;")
+                    # In-place local service replacement retires the open
+                    # chooser before reset, with the same document/generation.
+                    scheme.local_daemon = scheme.daemon
+                    generation = scheme.generation
+                    dialog = start(8)
+                    before = len(peer.requests)
+                    scheme.local_service_changed("starting")
+                    self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].code;"), "targetChanged")
+                    self.assertIsNone(scheme.attachment_saves.dialog)
+                    self.assertEqual(scheme.generation, generation)
+                    self.assertEqual(len(peer.requests), before)
+                    scheme.local_service_changed("running", f"http://127.0.0.1:{peer.server.server_port}/", True)
+                    evaluate("offProgress();return null;")
+                    peer.mode = "stall"
                     # A committed target switch ends this exact operation and
                     # settles it without replaying its request on the new target.
                     peer.arrived.clear()

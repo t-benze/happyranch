@@ -9,23 +9,39 @@ media interface are in [Linux attachment bridge v1](../specs/linux-attachment-br
 Both `attachment_transfer.py` and `attachment_save.py` are copied into the payload and included
 in the relaunch asset fingerprint. No dependency or general body/response limit changes.
 
-Save streams one validated slice at a time into an exclusive 0600 `.happyranch-save-*.part`
-beside the native chooser's destination. It checks total and SHA-256, fsyncs, atomically renames,
-then fsyncs the directory. Existing destinations require GTK overwrite confirmation and must
-still match the consent snapshot at publication; absent destinations use Linux renameat2
-NOREPLACE. Cleanup checks the created inode through the held directory descriptor, removes
-only that partial, and never deletes a destination. A directory-sync failure after rename is
-reported as uncertain, not Saved. No automatic retry of a completed/uncertain Save occurs.
+Save streams validated slices into an exclusive 0600 random `.happyranch-save-*.part` sibling.
+Before any GET it probes NOREPLACE and EXCHANGE on its own files; unsupported operations return
+`filesystemUnsupported`, with no overwrite fallback. Empty probe names can remain when the
+filesystem cannot safely move them for cleanup. After count/hash/file fsync, publication to
+an absent name uses NOREPLACE and verifies the final descriptor inode. Consented overwrite
+uses EXCHANGE, verifies both final and displaced entries, then disposes of the displaced file.
+Consent compares device/inode/type-mode/size/mtime (rename changes ctime). A mismatch swaps back;
+a second change during rollback preserves every entry and returns `saveUncertain`.
 
-Viewer close/unsubscribe preserves Save. Explicit cancel, committed target switch/disconnect,
-local target replacement, document navigation/reload/integrity retirement, web-process/load
-failure, app/view close, or transport/access/source/disk failure ends it. Native shutdown
-interrupts a non-daemon worker so owned partial cleanup can finish. Target changes never
-continue or replay a Save on another target. Navigation drops retired-document callbacks.
+Partial/probe/displaced cleanup moves first to a fresh 128-bit random name with NOREPLACE,
+verifies identity, then unlinks. Foreign entries are restored only without replacement, or
+kept under that random name with `cleanupUncertain`. Linux lacks unlink-by-descriptor; the
+accepted remaining window is a same-user replacement of the fresh unguessable name between
+verification and unlink. Directory fsync failure remains `saveUncertain`; Saved requires a
+final inode check after sync. No uncertain/completed Save retries automatically.
+
+Chooser consent lstat is the worker's first filesystem operation. No filesystem/network work
+holds target_lock or another lock GTK synchronously takes. Cancel and publication compete in
+one short locked state transition: cancel first prevents publication; publishing first lets
+the worker finish its disk outcome despite later cancel/target switch/close. App close never
+joins the worker on GTK; its non-daemon lifetime allows finish/cleanup after the window closes.
+Viewer close/unsubscribe preserves Save. Before publishing, explicit cancel, target switch,
+local service replacement, document retirement and app close stop it. Local interruption
+retires local Saves and open choosers before resetting the epoch/port; remote Saves are
+unaffected. The reader also pins epoch/endpoint/session so a missed callback cannot replay
+later slices. Navigation and app close drop obsolete callbacks.
 
 The busy policy allows at most four attempts, with one-second waits and no held read
-slot/stream between attempts. Retries share a 15-second deadline measured from the original
-read; only the initial request has the separate 120-second first-hash allowance. An initial
+slot/stream between attempts. Admission/bootstrap, connect, send, headers, body and backoff
+share one absolute 15-second retry deadline measured from the original read; expiry returns
+busy and prevents later dial/send. Header timeout uses the remaining time; watchers remain
+active before socket creation and cancellation interrupts blocked bootstrap. Only the initial
+request has the separate 120-second first-hash allowance. An initial
 busy response arriving after that retry deadline returns busy immediately. Connector 502 `attachment_response_too_large` is a distinct
 unsuitable-connection result; do not loop. 401/403/404/416 never retry. Empty list entries use
 an authenticated zero-byte 200/ETag GET, with no HEAD or 416 retry. The first nonempty 206

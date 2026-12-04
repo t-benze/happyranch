@@ -227,7 +227,7 @@ class RemoteCall:
              header_timeout: float = 10) -> RemoteResponse:
         bounded = deadline is not None
         # Only native attachment reads can extend the first-hash header wait.
-        timeout = min(120, max(10, header_timeout)) if "if-range" in attachment_headers(method, target) else 10
+        timeout = min(120, max(0.001, header_timeout)) if "if-range" in attachment_headers(method, target) else 10
         deadline = min(deadline, time.monotonic() + timeout) if bounded else time.monotonic() + timeout
         if (not re.fullmatch(r"[A-Z]+", method) or not target.startswith("/")
                 or target.startswith("//") or "#" in target
@@ -269,6 +269,11 @@ class RemoteCall:
         kept.pop("transfer-encoding", None)
         kept["content-length"] = str(len(body))
         kept["accept-encoding"] = "identity"
+        if time.monotonic() >= deadline:
+            raise ClientError("deadline")
+        with self._lock:
+            if self._closed:
+                raise ClientError("cancelled")
         try:
             stream = self._dial(deadline, self._acquire)
         except Exception:
