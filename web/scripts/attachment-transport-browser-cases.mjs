@@ -45,6 +45,9 @@ const bundled = (await build({
 })).outputFiles[0].text;
 const workerSource = readFileSync(join(WEB, 'public/attachment-stream-worker.js'), 'utf8');
 
+const servedWorker = await (await fetch(`${venue.daemon}/attachment-stream-worker.js`)).text();
+if (servedWorker !== workerSource) throw new Error('the venue serves another build of the worker; build web/dist again');
+
 /** Each entry is one credible regression; the replaced text must exist. */
 const MUTATIONS = {
   // The key survives its first use.
@@ -101,7 +104,7 @@ function sendWorker(res) {
   res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-cache' }).end(state.worker ?? mutated(workerSource));
 }
 
-const proxy = createServer((req, res) => {
+const proxy = createServer(async (req, res) => {
   const path = req.url.split('?')[0];
   if (path === '/assets/ev-transport.js') return void res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(bundle);
   if (path === '/evil.html') return void res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>evil</title>');
@@ -118,6 +121,8 @@ const proxy = createServer((req, res) => {
     res.writeHead(act.status, act.headers ?? {}).end(act.body ?? '');
     return;
   }
+  if (act.delay) await sleep(act.delay);
+  if (res.destroyed) return;
   const headers = { ...req.headers, host: daemon.host };
   if (act.ignoreRange) {
     delete headers.range;
@@ -441,11 +446,13 @@ async function savedFile(label) {
   must(result.sha256 === expected.sha256, 'checksum differs');
   return result;
 }
-/** The browser must not have completed a file for this transfer. */
+const finishedFiles = () => diskNames().filter((n) => !/\.(crdownload|part)$/.test(n));
+/** The browser must not have completed a file for this transfer, in its list or on disk. */
 async function notSaved(before) {
   await until('browser gives up the download', async () => !(await app.downloadStates()).some((d) => d.state === 'open'), 30_000);
   const all = (await app.downloadStates()).slice(before);
   must(all.every((d) => d.state !== 'completed'), `a broken download was completed: ${JSON.stringify(all)}`);
+  must(!finishedFiles().length, `a broken download left a finished file: ${finishedFiles()}`);
   return all.map((d) => d.state);
 }
 // Chrome defers media loading in a tab that was never in front.
@@ -497,6 +504,81 @@ async function broken(label, expectedState, expectedError, act) {
   must(final.bytes < fileOf(label).size, 'a short body was counted as whole');
   await page.close();
   return { state: final.state, error: final.error, bytes: final.bytes, requests: calls(), browser };
+}
+
+/**
+ * End one operation while it is still being prepared, then look for anything
+ * that outlived it. `point` is where it is held: `start` is the same turn as
+ * the call, `identify` the daemon read, `register` the message to the worker
+ * (delivered only after the end), `lost` drops the worker's reply.
+ */
+async function endEarly(what, point, how) {
+  const page = await open();
+  await page.run(() => window.T.availability());
+  const identity = what === 'media' ? await page.run((src) => window.T.identify(src), source('small')) : null;
+  state.records = [];
+  state.rules = point === 'identify' ? [{ when: (r) => r.range === 'bytes=0-0', act: () => ({ delay: 1000 }) }] : [];
+  const before = (await app.downloadStates()).length;
+  const seen = await page.run(async (src, kind, where, end, known) => {
+    const keys = [];
+    let frames = 0;
+    let reached;
+    let send = () => undefined;
+    const arrived = new Promise((ok) => { reached = ok; });
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = (array) => {
+      random(array);
+      if (array.length === 32) keys.push([...array].map((b) => b.toString(16).padStart(2, '0')).join(''));
+      return array;
+    };
+    const { append } = Element.prototype;
+    Element.prototype.append = function patched(...nodes) { if (nodes[0]?.tagName === 'IFRAME') frames += 1; return append.apply(this, nodes); };
+    const { fetch: load } = window;
+    window.fetch = (url, init) => { if (String(url).includes('/attachments/')) reached(); return load.call(window, url, init); };
+    const post = ServiceWorker.prototype.postMessage;
+    ServiceWorker.prototype.postMessage = function patched(message, ports) {
+      if (message.kind !== 'register' || !['register', 'lost'].includes(where)) return post.call(this, message, ports);
+      send = () => post.call(this, message, where === 'lost' ? [new MessageChannel().port2] : ports);
+      if (where === 'lost') send();
+      return reached();
+    };
+    const handle = kind === 'download' ? window.T.startDownload(src, { filename: 'ended.bin' }) : null;
+    const operation = handle ? handle.done : (kind === 'media' ? window.T.registerMedia(src, known) : window.T.identify(src))
+      .then((value) => ({ state: value.snapshot?.().state ?? 'identified', error: null }), (e) => ({ state: 'failed', error: e.code ?? String(e) }));
+    if (where !== 'start') await arrived;
+    if (end === 'cancel') void handle.cancel();
+    if (end === 'retireAll') window.T.retireAll();
+    if (end === 'pagehide') dispatchEvent(new PageTransitionEvent('pagehide'));
+    if (where === 'register') send();
+    const result = await Promise.race([operation, new Promise((ok) => setTimeout(() => ok({ state: 'still running', error: null }), 15_000))]);
+    await new Promise((ok) => setTimeout(ok, 1500));
+    Object.assign(window, { fetch: load });
+    Element.prototype.append = append;
+    ServiceWorker.prototype.postMessage = post;
+    const [key] = keys;
+    const controller = navigator.serviceWorker.controller;
+    const reply = (act) => new Promise((ok) => { const c = new MessageChannel(); c.port1.onmessage = (e) => ok(e.data); act(c.port2); });
+    return {
+      ended: `${result.state}/${result.error}`,
+      frames,
+      // Never the token itself.
+      bearer: key ? await reply((port) => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { tag: 'happyranch-attachment-stream', kind: 'bearer', key }, source: controller, ports: [port] }))).then((a) => (a.token ? 'ANSWERED' : a.error)) : 'retired',
+      inWorker: key ? await reply((port) => controller.postMessage({ tag: 'happyranch-attachment-stream', kind: 'status', key }, [port])).then((a) => a.known) : false,
+      address: key && kind === 'media' ? (await fetch(`/attachment-stream/${key}`, { headers: { Range: 'bytes=0-9' } })).status : null,
+    };
+  }, source('small'), what, point, how, identity);
+  state.rules = [];
+  const result = { ...seen, requests: state.records.filter((r) => r.path === fileOf('small').id).map((r) => r.range), downloads: (await app.downloadStates()).length - before };
+  await page.close();
+  for (const name of finishedFiles()) rmSync(join(downloads, name));
+  return result;
+}
+/** Nothing may be left of an operation that ended early. */
+function clean(results, ended) {
+  const left = Object.entries(results).filter(([, r]) => !(r.ended === ended && r.frames === 0 && r.bearer === 'retired' && !r.inWorker
+    && [null, 410].includes(r.address) && r.requests.every((range) => range === 'bytes=0-0') && r.requests.length <= 1 && r.downloads === 0));
+  must(!left.length, `outlived its end: ${JSON.stringify(Object.fromEntries(left))}`);
+  return results;
 }
 
 // ---------------------------------------------------------------- cases
@@ -749,7 +831,7 @@ ${mutated(workerSource)}`;
   },
   async page_retirement() {
     const results = {};
-    for (const how of ['navigate', 'close', 'retireAll']) {
+    for (const how of ['navigate', 'reload', 'close', 'retireAll']) {
       const before = (await app.downloadStates()).length;
       const page = await open();
       const keeper = await open();
@@ -761,6 +843,7 @@ ${mutated(workerSource)}`;
       await started(page, 'dl', MIB);
       if (how === 'retireAll') await inSlowSlice();
       if (how === 'navigate') await page.goto(`${ORIGIN}/assets/ev-transport.js`);
+      else if (how === 'reload') await page.run(() => { setTimeout(() => location.reload(), 100); });
       else if (how === 'close') await page.close();
       else {
         await page.run(() => window.T.retireAll());
@@ -798,6 +881,58 @@ ${mutated(workerSource)}`;
     }
     return results;
   },
+  async retire_download_preparation() {
+    const results = {};
+    for (const how of ['retireAll', 'pagehide']) for (const point of ['start', 'identify', 'register']) results[`${point}/${how}`] = await endEarly('download', point, how);
+    return clean(results, 'failed/retired');
+  },
+  async cancel_download_preparation() {
+    const results = {};
+    for (const point of ['start', 'identify', 'register']) results[point] = await endEarly('download', point, 'cancel');
+    return clean(results, 'cancelled/null');
+  },
+  async retire_media_preparation() {
+    const results = {};
+    for (const how of ['retireAll', 'pagehide']) for (const point of ['start', 'register']) results[`${point}/${how}`] = await endEarly('media', point, how);
+    return clean(results, 'failed/retired');
+  },
+  async retire_identify() {
+    return clean({ identify: await endEarly('identify', 'identify', 'retireAll') }, 'failed/retired');
+  },
+  /** The worker registered the key but the page never heard so. */
+  async register_reply_lost() {
+    return clean({ download: await endEarly('download', 'lost', null), media: await endEarly('media', 'lost', null) }, 'failed/worker_unreachable');
+  },
+  /** The page retires its media while its answer to a restarted worker is on the way. */
+  async retire_while_restoring_media() {
+    const page = await open();
+    await page.run(async (src) => { window.H.m = await window.T.registerMedia(src, await window.T.identify(src)); }, source('small'));
+    await page.stopWorker();
+    state.records = [];
+    const result = await page.run(async () => {
+      const original = MessagePort.prototype.postMessage;
+      let release;
+      const held = new Promise((ok) => {
+        MessagePort.prototype.postMessage = function postMessage(message, ...rest) {
+          if (!message?.registration) return original.call(this, message, ...rest);
+          release = () => original.call(this, message, ...rest);
+          return ok();
+        };
+      });
+      const answer = fetch(window.H.m.url, { headers: { Range: 'bytes=0-9' } });
+      await held;
+      MessagePort.prototype.postMessage = original;
+      window.T.retireAll();
+      await new Promise((ok) => setTimeout(ok, 300));
+      release();
+      const { status } = await answer;
+      const known = await new Promise((ok) => { const c = new MessageChannel(); c.port1.onmessage = (e) => ok(e.data.known); navigator.serviceWorker.controller.postMessage({ tag: 'happyranch-attachment-stream', kind: 'status', key: window.H.m.url.split('/').at(-1) }, [c.port2]); });
+      return { status, known, state: window.H.m.snapshot().state };
+    });
+    must(result.status === 410 && !result.known && result.state === 'retired' && !state.records.length, JSON.stringify(result));
+    await page.close();
+    return result;
+  },
   async fault_busy_then_ok() {
     const page = await open();
     const calls = fault((n) => (n === 1 || n === 2 || n === 5 ? BUSY : {}));
@@ -821,6 +956,8 @@ ${mutated(workerSource)}`;
   fault_early_close: () => broken('small', 'interrupted', 'closed_early', (n) => (n === 2 ? { closeAfter: 100_000 } : {})),
   fault_range_mismatch: () => broken('small', 'interrupted', 'bad_range', (n) => (n === 2 ? { replace: { 'content-range': `bytes 0-524287/${fileOf('small').size}` } } : {})),
   fault_etag_change: () => broken('small', 'interrupted', 'source_changed', (n) => (n === 2 ? { replace: { etag: `"sha256-${'1'.repeat(64)}"` } } : {})),
+  /** The daemon answers and then says nothing: the worker's own 60 s limit ends it. */
+  fault_stall: () => broken('small', 'interrupted', 'timeout', (n) => (n === 2 ? { stall: true } : {})),
   fault_server_error: () => broken('small', 'interrupted', 'server_error', (n) => (n === 2 ? { status: 500 } : {})),
   async fault_bearer() {
     const page = await open();
@@ -961,17 +1098,27 @@ ${mutated(workerSource)}`;
     fault(() => ({ rate: 2 * MIB }));
     await begin(page, 'mid');
     await started(page, 'dl', MIB);
+    const killed = Date.now();
     await page.stopWorker();
     const final = await settled(page);
+    const noticedAfter = (Date.now() - killed) / 1000;
     state.rules = [];
     must(final.state === 'interrupted' && final.error === 'worker_stopped', `${final.state} ${final.error}`);
+    must(noticedAfter < 20, `the page noticed after ${noticedAfter} s; it asks every 15 s`);
     await until('browser gives up the download', async () => !(await app.downloadStates()).some((d) => d.state === 'open'), 30_000);
-    const browser = (await app.downloadStates()).slice(before).map((d) => d.state);
-    // Firefox itself lists the broken-off file as completed; only the page can say otherwise.
-    must(browserName === 'firefox' || !browser.includes('completed'), `browser: ${browser}`);
-    const onDisk = diskNames().map((n) => statSync(join(downloads, n)).size).filter((n) => n < fileOf('mid').size);
+    const browser = (await app.downloadStates()).slice(before).map((d) => d.state).join();
+    const files = finishedFiles();
+    const onDisk = files.map((n) => statSync(join(downloads, n)).size);
+    const observed = JSON.stringify({ browser, onDisk, size: fileOf('mid').size });
+    if (browserName === 'firefox') {
+      // FIREFOX_LISTS_CUT_FILE_AS_COMPLETED: when the worker itself is killed, Firefox ends the body like a normal end of
+      // file, whatever the response looks like. Exact, so that a Firefox that starts to fail the download is noticed here:
+      // then require `notSaved` as in Chrome and drop the warning from browser-attachment-delivery.md and the screens.
+      must(browser === 'completed' && onDisk.length === 1 && onDisk[0] > 0 && onDisk[0] < fileOf('mid').size, `FIREFOX_LISTS_CUT_FILE_AS_COMPLETED changed: ${observed}`);
+      rmSync(join(downloads, files[0]));
+    } else must(browser === 'failed' && !files.length, `Chrome completed a cut file: ${observed}`);
     await page.close();
-    return { mediaAfterRestart: at, unusedKey: status, download: { state: final.state, error: final.error, browser, onDisk, size: fileOf('mid').size } };
+    return { mediaAfterRestart: at, unusedKey: status, download: { state: final.state, error: final.error, noticedAfter, browser, onDisk, size: fileOf('mid').size } };
   },
   async worker_update() {
     const version = (n) => `${mutated(workerSource)}\nself.addEventListener('message', (e) => { if (e.data === 'which') e.ports[0].postMessage(${n}); });`;
@@ -1143,7 +1290,7 @@ try {
       if (receipt.cases[name].notRun) receipt.cases[name].result = 'NOT RUN';
     } catch (error) {
       failed += 1;
-      receipt.cases[name] = { result: 'FAIL', error: String(error.message).slice(0, 600) };
+      receipt.cases[name] = { result: 'FAIL', error: String(error.message).slice(0, 2400) };
       if (argv.includes('--debug')) console.log(error.stack, JSON.stringify(state.records.slice(-12)));
     }
     receipt.cases[name].seconds ??= (Date.now() - t0) / 1000;

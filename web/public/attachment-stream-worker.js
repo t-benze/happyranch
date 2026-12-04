@@ -182,11 +182,12 @@ async function serve(event, key) {
     reg = await askOwnerToRegister(key, event.clientId);
   }
   if (!reg) throw new Refusal('not_registered');
-  return reg.mode === 'download' ? serveDownload(request, reg) : serveMedia(event, reg);
+  return reg.mode === 'download' ? serveDownload(event, reg) : serveMedia(event, reg);
 }
 
 /** No `await` before the delete: the first matching request consumes the key. */
-async function serveDownload(request, reg) {
+async function serveDownload(event, reg) {
+  const { request } = event;
   if (Date.now() > reg.expires) {
     registrations.delete(reg.key);
     throw new Refusal('not_registered');
@@ -195,6 +196,8 @@ async function serveDownload(request, reg) {
   if (!request.referrer || new URL(request.referrer).origin !== self.location.origin) throw new Refusal('cross_site');
   registrations.delete(reg.key);
   const response = open(reg, 0, reg.size - 1);
+  // Firefox stops a worker without this, or any other event, after 60 s.
+  event.waitUntil(response.closed);
   void tell(reg, { state: 'consumed' });
   try {
     await load(response);
@@ -309,8 +312,9 @@ function disposition(name) {
 function open(reg, start, last) {
   const response = {
     reg, position: start, end: last, next: FIRST_SLICE, chunks: [], sent: 0,
-    abort: new AbortController(), stream: null, started: false, ended: false,
+    abort: new AbortController(), stream: null, started: false, ended: false, close: null, closed: null,
   };
+  response.closed = new Promise((resolve) => { response.close = resolve; });
   responses.add(response);
   startPinging();
   return response;
@@ -493,6 +497,7 @@ function finish(response) {
   if (response.ended) return;
   response.ended = true;
   responses.delete(response);
+  response.close();
   if (response.reg.mode === 'download') void tell(response.reg, { state: 'delivered', bytes: response.sent });
 }
 
@@ -501,6 +506,7 @@ function end(response, reason) {
   if (response.ended) return;
   response.ended = true;
   responses.delete(response);
+  response.close();
   response.chunks = [];
   response.abort.abort();
   try {
@@ -544,7 +550,12 @@ async function bearer(reg, refresh) {
   const owner = await self.clients.get(reg.owner);
   if (!owner) throw new Refusal('retired');
   const answer = await ask(owner, { kind: 'bearer', key: reg.key, refresh });
-  if (typeof answer.token !== 'string' || !answer.token) throw new Refusal(answer.error === 'retired' ? 'retired' : 'unauthorized');
+  if (answer.error === 'retired') {
+    // Its retire message can overtake the answer that registered it again.
+    retire((other) => other === reg);
+    throw new Refusal('retired');
+  }
+  if (typeof answer.token !== 'string' || !answer.token) throw new Refusal('unauthorized');
   return answer.token;
 }
 

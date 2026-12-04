@@ -25,6 +25,7 @@ const WORKER_URL = '/attachment-stream-worker.js';
 const ADDRESS_PREFIX = '/attachment-stream/';
 const READY_MS = 10_000;
 const REPLY_MS = 10_000;
+const YIELD_MS = 5000;
 /** The worker drops an unused Download after 30 s; a little longer here. */
 const UNUSED_MS = 35_000;
 /** How often an open transfer is confirmed with the worker. */
@@ -69,49 +70,69 @@ const STATUS_CODES: Record<number, AttachmentTransportErrorCode> = {
   200: 'range_ignored', 401: 'unauthorized', 403: 'access_denied', 404: 'not_found', 429: 'busy',
 };
 
-/** Size, type and ETag come from a one-byte 206; an empty file answers 416 with `*\/0`. */
+/** Identity reads in flight; `retireAll` ends them too. */
+const identifying = new Set<AbortController>();
+
 async function identify(source: AttachmentSource, signal?: AbortSignal): Promise<AttachmentIdentity> {
-  const path = sourcePath(source);
+  listen();
+  const reading = new AbortController();
+  const follow = (): void => reading.abort(signal?.reason);
+  if (signal?.aborted) follow();
+  else signal?.addEventListener('abort', follow, { once: true });
+  identifying.add(reading);
   try {
-    let pinned = await pinTarget(true);
-    let refreshed = false;
-    for (let busy = 0; ;) {
-      const token = await pinnedToken(true);
-      const fenced: Fenced = await schemeFetch(path, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${token}`, Range: 'bytes=0-0' },
-        credentials: 'same-origin',
-        cache: 'no-store',
-        ...(signal ? { signal } : {}),
-      }, pinned);
-      pinned = fenced.captured;
-      const { res } = fenced;
-      // Never read a body here: a server that ignores Range would send it all.
-      void res.body?.cancel().catch(() => undefined);
-      const range = /^bytes (?:0-0|\*)\/(\d{1,15})$/.exec(res.headers.get('Content-Range') ?? '');
-      const empty = res.status === 416 && range?.[1] === '0';
-      if (res.status === 206 || empty) {
-        const etag = res.headers.get('ETag') ?? '';
-        if (!range || !/^"sha256-[0-9a-f]{64}"$/.test(etag)) throw failure('bad_range', res.status);
-        return {
-          size: Number(range[1]),
-          etag,
-          contentType: res.headers.get('Content-Type') ?? 'application/octet-stream',
-        };
-      }
-      if (res.status === 401 && !refreshed) {
-        refreshed = true;
-        clearToken();
-        continue;
-      }
-      const delay = res.status === 429 ? BUSY_DELAYS_MS[busy] : undefined;
-      if (delay === undefined) throw failure(STATUS_CODES[res.status] ?? 'server_error', res.status);
-      busy += 1;
-      await wait(delay, signal);
-    }
+    return await readIdentity(source, reading.signal);
   } catch (error) {
+    if (reading.signal.reason instanceof AttachmentTransportError) throw reading.signal.reason;
     if (error instanceof AttachmentTransportError || signal?.aborted) throw error;
     throw failure('network');
+  } finally {
+    identifying.delete(reading);
+    signal?.removeEventListener('abort', follow);
+  }
+}
+
+/** Size, type and ETag come from a one-byte 206; an empty file answers 416 with `*\/0`. */
+async function readIdentity(source: AttachmentSource, signal: AbortSignal): Promise<AttachmentIdentity> {
+  const path = sourcePath(source);
+  let pinned = await pinTarget(true);
+  let refreshed = false;
+  for (let busy = 0; ;) {
+    signal.throwIfAborted();
+    const token = await pinnedToken(true);
+    signal.throwIfAborted();
+    const fenced: Fenced = await schemeFetch(path, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}`, Range: 'bytes=0-0' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal,
+    }, pinned);
+    pinned = fenced.captured;
+    const { res } = fenced;
+    // Never read a body here: a server that ignores Range would send it all.
+    void res.body?.cancel().catch(() => undefined);
+    signal.throwIfAborted();
+    const range = /^bytes (?:0-0|\*)\/(\d{1,15})$/.exec(res.headers.get('Content-Range') ?? '');
+    const empty = res.status === 416 && range?.[1] === '0';
+    if (res.status === 206 || empty) {
+      const etag = res.headers.get('ETag') ?? '';
+      if (!range || !/^"sha256-[0-9a-f]{64}"$/.test(etag)) throw failure('bad_range', res.status);
+      return {
+        size: Number(range[1]),
+        etag,
+        contentType: res.headers.get('Content-Type') ?? 'application/octet-stream',
+      };
+    }
+    if (res.status === 401 && !refreshed) {
+      refreshed = true;
+      clearToken();
+      continue;
+    }
+    const delay = res.status === 429 ? BUSY_DELAYS_MS[busy] : undefined;
+    if (delay === undefined) throw failure(STATUS_CODES[res.status] ?? 'server_error', res.status);
+    busy += 1;
+    await wait(delay, signal);
   }
 }
 
@@ -188,8 +209,10 @@ function controllerBecomes(expected: (worker: ServiceWorker) => boolean): Promis
 async function adoptUpdate(registration: ServiceWorkerRegistration, current: ServiceWorker): Promise<ServiceWorker> {
   const next = registration.waiting;
   if (!next) return current;
+  const asked = Date.now();
   const { idle } = await askWorker<{ idle: boolean }>(current, { kind: 'yield' });
-  if (!idle) return current;
+  // It accepts registrations again after 10 s; a throttled page may be too late.
+  if (!idle || Date.now() - asked > YIELD_MS) return current;
   next.postMessage({ tag: TAG, kind: 'activate' });
   return timed(controllerBecomes((worker) => worker === next), READY_MS, 'worker_updating');
 }
@@ -227,12 +250,15 @@ function connected(): Promise<ServiceWorker> {
   return connecting;
 }
 
-async function register(message: Record<string, unknown>): Promise<ServiceWorker> {
-  const worker = await connected();
+async function register(worker: ServiceWorker, message: Record<string, unknown>): Promise<void> {
   const answer = await askWorker<{ ok?: true; error?: AttachmentTransportErrorCode }>(
     worker, { kind: 'register', protocol: PROTOCOL, ...message });
   if (!answer.ok) throw failure(answer.error ?? 'invalid_registration');
-  return worker;
+}
+
+/** Safe for a key the worker never got; needed for one whose register reply was lost. */
+function forget(worker: ServiceWorker | null, key: string): void {
+  worker?.postMessage({ tag: TAG, kind: 'retire', key });
 }
 
 /** 256 random bits: the address is local dispatch, not a credential, and not guessable. */
@@ -242,8 +268,14 @@ function newKey(): string {
 
 // ------------------------------------------------------------------ owned registrations
 
+/**
+ * Work enters `owned` in the call that starts it, before its first await, and
+ * leaves it once. Every await in a preparation is followed by a check that it
+ * is still there, so a retirement during preparation is never lost.
+ */
 interface Owned {
-  readonly target: string;
+  /** Empty until the target is pinned; nothing is registered before that. */
+  target: string;
   /** Media may be registered again after the browser stopped an idle worker. */
   registration(): Record<string, unknown> | null;
   onState(state: string, bytes: number, reason: AttachmentTransportErrorCode | null): void;
@@ -256,7 +288,7 @@ let listening = false;
 function listen(): void {
   if (listening) return;
   listening = true;
-  navigator.serviceWorker.addEventListener('message', onWorkerMessage);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', onWorkerMessage);
   // Leaving the page (also into the back/forward cache) ends its authority.
   addEventListener('pagehide', retireAll);
   onTargetGenerationChange(retireAll);
@@ -269,32 +301,39 @@ function onWorkerMessage(event: MessageEvent<WorkerMessage | null>): void {
     event.source.postMessage({ tag: TAG, kind: 'alive' });
     return;
   }
-  const entry = typeof data.key === 'string' ? owned.get(data.key) : undefined;
-  const live = entry && !isStaleTarget(entry.target) ? entry : undefined;
+  const key = typeof data.key === 'string' ? data.key : '';
+  const entry = owned.get(key);
   if (data.kind === 'bearer') {
-    void answerBearer(event.ports[0], live !== undefined, data.refresh === true);
+    void answerBearer(event.ports[0], key, data.refresh === true);
   } else if (data.kind === 'reregister') {
-    event.ports[0]?.postMessage({ registration: live?.registration() ?? null });
+    event.ports[0]?.postMessage({ registration: isLive(key) ? entry?.registration() ?? null : null });
   } else if (data.kind === 'state') {
     entry?.onState(String(data.state), typeof data.bytes === 'number' ? data.bytes : 0,
       typeof data.reason === 'string' ? data.reason as AttachmentTransportErrorCode : null);
   }
 }
 
-async function answerBearer(port: MessagePort | undefined, live: boolean, refresh: boolean): Promise<void> {
-  if (!live) {
-    port?.postMessage({ error: 'retired' });
-    return;
+function isLive(key: string): boolean {
+  const entry = owned.get(key);
+  return entry !== undefined && !isStaleTarget(entry.target);
+}
+
+async function answerBearer(port: MessagePort | undefined, key: string, refresh: boolean): Promise<void> {
+  let answer: Record<string, string> = { error: 'retired' };
+  if (isLive(key)) {
+    try {
+      if (refresh) clearToken();
+      answer = { token: await pinnedToken(true) };
+    } catch {
+      answer = { error: 'unauthorized' };
+    }
+    if (!isLive(key)) answer = { error: 'retired' };
   }
-  try {
-    if (refresh) clearToken();
-    port?.postMessage({ token: await pinnedToken(true) });
-  } catch {
-    port?.postMessage({ error: 'unauthorized' });
-  }
+  port?.postMessage(answer);
 }
 
 function retireAll(): void {
+  for (const reading of [...identifying]) reading.abort(failure('retired'));
   for (const entry of [...owned.values()]) entry.retire();
 }
 
@@ -320,32 +359,45 @@ class Store<T extends object> {
 // ------------------------------------------------------------------ media
 
 async function registerMedia(source: AttachmentSource, identity: AttachmentIdentity): Promise<AttachmentMedia> {
+  listen();
   const key = newKey();
-  const target = await pinTarget(true);
   const registration = {
     protocol: PROTOCOL, key, mode: 'media', path: sourcePath(source),
     etag: identity.etag, size: identity.size, contentType: identity.contentType,
   };
-  let worker = await register(registration);
   const store = new Store<MediaSnapshot>({ state: 'ready', error: null });
+  let worker: ServiceWorker | null = null;
   const retire = (): void => {
     if (!owned.delete(key)) return;
     store.set({ state: 'retired', error: null });
-    worker = navigator.serviceWorker.controller ?? worker;
-    worker.postMessage({ tag: TAG, kind: 'retire', key });
+    // After a stop and an update the registration may live in the new version.
+    if (worker) forget(navigator.serviceWorker.controller ?? worker, key);
   };
-  owned.set(key, {
-    target,
+  const entry: Owned = {
+    target: '',
     registration: () => registration,
     onState: (state, _bytes, reason) => {
       if (state === 'ready') store.set({ state: 'ready', error: null });
       if (state === 'error') store.set({ state: 'error', error: reason });
     },
     retire,
-  });
-  if (isStaleTarget(target)) {
+  };
+  owned.set(key, entry);
+  const stillOwned = (): void => {
+    if (!isLive(key)) throw failure('retired');
+  };
+  try {
+    entry.target = await pinTarget(true);
+    stillOwned();
+    const next = await connected();
+    stillOwned();
+    worker = next;
+    await register(worker, registration);
+    stillOwned();
+  } catch (error) {
     retire();
-    throw failure('retired');
+    forget(worker, key);
+    throw error;
   }
   return { url: ADDRESS_PREFIX + key, identity, snapshot: store.snapshot, subscribe: store.subscribe, retire };
 }
@@ -355,6 +407,7 @@ async function registerMedia(source: AttachmentSource, identity: AttachmentIdent
 const FINAL = new Set<string>(['delivered', 'saved', 'failed', 'interrupted', 'cancelled', 'unknown']);
 
 function startDownload(source: AttachmentSource, options: DownloadOptions): AttachmentDownload {
+  listen();
   const key = newKey();
   const store = new Store<DownloadSnapshot>({
     state: 'preparing', bytes: 0, size: options.identity?.size ?? null, error: null,
@@ -389,7 +442,7 @@ function startDownload(source: AttachmentSource, options: DownloadOptions): Atta
   /** Ended by this page: before the hand-over it failed, afterwards it was interrupted. */
   const stop = (error: AttachmentTransportErrorCode): void => {
     if (ended()) return;
-    worker?.postMessage({ tag: TAG, kind: 'retire', key });
+    forget(worker, key);
     finish(started() ? 'interrupted' : 'failed', error);
   };
 
@@ -439,19 +492,25 @@ function startDownload(source: AttachmentSource, options: DownloadOptions): Atta
   };
 
   const run = async (): Promise<void> => {
-    const target = await pinTarget(true);
-    owned.set(key, Object.assign(entry, { target }));
+    entry.target = await pinTarget(true);
+    if (ended()) return;
     await connected();
+    if (ended()) return;
     const identity = options.identity ?? await identify(source, preparing.signal);
     if (ended()) return;
     store.set({ size: identity.size });
-    worker = await register({
-      key, mode: 'download', path: sourcePath(source), etag: identity.etag, size: identity.size, filename: options.filename,
-    });
-    if (ended()) {
-      worker.postMessage({ tag: TAG, kind: 'retire', key });
-      return;
+    const next = await connected();
+    if (ended()) return;
+    worker = next;
+    try {
+      await register(worker, {
+        key, mode: 'download', path: sourcePath(source), etag: identity.etag, size: identity.size, filename: options.filename,
+      });
+    } finally {
+      // Whatever ended it meanwhile; `stop` does the same when this throws.
+      if (ended()) forget(worker, key);
     }
+    if (ended()) return;
     timer = setTimeout(() => stop('expired'), UNUSED_MS);
     frame = navigate(ADDRESS_PREFIX + key, () => {
       // A download never renders. A loaded page is a refusal or, with no
@@ -461,6 +520,7 @@ function startDownload(source: AttachmentSource, options: DownloadOptions): Atta
       }, 1000);
     });
   };
+  owned.set(key, entry);
   run().catch((error: unknown) => stop(codeOf(error)));
 
   return {
@@ -470,7 +530,8 @@ function startDownload(source: AttachmentSource, options: DownloadOptions): Atta
     cancel: async () => {
       if (ended() || cancelling) return done;
       cancelling = true;
-      if (!worker) {
+      if (!frame) { // Nothing was handed to the browser yet.
+        forget(worker, key);
         finish('cancelled', null);
         return done;
       }
