@@ -4747,6 +4747,9 @@ def _blocked_jobs_resume_header_if_applicable(
         lines.append(f"  {jid}  {status}{detail_suffix}")
         lines.append(f"          → happyranch jobs show {jid}")
         lines.append(f"          → happyranch jobs output {jid}")
+        if detail is not None and detail.reason in {'orphaned_process_dead', 'prior_boot_process_dead'}:
+            lines.append("          Outcome unknown: no durable exit record. Read the on-disk results before rerunning.")
+            lines.append(f"          Results: {detail.stdout_path}, {detail.stderr_path}")
     lines.append("")
     lines.append("Re-read your task brief; decide whether to proceed, retry, or escalate.")
     lines.append("======================================")

@@ -440,3 +440,12 @@ action, never a fabricated earlier result or another task's callback.
 
 Do not automatically retry submission or flip policy fields. Reconcile the
 actual ID and effects and resolve the error before a fresh authorized request.
+
+### Automatic retained-job settlement
+
+Startup and a 30-second native loop share Stop's terminal owner and unchanged
+positive proofs, with a sweep-only occupied/unreadable same-boot leader veto.
+Bounded, quiet persisted-waiter rediscovery survives lost notifications; held
+roots wait for Resume and ended owners never revive. Unknown outcomes name
+on-disk results in the resumed prompt. Producer/Pause evidence stays intact.
+See the [bounds, proof sources and shutdown contract](../../../../docs/agent-guides/contracts/jobs-and-cleanup.md#automatic-retained-job-settlement).

@@ -416,6 +416,9 @@ class RetainedJobStopTests(unittest.IsolatedAsyncioTestCase):
         self.stack.enter_context(patch.object(jobs_runner, '_RESUME_MAIN_LOOP', None))
         for name in ('_INFLIGHT', '_RUNNER_TASKS', '_KILL_REASON_OVERRIDE'):
             self.stack.enter_context(patch.dict(getattr(jobs_runner, name), clear=True))
+        from runtime.platform.passthrough_backend import PassthroughBackend
+        self.stack.enter_context(patch('runtime.platform.backend_factory.select_session_backend',
+                                      return_value=PassthroughBackend()))
         self.scratch = Path(self.stack.enter_context(tempfile.TemporaryDirectory(prefix='retained-stop-')))
         self.reaped: set[int] = set()
         # Adopt/reap only this test's orphaned children, so zombies cannot make
@@ -472,35 +475,37 @@ if {member!r} and not child and {detached!r}:
     if fd > 2: os.close(fd)
 if not {member!r} or child:
     Path({str(ready)!r}).write_text(json.dumps(dict(pid=os.getpid(), member=child)))
-while True: time.sleep(.1)
+while not Path({str(ready) + '.exit'!r}).exists(): time.sleep(.1)
 """
         harness = r"""import asyncio,sys
 from pathlib import Path
 from scripts.test_agent_retirement import fixture
+from runtime.platform.passthrough_backend import PassthroughBackend
+from unittest.mock import patch
 from runtime.daemon.routes.jobs import _run_job_core
 from runtime.models import BlockKind,JobRecord,TaskRecord,TaskStatus
 async def main():
-    async with fixture(Path(sys.argv[1])) as (org, client):
-        org.db.insert_task(TaskRecord(id='TASK-901', brief='Synthetic retained job waiter',
-            assigned_agent='worker', team='retiring', status=TaskStatus.IN_PROGRESS,
-            current_session_id='sess-synthetic-retained'))
-        if sys.argv[3] == 'automatic':
-            from unittest.mock import patch
-            org.sessions.set_active('TASK-901', 'worker', 'sess-synthetic-retained', org_slug='alpha')
-            with patch.object(org.db, 'next_job_id', return_value='JOB-901'):
-                result = await client.post('/api/v1/orgs/alpha/jobs/submit', json=dict(
-                    task_id='TASK-901', session_id='sess-synthetic-retained',
-                    title='Synthetic retained job', rationale='Focused restart regression',
-                    script=sys.argv[2], interpreter='python3', persistent=True))
-            assert result.status_code == 201, result.text
-        else:
-            org.db.insert_job(JobRecord(id='JOB-901', task_id='TASK-901', agent_name='worker',
-                title='Synthetic retained job', rationale='Focused restart regression', script_text=sys.argv[2], interpreter='python3',
-                persistent=True, created_at='2026-11-19T00:00:00+00:00'))
-            await _run_job_core(org, job_id='JOB-901', cwd_override=None, timeout_override=None)
-        org.db.update_task('TASK-901', block_kind=BlockKind.BLOCKED_ON_JOB,
-            blocked_on_job_ids='["JOB-901"]')
-        await asyncio.Event().wait()
+    with patch('runtime.platform.backend_factory.select_session_backend', return_value=PassthroughBackend()):
+        async with fixture(Path(sys.argv[1])) as (org, client):
+            org.db.insert_task(TaskRecord(id='TASK-901', brief='Synthetic retained job waiter',
+                assigned_agent='worker', team='retiring', status=TaskStatus.IN_PROGRESS,
+                current_session_id='sess-synthetic-retained'))
+            if sys.argv[3] == 'automatic':
+                org.sessions.set_active('TASK-901', 'worker', 'sess-synthetic-retained', org_slug='alpha')
+                with patch.object(org.db, 'next_job_id', return_value='JOB-901'):
+                    result = await client.post('/api/v1/orgs/alpha/jobs/submit', json=dict(
+                        task_id='TASK-901', session_id='sess-synthetic-retained',
+                        title='Synthetic retained job', rationale='Focused restart regression',
+                        script=sys.argv[2], interpreter='python3', persistent=True))
+                assert result.status_code == 201, result.text
+            else:
+                org.db.insert_job(JobRecord(id='JOB-901', task_id='TASK-901', agent_name='worker',
+                    title='Synthetic retained job', rationale='Focused restart regression', script_text=sys.argv[2], interpreter='python3',
+                    persistent=True, created_at='2026-11-19T00:00:00+00:00'))
+                await _run_job_core(org, job_id='JOB-901', cwd_override=None, timeout_override=None)
+            org.db.update_task('TASK-901', block_kind=BlockKind.BLOCKED_ON_JOB,
+                blocked_on_job_ids='["JOB-901"]')
+            await asyncio.Event().wait()
 asyncio.run(main())
 """
         log = self.stack.enter_context((self.scratch / (root.name + '.log')).open('w+'))
@@ -548,6 +553,152 @@ asyncio.run(main())
                         pass
             if state is not None:
                 await state.close_all()
+
+    @asynccontextmanager
+    async def recovery_runtime(self, org: object, client: object) -> AsyncIterator[object]:
+        """Populated real lifespan/consumer/admission; only provider simulated."""
+        import importlib.util
+        from runtime.daemon.__main__ import _initialize_runnable_startup
+        from runtime.orchestrator.executors import ExecutorResult
+        from runtime.platform.session_backend import LaunchSpec
+
+        app = client._transport.app
+        state = app.state.daemon
+        workspace = org.root / 'workspaces/worker'
+        (workspace / 'AGENTS.md').write_text('Synthetic initialized worker.\n')
+        (workspace / 'CLAUDE.md').symlink_to('AGENTS.md')
+        _initialize_runnable_startup(state)  # NOT_PROVEN lock is intentional.
+        self.assertIs(state.orgs['alpha'], org)
+        loop = asyncio.get_running_loop()
+        prompts = []
+        ticks = asyncio.Queue()
+        permits = asyncio.Queue()
+
+        async def timer(delay: float) -> None:
+            self.assertEqual(delay, 30)
+            ticks.put_nowait(None)
+            await permits.get()
+
+        def spec(**kwargs: object) -> LaunchSpec:
+            return LaunchSpec(argv=('/never-launch-synthetic-provider',), cwd=str(workspace))
+
+        def run(**kwargs: object) -> object:
+            validator = kwargs.get('pre_launch_validator')
+            if validator is not None:
+                validator()
+            sid = kwargs['session_id']
+            prompts.append((sid, kwargs['prompt']))
+            future = asyncio.run_coroutine_threadsafe(client.post('/api/v1/orgs/alpha/tasks/TASK-901/complete',
+                json=dict(agent='worker', session_id=sid, status='completed', confidence=90,
+                          output_summary='Synthetic provider completed',
+                          decision=dict(action='done', summary='Synthetic provider completed'))), loop)
+            response = future.result(timeout=5)
+            self.assertEqual(response.status_code, 200, response.text)
+            return ExecutorResult(success=True, duration_seconds=0, session_id=sid, returncode=0)
+
+        adapter = SimpleNamespace(build_launch_spec=spec, run=run)
+        def forbidden_signal(*args: object, **kwargs: object) -> None:
+            raise AssertionError(f'automatic path attempted signal: {args}')
+
+        with ExitStack() as stack:
+            async def parked(*args: object, **kwargs: object) -> None:
+                return None
+            for module, name in (
+                ('thread_queue', 'thread_worker_loop'), ('thread_breaker_scheduler', 'thread_breaker_scheduler_loop'),
+                ('dream_queue', 'dream_worker_loop'), ('dream_scheduler', 'dream_scheduler_loop'),
+                ('wake_queue', 'wake_worker_loop'), ('work_hours_scheduler', 'work_hours_scheduler_loop'),
+                ('schedule_queue', 'schedule_worker_loop'), ('schedule_scheduler', 'schedule_scheduler_loop'),
+                ('zombie_reaper', 'zombie_reaper_loop'), ('disk_sweeper', 'disk_sweeper_loop'),
+                ('exchange_reaper', 'exchange_reaper_loop'),
+                ('direct_connect_projection_sweep', 'direct_connect_projection_sweep_loop'),
+                ('workspace_cleanup_scheduler', 'workspace_cleanup_scheduler_loop'),
+                ('shared_artifacts_scheduler', 'shared_artifacts_scheduler_loop'),
+            ):
+                stack.enter_context(patch(f'runtime.daemon.{module}.{name}', side_effect=parked))
+            stack.enter_context(patch.object(org, 'start_dashboard_projection',
+                side_effect=lambda *_: asyncio.create_task(asyncio.sleep(0))))
+            if state.host_cleanup_recovery is not None:
+                stack.enter_context(patch.object(state.host_cleanup_recovery, 'start'))
+            stack.enter_context(patch.object(org.orchestrator, '_build_executor', return_value=adapter))
+            stack.enter_context(patch('os.kill', side_effect=forbidden_signal))
+            stack.enter_context(patch('os.killpg', side_effect=forbidden_signal))
+            if importlib.util.find_spec('runtime.daemon.job_recovery') is not None:
+                stack.enter_context(patch('runtime.daemon.job_recovery.asyncio', SimpleNamespace(sleep=timer)))
+            async with app.router.lifespan_context(app):
+                yield SimpleNamespace(app=app, state=state, ticks=ticks, permits=permits, prompts=prompts)
+
+    async def completed_pass(self, runtime: object) -> None:
+        await asyncio.wait_for(runtime.ticks.get(), 6)
+
+    async def tick(self, runtime: object) -> None:
+        runtime.permits.put_nowait(None)
+        await self.completed_pass(runtime)
+
+    async def assert_recovered(self, org: object, runtime: object, *, reason: str = 'orphaned_process_dead') -> None:
+        async def wait() -> None:
+            while org.db.get_job('JOB-901').status.value == 'running':
+                await asyncio.sleep(.01)
+        try:
+            await asyncio.wait_for(wait(), 5)
+        except TimeoutError:
+            pass
+        row = org.db.get_job('JOB-901')
+        self.assertEqual(row.status.value, 'failed', 'persisted retained job row must leave running at startup')
+        self.assertEqual((row.reason, row.exit_code, row.duration_ms), (reason, None, None))
+        async def admitted() -> None:
+            while not runtime.prompts or org.db.get_task('TASK-901').status.value != 'completed':
+                await asyncio.sleep(.01)
+        try:
+            await asyncio.wait_for(admitted(), 5)
+        except TimeoutError:
+            import faulthandler
+            faulthandler.dump_traceback()
+            print('ADMISSION DIAGNOSTIC', org.db.get_task('TASK-901').model_dump(),
+                  [a for a in org.db.get_audit_logs('TASK-901') if a['action'] in
+                   {'task_native_launch_boundary', 'session_start', 'session_end', 'orchestration_step'}], flush=True)
+            raise
+        audits = org.db.get_audit_logs('TASK-901')
+        failed = [a for a in audits if a['action'] == 'job_run_failed']
+        resumed = [a for a in audits if a['action'] == 'task_resumed_from_jobs']
+        starts = [a for a in audits if a['action'] == 'session_start']
+        self.assertEqual((len(failed), len(resumed), len(starts), len(runtime.prompts)), (1, 1, 1, 1))
+        self.assertEqual(failed[0]['agent'], row.reviewed_by)
+        sid, prompt = runtime.prompts[0]
+        self.assertEqual(starts[0]['payload']['session_id'], sid)
+        for text in ('Outcome unknown', 'on-disk results before rerunning', 'happyranch jobs show JOB-901',
+                     'happyranch jobs output JOB-901', row.stdout_path, row.stderr_path):
+            self.assertIn(text, prompt)
+        self.assertEqual(org.db.get_task('TASK-901').orchestration_step_count, 1)
+        print(json.dumps(dict(case='automatic', status=row.status.value, reason=row.reason,
+            terminal_audits=len(failed), resume_audits=len(resumed), sessions=len(starts), received_sid=sid)))
+
+    async def test_recovery_startup_and_replay(self) -> None:
+        for automatic in (False, True):
+            with self.subTest(automatic=automatic):
+                async with self.retained(automatic=automatic) as (org, client, pids, ready):
+                    os.kill(pids['pid'], signal.SIGKILL)
+                    await self.reap_pid(pids['pid'])
+                    outputs = [(p, Path(p).read_bytes()) for p in
+                               (org.db.get_job('JOB-901').stdout_path, org.db.get_job('JOB-901').stderr_path)]
+                    async with self.recovery_runtime(org, client) as runtime:
+                        await self.assert_recovered(org, runtime)
+                        await self.completed_pass(runtime)
+                        for _ in range(3):
+                            await self.tick(runtime)
+                        self.assertEqual(len(runtime.prompts), 1)
+                        self.assertEqual([(p, Path(p).read_bytes()) for p, _ in outputs], outputs)
+
+    async def test_recovery_periodic_previous_supervisor(self) -> None:
+        async with self.retained() as (org, client, pids, ready):
+            async with self.recovery_runtime(org, client) as runtime:
+                await self.completed_pass(runtime)
+                self.assertEqual(org.db.get_job('JOB-901').status.value, 'running')
+                self.assertEqual(runtime.prompts, [])
+                # Exit only our positively owned child outside the no-signal observation guard.
+                ready.with_suffix(ready.suffix + '.exit').touch()
+                await self.reap_pid(pids['pid'])
+                await self.tick(runtime)
+                await self.assert_recovered(org, runtime)
 
     async def stop(self, org: object, client: object, *, accepted: bool, session: bool = False,
                    reason: str = 'orphaned_process_dead', wakes: int = 1) -> object:
@@ -873,7 +1024,8 @@ asyncio.run(main())
             self.missing_record(org)
             witness = self.witness(org)
             start = dict(org.db.execute("SELECT * FROM audit_log WHERE action='job_run_started'").fetchone())
-            proof = jobs._retained_job_death_proof
+            from runtime.daemon import job_settlement
+            proof = job_settlement._retained_job_death_proof
             # The barrier is the existing to_thread boundary, before acquisition
             # of the real writer. Every result is still proved by shipping code.
             for change in ('start_removed', 'start_duplicated', 'start_replaced', 'witness_removed', 'witness_boot',
@@ -926,7 +1078,7 @@ asyncio.run(main())
                         result = result | dict(boot_id='00000000-0000-4000-8000-000000000004')
                     return result
 
-                with self.subTest(change=change), patch.object(jobs, '_retained_job_death_proof', side_effect=collect):
+                with self.subTest(change=change), patch('runtime.daemon.job_settlement._retained_job_death_proof', side_effect=collect):
                     response = await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop')
                     self.assertIn(response.status_code, (404, 409), response.text)
                 org.db, org.slug = saved_db, saved_slug
@@ -959,7 +1111,7 @@ asyncio.run(main())
                 result = proof(*args)
                 self.witness(org, dict(boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip()))
                 return result
-            with patch.object(jobs, '_retained_job_death_proof', side_effect=append):
+            with patch('runtime.daemon.job_settlement._retained_job_death_proof', side_effect=append):
                 await self.stop(org, client, accepted=True, reason='prior_boot_process_dead')
 
     async def test_audit_selector_and_auth(self) -> None:
@@ -1134,7 +1286,8 @@ asyncio.run(main())
                 registration = jobs_runner._RUNNER_TASKS.pop((org.db, 'JOB-901'))
                 self.witness(org)
                 org.db.update_task('TASK-901', block_kind=BlockKind.BLOCKED_ON_JOB, blocked_on_job_ids='["JOB-901"]')
-                proof = jobs._retained_job_death_proof
+                from runtime.daemon import job_settlement
+                proof = job_settlement._retained_job_death_proof
                 loop = asyncio.get_running_loop()
 
                 async def win() -> None:
@@ -1149,7 +1302,7 @@ asyncio.run(main())
                     return result
 
                 try:
-                    with patch.object(jobs, '_retained_job_death_proof', side_effect=collect), \
+                    with patch('runtime.daemon.job_settlement._retained_job_death_proof', side_effect=collect), \
                             patch.object(org.event_bus, 'publish', wraps=org.event_bus.publish) as hints, \
                             patch.object(jobs, 'fire_resume_check_for_job', wraps=jobs.fire_resume_check_for_job) as wakes:
                         # At this existing transaction seam an earlier route

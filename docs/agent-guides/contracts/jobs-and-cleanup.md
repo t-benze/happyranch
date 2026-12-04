@@ -835,3 +835,40 @@ Raw reason strings, shared/ambiguous mapping, generic tree/root uncertainty,
 org/discovery holds and post-effect partial/unknown outcomes still block. This
 finding never feeds deletion admission. Details and reporting limits are in the
 maintained nightly disk sweeper spec; supervisor closure remains mandatory.
+
+### Automatic retained-job settlement
+
+After jobs-resume wiring and initial Pause discovery, startup schedules one
+native recovery opportunity without delaying readiness, then repeats every 30
+seconds after each completed pass. It shares the retained Stop proof selector,
+root/DB writer, final proof comparison, running-only CAS and original-actor
+terminal audit. Manual Stop behavior is unchanged. The sweep sends no signal.
+For a same-boot process record it also refuses an occupied or unreadable recorded
+leader PID, both at candidate acceptance and immediately before commit. An
+earlier-boot record or eligible absent-record audit witness uses the unchanged
+boot proof. Missing records without that witness, malformed records, live
+processes/descendants, registration/attachment changes and unavailable history
+remain untouched.
+
+Each pass admits at most 8 running slots (4 per org), 4 persisted waiter slots,
+2 orgs and 64 projected metadata rows, with rotating keyset cursors and a 3:1
+waiter-priority/general job service pattern. One second stops admission of new
+work; a candidate with a positive first proof completes full history validation
+and the final proof/CAS decision even if history is slow. Unprovable rows cause
+no full producer-history read. Busy root/DB admission defers; proof envelopes
+retain their own limits. Native work is joined before database close.
+
+Persisted terminal-job waiters are reconsidered independently of notifications;
+invalid/empty/non-list/non-string or oversized job lists and nonterminal jobs
+are filtered quietly. Retries use the existing `enqueue_if_absent` boundary and
+generation-aware ordinary resume predicate. Existing Pause/retry owners are not
+adopted. Held roots wait for generation-checked Resume, terminal/cancelled owners
+are never revived, and replay admits at most one session. Unknown producer and
+complete Pause journal evidence remain unchanged by settlement.
+
+Without a durable exit record the result is `failed/orphaned_process_dead` or
+`failed/prior_boot_process_dead`, NULL exit/duration, never success. The actual
+resumed prompt names the job/output paths and says the outcome is unknown and
+to read on-disk results before rerunning. The optional guardian exit record is
+follow-up work. This source change grants no live settlement, deploy or restart
+authority.

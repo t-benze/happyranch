@@ -885,3 +885,12 @@ Integration tests (under `tests/integration/`, opt-in via `-m integration`):
 - **No job dependencies / queueing.** All `review_required=false` jobs auto-run in parallel. A future enhancement could add a per-agent or per-org concurrency cap if the founder observes resource problems.
 - **Task-terminal kill is best-effort SIGTERM → SIGKILL.** A subprocess that ignores both (extremely unlikely with the 5s grace) would survive — the daemon would log the failure but not block the task transition. The startup recovery scan catches such zombies on next restart by force-failing any `running` row whose subprocess is unreachable.
 - **No agent introspection of other agents' jobs.** Agent A cannot see or stop agent B's jobs even within the same org. Founder can see and stop everything. Adequate for v1; cross-agent coordination is the job of threads.
+
+### Automatic retained-job settlement
+
+Startup and a 30-second native loop share Stop's terminal owner and unchanged
+positive proofs, with a sweep-only occupied/unreadable same-boot leader veto.
+Bounded, quiet persisted-waiter rediscovery survives lost notifications; held
+roots wait for Resume and ended owners never revive. Unknown outcomes name
+on-disk results in the resumed prompt. Producer/Pause evidence stays intact.
+See the [bounds, proof sources and shutdown contract](../agent-guides/contracts/jobs-and-cleanup.md#automatic-retained-job-settlement).

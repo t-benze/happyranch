@@ -5116,3 +5116,12 @@ task-attribute read/save/history, with current server authority and editability,
 atomic audited saves, conflict readback and no-store success/error responses.
 Creation wiring, CLI, filter/export and UI remain later slices.
 No effort/complexity definitions or defaults are configured by PR1/PR2.
+
+### Automatic retained-job settlement
+
+Startup and a 30-second native loop share Stop's terminal owner and unchanged
+positive proofs, with a sweep-only occupied/unreadable same-boot leader veto.
+Bounded, quiet persisted-waiter rediscovery survives lost notifications; held
+roots wait for Resume and ended owners never revive. Unknown outcomes name
+on-disk results in the resumed prompt. Producer/Pause evidence stays intact.
+See the [bounds, proof sources and shutdown contract](contracts/jobs-and-cleanup.md#automatic-retained-job-settlement).

@@ -463,6 +463,49 @@ def fire_resume_check_for_job(org: "object", job_id: str) -> None:
             orch._team_moves.defer_task(row['id'], {'trigger': 'job_terminal', 'triggering_job_id': job_id})
 
 
+def retry_terminal_job_waiter(org: Any, task_id: str, raw: str | None) -> None:
+    """Quiet native rediscovery, sharing the ordinary resume predicate/wake.
+
+    This producer alone coalesces its retries. Existing terminal notifications
+    and the ordinary predicate retain their original publication semantics.
+    """
+    from runtime.daemon.job_recovery import waiter_job_ids
+    from runtime.orchestrator.run_step import _maybe_resume_blocked_task
+    from runtime.orchestrator.producer_move import owner_for
+
+    if _JOBS_SHUTTING_DOWN:
+        return
+    db, orch = org.db, org.orchestrator
+    _require_job_attachment(db, org.slug)
+    ids = waiter_job_ids(raw)
+    if ids is None or any(db.get_job_status(jid) not in {'completed', 'failed', 'rejected'} for jid in ids):
+        return
+    store = getattr(db, '_task_pause_store', None)
+    if store is None or orch is None or orch._db is not db:
+        return
+    with db._lock:
+        task = db.get_task(task_id)
+        if (task is None or task.status.value != 'in_progress' or task.cancelled_at is not None
+                or task.block_kind is None or task.block_kind.value != 'blocked_on_job' or task.blocked_on_job_ids != raw):
+            return
+        root = store.root_uncommitted(task_id)
+        control = store.row_uncommitted(root['id'])
+        if control and control['held'] and root['status'] not in {'completed', 'failed', 'cancelled', 'superseded'}:
+            return
+        if control and any(e['task_id'] == task_id and e['owner'] != 'job'
+                           and e['phase'] in {'retry_deferred', 'recovery_deferred'}
+                           for e in control['journal']['entries']):
+            return  # Existing deferred owners remain owned by Pause/retry.
+        admission = owner_for(db)
+        if admission is not None:
+            admission.check_uncommitted(agents=(task.assigned_agent,), teams=(task.team,))
+    queue = orch._queue
+    if queue is not None and not _JOBS_SHUTTING_DOWN:
+        # No DB/root/queue lock while the native publisher waits for loop put.
+        queue.enqueue_if_absent(org.slug, task_id, publisher=lambda: _maybe_resume_blocked_task(
+            orch, task_id, trigger='startup_recovery', triggering_job_id=None))
+
+
 def _registration_record(job_id: str, db: Any, org_slug: str, move_owner: Any) -> Any:
     from runtime.orchestrator.producer_move import owner_for
     from runtime.orchestrator.team_move import DeferredTeamMove

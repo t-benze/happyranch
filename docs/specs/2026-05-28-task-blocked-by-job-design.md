@@ -579,3 +579,12 @@ A new top-level section **"Task blocked-by-job (system auto-resumes from job ter
 - **No cross-task blocking.** An agent who needs another agent's job result can't block on it directly — they have to coordinate via threads or have the founder bridge it. Adequate for v1; coordination across agents is the job of threads.
 - **Unindexed scan for caller A's lookup.** Caller A's lookup uses `WHERE status='blocked' AND block_kind='blocked_on_job' AND blocked_on_job_ids LIKE ?`; the `tasks` table has no `status` or `block_kind` index today (§3.1) and the LIKE pattern is opaque to any index. Acceptable at expected scale (low hundreds of active blocked tasks per org). Remedy ladder if profiling shows it: (1) add the partial index in §3.1, (2) replace the LIKE with a `json_each(blocked_on_job_ids)` subquery (requires SQLite JSON1, available in the project's Python builds), (3) denormalize into a `task_blocking_jobs` join table.
 - **Resume header injection point is shared with revisit header.** Both helpers fire at the orchestrator's prompt-build call site. Their content can stack on the same step (manual revisit + auto-resume in the same prep). The render order is "revisit header first, then resume header" — tested but not currently a documented invariant; lock it down in the implementation plan.
+
+### Automatic retained-job settlement
+
+Startup and a 30-second native loop share Stop's terminal owner and unchanged
+positive proofs, with a sweep-only occupied/unreadable same-boot leader veto.
+Bounded, quiet persisted-waiter rediscovery survives lost notifications; held
+roots wait for Resume and ended owners never revive. Unknown outcomes name
+on-disk results in the resumed prompt. Producer/Pause evidence stays intact.
+See the [bounds, proof sources and shutdown contract](../agent-guides/contracts/jobs-and-cleanup.md#automatic-retained-job-settlement).
