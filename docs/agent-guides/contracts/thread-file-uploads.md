@@ -402,9 +402,11 @@ Daemon-global counters enforce 100 live operations (Ready and held count), 2
 operations retaining scan state, 2 bodies, and 1 body per org/operation. There
 are 20 live operations/org and 5/per permanent actor. These counters never hold
 SQLite, scan, hash, write or fsync work. The exact operation lock serializes
-workers. Cancel records cancelling and returns while that worker drains; only
-the worker's finally path closes its descriptor and retires its slots. It never
-releases the reservation before absence proof. Status can run during final hash.
+workers. Cancel records cancelling and returns while that worker drains. The
+worker serializes its last cancellation check and unlock with cancellation
+COMMIT, so either the worker drains cleanup or the canceller acquires the idle
+operation. Descriptors and live slots retire only after actual work ends and
+reservation release follows absence proof. Status can run during final hash.
 
 Begin performs settings, size, usage/floor and storage-type checks before pinned
 metadata matching, then atomically commits the content-free owner and reservation.
@@ -412,7 +414,8 @@ metadata matching, then atomically commits the content-free owner and reservatio
 0700/0600 staging and commits its zero-byte inode receipt. Chunks match the full
 pass-1 length/hash before write; short writes, ENOSPC, fsync failures and uncertain
 COMMITs cannot become Ready. Finalize reads the held descriptor in 64 KiB blocks,
-verifies whole length/hash, syncs file/directories, uses an exclusive atomic rename,
+checks authority/cancellation/custody at least every 2 MiB and at EOF, verifies
+whole length/hash, syncs file/directories, uses an exclusive atomic rename,
 syncs directories and commits Ready plus completed accounting. Ready replay does
 not touch the file. No standard attachment row is created.
 
@@ -426,10 +429,23 @@ the surviving parent; normal cancellation does not accumulate inventory entries.
 Unknown orphan directories are never deleted here.
 
 Tick `expire_due` each minute. It handles only operations owned by this service
-process, at most 100 due candidates and a 10-second own-work/hash budget. An
-active worker is asked to drain; its slot remains occupied until it returns.
-Byte inactivity applies to transfers; Ready uses the original 24-hour custody
-expiry. Budget-exhausted or uncertain cleanup holds/counts the object. Historical
+process, at most 100 due candidates and a 10-second cooperative own-work/hash
+budget. An active worker is asked to drain; its live slot remains occupied until
+it returns. A tick whose cleanup hash budget expires leaves the operation
+`cancelling`, with its file, descriptor, hash position, reservation and live slot
+retained/counting. A later tick or explicit cancel resumes that exact hash; it
+does not start again at byte zero. Each selected slice permits at least one
+64 KiB read, so even a read slower than a tick makes progress. Individual
+filesystem calls cannot be preempted by this cooperative budget. Actual custody
+or reference uncertainty alone becomes held. Cancelling rows are revisited even
+before their original timeout, preserving the first cancellation/failure/expiry
+outcome and error.
+
+Byte inactivity applies to checking/storing, including a completely stored file
+whose client never calls finalize. Once finalize is admitted and commits
+`finalizing`, server hashing, syncing and renaming use the original 24-hour
+custody deadline plus cancellation and live authority, without a client byte
+inactivity timeout. Ready retains the same original custody expiry. Historical
 nonterminal rows remain counted and mutation-refused (`operation_expired`); A3
 must settle them under the existing exclusive daemon/org fences before reuse.
 No restart recovery or P5 pin/unpin/bound API is supplied by A2. A3 must extend
