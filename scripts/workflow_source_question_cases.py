@@ -399,4 +399,13 @@ def _unfinished_questions(ns: dict[str, Any]) -> None:
             assert len({row['totals'][counter] for row in rows}) == 1, (operation, counter, rows)
         ticks = [row['totals']['sql_steps'] for row in rows]
         assert max(ticks) - min(ticks) <= 2000, (operation, ticks)
+    for finished in (1, 2, 40):
+        for operation, byte_delta_cap in (('done', 1048576), ('prompt', 2 * 1048576)):
+            rows = sorted((row for row in records if row['size'] == finished
+                and row['operation'].startswith(operation + '-')), key=lambda row: row['operation'])
+            assert len(rows) == 3
+            # One fixed member row, never an additional full replay ledger.
+            assert len({row['meter_count'] for row in rows}) == 1, (operation, finished, rows)
+            deltas = [b['totals']['consumed'] - a['totals']['consumed'] for a, b in zip(rows, rows[1:])]
+            assert 0 < deltas[0] == deltas[1] <= byte_delta_cap, (operation, finished, deltas)
     print('PASS D17 1/2/3 unfinished and 1/2/40 finished-consumed; prompt names every unfinished run')
