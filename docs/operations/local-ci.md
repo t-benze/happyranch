@@ -558,6 +558,14 @@ positive outer proof. A genuine conflicting repeat keeps its first terminal row.
 Exact outer repeats after real Held/Finished transitions quietly preserve every
 snapshot row and the journal. These tests use genuine invocations and write no
 proofs by hand.
+
+The exhausted shared-journal keeper accepts two real document outputs (1,048,576
+and 800,000 bytes) before three original closed launch failures. It then prepares
+ordinary sibling sessions through their native writer. The independent replay
+and terminal-source fence probes record actual acquisition charges, preserve the
+original terminal/outer proofs on refusal, and finish exactly once after the
+original siblings close. Product meters and journal limits stay unchanged.
+
 The selection also checks terminal-before-diagnostic and independently committed
 terminal/outer evidence when the later fence or definition read is faulted, plus
 same-byte repeat and conflicting-byte rollback through the genuine invocation.

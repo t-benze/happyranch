@@ -13076,7 +13076,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     asyncio.run(run_cases(dr_fixture, dr_start, dr_inventory))
                 elif case == 'C35':
                     from scripts.workflow_cancel_close_cases import run_scope_cases
-                    asyncio.run(run_scope_cases(dr_fixture, dr_start, dr_inventory, s7legacy))
+                    asyncio.run(run_scope_cases(dr_fixture, dr_start, dr_inventory, s7legacy, classic=pr2_classic))
                 elif case == 'C33':
                     asyncio.run(dr_refused_launches())
                 elif case == 'C32':
