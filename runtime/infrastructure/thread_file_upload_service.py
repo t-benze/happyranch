@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 import weakref
@@ -71,7 +72,7 @@ def _closed(call: Callable[..., Any]) -> Callable[..., Any]:
                 return call(*args, **kwargs)
             except (UploadError, SecretError) as error:
                 if (len(args) > 1 and isinstance(args[1], BodyAdmission)
-                        and (isinstance(error, SecretError) or error.code in (
+                        and (args[1].operation.effect_pending or isinstance(error, SecretError) or error.code in (
                             UploadCode.CHUNK_CONFLICT, UploadCode.SOURCE_CHANGED, UploadCode.TOO_LARGE,
                             UploadCode.HELD, UploadCode.DISK_FULL))):
                     args[0]._fail(args[1].operation, str(error.code))
@@ -97,6 +98,7 @@ def _closed(call: Callable[..., Any]) -> Callable[..., Any]:
                 raise UploadError(UploadCode.DISK_FULL if disk_full else UploadCode.HELD) from None
         finally:
             if body is not None:
+                body.operation.body_received_at = None
                 body.guard.release()
     return bounded
 
@@ -154,6 +156,10 @@ class _Operation:
     cleanup_bytes: int = 0
     terminal_target: str = "cancelled"
     uncertain: bool = False
+    effect_pending: bool = False
+    retirement_pending: bool = False
+    begin_uncertain: bool = False
+    body_received_at: float | None = None
 
 
 @dataclass(repr=False)
@@ -255,12 +261,14 @@ class ThreadFileUploads:
             op = _Operation(operation_id, owner, local=False)
         return op
 
-    def _deadline(self, row: dict[str, Any]) -> float:
-        if row["state"] in ("finalizing", "ready", "bound"):
-            return row["expires_at"]
-        return min(row["expires_at"], row["last_byte_at"] + INACTIVITY_SECONDS)
+    def _expired(self, row: dict[str, Any], received_at: float | None = None) -> bool:
+        now = self.clock()
+        return (now >= row["expires_at"] or
+                (row["state"] not in ("finalizing", "ready", "bound") and
+                 (now if received_at is None else received_at) >= row["last_byte_at"] + INACTIVITY_SECONDS))
 
-    def _checkpoint(self, op: _Operation, revalidate: Revalidate) -> None:
+    def _checkpoint(self, op: _Operation, revalidate: Revalidate,
+                    received_at: float | None = None) -> None:
         self._live(op.owner, revalidate)
         with self.db._lock:
             row = self._read(self.db._conn, op.operation_id)
@@ -268,19 +276,19 @@ class ThreadFileUploads:
                 raise _Draining()
             if row["state"] in _TERMINAL or row["state"] == "held":
                 raise UploadError(UploadCode.HELD if row["state"] == "held" else UploadCode.EXPIRED)
-            if self.clock() >= self._deadline(row):
+            if self._expired(row, received_at):
                 op.terminal_target = "expired"
                 op.cancel.set()
                 raise _Draining()
 
     def _update(self, conn: sqlite3.Connection, op: _Operation, values: dict[str, Any],
-                revalidate: Revalidate | None = None) -> None:
+                revalidate: Revalidate | None = None, *, received_at: float | None = None) -> None:
         row = self._read(conn, op.operation_id)
         if revalidate is not None:
             self._live(op.owner, revalidate)
             if op.cancel.is_set() or row["cancel_requested"]:
                 raise _Draining()
-            if self.clock() >= self._deadline(row):
+            if self._expired(row, received_at):
                 op.terminal_target = "expired"
                 op.cancel.set()
                 raise _Draining()
@@ -413,11 +421,18 @@ class ThreadFileUploads:
             # ownerless allocation or a second Begin effect.
             try:
                 self._row(operation_id)
-            except UploadError:
-                pass
+            except UploadError as error:
+                committed = error.code != UploadCode.NOT_FOUND
+            except (OSError, sqlite3.Error):
+                # An unreadable outcome cannot release a possibly committed
+                # live slot. A later tick proves both rows absent or holds them.
+                committed = True
+                op.begin_uncertain = True
             else:
                 committed = True
+            if committed:
                 op.uncertain = True
+                op.cancel.set()
                 self._hold(op)
             raise UploadError(UploadCode.USAGE_UNAVAILABLE) from None
         finally:
@@ -447,7 +462,7 @@ class ThreadFileUploads:
             except _Draining:
                 pass
             except (SecretError, UploadError) as error:
-                if isinstance(error, SecretError) or error.code in (
+                if op.effect_pending or isinstance(error, SecretError) or error.code in (
                         UploadCode.CHUNK_CONFLICT, UploadCode.SOURCE_CHANGED, UploadCode.TOO_LARGE,
                         UploadCode.HELD, UploadCode.DISK_FULL):
                     self._fail(op, str(error.code))
@@ -458,7 +473,7 @@ class ThreadFileUploads:
                 self._fail(op, str(code))
                 raise UploadError(code) from None
         except _Draining:
-            pass
+            raise UploadError(UploadCode.EXPIRED) from None
         except (OSError, sqlite3.Error):
             op.uncertain = True
             raise UploadError(UploadCode.HELD) from None
@@ -466,30 +481,42 @@ class ThreadFileUploads:
             # We are the worker and all byte/hash/fsync work has returned. No
             # canceller ever closes this descriptor or releases these slots.
             released = False
+            original_error = sys.exc_info()[0] is not None
+            retirement_error = False
             try:
-                while True:
+                # At most two passes: ordinary retirement, then a cancellation
+                # that won the last-check race. Failed storage never spins.
+                for attempt in range(2):
                     row = self._row(op.operation_id)
                     if op.uncertain:
                         self._hold(op)
                     elif op.cancel.is_set() or row["cancel_requested"]:
                         self._cleanup(op)
-                    elif row["state"] not in _TERMINAL:
+                    elif row["state"] not in _TERMINAL | {"held"}:
                         with self._transaction() as conn:
                             self._update(conn, op, {"writer_id": None})
-                    # Serialize the last cancel check AND unlock with the
-                    # canceller's COMMIT. Either we drain it here, or its later
-                    # nonblocking acquire succeeds. No slow work under this lock.
                     with self.db._lock:
                         row = self._read(self.db._conn, op.operation_id)
-                        if (row["state"] not in _TERMINAL | {"held"}
+                        if (not op.retirement_pending and attempt == 0
+                                and row["state"] not in _TERMINAL | {"held"}
                                 and (op.cancel.is_set() or row["cancel_requested"])):
                             continue
                         op.lock.release()
                         released = True
                         break
+            except (OSError, sqlite3.Error, UploadError):
+                op.uncertain = True
+                op.retirement_pending = True
+                op.cancel.set()
+                retirement_error = True
+                # Best effort once. If it also fails, a tick/cancel retries the
+                # receipt; durable intent/reservation and live slot still count.
+                self._hold(op)
             finally:
                 if not released:
                     op.lock.release()
+            if retirement_error and not original_error:
+                raise UploadError(UploadCode.HELD) from None
 
     @contextmanager
     def admit_body(self, operation_id: str, owner: UploadOwner, revalidate: Revalidate,
@@ -518,7 +545,7 @@ class ThreadFileUploads:
             with _SLOTS.lock:
                 _SLOTS.bodies.discard(key)
 
-    def _body(self, body: BodyAdmission, phase: str) -> _Operation:
+    def _body(self, body: BodyAdmission, phase: str, received_at: float) -> _Operation:
         if not body.active or body.service is not self or body.phase != phase:
             raise UploadError(UploadCode.INVALID_ORDER)
         with body.guard:
@@ -526,20 +553,23 @@ class ThreadFileUploads:
                 raise UploadError(UploadCode.INVALID_ORDER)
             body.consumed = True
         op = body.operation
-        self._checkpoint(op, body.revalidate)
+        op.body_received_at = received_at
+        self._checkpoint(op, body.revalidate, received_at)
         if self._row(op.operation_id)["state"] != phase:
             raise UploadError(UploadCode.INVALID_ORDER)
         return op
 
     @_closed
     def check_chunk(self, body: BodyAdmission, index: int, data: bytes) -> dict[str, Any]:
-        op = self._body(body, "checking")
+        received_at = self.clock()
+        op = self._body(body, "checking", received_at)
         if op.check is None:
             raise UploadError(UploadCode.EXPIRED)
         advanced = op.check.add(index, data)
         with self._transaction() as conn:
             self._update(conn, op, {"check_bytes": op.check.byte_count,
-                                    **({"last_byte_at": self.clock()} if advanced else {})}, body.revalidate)
+                                    **({"last_byte_at": received_at} if advanced else {})}, body.revalidate,
+                         received_at=received_at)
         return self._status(self._row(op.operation_id), capacity=True)
 
     @_closed
@@ -567,6 +597,7 @@ class ThreadFileUploads:
                     size_bytes=receipt.size_bytes, manifest=receipt.manifest, sha256=receipt.sha256,
                     snapshot_revision=receipt.snapshot_revision, snapshot_availability=receipt.snapshot_availability,
                     attachment_id="att-" + str(uuid4()), create_intent=1), revalidate)
+            op.effect_pending = True
             op.checked_file = receipt
             op.check.discard()
             op.check = None
@@ -576,6 +607,7 @@ class ThreadFileUploads:
             with self._transaction() as conn:
                 self._update(conn, op, self._stat_values(info), revalidate)
                 self._materialize(conn, op, info, revalidate)
+            op.effect_pending = False
         return self._status(self._row(operation_id), capacity=True)
 
     def _materialize(self, conn: sqlite3.Connection, op: _Operation, info: os.stat_result,
@@ -591,7 +623,8 @@ class ThreadFileUploads:
 
     @_closed
     def store_chunk(self, body: BodyAdmission, index: int, data: bytes) -> dict[str, Any]:
-        op = self._body(body, "storing")
+        received_at = self.clock()
+        op = self._body(body, "storing", received_at)
         receipt, stage = op.checked_file, op.staging
         if receipt is None or stage is None or stage.fd is None:
             raise UploadError(UploadCode.HELD)
@@ -606,7 +639,8 @@ class ThreadFileUploads:
             return self._status(row, capacity=True)
         self.capacity.check_write(op.operation_id, self.configuration)
         stage.verify()
-        self._checkpoint(op, body.revalidate)
+        self._checkpoint(op, body.revalidate, received_at)
+        op.effect_pending = True
         written = os.write(stage.fd, data)
         op.written_hash.update(memoryview(data)[:written])
         op.written_bytes += written
@@ -615,8 +649,9 @@ class ThreadFileUploads:
             raise UploadError(UploadCode.DISK_FULL)
         with self._transaction() as conn:
             self._update(conn, op, {**self._stat_values(info), "store_bytes": op.written_bytes,
-                                    "last_byte_at": self.clock()}, body.revalidate)
+                                    "last_byte_at": received_at}, body.revalidate, received_at=received_at)
             self._materialize(conn, op, info, body.revalidate)
+        op.effect_pending = False
         return self._status(self._row(op.operation_id), capacity=True)
 
     @_closed
@@ -632,9 +667,10 @@ class ThreadFileUploads:
             stage = op.staging
             if stage is None:
                 raise UploadError(UploadCode.HELD)
+            self.capacity.check_write(operation_id, self.configuration)
             with self._transaction() as conn:
                 self._update(conn, op, {"state": "finalizing"}, revalidate)
-            self.capacity.check_write(operation_id, self.configuration)
+            op.effect_pending = True
             size, digest = stage.digest(lambda: self._checkpoint(op, revalidate))
             if size != row["size_bytes"] or digest != row["sha256"]:
                 raise UploadError(UploadCode.SOURCE_CHANGED)
@@ -644,6 +680,7 @@ class ThreadFileUploads:
             with self._transaction() as conn:
                 self._update(conn, op, {**self._stat_values(info), "state": "ready", "writer_id": None}, revalidate)
                 self._materialize(conn, op, info, revalidate, complete=True)
+            op.effect_pending = False
             # No file/metadata mutation after Ready, including chmod/touch/link.
             stage.close()
             op.staging = None
@@ -686,7 +723,10 @@ class ThreadFileUploads:
             op.cancel.set()
         if op.lock.acquire(blocking=False):
             try:
-                self._cleanup(op)
+                if op.uncertain:
+                    self._hold(op)
+                else:
+                    self._cleanup(op)
             finally:
                 op.lock.release()
         return self._status(self._row(operation_id), capacity=True)
@@ -708,11 +748,32 @@ class ThreadFileUploads:
         return scoped is None and message is None and p5 is None
 
     def _hold(self, op: _Operation) -> None:
+        op.retirement_pending = True
+        absent_begin = False
         try:
             with self._transaction() as conn:
-                self._update(conn, op, {"state": "held", "cleanup_state": "held",
-                                        "writer_id": None, "error_code": str(UploadCode.HELD)})
-                self.capacity.release_in(conn, op.operation_id, proof=None)
+                if op.begin_uncertain:
+                    try:
+                        self._read(conn, op.operation_id)
+                    except UploadError as error:
+                        if error.code != UploadCode.NOT_FOUND:
+                            raise
+                        if conn.execute("SELECT 1 FROM thread_file_usage_v1 WHERE usage_id=?",
+                                        (op.operation_id,)).fetchone() is not None:
+                            raise UploadError(UploadCode.HELD) from None
+                        absent_begin = True
+                if not absent_begin:
+                    self._update(conn, op, {"state": "held", "cleanup_state": "held",
+                                            "writer_id": None, "error_code": str(UploadCode.HELD)})
+                    self.capacity.release_in(conn, op.operation_id, proof=None)
+            op.retirement_pending = False
+            op.begin_uncertain = False
+            if absent_begin:
+                # Begin never created a file. Both atomic rows are proven absent
+                # in the fenced writer interval, so no custody remains to count.
+                _SLOTS.release(self._key(op.operation_id), terminal=True)
+                with self._map_lock:
+                    self._ops.pop(op.operation_id, None)
         except (OSError, sqlite3.Error, UploadError):
             # No false terminal receipt; old intent/reservation remains live.
             pass
@@ -722,8 +783,13 @@ class ThreadFileUploads:
                 op.check = None
             _SLOTS.release(self._key(op.operation_id))
             if op.staging is not None:
-                op.staging.close()
-                op.staging = None
+                try:
+                    op.staging.close()
+                except OSError:
+                    op.uncertain = True
+                    op.retirement_pending = True
+                else:
+                    op.staging = None
 
     def _retire(self, op: _Operation) -> None:
         # Persisted ID/owner/outcome tombstones are NEVER evicted or recycled.
@@ -825,6 +891,8 @@ class ThreadFileUploads:
         stop = time.monotonic() + max_seconds
         with self._map_lock:
             local_ids = tuple(op.operation_id for op in self._ops.values() if op.local)
+            pending_ids = tuple(op.operation_id for op in self._ops.values()
+                                if op.local and op.retirement_pending)
         if not local_ids:
             return 0
         placeholders = ",".join("?" for _ in local_ids)
@@ -835,6 +903,7 @@ class ThreadFileUploads:
                 "(state='cancelling' OR expires_at<=? OR "
                 "(state NOT IN ('finalizing','ready') AND last_byte_at<=?)) ORDER BY expires_at LIMIT ?",
                 (*local_ids, self.clock(), self.clock() - INACTIVITY_SECONDS, max_operations))]
+        ids = list(dict.fromkeys((*pending_ids, *ids)))[:max_operations]
         with self._map_lock:
             operations = tuple(self._ops[i] for i in ids if i in self._ops)
         visited = 0
@@ -843,15 +912,23 @@ class ThreadFileUploads:
                 break
             if not op.local:
                 continue
+            if op.retirement_pending:
+                visited += 1
+                if op.lock.acquire(blocking=False):
+                    try:
+                        self._hold(op)
+                    finally:
+                        op.lock.release()
+                continue
             row = self._row(op.operation_id)
             if (row["state"] in _TERMINAL or row["state"] == "held"
-                    or (row["state"] != "cancelling" and self.clock() < self._deadline(row))):
+                    or (row["state"] != "cancelling" and not self._expired(row, op.body_received_at))):
                 continue
             visited += 1
             with self._transaction() as conn:
                 current = self._read(conn, op.operation_id)
                 if (current["state"] in _TERMINAL | {"held"} or current["pinned_send_id"] is not None
-                        or (current["state"] != "cancelling" and self.clock() < self._deadline(current))):
+                        or (current["state"] != "cancelling" and not self._expired(current, op.body_received_at))):
                     continue
                 if not current["cancel_requested"]:
                     if not op.cancel.is_set():

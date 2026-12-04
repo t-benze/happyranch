@@ -407,13 +407,31 @@ worker serializes its last cancellation check and unlock with cancellation
 COMMIT, so either the worker drains cleanup or the canceller acquires the idle
 operation. Descriptors and live slots retire only after actual work ends and
 reservation release follows absence proof. Status can run during final hash.
+Retirement makes at most two passes to cover a cancellation race; persistent
+storage failure never retains a worker or body slot. If even the held receipt
+cannot commit, the old durable row, file, reservation and live slot remain
+counted. Process-local pending retirement is eligible for the next expiry tick
+regardless of durable phase or deadline, or for explicit cancel once storage
+works again. A committed held receipt remains counted for A3 reconciliation;
+a tick does not infer deletion authority from restored storage.
 
 Begin performs settings, size, usage/floor and storage-type checks before pinned
 metadata matching, then atomically commits the content-free owner and reservation.
 `checked` commits the clean manifest and create intent, then creates generated
 0700/0600 staging and commits its zero-byte inode receipt. Chunks match the full
 pass-1 length/hash before write; short writes, ENOSPC, fsync failures and uncertain
-COMMITs cannot become Ready. Finalize reads the held descriptor in 64 KiB blocks,
+COMMITs cannot become Ready. Before create/finalize phase commits, refusable
+capacity admission leaves the preceding phase retryable, including an incomplete
+inventory or an inventory invalidated by cancelling another upload. After a
+create intent, physical write or finalizing COMMIT, every refusal settles through
+failure cleanup or a counted held receipt; it cannot leave an idle unusable
+storing/finalizing operation. An uncommitted inode receipt remains uncertain and
+held, even with a process-local descriptor. A post-write authority/accounting
+refusal fails the operation instead of allowing a replay to append those bytes
+again. Exact acknowledged store replay still performs no write. Retirement
+errors use the closed error protocol and preserve an original call error.
+Cancellation before worker admission yields a closed operation_expired error.
+Finalize reads the held descriptor in 64 KiB blocks,
 checks authority/cancellation/custody at least every 2 MiB and at EOF, verifies
 whole length/hash, syncs file/directories, uses an exclusive atomic rename,
 syncs directories and commits Ready plus completed accounting. Ready replay does
@@ -439,10 +457,18 @@ does not start again at byte zero. Each selected slice permits at least one
 filesystem calls cannot be preempted by this cooperative budget. Actual custody
 or reference uncertainty alone becomes held. Cancelling rows are revisited even
 before their original timeout, preserving the first cancellation/failure/expiry
-outcome and error.
+outcome and error. Failed retirement receipt work is also selected without
+waiting for inactivity or custody expiry, even if its durable row still says
+checking, storing, finalizing, ready or held.
 
 Byte inactivity applies to checking/storing, including a completely stored file
-whose client never calls finalize. Once finalize is admitted and commits
+whose client never calls finalize. Chunk arrival is captured when the complete
+body enters check_chunk/store_chunk, before matching, hashing, writing or SQLite
+work. Both that chunk's inactivity admission and its last_byte_at receipt use
+that arrival time; a timely chunk is not expired by slow server processing.
+A tick observes the active chunk's arrival while its receipt is being processed,
+then returns to the durable byte timestamp when that call ends. Exact replay does not renew last_byte_at. Custody expiry and current authority
+are still checked at effect boundaries. Once finalize is admitted and commits
 `finalizing`, server hashing, syncing and renaming use the original 24-hour
 custody deadline plus cancellation and live authority, without a client byte
 inactivity timeout. Ready retains the same original custody expiry. Historical
@@ -479,7 +505,11 @@ remain held and counted. No automatic retryability is inferred from an exception
 Conservative choices: disk staging permits known local disk filesystem formats
 only (Linux ext/XFS/Btrfs/ZFS/F2FS; Darwin local APFS/HFS); memory/network/FUSE/overlay
 or unknown formats refuse before the first body. No TMPDIR staging. Only proven held empty UUID directories are removed; unknown directories remain. An uncertain transaction is held even if a later read might
-suggest absence. RAM retains at most 100 terminal operation objects per org,
+suggest absence. The sole empty-Begin exception is positive fenced proof that
+both atomic owner/reservation rows are absent and no file creation was possible;
+then its retained process-local slot is released. An unreadable Begin outcome
+keeps that slot pending until such proof or a held receipt can commit.
+RAM retains at most 100 terminal operation objects per org,
 in addition to live operations; persisted ID/owner/outcome tombstones are never
 evicted or recycled. Once the in-memory Begin signature is gone, Begin refuses
 operation_expired and the original owner reconciles through stored status.

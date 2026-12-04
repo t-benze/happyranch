@@ -231,6 +231,308 @@ class ServiceChecks(unittest.TestCase):
         self.assertEqual(f.status(abandoned)["state"], "expired")
         self.health(abandoned)
 
+    def test_finalize_refusal_keeps_stored_file_retryable(self) -> None:
+        f = self.f
+        for cause in ("incomplete", "cancelled_other", "floor"):
+            with self.subTest(cause=cause):
+                f.refresh(f.a)
+                other = f.ready()
+                op = f.begin()
+                f.chunk(op, 0, b"x")
+                f.checked(op, b"x")
+                f.chunk(op, 0, b"x", phase="storing")
+                f.refresh(f.a)
+                if cause == "incomplete":
+                    self.error(UploadCode.USAGE_UNAVAILABLE, f.a.refresh_usage, restart=True, batch_entries=1)
+                elif cause == "cancelled_other":
+                    f.a.cancel(other, f.owner, lambda: True)
+                with ExitStack() as stack:
+                    if cause == "floor":
+                        stack.enter_context(patch.object(f.a.capacity, "check_write",
+                            side_effect=UploadError(UploadCode.DISK_UNAVAILABLE)))
+                    self.error(UploadCode.DISK_UNAVAILABLE if cause == "floor" else UploadCode.USAGE_UNAVAILABLE,
+                               f.a.finalize, op, f.owner, lambda: True)
+                self.assertEqual(f.status(op)["state"], "storing")
+                self.assertEqual(f.path(op).read_bytes(), b"x")
+                f.refresh(f.a)
+                self.assertEqual(f.a.finalize(op, f.owner, lambda: True)["state"], "ready")
+                self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
+                f.a.cancel(op, f.owner, lambda: True)
+                f.a.cancel(other, f.owner, lambda: True)
+
+    def test_persistent_retirement_failure_releases_body_and_tick_settles(self) -> None:
+        f = self.f
+        for failure in ("commit", "update"):
+            for settler in ("tick", "cancel"):
+                with self.subTest(failure=failure, settler=settler):
+                    f.refresh(f.a)
+                    op = f.begin()
+                    f.chunk(op, 0, b"x")
+                    f.checked(op, b"x")
+                    original = f.a.db._conn
+
+                    class PersistentFault:
+                        armed = False
+                        attempts = 0
+
+                        def __getattr__(self, name: str) -> Any:
+                            return getattr(original, name)
+
+                        def refuse(self) -> None:
+                            self.attempts += 1
+                            # Bound the pre-fix spin, without pretending storage
+                            # recovered on the fixed worker's return.
+                            if self.attempts == 20:
+                                self.armed = False
+                            if self.armed:
+                                raise sqlite3.OperationalError("synthetic persistent storage failure")
+
+                        def commit(self) -> None:
+                            if self.armed and failure == "commit":
+                                self.refuse()
+                            original.commit()
+
+                        def execute(self, sql: str, *args: Any) -> Any:
+                            if self.armed and failure == "update" and sql.startswith("UPDATE"):
+                                self.refuse()
+                            return original.execute(sql, *args)
+
+                    proxy = PersistentFault()
+                    f.a.db._conn = proxy
+                    try:
+                        with f.a.admit_body(op, f.owner, lambda: True, phase="storing") as body:
+                            proxy.armed = True
+                            self.error(UploadCode.HELD, f.a.store_chunk, body, 0, b"x")
+                        self.assertTrue(proxy.armed, "worker spun until the test restored storage")
+                        self.assertLessEqual(proxy.attempts, 6)
+                    finally:
+                        f.a.db._conn = original
+                    key = f.a._key(op)
+                    self.assertNotIn(key, service_module._SLOTS.bodies)
+                    self.assertIn(key, service_module._SLOTS.live)
+                    self.assertTrue(f.path(op).exists())
+                    self.assertEqual(f.a.capacity._row(original, op)["released"], 0)
+                    self.assertTrue(f.a._ops[op].lock.acquire(blocking=False))
+                    f.a._ops[op].lock.release()
+                    # No timeout advance: pick up unresolved retirement now.
+                    if settler == "tick":
+                        self.assertEqual(f.a.expire_due(), 1)
+                    else:
+                        f.a.cancel(op, f.owner, lambda: True)
+                    self.assertEqual(f.status(op)["state"], "held")
+                    self.assertIn(key, service_module._SLOTS.live)
+                    self.assertEqual(f.path(op).read_bytes(), b"x")
+
+    def test_chunk_deadline_uses_arrival_before_scan_or_write(self) -> None:
+        from runtime.infrastructure.thread_file_operations import WholeFileCheck
+        f = self.f
+        for phase in ("checking", "storing"):
+            for slow in (10, 130):
+                with self.subTest(phase=phase, slow=slow):
+                    f.refresh(f.a)
+                    op = f.begin()
+                    if phase == "storing":
+                        f.chunk(op, 0, b"x")
+                        f.checked(op, b"x")
+                    arrived = f.now + 110
+                    f.now = arrived
+                    original = WholeFileCheck.add if phase == "checking" else os.write
+
+                    def process(*args: Any) -> Any:
+                        result = original(*args)
+                        f.now += slow
+                        self.assertEqual(f.a.expire_due(), 0, "tick expired an in-time active chunk")
+                        return result
+
+                    target = patch.object(WholeFileCheck, "add", process) if phase == "checking" else patch.object(os, "write", process)
+                    with target:
+                        s = f.chunk(op, 0, b"x", phase=phase)
+                    self.assertIsNotNone(s, "timely chunk was expired by server processing")
+                    self.assertEqual(s["check_bytes" if phase == "checking" else "store_bytes"], 1)
+                    self.assertEqual(f.a._row(op)["last_byte_at"], arrived)
+                    self.assertEqual(s["state"], phase)
+                    f.now = max(f.now, arrived + 120)
+                    self.assertEqual(f.a.expire_due(), 1)
+                    self.assertEqual(f.status(op)["state"], "expired")
+
+    def test_cancel_before_worker_yield_returns_closed_error(self) -> None:
+        f = self.f
+        for phase in ("checking", "storing", "checked", "finalize"):
+            with self.subTest(phase=phase):
+                f.refresh(f.a)
+                op = f.begin()
+                if phase != "checking":
+                    f.chunk(op, 0, b"x")
+                if phase in ("storing", "finalize"):
+                    f.checked(op, b"x")
+                if phase == "finalize":
+                    f.chunk(op, 0, b"x", phase="storing")
+                checkpoint = f.a._checkpoint
+                once = [True]
+
+                def cancel_after_checkpoint(*args: Any, **kwargs: Any) -> None:
+                    checkpoint(*args, **kwargs)
+                    if once[0]:
+                        once[0] = False
+                        f.a.cancel(op, f.owner, lambda: True)
+
+                def call() -> Any:
+                    if phase == "checked":
+                        return f.checked(op, b"x")
+                    if phase == "finalize":
+                        return f.a.finalize(op, f.owner, lambda: True)
+                    with f.a.admit_body(op, f.owner, lambda: True, phase=phase):
+                        self.fail("cancelled admission yielded")
+
+                with patch.object(f.a, "_checkpoint", cancel_after_checkpoint):
+                    self.error(UploadCode.EXPIRED, call)
+                self.assertEqual(f.status(op)["state"], "cancelled")
+                self.assertNotIn(f.a._key(op), service_module._SLOTS.bodies)
+
+    def test_post_write_refusal_never_rewrites_chunk(self) -> None:
+        f = self.f
+        cases = (("materialize", UploadCode.PROOF_INVALID), ("materialize", UploadCode.CONFLICT),
+                 ("materialize", UploadCode.USAGE_UNAVAILABLE), ("update", UploadCode.CONFLICT),
+                 ("authority", UploadCode.PROOF_INVALID))
+        for where, code in cases:
+            with self.subTest(where=where, code=code):
+                f.refresh(f.a)
+                op = f.begin()
+                f.chunk(op, 0, b"x")
+                f.checked(op, b"x")
+                live = [True]
+                update, write = f.a._update, os.write
+
+                def refuse_update(conn: Any, operation: Any, values: Any, *args: Any, **kwargs: Any) -> None:
+                    if "store_bytes" in values:
+                        raise UploadError(code)
+                    update(conn, operation, values, *args, **kwargs)
+
+                def revoke_after_write(*args: Any) -> int:
+                    written = write(*args)
+                    live[0] = False
+                    return written
+
+                with ExitStack() as patches:
+                    if where == "materialize":
+                        patches.enter_context(patch.object(f.a, "_materialize", side_effect=UploadError(code)))
+                    elif where == "update":
+                        patches.enter_context(patch.object(f.a, "_update", refuse_update))
+                    else:
+                        patches.enter_context(patch.object(os, "write", revoke_after_write))
+                    self.error(code, f.chunk, op, 0, b"x", phase="storing", authority=lambda: live[0])
+                self.assertEqual(f.status(op)["state"], "failed")
+                self.assertFalse(f.path(op).exists())
+                with patch.object(os, "write", side_effect=AssertionError("replayed physical write")):
+                    self.error(UploadCode.INVALID_ORDER, f.chunk, op, 0, b"x", phase="storing")
+                self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 1)
+
+    def test_post_phase_refusals_settle_instead_of_stranding(self) -> None:
+        f = self.f
+        cases = ("create", "inode_receipt", "hash_authority", "rename_authority", "ready_receipt", "private_root")
+        for case in cases:
+            with self.subTest(case=case):
+                for previous in list(f.a._ops):
+                    f.a.cancel(previous, f.owner, lambda: True)
+                f.refresh(f.a)
+                op = f.begin()
+                f.chunk(op, 0, b"x")
+                if case not in ("create", "inode_receipt"):
+                    f.checked(op, b"x")
+                    f.chunk(op, 0, b"x", phase="storing")
+                code = UploadCode.PROOF_INVALID if "authority" in case else UploadCode.DISK_UNAVAILABLE
+                with ExitStack() as stack:
+                    if case == "create":
+                        stack.enter_context(patch.object(StagingFile, "create", side_effect=UploadError(code)))
+                    elif case in ("inode_receipt", "ready_receipt"):
+                        stack.enter_context(patch.object(f.a, "_materialize", side_effect=UploadError(code)))
+                    elif case in ("hash_authority", "rename_authority"):
+                        method = "digest" if case == "hash_authority" else "rename"
+                        original = getattr(StagingFile, method)
+
+                        def revoked(stage: Any, checkpoint: Any) -> Any:
+                            def refuse() -> None:
+                                raise UploadError(code)
+                            return original(stage, refuse)
+
+                        stack.enter_context(patch.object(StagingFile, method, revoked))
+                    else:
+                        stack.enter_context(patch.object(StagingFile, "sync", side_effect=UploadError(code)))
+                    call = (lambda: f.checked(op, b"x")) if case in ("create", "inode_receipt") else (lambda: f.a.finalize(op, f.owner, lambda: True))
+                    self.error(code, call)
+                s = f.status(op)
+                self.assertIn(s["state"], ("failed", "held"))
+                self.assertIsNone(f.a._row(op)["writer_id"])
+                self.assertEqual(s["state"] == "held", f.path(op).exists() or f.path(op, "ready").exists())
+                if s["state"] == "held":
+                    self.assertIn(f.a._key(op), service_module._SLOTS.live)
+                else:
+                    self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 1)
+
+    def test_retirement_read_error_is_closed_and_preserves_original(self) -> None:
+        f = self.f
+        for original_error in (None, UploadCode.SOURCE_CHANGED):
+            with self.subTest(original_error=original_error):
+                f.refresh(f.a)
+                op = f.begin()
+                f.chunk(op, 0, b"x")
+                f.checked(op, b"x")
+                with ExitStack() as patches:
+                    with self.assertRaises(UploadError) as caught:
+                        with f.a.admit_body(op, f.owner, lambda: True, phase="storing"):
+                            patches.enter_context(patch.object(f.a, "_row",
+                                side_effect=sqlite3.OperationalError("synthetic read failure")))
+                            patches.enter_context(patch.object(f.a, "_update",
+                                side_effect=sqlite3.OperationalError("synthetic retirement write failure")))
+                            if original_error is not None:
+                                raise UploadError(original_error)
+                    self.assertEqual(caught.exception.code, original_error or UploadCode.HELD)
+                self.assertNotIn(f.a._key(op), service_module._SLOTS.bodies)
+                self.assertIn(f.a._key(op), service_module._SLOTS.live)
+                self.assertEqual(f.a.expire_due(), 1)
+                self.assertEqual(f.status(op)["state"], "held")
+
+    def test_begin_unknown_commit_and_read_failure_stays_counted(self) -> None:
+        f = self.f
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                f.refresh(f.a)
+                op = str(uuid4())
+                original = f.a.db._conn
+
+                class UnknownCommit:
+                    unreadable = False
+
+                    def __getattr__(self, name: str) -> Any:
+                        return getattr(original, name)
+
+                    def execute(self, sql: str, *args: Any) -> Any:
+                        if self.unreadable:
+                            raise sqlite3.OperationalError("synthetic storage unavailable")
+                        return original.execute(sql, *args)
+
+                    def commit(self) -> None:
+                        if committed:
+                            original.commit()
+                        self.unreadable = True
+                        raise sqlite3.OperationalError("synthetic unknown commit outcome")
+
+                f.a.db._conn = UnknownCommit()
+                try:
+                    self.error(UploadCode.USAGE_UNAVAILABLE, f.begin, operation_id=op)
+                finally:
+                    f.a.db._conn = original
+                self.assertIn(f.a._key(op), service_module._SLOTS.live)
+                self.assertFalse(f.path(op).exists())
+                self.assertEqual(f.a.expire_due(), 1)
+                if committed:
+                    self.assertEqual(f.status(op)["state"], "held")
+                    self.assertEqual(f.a.capacity._row(original, op)["released"], 0)
+                else:
+                    self.assertNotIn(f.a._key(op), service_module._SLOTS.live)
+                    self.error(UploadCode.NOT_FOUND, f.status, op)
+                    self.assertIsNone(original.execute("SELECT usage_id FROM thread_file_usage_v1 WHERE usage_id=?", (op,)).fetchone())
+
     def test_order_and_changed_source(self) -> None:
         f = self.f
         operation_id = f.begin()
