@@ -1070,7 +1070,11 @@ const groups = {
     memory_mid: () => measured('mid'),
     memory_large: () => measured('large'),
   },
-  /** About 8 KiB/s: 3 MB lasts over six minutes, single slices over a minute. */
+  /**
+   * About 8 KiB/s, so 4 MB lasts some 460 s and its last slice about four
+   * minutes. The proxy does not delay the last block of a slice, which makes
+   * the whole several percent faster than size / rate.
+   */
   slow: {
     async slow_download() {
       const page = await open();

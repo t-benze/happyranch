@@ -89,7 +89,7 @@ def main() -> int:
         folder.mkdir(parents=True)
         plan: list[tuple[str, str, str | None, object]] = [
             ("large", "large.bin", None, 1_000_000_000), ("mid", "mid.bin", None, 100_000_000),
-            ("small", '资料 "Q4" (final)\'s 100%.bin', None, 5_000_001), ("slow", "slow.bin", None, 3_000_000),
+            ("small", '资料 "Q4" (final)\'s 100%.bin', None, 5_000_001), ("slow", "slow.bin", None, 4_000_000),
             ("empty", "empty.txt", "text/plain", 0), ("html", "page.html", "text/html", 4096),
             ("doomed", "doomed.bin", None, 40_000_000), ("wav", "long.wav", "audio/wav", "wav"),
         ]
