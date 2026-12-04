@@ -143,6 +143,59 @@ def _acceptance(ns: dict[str, Any]) -> None:
     print('PASS allowance acceptance: only arithmetic holds; abandoned rows/callback/counters/tasks/owners absent; cancel fits')
 
 
+def _interrupted_write(ns: dict[str, Any]) -> None:
+    from runtime.workflows._read_exhaustion import ReadExhaustion
+    # Trace the real candidate INSERT; the existing SQL guard then interrupts
+    # the write itself. No injected exception, replacement candidate or SQL.
+    for dimension in ('sql', 'deadline'):
+        with ns['s5fixture'](admitted=False, recoveries=2) as f:
+            _prepare_result(ns, f)
+            before = tuple(f.conn.iterdump())
+            candidate = f.dispatcher._accept_generic_candidate
+            caught = []
+            meter = _ReadBudget()
+            armed = []
+            def trace(sql: str) -> None:
+                if sql.startswith('INSERT INTO workflow_seq_events'):
+                    armed.append(sql.split('VALUES', 1)[0])
+                    if dimension == 'sql':
+                        meter.sql_limit = 0
+                    else:
+                        meter.deadline = time.monotonic() - 1
+                    f.conn.set_progress_handler(meter.progress, 1)
+            def observe(*args: Any, **kwargs: Any) -> Any:
+                try:
+                    return candidate(*args, **kwargs)
+                except sqlite3.OperationalError as error:
+                    caught.append(error)
+                    assert error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT
+                    assert not f.conn.in_transaction, 'SQLite did not roll back interrupted write'
+                    raise
+            f.conn.set_trace_callback(trace)
+            try:
+                with patch.object(f.dispatcher, '_accept_generic_candidate', observe):
+                    try:
+                        _accept(ns, f)
+                    except sqlite3.OperationalError as error:
+                        assert caught and error is caught[0], ('original cause hidden', str(error))
+                        assert str(error) == 'interrupted'
+                        assert isinstance(meter._sql_exhaustion, ReadExhaustion)
+                        assert meter._sql_exhaustion.dimension == dimension
+                    else:
+                        raise AssertionError('interrupted candidate was held or accepted')
+            finally:
+                f.conn.set_trace_callback(None)
+                f.conn.set_progress_handler(None, 0)
+            assert len(armed) == 1
+            assert not f.conn.in_transaction
+            assert tuple(f.conn.iterdump()) == before, 'interruption committed rows or hold'
+            # Outer writer is released, and the same unaccepted result can be
+            # accepted normally after the unrelated SQL/time cause is gone.
+            assert _accept(ns, f)
+            print('PASS actual candidate write interruption', dimension,
+                'SQLITE_INTERRUPT; same exception; whole rollback; no hold; retry commits', flush=True)
+
+
 def _controls(ns: dict[str, Any]) -> None:
     from scripts.workflow_run_write_cases import _refused
     from runtime.infrastructure.db.tasks import RetryClaim
@@ -875,5 +928,5 @@ def _states(ns: dict[str, Any]) -> None:
 
 
 def run_allowance_cases(ns: dict[str, Any], selected: str) -> None:
-    {'allowance-states': _states, 'allowance-race': _race, 'allowance-prepared': _prepared, 'allowance-pristine': _pristine, 'allowance-covered-boundary': _covered_boundary, 'allowance-layout': _layout, 'allowance-start-stop': _start_stop, 'allowance-start-boundary': _start_boundary, 'allowance-native': _native_allowance, 'allowance-start': _start, 'allowance-accept': _acceptance,
+    {'allowance-interrupt': _interrupted_write, 'allowance-states': _states, 'allowance-race': _race, 'allowance-prepared': _prepared, 'allowance-pristine': _pristine, 'allowance-covered-boundary': _covered_boundary, 'allowance-layout': _layout, 'allowance-start-stop': _start_stop, 'allowance-start-boundary': _start_boundary, 'allowance-native': _native_allowance, 'allowance-start': _start, 'allowance-accept': _acceptance,
      'allowance-controls': _controls, 'allowance-room': _room_maxima, 'allowance-native-limit': _native_cancel_limit}[selected](ns)

@@ -1500,9 +1500,11 @@ class SequentialDispatcher:
                 authority=self.org.workflow_authority, capture=capture, allowance_exhausted=True)
             conn.execute('RELEASE workflow_history_growth')
             return None
-        except BaseException:
-            conn.execute('RELEASE workflow_history_growth')
-            raise
+        # Other failures leave the enclosing writer to roll back. SQLite can
+        # already have rolled back an interrupted write (and its savepoint);
+        # cleanup SQL here would hide that original failure. The allowance
+        # branch above is pure arithmetic after successful SQL, so its
+        # savepoint still exists when it rolls back the proposed advance.
         conn.execute('RELEASE workflow_history_growth')
         return result
 
