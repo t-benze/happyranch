@@ -16,11 +16,12 @@ import os
 import shutil
 import signal
 import sys
-from contextlib import nullcontext
+import threading
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator
 
 from runtime.org_secrets.matching import BLOCK_BYTES, StreamingMasker
 from runtime.org_secrets.output import current_snapshot
@@ -243,7 +244,26 @@ class _JobCause:
 
 _INFLIGHT: dict[tuple, _JobRegistration] = {}
 _RUNNER_TASKS: dict[tuple, _JobRegistration] = {}
+# Only short registry mutations hold this mutex. A per-job reservation fences
+# installation without making the loop wait for native proof/history/SQLite.
+_REGISTRATION_LOCK = threading.RLock()
+_RETAINED_SETTLEMENTS: set[tuple] = set()
 _KILL_REASON_OVERRIDE: dict[tuple, _JobCause] = {}
+
+
+@contextmanager
+def _retained_job_registration_slot(db: Any, job_id: str) -> Iterator[bool]:
+    key = db, job_id
+    with _REGISTRATION_LOCK:
+        admitted = key not in _RUNNER_TASKS and key not in _RETAINED_SETTLEMENTS
+        if admitted:
+            _RETAINED_SETTLEMENTS.add(key)
+    try:
+        yield admitted
+    finally:
+        if admitted:
+            with _REGISTRATION_LOCK:
+                _RETAINED_SETTLEMENTS.remove(key)
 
 
 def _owner_identity(owner):
@@ -463,6 +483,49 @@ def fire_resume_check_for_job(org: "object", job_id: str) -> None:
             orch._team_moves.defer_task(row['id'], {'trigger': 'job_terminal', 'triggering_job_id': job_id})
 
 
+def retry_terminal_job_waiter(org: Any, task_id: str, raw: str | None) -> None:
+    """Quiet native rediscovery, sharing the ordinary resume predicate/wake.
+
+    This producer alone coalesces its retries. Existing terminal notifications
+    and the ordinary predicate retain their original publication semantics.
+    """
+    from runtime.daemon.job_recovery import waiter_job_ids
+    from runtime.orchestrator.run_step import _maybe_resume_blocked_task
+    from runtime.orchestrator.producer_move import owner_for
+
+    if _JOBS_SHUTTING_DOWN:
+        return
+    db, orch = org.db, org.orchestrator
+    _require_job_attachment(db, org.slug)
+    ids = waiter_job_ids(raw)
+    if ids is None or any(db.get_job_status(jid) not in {'completed', 'failed', 'rejected'} for jid in ids):
+        return
+    store = getattr(db, '_task_pause_store', None)
+    if store is None or orch is None or orch._db is not db:
+        return
+    with db._lock:
+        task = db.get_task(task_id)
+        if (task is None or task.status.value != 'in_progress' or task.cancelled_at is not None
+                or task.block_kind is None or task.block_kind.value != 'blocked_on_job' or task.blocked_on_job_ids != raw):
+            return
+        root = store.root_uncommitted(task_id)
+        control = store.row_uncommitted(root['id'])
+        if control and control['held'] and root['status'] not in {'completed', 'failed', 'cancelled', 'superseded'}:
+            return
+        if control and any(e['task_id'] == task_id and e['owner'] != 'job'
+                           and e['phase'] in {'retry_deferred', 'recovery_deferred'}
+                           for e in control['journal']['entries']):
+            return  # Existing deferred owners remain owned by Pause/retry.
+        admission = owner_for(db)
+        if admission is not None:
+            admission.check_uncommitted(agents=(task.assigned_agent,), teams=(task.team,))
+    queue = orch._queue
+    if queue is not None and not _JOBS_SHUTTING_DOWN:
+        # No DB/root/queue lock while the native publisher waits for loop put.
+        queue.enqueue_if_absent(org.slug, task_id, publisher=lambda: _maybe_resume_blocked_task(
+            orch, task_id, trigger='startup_recovery', triggering_job_id=None))
+
+
 def _registration_record(job_id: str, db: Any, org_slug: str, move_owner: Any) -> Any:
     from runtime.orchestrator.producer_move import owner_for
     from runtime.orchestrator.team_move import DeferredTeamMove
@@ -481,26 +544,31 @@ def _install_runner_task(job_id: str, task: asyncio.Task, *, db: Any, org_slug: 
                          move_owner: Any, record: Any) -> _JobRegistration:
     """Loop-owned registry/callback installation; never reads the database."""
     from runtime.orchestrator.team_move import DeferredTeamMove
-    key = db, job_id
-    if key in _RUNNER_TASKS:
+    if not _REGISTRATION_LOCK.acquire(blocking=False):
         raise DeferredTeamMove('job_registration_unavailable')
-    r = _JobRegistration(db, org_slug, job_id, record.task_id, record.agent_name,
-        task, move_owner, None if move_owner is None else _owner_identity(move_owner),
-        attempt=None if move_owner is None else _attempt_identity(move_owner))
-    _RUNNER_TASKS[key] = r
-    def finished(done):
-        error = None if done.cancelled() else done.exception()
-        # Failed/ambiguous persistence keeps the actual uncertain registration.
-        if r.released and done is r.task and _RUNNER_TASKS.get(key) is r:
-            del _RUNNER_TASKS[key]
-            if error is not None:
-                logging.getLogger(__name__).error('Released job postcommit tail failed: %r', error)
-        elif _RUNNER_TASKS.get(key) is r:
-            logging.getLogger(__name__).error(
-                'job_liveness_unknown: retaining original job owner %s/%s after unfinished tail: %r',
-                r.org_slug, r.job_id, error)
-    task.add_done_callback(finished)
-    return r
+    try:
+        key = db, job_id
+        if key in _RUNNER_TASKS or key in _RETAINED_SETTLEMENTS:
+            raise DeferredTeamMove('job_registration_unavailable')
+        r = _JobRegistration(db, org_slug, job_id, record.task_id, record.agent_name,
+            task, move_owner, None if move_owner is None else _owner_identity(move_owner),
+            attempt=None if move_owner is None else _attempt_identity(move_owner))
+        _RUNNER_TASKS[key] = r
+        def finished(done):
+            error = None if done.cancelled() else done.exception()
+            # Failed/ambiguous persistence keeps the actual uncertain registration.
+            if r.released and done is r.task and _RUNNER_TASKS.get(key) is r:
+                del _RUNNER_TASKS[key]
+                if error is not None:
+                    logging.getLogger(__name__).error('Released job postcommit tail failed: %r', error)
+            elif _RUNNER_TASKS.get(key) is r:
+                logging.getLogger(__name__).error(
+                    'job_liveness_unknown: retaining original job owner %s/%s after unfinished tail: %r',
+                    r.org_slug, r.job_id, error)
+        task.add_done_callback(finished)
+        return r
+    finally:
+        _REGISTRATION_LOCK.release()
 
 
 def register_runner_task(job_id: str, task: asyncio.Task, *, db, org_slug, move_owner=None):

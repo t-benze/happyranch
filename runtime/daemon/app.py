@@ -350,6 +350,9 @@ async def _lifespan(app: FastAPI):
         ]
         schedule_scheduler_task = asyncio.create_task(schedule_scheduler_loop(state))
 
+        from runtime.daemon.job_recovery import job_recovery_loop
+        job_recovery_task = asyncio.create_task(job_recovery_loop(state))
+
         from runtime.daemon.zombie_reaper import zombie_reaper_loop
         zombie_reaper_task = asyncio.create_task(zombie_reaper_loop(state))
         from runtime.daemon.disk_sweeper import disk_sweeper_loop
@@ -432,7 +435,7 @@ async def _lifespan(app: FastAPI):
         runner_tasks = set(
             thread_worker_tasks + dream_worker_tasks + wake_worker_tasks + schedule_worker_tasks
             + [thread_breaker_scheduler_task, dream_scheduler_task,
-               work_hours_scheduler_task, schedule_scheduler_task, zombie_reaper_task]
+               work_hours_scheduler_task, schedule_scheduler_task, zombie_reaper_task, job_recovery_task]
         )
         for org in state.orgs_snapshot().values():
             runner_tasks.update(org._runner_tasks)
