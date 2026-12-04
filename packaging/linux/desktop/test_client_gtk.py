@@ -509,10 +509,11 @@ class GTKTests(unittest.TestCase):
                     scheme = native.AppScheme(bundle, peer.server.server_port, root / "web", attachment_save=True)
                     scheme.locale = {"current": language, "persisted": False}
                     closing = kind in ("close", "cancelClose", "answerClose", "closeAnswer")
-                    application = Gtk.Application(application_id="org.happyranch.SaveCloseSmoke",
+                    application = Gtk.Application(application_id="org.happyranch.SaveCloseSmoke."
+                        + language.replace("-", "") + "." + kind + "." + moment,
                         flags=Gio.ApplicationFlags.NON_UNIQUE) if closing else self.app
                     if closing:
-                        application.register(None)
+                        self.assertTrue(application.register(None))
                     window = Gtk.ApplicationWindow(application=application)
                     window.add(scheme.view)
                     window.show_all()
@@ -609,10 +610,14 @@ class GTKTests(unittest.TestCase):
                                         shutdown()
                                     return decision
                                 def select_and_quit(_application):
-                                    with patch.object(threading, "Event", retiring_event):
-                                        dialog.response(Gtk.ResponseType.ACCEPT)
+                                    dialog.response(Gtk.ResponseType.ACCEPT)
                                 application.connect("activate", select_and_quit)
-                                self.assertEqual(application.run([]), 0)
+                                # FileChooser delivers ACCEPT asynchronously. Keep
+                                # this test-side patch through that delivery, scoped
+                                # to the Save module rather than Python/GTK threads.
+                                with patch.object(native._attachment_save, "threading",
+                                        SimpleNamespace(Event=retiring_event, Thread=threading.Thread)):
+                                    self.assertEqual(application.run([]), 0)
                                 self.assertIs(scheme.attachment_saves.active["decision"], newer[0])
                                 self.assertFalse(newer[0].is_set())
                                 self.assertFalse(handles, "cancel before worker entry must not open a folder")
