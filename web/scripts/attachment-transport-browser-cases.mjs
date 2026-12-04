@@ -194,7 +194,7 @@ const run = (command, args) => {
 
 async function chrome() {
   const child = run('google-chrome', [`--user-data-dir=${profile}`, '--headless=new', '--remote-debugging-port=0', '--no-first-run',
-    '--no-default-browser-check', '--mute-audio', '--disable-background-networking', '--disable-component-update', '--host-resolver-rules=MAP insecure.test 127.0.0.1', 'about:blank']);
+    '--no-default-browser-check', '--mute-audio', '--disable-background-networking', '--host-resolver-rules=MAP insecure.test 127.0.0.1', 'about:blank']);
   const portFile = join(profile, 'DevToolsActivePort');
   for (let i = 0; i < 100 && !existsSync(portFile); i += 1) await sleep(100);
   await sleep(200);
@@ -447,8 +447,11 @@ async function savedFile(label) {
   must(result.sha256 === expected.sha256, 'checksum differs');
   return result;
 }
-/** A failed Firefox download keeps its `.part` file and an empty placeholder under the final name. */
-const finishedFiles = () => diskNames().filter((n) => !/\.(crdownload|part)$/.test(n) && statSync(join(downloads, n)).size > 0);
+/**
+ * A failed Firefox download keeps its `.part` file and an empty placeholder under the final name.
+ * `downloads.html` is Chrome's own: it puts a signed component update (a CRX) into this folder.
+ */
+const finishedFiles = () => diskNames().filter((n) => !/\.(crdownload|part)$/.test(n) && n !== 'downloads.html' && statSync(join(downloads, n)).size > 0);
 /** The browser must not have completed a file for this transfer, in its list or on disk. */
 async function notSaved(before) {
   await until('browser gives up the download', async () => !(await app.downloadStates()).some((d) => d.state === 'open'), 30_000);
