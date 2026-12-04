@@ -5880,3 +5880,11 @@ while mode/size/mtime and unshared ctime changes still refuse. Linux native-prob
 skip and namespace exit77 are NOT RUN/PARTIAL, never Darwin/mount PASS. No retired
 Python units, general integration or Product E2E are added to this venue. Long
 runs, local_ci all and long-hook pushes retain the durable-job boundary.
+
+
+Focused PR2 chain persistence uses the existing standalone and private schema
+venues, with Python3.14: `uv run --frozen --python 3.14 python -B -m unittest
+scripts.test_task_attributes.DecisionCreationTests.test_current_chain_child_native_writers -v`
+and `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-run=chain-ids`.
+The latter checks real chain/batch equality, pointer damage, query-only carrier
+scaling and unchanged-main rollback when PR2_OLD_READER_ROOT names its exact archive.

@@ -294,7 +294,8 @@ class TransitionIds:
 
 
 def _engine_rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,
-                 where: str, args: tuple, *, omit: tuple[str, ...] = ()) -> list[dict]:
+                 where: str, args: tuple, *, omit: tuple[str, ...] = (),
+                 columns: tuple[str, ...] | None = None) -> list[dict]:
     # Bounded native metadata, then pre-fetch typeof/length gating. The complete
     # independently constructed schema comparison remains the final validator.
     from runtime.infrastructure.workflow_schema import _structure_cells
@@ -302,7 +303,10 @@ def _engine_rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,
 
     metadata = tuple(_structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
         ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'), ('cid',), budget, (table,)))
-    columns = tuple(row[1] for row in metadata if row[1] not in omit)
+    requested = columns
+    columns = tuple(row[1] for row in metadata if row[1] not in omit
+        and (requested is None or row[1] in requested))
+    _require(requested is None or set(columns) == set(requested), 'selected_columns_invalid')
     if table == 'task_pause_controls':
         from runtime.workflows._read_exhaustion import journal_charge
         with journal_charge(budget):

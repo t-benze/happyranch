@@ -715,7 +715,10 @@ def _source_forty(ns: dict[str, Any]) -> None:
 
 
 def run_write_cases(ns: dict[str, Any], selected: str) -> None:
-    if selected.startswith('journal-'):
+    if selected == 'chain-ids':
+        from scripts.workflow_source_question_cases import _chain_ids
+        _chain_ids(ns)
+    elif selected.startswith('journal-'):
         from scripts.workflow_journal_cases import run_journal_cases
         run_journal_cases(ns, selected)
     elif selected == 'source-pages':

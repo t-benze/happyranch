@@ -67,10 +67,10 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str) -> dic
                 and all(type(key) is str and 0 < len(key.encode('utf8')) <= 128
                     and '\x00' not in key for key in join_ids), 'initiator_dependency_bounds')
         elif task['active_chain'] is not None:
-            join_ids = [row[0] for row in conn.execute(
-                'SELECT id FROM tasks WHERE parent_task_id=? AND NOT EXISTS '
-                '(SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id) '
-                'ORDER BY created_at DESC,rowid DESC LIMIT 1', (task_id,))]
+            from runtime.workflows.sequential_source_history import session_mode
+            from runtime.workflows.sequential_source_questions import chain_join_ids
+            _, narrow = session_mode(conn, budget)
+            join_ids = chain_join_ids(conn, task, budget, narrow=narrow)
         # Fetch bounded cells for cap+1 active rows only. Overflow is
         # unavailable until work settles, never a permanent history veto.
         placeholders = ','.join('?' for _ in join_ids) or 'NULL'

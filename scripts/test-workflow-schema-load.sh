@@ -173,7 +173,7 @@ pr2_layout_case = None
 pr2_run_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-run='):
     pr2_run_case = sys.argv[1].split('=', 1)[1]
-    assert pr2_run_case in ('damage', 'damage-core', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown')
+    assert pr2_run_case in ('damage', 'damage-core', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids')
     if pr2_run_case == 'choice':
         s7a_case = 'read_set_choice'
     else:

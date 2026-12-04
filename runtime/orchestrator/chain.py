@@ -30,6 +30,7 @@ class ChainState:
     step_audit_id: int
     # Runtime-authored provenance; absent on legacy unsupported chains.
     attributes_actor_id: str | None = None
+    current_child_id: str | None = None
 
     def serialize(self) -> str:
         return json.dumps({
@@ -39,6 +40,8 @@ class ChainState:
             "step_audit_id": self.step_audit_id,
             **({"attributes_actor_id": self.attributes_actor_id}
                if self.attributes_actor_id is not None else {}),
+            **({"current_child_id": self.current_child_id}
+               if self.current_child_id is not None else {}),
         })
 
     @classmethod
@@ -50,6 +53,7 @@ class ChainState:
             legs=[ChainLeg(**leg) for leg in data.get("legs", [])],
             step_audit_id=data["step_audit_id"],
             attributes_actor_id=data.get("attributes_actor_id"),
+            current_child_id=data.get("current_child_id"),
         )
 
     def current_expect_verdict(self) -> str | None:
