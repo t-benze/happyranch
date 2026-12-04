@@ -57,13 +57,25 @@ requires a same-origin referrer; a refusal does not use the key up.
 
 Closing a viewer keeps a Download. Leaving the page, or `retireAll()`, stops it.
 
+**Retirement.** A Download, a media registration or an identity read belongs to the page from the
+call that starts it, before its first await. `retireAll()`, leaving the page, a target change and
+`cancel()` therefore also end work that is still being prepared: nothing is registered or navigated
+afterwards, no bearer is answered, and a registration that already reached the worker is retired
+there, also when its reply was lost. An ended `registerMedia` or `identify` rejects with `retired`.
+Model: [browser transport](../specs/formal/thread-files/browser-transport/README.md).
+
 **Long Downloads.** A browser may stop a worker that gets no event for a while, even during a
-response. Two things send it one about every 15 seconds while a response is open: the page's
-answer to the worker's ping, and the page's own status poll for a Download. In a 470-second Download with
-slices of up to four minutes, Firefox 161 needed one of the two (either was enough) and Chrome 151
-finished even without both. If a browser stops it anyway the page reports
-`interrupted`. Chrome also marks the file failed. **Firefox lists the cut-off file as
-completed**, so `interrupted` copy must tell the user to delete that file.
+response. Three things prevent that while a Download is open: its fetch event stays open until the
+body ends (`waitUntil`), the page answers the worker's ping every 15 seconds, and the page polls its
+status as often. With none of them Firefox 161 stopped the worker after 60 seconds.
+
+**If the browser kills the worker anyway.** The page reports `interrupted` with `worker_stopped` at
+its next check, within about 16 seconds. Chrome marks the file failed. **Firefox can list the
+partial file as complete**, under its final name: it ends the body like a normal end of file, whatever
+`Content-Length`, status, encoding or kind of stream the response had. Nothing in the page or the
+worker can prevent that, so the copy for `interrupted` must tell the user to delete that file.
+Every other ending (cancel, retirement, reload, navigation, a closed tab, lost access, a changed
+source, an early close, a stall) leaves no finished file in either browser.
 
 ## Media
 

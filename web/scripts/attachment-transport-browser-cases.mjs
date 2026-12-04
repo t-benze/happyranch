@@ -70,6 +70,7 @@ const MUTATIONS = {
   // In the page's module, not the worker.
   'page:trust-any-origin': ['if (!globalThis.isSecureContext)', 'if (false)'],
   'no-ping': ["if (owner) owner.postMessage({ tag: TAG, kind: 'ping' });", 'if (owner) return;'],
+  'no-wait-until': ['event.waitUntil(response.closed);', ''],
   // The page's status poll also wakes the worker; this one comes after the slow Download is over.
   'page:no-poll': ['CHECK_MS = 15e3', 'CHECK_MS = 6e5'],
   'no-reregister': ['if (!reg && KEY.test(key)', 'if (false && KEY.test(key)'],
@@ -1276,7 +1277,7 @@ const groups = {
 
 const group = groups[arg('group', 'main')];
 const names = arg('cases')?.split(',') ?? Object.keys(group);
-const receipt = { browser: null, mutation, started: new Date().toISOString(), worker: createHash('sha256').update(mutated(workerSource)).digest('hex'), cases: {} };
+const receipt = { browser: null, mutation, started: new Date().toISOString(), worker: createHash('sha256').update(mutated(workerSource)).digest('hex'), page: createHash('sha256').update(bundle).digest('hex'), cases: {} };
 let failed = 0;
 try {
   app = browserName === 'chrome' ? await chrome() : await firefox();
