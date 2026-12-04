@@ -135,7 +135,6 @@ const proxy = createServer(async (req, res) => {
     record.status = up.statusCode;
     record.contentRange = reply['content-range'] ?? null;
     res.writeHead(up.statusCode, reply);
-    if (act.stall) return; // Headers only, then silence.
     let budget = act.closeAfter ?? Infinity;
     up.on('data', (data) => {
       const part = data.subarray(0, Math.max(0, Math.min(data.length, budget)));
@@ -148,7 +147,8 @@ const proxy = createServer(async (req, res) => {
         upstream.destroy();
         return;
       }
-      if (act.rate) {
+      if (act.stall) up.pause(); // Some bytes, then silence. (Firefox shows no response before the first byte.)
+      else if (act.rate) {
         up.pause();
         setTimeout(() => up.resume(), (data.length / act.rate) * 1000);
       } else if (!more) {
@@ -163,7 +163,7 @@ const proxy = createServer(async (req, res) => {
     up.on('error', () => res.destroy());
     up.on('aborted', () => res.destroy());
   });
-  if (watched) {
+  if (watched && record.range !== 'bytes=0-0') { // Not the identity read, whose connection may close late.
     state.open += 1;
     state.maxOpen = Math.max(state.maxOpen, state.open);
     upstream.once('close', () => { state.open -= 1; });
@@ -962,7 +962,7 @@ ${mutated(workerSource)}`;
   fault_early_close: () => broken('small', 'interrupted', 'closed_early', (n) => (n === 2 ? { closeAfter: 100_000 } : {})),
   fault_range_mismatch: () => broken('small', 'interrupted', 'bad_range', (n) => (n === 2 ? { replace: { 'content-range': `bytes 0-524287/${fileOf('small').size}` } } : {})),
   fault_etag_change: () => broken('small', 'interrupted', 'source_changed', (n) => (n === 2 ? { replace: { etag: `"sha256-${'1'.repeat(64)}"` } } : {})),
-  /** The daemon answers and then says nothing: the worker's own 60 s limit ends it. */
+  /** The daemon stops in the middle of a slice: the worker's own 60 s limit ends it. */
   fault_stall: () => broken('small', 'interrupted', 'timeout', (n) => (n === 2 ? { stall: true } : {})),
   fault_server_error: () => broken('small', 'interrupted', 'server_error', (n) => (n === 2 ? { status: 500 } : {})),
   async fault_bearer() {
