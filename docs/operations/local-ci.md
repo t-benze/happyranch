@@ -46,7 +46,15 @@ replacement, stalled/disconnected/revoked readers, fifth-request admission,
 64 KiB reads/ASGI frames, transport queues and 100 ms Linux RSS/PSS samples are
 observed. Checksum preparation is separate from cached range-delivery reads.
 The range fixture observes real checksum update/finalization thread affinity
-and cancellation waiting for an active checksum worker before descriptor close.
+and cancellation ownership across preparation reads, pending opens, verification
+(including the watch timer), cache lookup/publication, seek and delivery reads.
+AnyIO cancellation, direct asyncio task cancellation and a second cancellation
+while handling the first preserve worker-before-close ordering, exactly one
+close and exactly four returned slots. A thread-safe lease claims inside each
+worker and retires the descriptor/slot only after the request and all workers
+end; request-task completion also covers an abandoned response handoff. Queued
+work cancelled before it starts cannot retain a claim. No draining await is
+needed during cancellation cleanup.
 The HTTP fixture records uncached GET and cached HEAD first-response times,
 and requires a small thread-detail request to finish while the uncached 1 GB
 checksum is still in progress.

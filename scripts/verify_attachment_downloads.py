@@ -162,8 +162,8 @@ async def check_ranges(root: Path) -> int:
     loop_thread = threading.get_ident()
     hash_work = {"updates": 0, "finals": 0, "on_loop": 0, "max_block": 0}
     real_sha256 = hashlib.sha256
-    hash_gate: threading.Event | None = None
-    hash_entered, hash_finished, closed = threading.Event(), threading.Event(), threading.Event()
+    hash_gate = None
+    hash_entered, hash_finished = threading.Event(), threading.Event()
 
     class ObservedSHA256:
         # Observe the real checksum, without replacing its byte/hash behavior.
@@ -253,42 +253,240 @@ async def check_ranges(root: Path) -> int:
             require(hash_work["on_loop"] == 0, f"checksum update/finalization ran on event loop: {hash_work}")
             print(f"PASS ranges/checksum-off-loop {hash_work}")
 
-            # Cancel at the real request boundary while a checksum worker owns
-            # its block. Closing the source before that worker ends is unsafe.
-            store.put("THR-fixture", "att-cancelled", b"cancellation")
-            db.record.size_bytes = len(b"cancellation")
-            hash_gate = threading.Event()
-            cancel_scope = None
-            close = AttachmentReader.close
-            closed_while_hashing = False
+            # Extend the existing cancellation keeper at real request/reader
+            # boundaries. Every barrier delegates to the real descriptor work.
+            def free_slots() -> int:
+                count = 0
+                while responses._slots.acquire(blocking=False):
+                    count += 1
+                for _ in range(count):
+                    responses._slots.release()
+                return count
 
-            def observed_close(reader: AttachmentReader) -> None:
-                nonlocal closed_while_hashing
-                closed_while_hashing = not hash_finished.is_set()
-                close(reader)
-                closed.set()
+            failures = []
+            cases = [("anyio", "hash"), ("direct", "hash"), ("direct", "read"), ("direct", "open"),
+                     ("direct", "delivery"), ("double", "read"),
+                     ("direct", "verify"), ("direct", "cached_digest"),
+                     ("direct", "remember_digest"), ("direct", "seek"),
+                     ("direct", "watch")]
+            for index, (cancellation, operation) in enumerate(cases):
+                identifier = f"att-cancelled-{index}"
+                label = f"{cancellation}/{operation}"
+                content = b"cancellation"
+                store.put("THR-fixture", identifier, content)
+                db.record.size_bytes = len(content)
+                entered, resume, finished, closed, handling = (threading.Event() for _ in range(5))
+                close_count, close_before_finish, worker_errors = 0, False, []
+                opened = []
+                cancel_scope = None
+                real_close = AttachmentReader.close
+                target = "read" if operation in ("delivery", "hash") else "verify" if operation == "watch" else operation
+                real_operation = getattr(AttachmentReader, target)
+                real_response_call = responses._AttachmentResponse.__call__
+                delivering, verify_calls = False, 0
+                if operation == "hash":
+                    hash_gate, hash_entered, hash_finished = resume, entered, finished
 
-            async def cancelled_request() -> None:
-                nonlocal cancel_scope
-                with anyio.CancelScope() as cancel_scope:
-                    await client.get(url.replace("att-range?", "att-cancelled?"))
+                # Cache delivery/watch and explicit verify fixtures through an
+                # ordinary 200. Other rows reach the actual uncached operation.
+                case_url = url.replace("att-range?", identifier + "?")
+                if operation in ("delivery", "watch", "verify"):
+                    positive = await client.get(case_url)
+                    require(positive.status_code == 200 and positive.content == content,
+                            f"{label} authorized cached positive control")
 
-            with patch.object(AttachmentReader, "close", observed_close):
-                async with anyio.create_task_group() as group:
-                    group.start_soon(cancelled_request)
+                async def observed_response_call(response: object, scope: dict, receive: object, send: object) -> None:
+                    nonlocal delivering
+                    delivering = True
+                    # Exercise Starlette's direct delivery branch as well as
+                    # the legacy disconnect-task branch used by other cases.
+                    if operation == "delivery":
+                        scope = {**scope, "asgi": {"version": "3.0", "spec_version": "2.4"}}
+                    async def stalled_send(message: dict) -> None:
+                        if operation == "watch" and message["type"] == "http.response.start":
+                            await anyio.sleep_forever()
+                        await send(message)
+                    await real_response_call(response, scope, receive, stalled_send)
+
+                def observed_operation(*args: object, **kwargs: object) -> object:
+                    nonlocal verify_calls
+                    reader = None if target == "open" else args[0]
+                    selected = (kwargs.get("size") == len(content) if reader is None
+                                else reader.parts[-1] == identifier)
+                    if selected and operation == "hash":
+                        if reader not in opened:
+                            opened.append(reader)
+                        return real_operation(*args, **kwargs)
+                    if selected and operation == "verify":
+                        verify_calls += 1
+                        selected = verify_calls > 1  # skip construction; gate explicit checkpoint
+                    if selected and (operation not in ("delivery", "watch") or delivering):
+                        if target == "open":
+                            opened.append(real_operation(*args, **kwargs))
+                        elif reader not in opened:
+                            opened.append(reader)
+                        entered.set()
+                        try:
+                            require(resume.wait(5), f"{label} releases bounded worker")
+                            return opened[-1] if target == "open" else real_operation(*args, **kwargs)
+                        except BaseException as exc:
+                            worker_errors.append(repr(exc))
+                            raise
+                        finally:
+                            finished.set()
+                    return real_operation(*args, **kwargs)
+
+                def observed_close(reader: AttachmentReader) -> None:
+                    nonlocal close_count, close_before_finish
+                    if reader.parts[-1] == identifier:
+                        close_count += 1
+                        close_before_finish |= not finished.is_set()
+                        real_close(reader)
+                        closed.set()
+                    else:
+                        real_close(reader)
+
+                async def cancelled_request() -> None:
+                    nonlocal cancel_scope
+                    with anyio.CancelScope() as cancel_scope:
+                        try:
+                            await client.get(case_url)
+                        except asyncio.CancelledError:
+                            if cancellation == "double":
+                                handling.set()
+                                await anyio.sleep_forever()
+                            raise
+
+                async def until(event: threading.Event) -> None:
+                    with anyio.fail_after(5):
+                        while not event.is_set():
+                            await anyio.sleep(.001)
+
+                with patch.object(AttachmentReader, target, observed_operation), patch.object(
+                        AttachmentReader, "close", observed_close), patch.object(
+                        responses._AttachmentResponse, "__call__", observed_response_call), patch.object(
+                        responses, "_CHECK_SECONDS", .01 if operation == "watch" else 5):
+                    task = asyncio.create_task(cancelled_request())
                     try:
-                        with anyio.fail_after(5):
-                            while not hash_entered.is_set():
-                                await anyio.sleep(.001)
-                        cancel_scope.cancel()
+                        await until(entered)
+                        require(free_slots() == 3, f"{label} owns exactly one slot")
+                        if cancellation == "anyio":
+                            cancel_scope.cancel()
+                        else:
+                            task.cancel("direct request cancellation")
+                        if cancellation == "double":
+                            await until(handling)
+                            require(not task.done(), "first cancel is being handled")
+                            require(task.cancel("second cancellation during handling"),
+                                    "second cancel reaches active request handler")
                         await anyio.sleep(.01)
-                        require(not closed.is_set(), "cancel must wait for checksum worker before source close")
+                        # Observe first, release in finally even on old code.
+                        held = not closed.is_set() and free_slots() == 3
                     finally:
-                        hash_gate.set()
-            require(hash_finished.is_set() and closed.is_set() and not closed_while_hashing,
-                    "cancelled checksum finishes before descriptor closes")
-            hash_gate = None
-            print("PASS ranges/cancelled-checksum-worker-before-close")
+                        resume.set()
+                        await until(finished)
+                        result = (await asyncio.gather(task, return_exceptions=True))[0]
+                        # A pending open on broken code loses its result. Keep
+                        # fixture cleanup separate from the production close oracle.
+                        with anyio.move_on_after(.2):
+                            await until(closed)
+                        for reader in opened:
+                            if not reader.stream.closed:
+                                real_close(reader)
+                        hash_gate = None
+                    try:
+                        require(held, f"{label} retains source/slot until worker finishes")
+                        require(not close_before_finish and close_count == 1 and not worker_errors,
+                                f"{label} worker before exactly one close: "
+                                f"early={close_before_finish} closes={close_count} errors={worker_errors}")
+                        require(free_slots() == 4, f"{label} restores exactly four slots")
+                        require((result is None and cancel_scope.cancelled_caught) if cancellation == "anyio" else
+                                isinstance(result, asyncio.CancelledError), f"{label} propagates cancellation")
+                    except AssertionError as exc:
+                        failures.append(str(exc))
+                        print(f"FAIL ranges/cancellation/{label}: {exc}")
+                    else:
+                        print(f"PASS ranges/cancellation/{label}/worker-before-close-once/slots=4")
+            # The route can return a response that never enters __call__.
+            # Observe this through the route/task boundary, without invoking a
+            # production cleanup helper or relying on response garbage collection.
+            for mode in ("cancel", "error", "queued"):
+                identifier = f"att-handoff-{mode}"
+                case_url = url.replace("att-range?", identifier + "?")
+                store.put("THR-fixture", identifier, b"handoff")
+                db.record.size_bytes = len(b"handoff")
+                opened, close_count = [], 0
+                real_open, real_close = AttachmentReader.open, AttachmentReader.close
+                real_run_sync = anyio.to_thread.run_sync
+                limiter = anyio.to_thread.current_default_thread_limiter()
+                borrowers = []
+                queued = asyncio.Event()
+
+                def observed_open(*args: object, **kwargs: object) -> AttachmentReader:
+                    reader = real_open(*args, **kwargs)
+                    opened.append(reader)
+                    return reader
+
+                def observed_handoff_close(reader: AttachmentReader) -> None:
+                    nonlocal close_count
+                    if reader.parts[-1] == identifier:
+                        close_count += 1
+                    real_close(reader)
+
+                async def abandoned_response(response: object, scope: dict, receive: object, send: object) -> None:
+                    if mode == "error":
+                        raise RuntimeError("synthetic failure before response entry")
+                    asyncio.current_task().cancel("cancel before response entry")
+                    await anyio.sleep(0)
+
+                async def queued_run_sync(function: object, *args: object, **kwargs: object) -> object:
+                    result = await real_run_sync(function, *args, **kwargs)
+                    if isinstance(result, tuple) and isinstance(result[0], AttachmentReader):
+                        # Occupy the ordinary AnyIO limiter after open, so the
+                        # next real submission cannot start a worker or claim.
+                        for _ in range(limiter.total_tokens):
+                            borrower = object()
+                            await limiter.acquire_on_behalf_of(borrower)
+                            borrowers.append(borrower)
+                        queued.set()
+                    return result
+
+                with patch.object(AttachmentReader, "open", observed_open), patch.object(
+                        AttachmentReader, "close", observed_handoff_close), patch.object(
+                        responses._AttachmentResponse, "__call__", abandoned_response), patch.object(
+                        anyio.to_thread, "run_sync", queued_run_sync if mode == "queued" else real_run_sync):
+                    task = asyncio.create_task(client.get(case_url))
+                    try:
+                        if mode == "queued":
+                            with anyio.fail_after(5):
+                                await queued.wait()
+                            await anyio.sleep(.01)
+                            task.cancel("cancel queued descriptor work")
+                        result = (await asyncio.gather(task, return_exceptions=True))[0]
+                        await anyio.sleep(.01)  # request-task completion callbacks
+                        returned = free_slots()
+                        production_closed = close_count
+                    finally:
+                        for borrower in borrowers:
+                            limiter.release_on_behalf_of(borrower)
+                        # Preserve evidence if old production loses the owner.
+                        for reader in opened:
+                            if not reader.stream.closed:
+                                real_close(reader)
+                        for _ in range(4 - returned):
+                            responses._slots.release()  # fixture-only recovery on pre-fix code
+                    try:
+                        require(isinstance(result, RuntimeError if mode == "error" else asyncio.CancelledError),
+                                f"{mode} preserves caller failure/cancellation")
+                        require(len(opened) == 1 and production_closed == 1 and returned == 4,
+                                f"{mode} handoff/queue cleanup exactly once: "
+                                f"opened={len(opened)} closed={production_closed} slots={returned}")
+                    except AssertionError as exc:
+                        failures.append(str(exc))
+                        print(f"FAIL ranges/cancellation/{mode}: {exc}")
+                    else:
+                        print(f"PASS ranges/cancellation/{mode}/handoff-or-queued/close-once/slots=4")
+            require(not failures, "cancellation ownership: " + "; ".join(failures))
     return 0
 
 
