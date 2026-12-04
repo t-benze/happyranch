@@ -558,6 +558,11 @@ class ServiceChecks(unittest.TestCase):
             self.error(UploadCode.EXPIRED, call, operation_id, f.owner, lambda: True)
         self.assertEqual(reopened.expire_due(), 0)
         self.assertEqual(reopened.capacity._row(f.a.db._conn, operation_id)["released"], 0)
+        fresh = f.begin(b"", service=reopened)
+        f.now += 120
+        self.assertEqual(reopened.expire_due(max_operations=1), 1)
+        self.assertEqual(reopened.status(fresh, f.owner, lambda: True)["state"], "expired")
+        self.assertEqual(reopened.status(operation_id, f.owner, lambda: False)["state"], "checking")
 
     def test_call_state_table(self) -> None:
         """Every public call in every persisted state, with real files/rows.

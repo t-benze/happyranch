@@ -790,12 +790,17 @@ class ThreadFileUploads:
                 or type(max_seconds) not in (int, float) or not 0 < max_seconds <= 10):
             raise UploadError(UploadCode.INVALID_REQUEST)
         stop = time.monotonic() + max_seconds
+        with self._map_lock:
+            local_ids = tuple(op.operation_id for op in self._ops.values() if op.local)
+        if not local_ids:
+            return 0
+        placeholders = ",".join("?" for _ in local_ids)
         with self.db._lock:
             ids = [r[0] for r in self.db._conn.execute(
-                "SELECT operation_id FROM thread_file_operations_v1 WHERE state NOT IN "
+                "SELECT operation_id FROM thread_file_operations_v1 WHERE operation_id IN (" + placeholders + ") AND state NOT IN "
                 "('failed','cancelled','expired','bound','held') AND "
                 "(expires_at<=? OR (state!='ready' AND last_byte_at<=?)) ORDER BY expires_at LIMIT ?",
-                (self.clock(), self.clock() - INACTIVITY_SECONDS, max_operations))]
+                (*local_ids, self.clock(), self.clock() - INACTIVITY_SECONDS, max_operations))]
         with self._map_lock:
             operations = tuple(self._ops[i] for i in ids if i in self._ops)
         visited = 0
