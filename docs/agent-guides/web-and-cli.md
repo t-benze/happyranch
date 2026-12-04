@@ -227,6 +227,11 @@ close can stop the daemon. Repair changes installation links without starting or
 stopping it; Turn off preserves externally enabled linger. Unknown/custom topology
 requires review. See [local lifecycle semantics](../operations/linux-release-handbook.md#keep-running-after-logout).
 
+## Browser attachment delivery (THR-413 P7)
+
+Streaming large thread attachments to media elements and Downloads on the loopback origin:
+[browser attachment delivery](browser-attachment-delivery.md).
+
 ## Native recovery states and compatibility page (THR-387 S1b-A)
 
 In the desktop app the native shell answers API/stream requests it does not
