@@ -15,6 +15,7 @@
  *
  * --tmp must not exist: it holds the profile and downloads and is removed.
  * --mutate serves a deliberately broken worker, to prove that a case can fail.
+ * Join names with a comma to remove two protections that cover for each other.
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -54,6 +55,7 @@ const MUTATIONS = {
   'no-referrer-check': ['if (!request.referrer || new URL(request.referrer).origin !== self.location.origin)', 'if (false)'],
   'short-is-finished': ["if (count !== expected) throw new Refusal('closed_early');", ''],
   'no-slice-check': ["const problem = res.headers.get('ETag')", "const problem = false && res.headers.get('ETag')"],
+  'no-range-check': ["res.headers.get('Content-Range') !== `bytes ${start}-${last}/${reg.size}`", 'false'],
   'no-busy-retry': ['busy < BUSY_DELAYS_MS.length', 'false'],
   'no-refresh': ["if (res.status === 401 && !refreshed)", 'if (false)'],
   'ignore-retire': ["reply({ known: retire((reg) => reg.owner === owner && reg.key === data.key) });", 'reply({ known: true });'],
@@ -65,6 +67,8 @@ const MUTATIONS = {
   // In the page's module, not the worker.
   'page:trust-any-origin': ['if (!globalThis.isSecureContext)', 'if (false)'],
   'no-ping': ["if (owner) owner.postMessage({ tag: TAG, kind: 'ping' });", 'if (owner) return;'],
+  // The page's status poll also wakes the worker; this one comes after the slow Download is over.
+  'page:no-poll': ['CHECK_MS = 15e3', 'CHECK_MS = 6e5'],
   'no-reregister': ['if (!reg && KEY.test(key)', 'if (false && KEY.test(key)'],
   'whole-range': ['const last = Math.min(response.position + response.next - 1, response.end);', 'const last = response.end;'],
   'always-skip-waiting': ["self.addEventListener('install', () => {", "self.addEventListener('install', () => { self.skipWaiting();"],
@@ -72,10 +76,13 @@ const MUTATIONS = {
   'any-source': ['&& typeof reg.path === \'string\' && SOURCE.test(reg.path)\n', ''],
 };
 function mutated(source, page = false) {
-  if (!mutation || page !== mutation.startsWith('page:')) return source;
-  const [from, to] = MUTATIONS[mutation];
-  if (!source.includes(from)) throw new Error(`mutation ${mutation} does not apply`);
-  return source.replace(from, to);
+  let text = source;
+  for (const name of mutation?.split(',').filter((n) => page === n.startsWith('page:')) ?? []) {
+    const [from, to] = MUTATIONS[name];
+    if (!text.includes(from)) throw new Error(`mutation ${name} does not apply`);
+    text = text.replace(from, () => to);
+  }
+  return text;
 }
 
 const bundle = mutated(bundled, true);
@@ -472,6 +479,9 @@ const fault = (act, match = () => true) => {
   }];
   return () => count;
 };
+/** Quick slices, then one that takes half a minute: ending the transfer must stop it at once. */
+const slowFourthSlice = () => fault((n) => ({ rate: n < 4 ? 4 * MIB : 64 * 1024 }));
+const inSlowSlice = () => until('slow slice open', () => state.open === 1 && reads('mid').at(-1)?.contentRange && bounds(reads('mid').at(-1))[0] > MIB && !reads('mid').at(-1).finished);
 const BUSY = { status: 429, headers: { 'Retry-After': '1', 'Content-Type': 'application/json' }, body: '{"detail":{"code":"attachment_stream_busy"}}' };
 
 /** A fault that must end the Download as `state`/`error` with no completed file. */
@@ -744,9 +754,12 @@ ${mutated(workerSource)}`;
       const page = await open();
       const keeper = await open();
       await keeper.run(() => window.T.availability());
-      fault(() => ({ rate: 2 * MIB }));
+      state.records = [];
+      if (how === 'retireAll') slowFourthSlice();
+      else fault(() => ({ rate: 2 * MIB }));
       await begin(page, 'mid');
       await started(page, 'dl', MIB);
+      if (how === 'retireAll') await inSlowSlice();
       if (how === 'navigate') await page.goto(`${ORIGIN}/assets/ev-transport.js`);
       else if (how === 'close') await page.close();
       else {
@@ -770,9 +783,11 @@ ${mutated(workerSource)}`;
     for (const how of ['page', 'browser']) {
       const before = (await app.downloadStates()).length;
       const page = await open();
-      fault(() => ({ rate: 4 * MIB }));
+      state.records = [];
+      slowFourthSlice();
       await begin(page, 'mid');
       await started(page, 'dl', MIB);
+      await inSlowSlice();
       const final = how === 'page' ? await page.run(() => window.H.dl.handle.cancel()) : (await app.cancelDownload(), await settled(page));
       must(final.state === (how === 'page' ? 'cancelled' : 'interrupted'), `${how}: ${final.state} ${final.error}`);
       await sleep(500);
@@ -973,13 +988,28 @@ ${mutated(workerSource)}`;
     state.index = null;
     await page.goto(`${ORIGIN}/`);
     await load();
+    // Registered but idle media: the browser sees no open request, so only the worker's own rule waits.
+    const held = await page.run(async (src) => {
+      window.H.held = await window.T.registerMedia(src, await window.T.identify(src));
+      const r = await fetch(window.H.held.url, { headers: { Range: 'bytes=0-9' } });
+      await r.arrayBuffer();
+      return r.status;
+    }, source('fast'));
+    state.worker = version(2);
+    await page.run(async () => { await (await navigator.serviceWorker.getRegistration()).update(); });
+    await until('new version waiting', () => page.run(async () => Boolean((await navigator.serviceWorker.getRegistration()).waiting)));
+    let whileHeld = 1;
+    for (let i = 0; i < 20 && whileHeld === 1; i += 1) { // Longer than the worker's last hold.
+      await page.run(() => window.T.availability());
+      whileHeld = await which(page);
+      await sleep(1000);
+    }
+    must(held === 206 && whileHeld === 1, `registered media: ${held}, version ${whileHeld} took over`);
     // Busy: the new version waits while the old one finishes a Download.
     fault(() => ({ rate: 12 * MIB }));
     await begin(page, 'mid');
     await started(page, 'dl', MIB);
-    state.worker = version(2);
-    await page.run(async () => { await (await navigator.serviceWorker.getRegistration()).update(); });
-    await until('new version waiting', () => page.run(async () => Boolean((await navigator.serviceWorker.getRegistration()).waiting)));
+    await page.run(() => window.H.held.retire());
     await page.run(() => window.T.availability());
     const during = await which(page);
     const final = await settled(page);
@@ -994,7 +1024,7 @@ ${mutated(workerSource)}`;
     must(first === 1 && title === 'new build' && during === 1 && after === 2 && availability.available, JSON.stringify({ first, title, during, after }));
     await page.run(async () => { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); });
     await page.close();
-    return { first, reloadedApp: title, duringDownload: during, download: final.state, afterIdle: after };
+    return { first, reloadedApp: title, withIdleMedia: whileHeld, duringDownload: during, download: final.state, afterIdle: after };
   },
 };
 
@@ -1120,7 +1150,7 @@ try {
     console.log(`${browserName} ${name}: ${receipt.cases[name].result} ${receipt.cases[name].error ?? ''}`);
   }
 } finally {
-  writeFileSync(join(out, `${browserName}-${arg('group', 'main')}${mutation ? `-mutant-${mutation.replace(':', '-')}` : ''}.json`), `${JSON.stringify(receipt, null, 1)}\n`);
+  writeFileSync(join(out, `${browserName}-${arg('group', 'main')}${mutation ? `-mutant-${mutation.replace(/[:,]/g, '-')}` : ''}.json`), `${JSON.stringify(receipt, null, 1)}\n`);
   await Promise.race([app?.close(), sleep(5000)]);
   for (const child of children) {
     try { process.kill(-child.pid, 'SIGKILL'); } catch { /* Already gone. */ }
