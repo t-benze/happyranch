@@ -641,8 +641,11 @@ def settle_source_runs(dispatcher: Any, invocation: Any, *, failed: bool, cleanu
                 _, narrow = session_mode(conn, budget)
                 _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=False, targeted=narrow)
                 positive = False
+                from runtime.workflows.sequential_source_questions import RUN_COLUMNS
+                from runtime.workflows.sequential_engine import _engine_rows
                 for run_id in selected:
-                    runs = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))
+                    runs = (_engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,), columns=RUN_COLUMNS)
+                        if narrow else _rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,)))
                     _require(len(runs) == 1, 'initiator_source_outer_conflict')
                     run = runs[0]
                     _result(conn, run['source_result_id'], invocation.task.id, invocation.agent, invocation.session_id, budget)
