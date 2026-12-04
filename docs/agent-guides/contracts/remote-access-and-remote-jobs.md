@@ -11,6 +11,19 @@ the matcher grants no access. No route-policy or tenant-isolation manifest
 digest change is needed. Other HTTP routes, SSE and WebSocket retain their
 existing behavior. This guard has no dependency on the P1 daemon implementation.
 
+The total upstream response head is limited to **65,536 bytes inclusive**:
+status line, all header lines and their terminating blank lines, including every
+interim 1xx response, share one counter. The limit is enforced while reading,
+before `http.client` accumulates or parses headers. Exactly 65,536 bytes passes;
+one additional byte closes upstream and uses the existing local-daemon-unavailable
+denial (HTTP **403** `{"error":"daemon_unavailable"}`), with no upstream headers
+or body delivered. This limit is the engineering manager's choice where the
+spec is silent. Body bytes are neither counted nor lost when the head ends.
+Ordinary 200/206/304 headers, including Content-Range, ETag and Content-Disposition
+with an encoded filename, retain their existing forwarding behavior. Other
+routes retain ordinary `http.client` parsing. Disconnect, revocation and stop
+interrupt stalled or dripping head reads through the existing exchange owner.
+
 The response body limit is **10,485,760 bytes inclusive**, on every status with
 a body, including 200, 206 and errors. A declared Content-Length above the limit
 is rejected before a payload read. Bodyless statuses (1xx, 204, 205, 304) ignore
@@ -68,6 +81,9 @@ memory with four maximum payloads; clients remain in the parent. Report the
 baseline and incremental peak separately: allocator retention, thread stacks,
 socket/framework overhead and the bounded synthetic upstream are included in
 the increment, not treated as file bytes or a whole-process 96 MiB limit.
+The largest-head/body case also measures traced peak allocations across the
+real gateway, forwarder and shared httpd with a 65,536-byte head and a
+10,485,760-byte body, including the receiving client, against 24 MiB for one slot.
 
 ## Home-network port upgrade (THR-327 seq758)
 

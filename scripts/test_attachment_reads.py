@@ -5,6 +5,7 @@ Run: PYTHONPATH=$PWD uv run --frozen pytest scripts/test_attachment_reads.py -v 
 from __future__ import annotations
 
 import http.client
+import hashlib
 import json
 import socket
 import socketserver
@@ -12,6 +13,7 @@ import threading
 import time
 import select
 import multiprocessing
+import tracemalloc
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
@@ -34,6 +36,7 @@ from runtime.remote_access import attachment_reads
 LIMIT = 10_485_760
 ATTACHMENT = "/api/v1/orgs/synthetic/threads/THR-1/attachments/file"
 BEARER = "synthetic-attachment-bearer"
+HEAD_LIMIT = 65_536
 
 
 def wait_for(predicate, timeout=3):
@@ -168,6 +171,132 @@ def fetch(fixture, path=ATTACHMENT, *, method="GET", headers=None):
         connection.close()
 
 
+def sized_head(total, *, many=False, interim=b"", status=200, size=18):
+    disposition = b"attachment; filename*=UTF-8''" + b"%E6%96%87" * 512 + b".bin"
+    head = (interim + f"HTTP/1.1 {status} synthetic\r\nConnection: close\r\nContent-Length: {size}\r\n".encode()
+            + b'ETag: "head-bound"\r\nContent-Range: bytes 0-17/100\r\nContent-Disposition: '
+            + disposition + b"\r\n")
+    remaining = total - len(head) - 2
+    lines = 64 if many else 1
+    for index in range(lines):
+        prefix = f"X-Pad-{index}: ".encode()
+        length = remaining // (lines - index)
+        assert length >= len(prefix) + 2
+        head += prefix + b"x" * (length - len(prefix) - 2) + b"\r\n"
+        remaining -= length
+    head += b"\r\n"
+    assert len(head) == total
+    return head, disposition.decode()
+
+
+@pytest.mark.parametrize("many", [False, True], ids=["single", "many"])
+@pytest.mark.parametrize("over", [False, True], ids=["exact", "one-over"])
+def test_response_head_bound(many, over):
+    head, disposition = sized_head(HEAD_LIMIT + int(over), many=many)
+    eof = threading.Event()
+
+    def action(sock, owner):
+        sock.sendall(head + b"private-body-12345")
+        sock.shutdown(socket.SHUT_WR)
+        sock.settimeout(2)
+        assert sock.recv(1) == b""
+        eof.set()
+
+    with connector(action) as fixture:
+        status, headers, body = fetch(fixture)
+        headers = {k.lower(): v for k, v in headers.items()}
+        if over:
+            assert status == 403
+            assert json.loads(body) == {"error": "daemon_unavailable"}
+            assert not {"etag", "content-range", "content-disposition", "x-pad-0"} & headers.keys()
+            assert b"private-body" not in body
+        else:
+            assert status == 200 and body == b"private-body-12345"
+            assert headers["content-disposition"] == disposition
+            assert headers["etag"] == '"head-bound"'
+        assert eof.wait(2)
+        wait_for(lambda: fixture.registry.open_count() == 0 and attachment_reads._slots._value == 4)
+
+
+@pytest.mark.parametrize("status", [200, 206, 304])
+@pytest.mark.parametrize("interim_status", [100, 103])
+@pytest.mark.parametrize("over", [False, True], ids=["exact", "one-over"])
+def test_interim_heads_share_budget(status, interim_status, over):
+    # Each individual head fits. Only the cumulative wire-byte boundary can
+    # refuse the one-over cases; include both Continue and Early Hints.
+    interim = f"HTTP/1.1 {interim_status} interim\r\nX-Interim: yes\r\n\r\n".encode() * 14
+    head, disposition = sized_head(HEAD_LIMIT + int(over), interim=interim, status=status,
+                                   size=0 if status == 304 else 18)
+
+    def action(sock, owner):
+        sock.sendall(head + (b"" if status == 304 else b"private-body-12345"))
+
+    with connector(action) as fixture:
+        actual, headers, body = fetch(fixture)
+        headers = {k.lower(): v for k, v in headers.items()}
+        if over:
+            assert actual == 403
+            assert json.loads(body) == {"error": "daemon_unavailable"}
+            assert "content-disposition" not in headers
+        else:
+            assert actual == status
+            assert body == (b"" if status == 304 else b"private-body-12345")
+            assert headers["content-disposition"] == disposition
+            assert headers["content-range"] == "bytes 0-17/100"
+            assert headers["etag"] == '"head-bound"'
+            assert "x-interim" not in headers
+        wait_for(lambda: fixture.registry.open_count() == 0 and attachment_reads._slots._value == 4)
+
+
+def test_largest_head_and_body_memory():
+    head, _ = sized_head(HEAD_LIMIT, many=True, size=LIMIT)
+    block = b"x" * 65536
+    expected = hashlib.sha256()
+    for _ in range(LIMIT // len(block)):
+        expected.update(block)
+
+    def action(sock, owner):
+        sock.sendall(head)
+        for _ in range(LIMIT // len(block)):
+            sock.sendall(block)
+
+    with connector(action) as fixture:
+        connection = http.client.HTTPConnection("127.0.0.1", fixture.port, timeout=15)
+        tracemalloc.start()
+        try:
+            connection.request("GET", ATTACHMENT)
+            result = connection.getresponse()
+            digest = hashlib.sha256()
+            count = 0
+            while fragment := result.read(65536):
+                digest.update(fragment)
+                count += len(fragment)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+            connection.close()
+        assert result.status == 200 and count == LIMIT and digest.digest() == expected.digest()
+        assert result.getheader("ETag") == '"head-bound"'
+        wait_for(lambda: fixture.registry.open_count() == 0 and attachment_reads._slots._value == 4)
+        print("P1R largest-head/body traced bytes:", {"peak": peak, "budget": 24 * 1024 * 1024,
+              "includes": "real gateway/forwarder/httpd collection and delivery plus receiving client"})
+        assert peak <= 24 * 1024 * 1024
+
+
+@pytest.mark.parametrize("many", [False, True], ids=["single", "many"])
+def test_other_response_heads_keep_standard_parser(many):
+    head, disposition = sized_head(HEAD_LIMIT + 1, many=many)
+
+    def action(sock, owner):
+        sock.sendall(head + b"private-body-12345")
+
+    with connector(action) as fixture:
+        status, headers, body = fetch(fixture, "/api/v1/orgs")
+        assert status == 200 and body == b"private-body-12345"
+        assert {k.lower(): v for k, v in headers.items()}["content-disposition"] == disposition
+        assert attachment_reads._slots._value == 4
+
+
 @pytest.mark.parametrize("framing", ["length", "chunked", "close"])
 def test_overflow(framing):
     with connector(response(LIMIT + 1, framing, extra=b"ETag: private\r\nX-Upstream: private\r\n")) as fixture:
@@ -290,12 +419,16 @@ def stalled(drip=False):
         owner.body_started.set()
         sock.settimeout(3)
         while not owner.release.wait(0.02):
-            if drip:
-                sock.sendall(b"x")
             readable, _, _ = select.select([sock], [], [], 0)
             if readable and sock.recv(1) == b"":
                 owner.peer_closed.set()
                 return
+            if drip:
+                try:
+                    sock.sendall(b"x")
+                except (BrokenPipeError, ConnectionResetError):
+                    owner.peer_closed.set()
+                    return
     return action
 
 
@@ -344,27 +477,47 @@ def test_delivery_revocation():
             client.close()
 
 
-@pytest.mark.parametrize("revoke", [False, True])
-def test_stalled_headers_are_interruptible(revoke):
+@pytest.mark.parametrize("drip", [False, True])
+@pytest.mark.parametrize("termination", ["disconnect", "revoke", "stop"])
+def test_stalled_headers_are_interruptible(drip, termination):
     eof = threading.Event()
+    progress = threading.Event()
 
     def action(sock, owner):
-        sock.settimeout(3)
-        assert sock.recv(1) == b""
-        eof.set()
+        drips = 0
+        if drip:
+            sock.sendall(b"HTTP/1.1 200 OK\r\nX-Drip: ")
+        while not owner.release.wait(0.02):
+            readable, _, _ = select.select([sock], [], [], 0)
+            if readable and sock.recv(1) == b"":
+                eof.set()
+                return
+            if drip:
+                try:
+                    sock.sendall(b"x")
+                    drips += 1
+                    if drips == 2:
+                        progress.set()
+                except (BrokenPipeError, ConnectionResetError):
+                    eof.set()  # cancellation can race the next drip write
+                    return
 
     with connector(action) as fixture:
         client = open_client(fixture)
         try:
             assert fixture.upstream.seen.wait(2)
             wait_for(lambda: fixture.registry.open_count() == 1)
+            if drip:
+                assert progress.wait(2)  # unfinished header has made real wire progress
             started = time.monotonic()
-            if revoke:
+            if termination == "revoke":
                 RevocationCoordinator(fixture.trust, fixture.registry).revoke(1)
-            else:
+            elif termination == "disconnect":
                 client.close()
+            else:
+                fixture.supervisor.shutdown()
             assert eof.wait(2)
-            wait_for(lambda: attachment_reads._slots._value == 4)
+            wait_for(lambda: fixture.registry.open_count() == 0 and attachment_reads._slots._value == 4)
             assert time.monotonic() - started < 2
         finally:
             client.close()

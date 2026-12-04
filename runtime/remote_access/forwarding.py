@@ -26,6 +26,53 @@ from runtime.remote_access.streams import StreamClosed, StreamHandle
 from runtime.remote_access.attachment_reads import AttachmentTooLarge, BODY_LIMIT
 
 LOOPBACK_HOST = "127.0.0.1"
+ATTACHMENT_HEAD_LIMIT = 65_536
+
+
+class _AttachmentHeadReader:
+    """Bound bytes before http.client retains or parses response-head lines."""
+
+    def __init__(self, raw) -> None:
+        self.raw = raw
+        self.remaining = ATTACHMENT_HEAD_LIMIT
+
+    def readline(self, size: int = -1) -> bytes:
+        # Read at most one byte beyond the inclusive budget to detect overflow.
+        # BufferedReader may prefetch body bytes, but they stay in the same raw
+        # reader and are neither counted here nor discarded when begin ends.
+        limit = self.remaining + 1
+        line = self.raw.readline(limit if size < 0 else min(size, limit))
+        self.remaining -= len(line)
+        if self.remaining < 0:
+            raise http.client.HTTPException("attachment response head too large")
+        return line
+
+    def close(self) -> None:
+        self.raw.close()
+
+
+class _AttachmentResponse(http.client.HTTPResponse):
+    """Use the ordinary parser behind one cumulative, header-phase budget."""
+
+    def begin(self) -> None:
+        if self.headers is not None:
+            return
+        reader = _AttachmentHeadReader(self.fp)
+        self.fp = reader
+        try:
+            super().begin()
+        finally:
+            if self.fp is reader:
+                self.fp = reader.raw
+
+    def _read_status(self):
+        while True:
+            version, status, reason = super()._read_status()
+            if not 100 <= status < 200 or status == 101:
+                return version, status, reason
+            # http.client normally skips only 100. Consume other interim heads
+            # too, without resetting the shared counter or retaining them.
+            http.client._read_headers(self.fp)
 
 
 class OutboundLeakError(Exception):
@@ -420,6 +467,8 @@ class HttpLoopbackForwarder:
             outbound += (Header("Connection", "close"),)
         conn = self._connect()
         try:
+            if attachment:
+                conn.response_class = _AttachmentResponse
             conn.request(method, target, body=body, headers={h.name: h.value for h in outbound})
             if attachment:
                 return HttpAttachmentHandle(stream_id, conn, conn.sock)
