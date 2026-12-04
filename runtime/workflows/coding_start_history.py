@@ -5,7 +5,8 @@ import struct
 from typing import Any
 from dataclasses import dataclass, field
 
-from runtime.workflows.coding_authority_history import _Budget, _decoded
+from runtime.workflows.coding_authority_history import CodingAuthorityHistoryError, _Budget, _decoded
+from runtime.workflows._read_exhaustion import exhausted
 from runtime.workflows.coding_bootstrap import encode_row
 from runtime.workflows.coding_saved_records import _canonical
 
@@ -85,5 +86,9 @@ def _sequential_completion_audit(audit: dict, sources: dict[int, dict], budget: 
                     and same(expected, body)):
                 matches += 1
         return matches == 1
-    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError) as exc:
+        # A rejected reservation may leave credit unspent. Neither caller can
+        # discover it by probing reserve(0) after a false recognition result.
+        if exhausted(exc):
+            raise CodingAuthorityHistoryError('coding_authority_history_invalid') from exc
         return False

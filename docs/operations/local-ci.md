@@ -5730,3 +5730,19 @@ while mode/size/mtime and unshared ctime changes still refuse. Linux native-prob
 skip and namespace exit77 are NOT RUN/PARTIAL, never Darwin/mount PASS. No retired
 Python units, general integration or Product E2E are added to this venue. Long
 runs, local_ci all and long-hook pushes retain the durable-job boundary.
+
+
+TASK-20503 terminal-source layout regression uses the existing private schema-shell
+venue (focused only, no providers, network or real systemd):
+
+```sh
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=terminal_layout
+```
+
+It covers F+Coding and J periodic terminal-source closure after a consumed Held
+notification, a completed ordinary child, a failed first visit and an unclosed
+source preparation. An unrelated admitted start with a large native summary
+exhausts the unchanged complete-reader allowance. Membership damage and native
+row drift roll back; a point stop refuses a live foreign child. Replay preserves
+the original unknown journal and proofs. Completion-audit exhaustion retains its
+causal meter for both complete and absence-reader callers.

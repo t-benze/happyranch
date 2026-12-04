@@ -135,7 +135,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'selection_terminal_path', 'selection_retained', 'selection_cycle',
     'selection_missing', 'selection_cross_root', 'targeted_planning',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic',
-    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart')
+    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     s6b_case = sys.argv[1].split('=', 1)[1]
@@ -2179,7 +2179,7 @@ if sys.argv[1:] in ([], ['--assignments']):
             terminal_conditions=dict(done=dict(output='final_output')))
 
     @contextmanager
-    def s3_fixture(*, defaults=None, definition=None, slug='scratch', packaged=False, released=False):
+    def s3_fixture(*, defaults=None, definition=None, slug='scratch', packaged=False, released=False, layout='J'):
         with tempfile.TemporaryDirectory(prefix='s3-assignment-') as scratch:
             home = Path(scratch).resolve()
             runtime = RuntimeDir.init(home / 'runtime')
@@ -2195,7 +2195,11 @@ if sys.argv[1:] in ([], ['--assignments']):
                     enrolled_at=None, system_prompt='Private no-launch assignment proof')
                 (root / 'org/agents' / (name + '.md')).write_text(render_agent_text(agents[name]))
             with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
-                db = initialize_fresh_org_database(OrgPaths(root).db_path, expected_org_slug=slug)
+                if layout in ('F', 'F-unindexed'):
+                    from scripts.workflow_terminal_source_cases import initialize_f_coding
+                    db = initialize_f_coding(OrgPaths(root).db_path, expected_org_slug=slug, owner_indexed=layout == 'F')
+                else:
+                    db = initialize_fresh_org_database(OrgPaths(root).db_path, expected_org_slug=slug)
                 initialize_fresh_reviewer_agents(OrgPaths(root), db)
                 db.close()
                 org = OrgState.load(slug=slug, root=root, settings=Settings())
@@ -4192,7 +4196,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             action='continue_same_root', confidence=0.5, uncertainty_codes=[])
 
     @contextmanager
-    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False):
+    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J'):
         definition = s3_definition()
         if recoveries:
             definition['limits']['max_recoveries'] = recoveries
@@ -4202,7 +4206,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         definition['nodes'][0]['outcomes']['reject'] = dict(action='fail', code='declared_failure')
         definition['nodes'][0]['outcomes']['pause'] = dict(action='hold', owner='initiator', remedy='no_automatic_retry')
         definition['terminal_conditions']['early'] = dict(output='develop_output')
-        with s3_fixture(definition=definition, packaged=packaged) as f:
+        with s3_fixture(definition=definition, packaged=packaged, layout=layout) as f:
             parent = TaskRecord(id='s5-parent', assigned_agent='s3_manager', team='engineering',
                 task_type='task', status='in_progress', block_kind='delegated', brief='Wider goal')
             f.db.insert_task(parent)
@@ -5228,8 +5232,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         return f.db.get_task(child.id)
 
     @contextmanager
-    def s6fixture(*, hold=True, recoveries=0):
-        with s5fixture(recoveries=recoveries) as f:
+    def s6fixture(*, hold=True, recoveries=0, layout='J'):
+        with s5fixture(recoveries=recoveries, layout=layout) as f:
             s5release(f)
             # These are the actual initially published visit IDs. Dequeue them
             # without driving providers; later assertions inspect new queue IDs.
@@ -6309,6 +6313,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         selected = select_original(conn, org_slug=f.org.slug, task_id=f.ids.visit_task_id, budget=budget)
                     assert selected.root_task_ids == ('s5-parent',) and len(selected.tasks) == 604
                 print('PASS original selection authenticates600 real ancestors to original root without512 depth limit', flush=True)
+        elif case == 'terminal_layout':
+            from scripts.workflow_terminal_source_cases import run_cases
+            run_cases(s6fixture, s6land, s5page, s6ordinary, s6bfenced, s6bdamage)
         elif case == 'targeted_source':
             from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
             for status, settlement in product(('failed', 'cancelled', 'superseded'), (False, True)):
