@@ -127,7 +127,9 @@ the existing containment guarantee.
 
 New launches record PID/PGID, session, timestamp and Linux boot ID/start ticks in
 `jobs/JOB-NNN.err.process.json`, without a schema change. On boot, retained
-running jobs are still `job_liveness_unknown`. Startup logs, `jobs show` and the
+running jobs without positive death proof are still `job_liveness_unknown`;
+proven-dead ones are settled as described in [Automatic retained-job settlement](#automatic-retained-job-settlement).
+Startup logs, `jobs show` and the
 job-detail route expose advisory `fence_observation`; the setup status's
 `writer_blockers` names matching job IDs, holder PIDs/PGIDs and age in the
 `writer_exclusion_unproven` detail. Linux observation matches fence device/inode

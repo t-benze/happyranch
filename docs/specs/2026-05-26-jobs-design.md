@@ -98,16 +98,20 @@ job-local publications to two, not line length, subscriber buffers or runtime.
 
 Startup retains unproven running rows and reports job_liveness_unknown. Missing
 maps/PID, old daemon death, timeout or absent native layout prove no orphanhood.
-No positive proof producer/consumer, reaper, adoption or historical repair is
-provided. preserve_uncommitted is unchanged. Original start/logs and unknown
-exit/duration remain intact. Source delivery does not repair historical jobs.
+Stop, startup and the 30-second sweep settle a retained row only on positive
+proof that its process tree is dead; see [Automatic retained-job settlement](#automatic-retained-job-settlement).
+Unproven rows stay running, and no process is adopted or signalled by that
+settlement. preserve_uncommitted is unchanged. Original start/logs and unknown
+exit/duration remain intact. Source delivery alone changes no live job; a
+running daemon applies the same proof to older rows.
 
 wait/SSE terminal hints require a fresh authoritative terminal row; status,
 reason and nullable result come from that row. Existing native-list all-terminal
 waiter, queue/claim, cancellation, Pause and startup rediscovery rules remain;
 non-thread rediscovery no longer checks a move hold.
 Decoded wrong JSON shapes and a parked missing-row producer are unsupported,
-UNVERIFIED manager debt; this change adds no waiter validator or backstop repair.
+UNVERIFIED manager debt; the sweep skips malformed job lists and repairs none
+of them. It does retry valid waiters whose jobs are all terminal.
 
 Both Web details retain cached row/actions/logs when a read fails. Unexpected
 stream error/EOF exposes unavailable guidance; intentional terminal/unmount abort
@@ -442,7 +446,8 @@ deadline or waive any native quiescence/DB-close proof.
    per-org DB close. A slow runner drain consumes grace rather than starting
    another full grace. A timed-out finalizer is not proof of cleanup.
 5. The waiter remains `in_progress(blocked_on_job)` with its session unchanged
-   for the existing startup Branch 3 / lifespan scan and queue deduplication.
+   for the startup Branch 3 / lifespan scan or the 30-second waiter retry,
+   with queue deduplication.
    Startup wiring resets the process-local resume fence; it does not rewrite
    job or task history.
 
@@ -450,8 +455,9 @@ Daemon stop wrappers allow **60 s** before KILL: `scripts/daemon.sh`, the
 packaged Linux daemon service/desktop child, the in-repo Mac managed child and
 legacy migration helper. Remote-access connector/sidecar/verifier units stop
 separate processes and retain their 10/35/5 s limits. The separate
-`happyranch-app` repo is not changed. This is graceful-stop mitigation only;
-crash recovery and the rest of #1276 remain on hold.
+`happyranch-app` repo is not changed. This section covers graceful stops only.
+Jobs left running by a crash follow [§5.3](#53-startup-recovery); the rest of
+#1276 remains on hold.
 
 ### 5.3 Startup recovery
 
