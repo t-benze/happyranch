@@ -3598,8 +3598,9 @@ Traps:
 - Three resume callers must stay symmetric: job terminal hook, immediate block branch check, and startup recovery.
 - Predicate is all-terminal, not any-terminal.
 - `metadata` is a function parameter, not shared state.
-- Shutdown leaves the task and session parked. Branch 3 and the lifespan scan
-  converge through `enqueue_if_absent`; the resume header renders status plus
+- Shutdown leaves the task and session parked. Branch 3 and the 30-second retry
+  use `enqueue_if_absent`; the lifespan scan uses the ordinary enqueue, and the
+  task claim admits only one. The resume header renders status plus
   available reason/exit details without changing audit `job_outcomes` values.
 
 ## PR CI Wait / Guarded Merge

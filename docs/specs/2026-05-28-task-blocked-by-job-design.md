@@ -548,8 +548,9 @@ The `triggering_job_id` field on `task_resumed_from_jobs` is the founder's debug
 Graceful shutdown is distinct from crash recovery: lifespan teardown stops the
 task queue before signalling jobs, so a dying job cannot claim its waiter. A
 signalled job persists `failed/daemon_shutdown` with its real exit code, the
-task/session stays parked through process exit, and Branch 3 plus the lifespan
-scan dedupe one startup resume. The resulting header reads, for example,
+task/session stays parked through process exit, and Branch 3 or the lifespan scan
+publishes the startup wake. The lifespan scan may add a duplicate hint; the task
+claim admits only one resume. The resulting header reads, for example,
 `JOB-12 failed (daemon_shutdown, exit -15)`.
 
 **Existing `tests/integration/test_threads_e2e.py`** — extend to verify thread task-followup still fires correctly for tasks that pass through `blocked_on_job` state. A thread-dispatched task that self-blocks, resumes, and reaches a true terminal must trigger the existing followup helper as before. This guards against accidental call-order regressions between the new resume helper and the existing thread followup helper.

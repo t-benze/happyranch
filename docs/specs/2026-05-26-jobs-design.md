@@ -446,8 +446,10 @@ deadline or waive any native quiescence/DB-close proof.
    per-org DB close. A slow runner drain consumes grace rather than starting
    another full grace. A timed-out finalizer is not proof of cleanup.
 5. The waiter remains `in_progress(blocked_on_job)` with its session unchanged
-   for the startup Branch 3 / lifespan scan or the 30-second waiter retry,
-   with queue deduplication.
+   for startup Branch 3, the lifespan scan or the 30-second waiter retry to
+   rediscover. Branch 3 and the 30-second retry add a wake only when none is
+   pending. The lifespan scan uses the ordinary enqueue and may add a duplicate
+   hint; the task claim admits only one.
    Startup wiring resets the process-local resume fence; it does not rewrite
    job or task history.
 
