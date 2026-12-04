@@ -350,7 +350,16 @@ workflow base64 document carriers are decoded at their native admission boundary
 that schema-defined content is checked without changing canonical bytes/digests.
 Multipart uploads stage at most five 10MiB files in RAM before any disk spool,
 attachment allocation or shared-artifact lookup. Attachment bytes are checked
-regardless of MIME. An authorized download of already
+regardless of MIME. The dormant P4 [upload foundations](contracts/thread-file-uploads.md)
+add a RAM-only whole-file checker under one immutable snapshot, with carry across
+2 MiB network chunks and matcher windows. It admits no persisted file metadata,
+manifest, attachment ID or file bytes before clean EOF, and produces a compact
+length/hash receipt so pass-2 chunks can be verified before writes. The usable
+retained-key and genuinely locked policies above remain unchanged. This is not
+yet a usable upload protocol: durable custody, capacity, deadlines and HTTP
+entry points remain unfinished, and large uploads stay off. A new send still
+requires its own fresh current snapshot; an old upload receipt is not send
+admission. An authorized download of already
 accepted private or shared bytes does not rescan secrets, acquire upload
 admission, rewrite historical metadata or infer expiry/deletion from a later
 secret match. The [attachment reader floor](contracts/threads-and-naming.md#attachment-reader-floor-thr-413-p1)
