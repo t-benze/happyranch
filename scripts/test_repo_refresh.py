@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any, Iterator
@@ -25,6 +27,415 @@ from runtime.orchestrator import workspace_adapters as adapters
 from runtime.orchestrator.host_supervisor import build_default_host_supervisor
 from runtime.orchestrator.task_pause import TaskInvocation
 from runtime.platform.macos_process_group import MacOSProcessGroupBackend
+
+
+class DeadlineLock:
+    """Real private DB contention, with its duration advanced by a fake clock."""
+
+    def __init__(self, lock: Any, clock: list[float]) -> None:
+        self.lock, self.clock = lock, clock
+        self.release_holder = threading.Event()
+        self.holder: threading.Thread | None = None
+        self.until = 0.0
+
+    def hold(self, seconds: float) -> None:
+        held = threading.Event()
+        self.until = self.clock[0] + seconds
+        def hold() -> None:
+            with self.lock:
+                held.set()
+                self.release_holder.wait(5)
+        self.holder = threading.Thread(target=hold)
+        self.holder.start()
+        assert held.wait(2), 'private DB lock holder did not start'
+
+    def close(self) -> None:
+        self.release_holder.set()
+        if self.holder is not None:
+            self.holder.join(2)
+            assert not self.holder.is_alive()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self.holder is not None and not self.release_holder.is_set() and not self.lock._is_owned():
+            if not blocking:
+                return False
+            if timeout >= 0 and self.clock[0] + timeout < self.until:
+                self.clock[0] += timeout
+                return False
+            self.clock[0] = max(self.clock[0], self.until)
+            self.close()
+        return self.lock.acquire(blocking, timeout)
+
+    def __enter__(self) -> Any:
+        self.acquire()
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.lock.release()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.lock, name)
+
+
+class DeadlineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovery_and_lease_preserve_reserve(self) -> None:
+        from runtime.platform.session_backend import CapabilityReport, Capability, CapabilityLevel
+        for stage in ('scan', 'identity', 'lease'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as folder:
+                scratch = Path(folder)
+                with git_environment(scratch):
+                    workspace, _, _ = stale_clone(scratch)
+                    clock = [0.0]
+                    detect = adapters.PersistentWorkspaceSetup.detect_repo_names
+                    repository = adapters._repo_refresh_repository
+                    def scan(path: Path) -> list[str]:
+                        names = detect(path)
+                        if stage == 'scan':
+                            clock[0] = 18.0
+                        return names
+                    def identity(path: Path) -> dict:
+                        value = repository(path)
+                        if stage == 'identity':
+                            clock[0] = 18.0
+                        return value
+                    class Cancel(threading.Event):
+                        def wait(self, timeout: float | None = None) -> bool:
+                            clock[0] += timeout
+                            return False
+                    report = CapabilityReport('synthetic', '1',
+                        {Capability.KILLS_TREE_GUARANTEED: CapabilityLevel.GUARANTEED})
+                    supervisor = SimpleNamespace(probe=lambda: report)
+                    work = []
+                    with adapters._repo_refresh_lease(workspace/'repos'/'sample',
+                            deadline=time.monotonic()+2, cancel_requested=None), patch.object(
+                            adapters, 'time', SimpleNamespace(monotonic=lambda: clock[0])), patch.object(
+                            adapters.PersistentWorkspaceSetup, 'detect_repo_names', scan), patch.object(
+                            adapters, '_repo_refresh_repository', identity):
+                        results = adapters._repo_refresh_batch(workspace, object(), supervisor, 30.0, Cancel(), work)
+                    self.assertEqual(results, {'sample': False})
+                    self.assertEqual(work, [])
+                    self.assertAlmostEqual(clock[0], 18.0, places=6)
+
+    async def test_command_boundaries_keep_original_closure_budget(self) -> None:
+        await self.cases(('before_intent', 'intent', 'attempted', 'before_start', 'started',
+                         'running', 'late_reap', 'early_eof', 'capture_error',
+                         'consumed', 'finished', 'worker_returned', 'outer_closed', 'closed',
+                         'after_fetch', 'after_merge', 'before_submodule',
+                         'sqlite_opened', 'sqlite_intent', 'sqlite_attempted', 'sqlite_started',
+                         'sqlite_consumed', 'sqlite_finished', 'sqlite_worker_returned',
+                         'sqlite_outer_closed', 'sqlite_closed', 'sqlite_five_seconds'))
+
+    async def test_exhausted_reserve_and_unproven_end_still_refuse(self) -> None:
+        await self.cases(('long_lock', 'unproven', 'hard_deadline',
+                         'sqlite_long_lock', 'sqlite_cancel', 'sqlite_expired',
+                         'sqlite_deadline', 'sqlite_scope_error'), refused=True)
+
+    async def cases(self, cases: tuple[str, ...], *, refused: bool = False) -> None:
+        selected = os.environ.get('HAPPYRANCH_TEST_REPO_DEADLINE_CASE')
+        if selected is not None:
+            self.assertIn(selected, cases)
+            await self.deadline_case(selected, refused=refused)
+            return
+        # Match the owning startup suite's per-case source-compilation isolation.
+        def run_case(case: str) -> Any:
+            return subprocess.run([sys.executable, '-B', '-W', 'ignore::ResourceWarning',
+                '-m', 'unittest', self.id(), '-v'], capture_output=True, text=True, timeout=20,
+                env=dict(os.environ, HAPPYRANCH_TEST_REPO_DEADLINE_CASE=case))
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            results = list(workers.map(run_case, cases))
+        for case, result in zip(cases, results, strict=True):
+            with self.subTest(boundary=case):
+                self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-8000:])
+
+    async def deadline_case(self, boundary: str, *, refused: bool = False) -> None:
+        from dataclasses import replace
+        from runtime.orchestrator.launch_refusals import settle_refusal
+        from runtime.platform.session_backend import CleanupStatus
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            with git_environment(scratch):
+                generated, _, _ = stale_clone(scratch)
+                async with fixture(scratch/'org') as (org, _):
+                    workspace = org.root/'workspaces'/'worker'
+                    (generated/'repos').rename(workspace/'repos')
+                    if boundary == 'before_submodule':
+                        git(workspace/'repos'/'sample', 'config', 'submodule.recurse', 'true')
+                    org.db.insert_task(TaskRecord(id='TASK-deadline', brief='Synthetic deadline',
+                        assigned_agent='worker', team='retiring'))
+                    observer = CollectionObserver(org=org.slug, root=org.root, db=org.db)
+                    org.db._memory_collection_context = SimpleNamespace(db=org.db, memory_collection=observer)
+                    owner = TaskInvocation(org.orchestrator, org.db.get_task('TASK-deadline'), 'worker', 'deadline-sid')
+                    owner.prepare()
+                    clock, fired, launches, reaps, stops = [0.0], [], [], [], []
+                    kill_charged = False
+                    lock = DeadlineLock(org.db._lock, clock)
+                    sqlite_case = boundary.startswith('sqlite_')
+                    sqlite_phase = boundary.removeprefix('sqlite_')
+                    if sqlite_phase in {'five_seconds', 'long_lock'}:
+                        sqlite_phase = 'finished'
+                    elif sqlite_phase in {'cancel', 'expired', 'deadline', 'scope_error'}:
+                        sqlite_phase = 'intent'
+                    sqlite_holder = None
+                    sqlite_release = threading.Event()
+                    sqlite_waits, restored, transactions, sql, scope_errors = [], [], [], [], []
+                    previous_timeout = org.db._conn.execute('PRAGMA busy_timeout').fetchone()[0]
+                    self.assertEqual(org.db._conn.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
+                    org.db._conn.set_trace_callback(sql.append)
+                    emit = adapters._RepoPreparationEvidence.emit
+                    revalidate = adapters._RepoPreparationEvidence.revalidate
+                    close = adapters._repo_close_preparation
+                    record = adapters._repo_native_record
+                    child = adapters._repo_refresh_child
+                    read = os.read
+                    descriptors = set()
+
+                    def sqlite_fault(evidence: Any, phase: str) -> None:
+                        nonlocal sqlite_holder
+                        if not sqlite_case or phase != sqlite_phase or fired:
+                            return
+                        fired.append(boundary)
+                        clock[0] = (18.1 if phase in {'opened', 'intent', 'attempted'} else 20.0)
+                        if phase in {'finished', 'worker_returned', 'outer_closed', 'closed'}:
+                            charge_kill()
+                        if boundary == 'sqlite_deadline':
+                            clock[0] = 29.95
+                        connection = sqlite3.connect(str(org.db.db_path), check_same_thread=False)
+                        connection.execute('BEGIN IMMEDIATE')
+                        started = time.monotonic()
+                        duration = (5.0 if boundary == 'sqlite_five_seconds' else
+                                    6.0 if boundary == 'sqlite_long_lock' else .3)
+
+                        def release() -> None:
+                            try:
+                                if boundary == 'sqlite_cancel':
+                                    sqlite_release.wait(.1)
+                                    evidence.cancel_requested.set()
+                                sqlite_release.wait(max(0.0, duration - (time.monotonic() - started)))
+                                elapsed = time.monotonic() - started
+                                clock[0] += elapsed
+                                if boundary == 'sqlite_expired':
+                                    clock[0] = 30.1
+                                sqlite_waits.append(elapsed)
+                                connection.rollback()
+                            finally:
+                                connection.close()
+                        sqlite_holder = threading.Thread(target=release)
+                        sqlite_holder.start()
+
+                    def check_restored() -> None:
+                        restored.append(org.db._conn.execute('PRAGMA busy_timeout').fetchone()[0])
+                        transactions.append(org.db._conn.in_transaction)
+
+                    def charge_kill() -> None:
+                        nonlocal kill_charged
+                        if not kill_charged:
+                            clock[0] += 2.25  # Full TERM/KILL plus Linux exit capture.
+                            if lock.holder is not None and not lock.release_holder.is_set():
+                                # Charge the entire DB wait in addition to cleanup.
+                                lock.until += 2.25
+                            kill_charged = True
+
+                    def fault(at: str) -> None:
+                        if at != boundary or fired:
+                            return
+                        fired.append(at)
+                        clock[0] = (30.1 if at == 'hard_deadline' else
+                            18.1 if at in {'before_intent', 'intent', 'attempted', 'before_start'} else
+                            30.0 - adapters._REPO_REFRESH_FINISH_SECONDS)
+                        if at in {'finished', 'long_lock', 'worker_returned', 'outer_closed', 'closed',
+                                  'after_fetch', 'after_merge', 'before_submodule'}:
+                            charge_kill()
+                        if at not in {'before_intent', 'unproven', 'hard_deadline'}:
+                            lock.hold(11.0 if at == 'long_lock' else 5.0)
+
+                    def observed_read(descriptor: int, size: int) -> bytes:
+                        if descriptor in descriptors and not fired and boundary in {'early_eof', 'capture_error'}:
+                            fault(boundary)
+                            if boundary == 'capture_error':
+                                raise OSError('synthetic capture failure')
+                            return b''
+                        return read(descriptor, size)
+
+                    def observed_emit(evidence: Any, phase: str, **facts: Any) -> int:
+                        if phase == 'finished':
+                            fault('finished')
+                            fault('long_lock')
+                        if phase in {'worker_returned', 'outer_closed'}:
+                            fault(phase)
+                        result = emit(evidence, phase, **facts)
+                        if phase in {'intent', 'attempted', 'started', 'consumed'}:
+                            fault(phase)
+                        if phase == 'finished' and facts.get('command') in {'fetch', 'merge'}:
+                            fault('after_' + facts['command'])
+                        # Reach closing records with an incomplete first identity.
+                        if phase == 'finished' and (boundary in {'worker_returned', 'outer_closed', 'closed'}
+                                or sqlite_case and sqlite_phase in {'worker_returned', 'outer_closed', 'closed'}):
+                            clock[0] = 18.1
+                        return result
+
+                    def observed_revalidate(evidence: Any) -> None:
+                        revalidate(evidence)
+                        fault('before_intent')
+
+                    def observed_record(invocation: Any, evidence: Any, body: dict) -> int:
+                        sqlite_fault(evidence, body['phase'])
+                        try:
+                            return record(invocation, evidence, body)
+                        finally:
+                            if sqlite_case and fired and body['phase'] == sqlite_phase:
+                                check_restored()
+
+                    def observed_close(*args: Any) -> bool:
+                        sqlite_fault(args[1], 'closed')
+                        fault('closed')
+                        try:
+                            return close(*args)
+                        finally:
+                            if sqlite_case and fired and sqlite_phase == 'closed':
+                                check_restored()
+
+                    def observed_child(repo: Path, arguments: list[str], **kwargs: Any) -> Any:
+                        if arguments[0] == 'submodule':
+                            fault('before_submodule')
+                        return child(repo, arguments, **kwargs)
+
+                    class Backend(MacOSProcessGroupBackend):
+                        def prepare(self, request: Any, policy: Any) -> Any:
+                            pending = super().prepare(request, policy)
+                            fault('before_start')
+                            fault('hard_deadline')
+                            return pending
+
+                        def launch(self, pending: Any, spec: Any) -> Any:
+                            running = super().launch(pending, spec)
+                            launches.append(clock[0])
+                            descriptors.update(pipe.fileno() for pipe in
+                                (running.process.stdout, running.process.stderr) if pipe is not None)
+                            evidence = adapters._repo_preparation.get()
+                            poll = running.process.poll
+                            wait = running.process.wait
+                            def observed_wait(timeout: float | None = None) -> Any:
+                                if boundary == 'late_reap' and kill_charged and not reaps:
+                                    # Native stop is proven; direct-child consumption is .05s late.
+                                    reaps.append(timeout)
+                                    if timeout is not None and timeout < 0.05:
+                                        raise subprocess.TimeoutExpired('synthetic late reap', timeout)
+                                    clock[0] += 0.05
+                                return wait(timeout=timeout)
+                            def observed_poll() -> Any:
+                                if boundary in {'running', 'late_reap'} and not fired:
+                                    fault(boundary)
+                                    return None
+                                if boundary in {'early_eof', 'capture_error'} and not evidence.cancellation.cancelled:
+                                    return None
+                                return poll()
+                            running.process.poll = observed_poll
+                            running.process.wait = observed_wait
+                            return running
+
+                        def finish(self, *args: Any, **kwargs: Any) -> Any:
+                            if adapters._repo_preparation.get().cancellation.cancelled:
+                                stops.append(clock[0])
+                            receipt = super().finish(*args, **kwargs)
+                            if fired and (sqlite_case or boundary in {'started', 'running', 'late_reap', 'early_eof',
+                                                      'capture_error', 'consumed'}):
+                                charge_kill()
+                            if boundary == 'unproven':
+                                fault('unproven')
+                                return replace(receipt, quiescent=False, cleanup_status=CleanupStatus.INCOMPLETE)
+                            return receipt
+
+                    supervisor = build_default_host_supervisor(backend=Backend())
+                    read_budget = org.db._memory_collection_read_budget
+                    @contextmanager
+                    def observed_budget(**kwargs: Any) -> Iterator[None]:
+                        if (boundary == 'sqlite_scope_error' and fired and not scope_errors
+                                and org.db._conn.in_transaction):
+                            scope_errors.append(True)
+                            raise RuntimeError('synthetic read-budget entry failure')
+                        with read_budget(**kwargs):
+                            yield
+                    result, error = None, None
+                    try:
+                        with patch.object(org.db, '_lock', lock), patch.object(adapters, 'time',
+                                SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep)), patch.object(
+                                adapters._RepoPreparationEvidence, 'emit', observed_emit), patch.object(
+                                adapters._RepoPreparationEvidence, 'revalidate', observed_revalidate), patch.object(
+                                adapters, '_repo_close_preparation', observed_close), patch.object(
+                                adapters, '_repo_native_record', observed_record), patch.object(
+                                adapters, '_repo_refresh_child', observed_child), patch.object(
+                                org.db, '_memory_collection_read_budget', observed_budget), patch.object(
+                                os, 'read', observed_read):
+                            try:
+                                result = adapters.refresh_workspace_repos(workspace, preparation=owner,
+                                    host_supervisor=supervisor, _deadline=30.0)
+                            except (OSError, RuntimeError) as exc:
+                                error = type(exc).__name__
+                    finally:
+                        lock.close()
+                        sqlite_release.set()
+                        if sqlite_holder is not None:
+                            sqlite_holder.join(2)
+                            self.assertFalse(sqlite_holder.is_alive())
+                        org.db._conn.set_trace_callback(None)
+                    history = org.db.repository_preparation_history_uncommitted('TASK-deadline')
+                    phases = Counter(row['event']['phase'] for row in history)
+                    self.assertEqual(fired, [boundary], (boundary, error, phases))
+                    if sqlite_case:
+                        self.assertEqual(restored, [previous_timeout], sql)
+                        self.assertEqual(transactions, [False], sql)
+                        self.assertEqual(len(sqlite_waits), 1)
+                        if boundary != 'sqlite_deadline':
+                            self.assertGreaterEqual(sqlite_waits[0], .25)
+                        if boundary == 'sqlite_cancel':
+                            self.assertIsNotNone(error)
+                            self.assertEqual(phases['intent'], 0, 'cancel while waiting must stop fresh admission')
+                            self.assertEqual(launches, [])
+                        if boundary == 'sqlite_expired':
+                            self.assertEqual(phases['intent'], 0, 'expiry while waiting must stop fresh admission')
+                        if boundary == 'sqlite_deadline':
+                            waits = [int(statement.split('=')[1]) for statement in sql
+                                     if statement.startswith('PRAGMA busy_timeout=')]
+                            self.assertTrue(any(0 <= value <= 50 for value in waits), waits)
+                            self.assertEqual(phases['intent'], 0)
+                        if boundary == 'sqlite_scope_error':
+                            self.assertEqual(scope_errors, [True])
+                            self.assertEqual(phases['intent'], 0)
+                        if boundary == 'sqlite_long_lock':
+                            self.assertEqual(phases['finished'], 0)
+                            self.assertIn('PRAGMA busy_timeout=5500', sql)
+                    if boundary == 'late_reap':
+                        self.assertEqual(len(reaps), 1)
+                        self.assertGreaterEqual(reaps[0], 0.05, 'stopped child needs its late consuming wait')
+                    if refused:
+                        self.assertTrue(settle_refusal(owner, OSError('synthetic refusal'), prepared=True))
+                        self.assertEqual(org.db.get_task('TASK-deadline').status, TaskStatus.FAILED)
+                        self.assertTrue(any(not e.closed or e.uncertain for e in owner._repository_preparations.values()))
+                    else:
+                        self.assertIsNone(error, (boundary, phases))
+                        self.assertEqual(result, {'sample': False}, boundary)
+                        self.assertTrue(all(e.closed and not e.uncertain for e in owner._repository_preparations.values()),
+                            (boundary, phases))
+                        self.assertEqual(phases['attempted'], phases['consumed'], (boundary, phases))
+                        self.assertEqual(phases['consumed'], phases['finished'], (boundary, phases))
+                        self.assertLess(clock[0], 30.0, boundary)
+                        if boundary not in {'before_intent', 'intent', 'attempted', 'before_start'}:
+                            self.assertTrue(kill_charged, boundary)
+                            self.assertGreaterEqual(clock[0], 20.35 if sqlite_case else 27.25, boundary)
+                            if boundary == 'sqlite_five_seconds':
+                                self.assertGreaterEqual(clock[0], 27.25)
+                        if boundary in {'running', 'late_reap', 'early_eof', 'capture_error'}:
+                            self.assertTrue(stops, boundary)
+                            self.assertLessEqual(max(stops), 20.0)
+                        if boundary not in {'after_fetch', 'after_merge', 'before_submodule'}:
+                            self.assertLessEqual(len(launches), 1, 'cutoff must stop the next child before its intent')
+                        commands = [row['event']['command'] for row in history if row['event']['phase'] == 'attempted']
+                        if boundary == 'after_fetch':
+                            self.assertNotIn('merge', commands)
+                        if boundary in {'after_merge', 'before_submodule'}:
+                            self.assertIn('merge', commands)
+                            self.assertNotIn('submodule', commands)
+                        self.assertTrue(owner.commit(), 'proven original closure must allow ordinary task admission')
 
 
 # Faults occur in an owned Git child's tail, after real Git exits successfully.

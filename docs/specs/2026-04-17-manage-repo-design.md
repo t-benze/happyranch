@@ -96,8 +96,13 @@ Any absolute payload path works. The bundled source is
 `runtime/skills/bundled/manage-repo/SKILL.md`. The `--from-file` rule preserves
 single-line invocation across executor permission matchers.
 
-Session spawn fast-forward-refreshes existing clones under a 30-second batch
-budget. Agents warned of stale source fetch and read `origin/<branch>` explicitly
+Session spawn stops new refresh commands at 18 seconds and running Git at
+20 seconds, reserving cleanup/recording time inside the unchanged 30-second batch
+budget. One database stall of up to five seconds (the in-process lock or SQLite
+writer lock), together with the worst legal kill time, leaves time for original end/closure records and launch with incomplete
+repositories false/stale. A ten-second-or-longer command-end stall or an unproven
+end still refuses; intermediate or repeated stalls close only with complete proof.
+Agents warned of stale source fetch and read `origin/<branch>` explicitly
 and never reset the primary checkout. Refresh observations, runner/unload/runtime
 replacement fencing and shutdown lifetime details already live in
 [the lifecycle contract](../agent-guides/contracts/runtime-lifecycle.md).

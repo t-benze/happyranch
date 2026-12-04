@@ -5,11 +5,10 @@ from runtime.org_secrets.content import admit_async
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
-from starlette.background import BackgroundTask
 import asyncio
 from pydantic import BaseModel
 from fastapi.exceptions import RequestValidationError
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 
 from runtime.daemon.auth import require_token
 from runtime.daemon.org_state import OrgState
@@ -139,21 +138,40 @@ async def list_artifacts(slug: str,org: OrgDep,prefix: str = Query(''),available
     return {'artifacts':[values[name] for name in sorted(values) if not available_only or values[name]['state'] not in ('recoverable','deleted')]}
 
 
-@router.get('/artifacts/{name:path}')
-async def get_artifact(slug: str,name: str,org: OrgDep,generation: int | None = Query(None,ge=1)) -> StreamingResponse:
-    service = artifact_service(org)
+@router.get('/artifacts/{name:path}', responses={
+    206: {'description': 'Single byte range'}, 416: {'description': 'Bodyless invalid/unsatisfiable range'},
+    429: {'description': 'Four attachment streams already owned; Retry-After: 1'},
+})
+async def get_artifact(slug: str,name: str,org: OrgDep,request: Request,generation: int | None = Query(None,ge=1)) -> StreamingResponse:
+    from runtime.daemon.attachment_response import attachment_response
+    from runtime.daemon.content_disposition import attachment_content_disposition
+    from runtime.infrastructure.attachment_reader import AttachmentReader
+
+    service = await asyncio.to_thread(artifact_service, org)
+    pinned = {}
+    def open_source():
+        stream, metadata = service.open_download(name, generation)
+        reader = AttachmentReader(stream, service.store.root, tuple(name.split('/')),
+                                  size=metadata['size_bytes'], generation=metadata['generation'])
+        pinned.update(metadata)
+        return reader, {
+            'X-Artifact-Expires-At': metadata.get('expires_at') or '',
+            'X-Artifact-Generation': str(metadata.get('generation') or ''),
+            'X-Artifact-Protected': str(bool(metadata.get('hold_reason'))).lower(),
+        }
+
+    def revalidate():
+        if not pinned:
+            return
+        metadata = service.lookup(name, pinned['generation'])
+        # lookup preserves generation, lifecycle, pending-operation and byte
+        # denial semantics. Never substitute the new current generation.
+        if metadata['size_bytes'] != pinned['size_bytes']:
+            raise SharedArtifactError(503, 'artifact_unavailable')
+
     try:
-        stream,metadata = await asyncio.to_thread(service.open_download,name,generation)
-        from runtime.daemon.content_disposition import attachment_content_disposition
-        def chunks() -> Iterator[bytes]:
-            with stream:
-                yield from iter(lambda:stream.read(64*1024),b'')
-        return StreamingResponse(chunks(),background=BackgroundTask(stream.close),media_type='application/octet-stream',headers={
-            'Content-Disposition':attachment_content_disposition(name),
-            'X-Artifact-Expires-At':metadata.get('expires_at') or '',
-            'X-Artifact-Generation':str(metadata.get('generation') or ''),
-            'X-Artifact-Protected':str(bool(metadata.get('hold_reason'))).lower(),
-        })
+        return await attachment_response(request, open_source, revalidate, media_type='application/octet-stream',
+                                         headers={'Content-Disposition': attachment_content_disposition(name)})
     except (SharedArtifactError,InvalidArtifactName) as exc:
         raise artifact_http_error(exc) from exc
 

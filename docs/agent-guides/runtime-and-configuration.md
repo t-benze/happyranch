@@ -1053,11 +1053,21 @@ preparation cleanup. Unknown deferred entries cannot authorize a fresh launch.
 Native pre-effect source/artifact validation, repo-scan and missing launch-seam refusals
 retain their no-effect disposition. Repository refresh also refuses before pull
 on detached HEAD or missing/unusable/unreadable upstream; skipped repos stay false
-and warn of stale source. Every executed pull failure/timeout/exception retains
-uncertainty, including dirty/non-fast-forward and recursive partial effects;
+and warn of stale source. An executed refresh failure/timeout/exception whose
+original preparation cannot close retains uncertainty, including recursive partial effects;
 equal HEAD/branch/porcelain summaries never prove no effects. Read-only upstream
 lookup is admission only, not a remote-state lock. All observations/pulls share
-one 30-second batch deadline; exhausted/unattempted siblings stay false. Thread/dream/
+one 30-second batch deadline. New-work admission (including discovery/lease waits)
+ends at 18 seconds; running Git is stopped at 20 seconds. The remaining ten
+seconds cover up to 2.25 seconds of kill/exit capture, ONE database stall of up to
+five seconds at any command or closing step (the in-process lock or SQLite writer
+lock), up to .5 seconds of SQLite admission margin, and 2.25 seconds for other records.
+Within that allowance, original end/closure records complete and launch proceeds
+with incomplete repositories false/stale. A stall of ten seconds or more at a
+command end, or any unproven end, still refuses. One stall between five and ten
+seconds, or several stalls, may close only with complete original proof;
+otherwise launch refuses. Final validation and consuming waits use the original
+hard deadline after stop; no running command gains that extra time. Thread/dream/
 wake/Todo await off-loop refresh under the SAME native preparation-effects scope,
 joining its worker before cancellation propagates and settlement runs. Timeout
 never certifies process-tree quiescence; existing unknown owners remain sticky.

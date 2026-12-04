@@ -1909,6 +1909,11 @@ class PersistentWorkspaceSetup:
 
 # One budget for the complete batch, not a fresh allowance per probe/repo.
 _REPO_REFRESH_SECONDS = 30.0
+# Stop new work at 18s and running children at 20s: the remaining 10s pay
+# for <=2.25s kill/exit capture, one <=5s DB stall (either lock), up to .5s
+# SQLite admission margin and 2.25s of remaining records.
+_REPO_REFRESH_RESERVE_SECONDS = 12.0
+_REPO_REFRESH_FINISH_SECONDS = 10.0
 
 
 # Preparation state follows the original owner through the joined offload.
@@ -1994,7 +1999,8 @@ def _repo_refresh_repository(repo_dir: Path) -> dict[str, Any]:
 
 @contextmanager
 def _repo_refresh_lease(repo_dir: Path, *, deadline: float, cancel_requested: threading.Event | None,
-        expected_repository: dict | None = None, blocking: bool = True):
+        expected_repository: dict | None = None, blocking: bool = True,
+        acquisition_deadline: float | None = None):
     """Stable descriptor custody, physically ordered by the caller; never unlink."""
     import fcntl
 
@@ -2004,6 +2010,7 @@ def _repo_refresh_lease(repo_dir: Path, *, deadline: float, cancel_requested: th
     common = Path(repository["path"])
     parent = _repo_directory(common)
     lock = None
+    acquire_until = deadline if acquisition_deadline is None else min(deadline, acquisition_deadline)
     try:
         pin = os.fstat(parent)
         if (pin.st_dev, pin.st_ino) != (repository["device"], repository["inode"]):
@@ -2015,7 +2022,7 @@ def _repo_refresh_lease(repo_dir: Path, *, deadline: float, cancel_requested: th
                 or lock_pin.st_nlink != 1 or lock_pin.st_mode & 0o022):
             raise OSError("repository_lease_unsafe")
         while True:
-            if time.monotonic() >= deadline or (cancel_requested is not None and cancel_requested.is_set()):
+            if time.monotonic() >= acquire_until or (cancel_requested is not None and cancel_requested.is_set()):
                 raise TimeoutError("repository_lease_unavailable")
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -2024,9 +2031,9 @@ def _repo_refresh_lease(repo_dir: Path, *, deadline: float, cancel_requested: th
                 if not blocking:
                     raise TimeoutError("repository_lease_unavailable") from None
                 if cancel_requested is not None:
-                    cancel_requested.wait(min(.05, max(0.0, deadline-time.monotonic())))
+                    cancel_requested.wait(min(.05, max(0.0, acquire_until-time.monotonic())))
                 else:
-                    time.sleep(min(.05, max(0.0, deadline-time.monotonic())))
+                    time.sleep(min(.05, max(0.0, acquire_until-time.monotonic())))
 
         def validate(*, finishing: bool = False):
             if not finishing and (time.monotonic() >= deadline or (cancel_requested is not None and cancel_requested.is_set())):
@@ -2100,8 +2107,9 @@ def _repo_preparation_source(owner: Any) -> str:
     functions += [getattr(db, name).__func__ for name in ("repository_preparation_history_uncommitted",
         "append_repository_preparation_uncommitted", "repository_preparation_snapshot_uncommitted")]
     identities = tuple((v, v.__code__) for v in functions)
-    constants = (_REPO_REFRESH_SECONDS, _REPO_PULL_CAPTURE_BYTES, _REPO_PULL_POLL_SECONDS)
-    if constants != (30.0, 4096, 0.05) or tuple(type(v) for v in constants) != (float, int, float):
+    constants = (_REPO_REFRESH_SECONDS, _REPO_REFRESH_RESERVE_SECONDS, _REPO_REFRESH_FINISH_SECONDS,
+        _REPO_PULL_CAPTURE_BYTES, _REPO_PULL_POLL_SECONDS)
+    if constants != (30.0, 12.0, 10.0, 4096, 0.05) or tuple(type(v) for v in constants) != (float, float, float, int, float):
         raise RuntimeError("repository_preparation_globals_changed")
     cache = getattr(owner, "_repository_source_cache", None)
     sources = {}
@@ -2321,28 +2329,40 @@ def _repo_preparation_writer(owner: Any, evidence: Any, *,
     with _repo_preparation_gates(owner, evidence) as root_id:
         if not evidence.active() and not evidence.finishing:
             raise TimeoutError("repository_preparation_control_deadline")
-        with db._memory_collection_read_budget(publication=True):
-            if db._conn.in_transaction:
-                raise RuntimeError("repository_preparation_sql_owner")
+        if db._conn.in_transaction:
+            raise RuntimeError("repository_preparation_sql_owner")
+        old_timeout = db._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        try:
+            # Wait BEFORE starting the shared 100ms/3s read scope. Other
+            # connections (skill usage/integrity audit) do not take db._lock.
+            # SQLite polls in up to 100ms steps; 5.5s admits one <=5s hold
+            # without keeping this daemon's DB lock for the entire tail.
+            timeout = min(5500, max(0, int((evidence.deadline-time.monotonic())*1000)))
+            db._conn.execute(f"PRAGMA busy_timeout={timeout}")
             db._conn.execute("BEGIN IMMEDIATE")
             try:
-                if root_id is not None:
-                    # Same root/row validation as the native Pause writer,
-                    # without another unbounded registry lookup or binding lock.
-                    if owner.store.root_uncommitted(owner.task.id)["id"] != root_id:
-                        raise RuntimeError("repository_preparation_root_changed")
-                    owner.store.row_uncommitted(root_id)
-                else:
-                    owner.admission.revalidate_uncommitted(owner)
-                yield
-                db._conn.commit()
+                with db._memory_collection_read_budget(publication=True):
+                    if not evidence.active() and not evidence.finishing:
+                        raise TimeoutError("repository_preparation_control_deadline")
+                    if root_id is not None:
+                        # Same root/row validation as the native Pause writer,
+                        # without another unbounded registry lookup or binding lock.
+                        if owner.store.root_uncommitted(owner.task.id)["id"] != root_id:
+                            raise RuntimeError("repository_preparation_root_changed")
+                        owner.store.row_uncommitted(root_id)
+                    else:
+                        owner.admission.revalidate_uncommitted(owner)
+                    yield
+                    db._conn.commit()
+                    # No deadline/readback/reacquisition follows successful COMMIT.
+                    # Even a later restoration error cannot erase these facts.
+                    if committed is not None:
+                        committed()
             except BaseException:
                 db._conn.rollback()
                 raise
-            # No deadline/readback/reacquisition follows successful COMMIT.
-            # Even a later context restoration error cannot erase these facts.
-            if committed is not None:
-                committed()
+        finally:
+            db._conn.execute(f"PRAGMA busy_timeout={int(old_timeout)}")
 
 
 @contextmanager
@@ -2658,8 +2678,10 @@ def _repo_refresh_child(
     The supervisor finishes/abandons every admitted handle, including probes.
     """
     evidence = _repo_preparation.get()
-    if evidence is None or not evidence.active():
+    if (evidence is None or not evidence.active()
+            or time.monotonic() >= deadline - _REPO_REFRESH_RESERVE_SECONDS):
         return None
+    command_deadline = deadline - _REPO_REFRESH_FINISH_SECONDS
     from runtime.orchestrator.host_supervisor import AdmissionRequest, LaunchResult
     from runtime.platform.session_backend import LaunchSpec
     outcome = _RepoPullOutcome(probe=evidence.probe)
@@ -2674,6 +2696,8 @@ def _repo_refresh_child(
         executor_profile="repository_preparation", cancellation=evidence.cancellation,
         enqueued_at=evidence.enqueued_at)
     evidence.revalidate()
+    if time.monotonic() >= deadline - _REPO_REFRESH_RESERVE_SECONDS:
+        return None
     evidence.emit("intent", command=kind, request_ref=request_id)
     capture_available = os.name == "posix" and hasattr(os, "set_blocking")
 
@@ -2716,13 +2740,13 @@ def _repo_refresh_child(
 
             eof = False
             while process.poll() is None:
-                if not evidence.active():
-                    outcome.timed_out = time.monotonic() >= deadline
+                if not evidence.active() or time.monotonic() >= command_deadline:
+                    outcome.timed_out = time.monotonic() >= command_deadline
                     # The opaque control performs whole-tree cleanup. Return to
                     # the SAME Popen afterward for its consuming wait.
                     evidence.cancellation.cancel()
                     raise subprocess.TimeoutExpired("repository_preparation", _REPO_REFRESH_SECONDS)
-                remaining = max(0.0, deadline - time.monotonic())
+                remaining = max(0.0, command_deadline - time.monotonic())
                 if eof:
                     try:
                         process.wait(timeout=min(remaining, _REPO_PULL_POLL_SECONDS))
@@ -2755,6 +2779,8 @@ def _repo_refresh_child(
             try:
                 if process.poll() is None:
                     evidence.cancellation.cancel()
+                # Running work was stopped above; consuming that same child
+                # is finishing work and may use the original hard deadline.
                 outcome.returncode = process.wait(timeout=max(0.0, deadline-time.monotonic()))
                 outcome.settled = True
             except BaseException as exc:
@@ -2809,7 +2835,7 @@ def _repo_refresh_child(
             launch_spec=LaunchSpec(argv=(*_REPO_PREPARATION_GATE, "git", "--no-optional-locks", *arguments),
                 cwd=str(repo_dir), stdin=subprocess.PIPE, stdout=subprocess.PIPE if control_output else subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL if control_output else subprocess.PIPE, text=False),
-            launch_body=body, timeout=max(0.0, deadline-time.monotonic()),
+            launch_body=body, timeout=max(0.0, command_deadline-time.monotonic()),
             grace_seconds=max(0.0, min(1.0, deadline-time.monotonic())),
             pre_launch_validator=admitted, final_prelaunch_validator=validate, allow_retries=False)
         if not attempted:
@@ -3330,9 +3356,10 @@ def _repo_refresh_batch(workspace: Path, preparation: Any, supervisor: Any, dead
     except OSError:
         return {}
     results = dict.fromkeys(names, False)
+    start_deadline = deadline - _REPO_REFRESH_RESERVE_SECONDS
     # Never substitute another supervisor or an uncontained Popen. Missing
     # positive host capability is an affirmative pre-child stale refusal.
-    if preparation is None or supervisor is None:
+    if preparation is None or supervisor is None or time.monotonic() >= start_deadline:
         return results
     report = supervisor.probe()
     # Darwin refresh accepts honest BEST_EFFORT: a Git descendant escaping both
@@ -3352,7 +3379,7 @@ def _repo_refresh_batch(workspace: Path, preparation: Any, supervisor: Any, dead
     # A duplicate remains false for its OWN name; it has no child/obligation.
     candidates, physical = [], set()
     for name in names:
-        if time.monotonic() >= deadline or cancel_requested.is_set():
+        if time.monotonic() >= start_deadline or cancel_requested.is_set():
             break
         repo_dir = workspace / "repos" / name
         try:
@@ -3366,10 +3393,10 @@ def _repo_refresh_batch(workspace: Path, preparation: Any, supervisor: Any, dead
         physical.add(key)
         candidates.append((key, name, repo_dir, repository))
     for _, name, repo_dir, repository in sorted(candidates):
-        if time.monotonic() >= deadline or cancel_requested.is_set():
+        if time.monotonic() >= start_deadline or cancel_requested.is_set():
             break
         lease = _repo_refresh_lease(repo_dir, deadline=deadline, cancel_requested=cancel_requested,
-            expected_repository=repository)
+            expected_repository=repository, acquisition_deadline=start_deadline)
         try:
             repository, validate = lease.__enter__()
         except (OSError, ValueError, TimeoutError):
