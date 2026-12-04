@@ -72,7 +72,9 @@ class Decision:
     """The gateway's decision for one request/stream.
 
     For an allowed HTTP request ``response`` is set; for an allowed
-    SSE/WebSocket stream ``stream`` is set. Denials carry ``denied``.
+    SSE/WebSocket stream ``stream`` is set. Guarded attachment HTTP responses
+    also retain their registry-owned exchange in ``stream`` until delivery or
+    drop; they never enter the SSE pump. Denials carry ``denied``.
     """
 
     allowed: bool

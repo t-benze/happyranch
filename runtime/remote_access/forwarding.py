@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import http.client
 import logging
+import re
+import socket
 
 from dataclasses import dataclass
 from typing import Protocol
@@ -21,6 +23,7 @@ from runtime.remote_access.models import (
     LoopbackViolation,
 )
 from runtime.remote_access.streams import StreamClosed, StreamHandle
+from runtime.remote_access.attachment_reads import AttachmentTooLarge, BODY_LIMIT
 
 LOOPBACK_HOST = "127.0.0.1"
 
@@ -94,6 +97,7 @@ class LoopbackForwarder(Protocol):
         body: bytes | None,
         bearer: str,
         stream_id: str,
+        *, attachment: bool = False,
     ) -> StreamHandle: ...
 
 
@@ -209,6 +213,133 @@ class HttpStreamHandle:
         return self._closed
 
 
+class HttpAttachmentHandle(HttpStreamHandle):
+    """Strict bounded body reader, used only after guarded GET admission.
+
+    The final hop requests Connection: close, allowing declared-length checks
+    against actual EOF even for a lying short length. Keep the socket reference
+    captured before getresponse (http.client detaches close-delimited sockets).
+    No payload read uses readline or waits to fill a large read(n).
+    """
+
+    def __init__(self, stream_id: str, connection: http.client.HTTPConnection,
+                 transport: socket.socket) -> None:
+        self.stream_id = stream_id
+        self._response = None
+        self._connection = connection
+        self._closed = False
+        self._transport = transport
+        self._input = None
+        self._declared: int | None = None
+        self._count = 0
+        self._chunked = False
+        self._chunk_left = 0
+        self._chunk_end = False
+        self._done = False
+
+    def validate_attachment(self) -> None:
+        # Headers are read only after registry admission, so revocation and
+        # disconnect can interrupt a stalled header read as well as the body.
+        self._response = self._connection.getresponse()
+        self._input = self._response.fp
+        if 100 <= self.status < 200 or self.status in {204, 205, 304}:
+            self._done = True
+            return  # representation length is not a body length
+        lengths = [h.value.strip() for h in self.headers if h.name == "content-length"]
+        encodings = [h.value.lower().strip() for h in self.headers if h.name == "transfer-encoding"]
+        if lengths:
+            if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+                raise http.client.HTTPException("invalid attachment length")
+            # Avoid unbounded integer parsing of hostile header text.
+            length = lengths[0].lstrip("0") or "0"
+            if len(length) > 8 or int(length) > BODY_LIMIT:
+                raise AttachmentTooLarge
+            self._declared = int(length)
+        if encodings:
+            if encodings != ["chunked"] or lengths:
+                raise http.client.HTTPException("ambiguous attachment framing")
+            self._chunked = True
+
+    def _read(self, size: int) -> bytes:
+        if self._closed:
+            raise StreamClosed(self.stream_id)
+        return self._input.read1(size)
+
+    def _exact(self, size: int) -> bytes:
+        value = bytearray()
+        while len(value) < size:
+            fragment = self._read(size - len(value))
+            if not fragment:
+                raise http.client.IncompleteRead(bytes(value), size - len(value))
+            value.extend(fragment)
+        return bytes(value)
+
+    def _framing_line(self, remaining: int = 65536) -> bytes:
+        value = bytearray()
+        while len(value) < remaining:
+            value.extend(self._exact(1))
+            if value[-1] == 10:
+                if len(value) < 2 or value[-2] != 13:
+                    break
+                return bytes(value[:-2])
+        raise http.client.HTTPException("invalid attachment chunk framing")
+
+    def receive_bytes(self, size: int) -> bytes:
+        if self._done:
+            return b""
+        if self._chunked:
+            if not self._chunk_left:
+                if self._chunk_end and self._exact(2) != b"\r\n":
+                    raise http.client.HTTPException("invalid attachment chunk end")
+                line = self._framing_line()
+                digits = line.split(b";", 1)[0]
+                if not re.fullmatch(rb"[0-9a-fA-F]{1,16}", digits):
+                    raise http.client.HTTPException("invalid attachment chunk size")
+                self._chunk_left = int(digits, 16)
+                if not self._chunk_left:
+                    remaining = 65536
+                    while True:
+                        trailer = self._framing_line(remaining)
+                        remaining -= len(trailer) + 2
+                        if not trailer:
+                            if self._read(1):
+                                raise http.client.HTTPException("extra attachment chunk framing")
+                            self._done = True
+                            return b""
+                        if b":" not in trailer:
+                            raise http.client.HTTPException("invalid attachment trailer")
+            fragment = self._read(min(size, self._chunk_left))
+            if not fragment:
+                raise http.client.HTTPException("short attachment chunk")
+            self._chunk_left -= len(fragment)
+            self._chunk_end = self._chunk_left == 0
+        else:
+            fragment = self._read(size)
+            if not fragment:
+                if self._declared is not None and self._count != self._declared:
+                    raise http.client.HTTPException("attachment length mismatch")
+                self._done = True
+        self._count += len(fragment)
+        return fragment
+
+    def interrupt(self) -> None:
+        try:
+            self._transport.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self.interrupt()
+        self._closed = True
+        try:
+            if self._response is not None:
+                self._response.close()
+        finally:
+            self._connection.close()
+
+
 class HttpLoopbackForwarder:
     """The real loopback forwarder: connects to 127.0.0.1 only, injects the
     daemon bearer on the final hop, and refuses credential-bearing outbound
@@ -280,13 +411,18 @@ class HttpLoopbackForwarder:
         body: bytes | None,
         bearer: str,
         stream_id: str,
+        *, attachment: bool = False,
     ) -> StreamHandle:
         assert_no_credential_leak(method, path, query, headers, body, bearer)
         target = path if query is None else f"{path}?{query}"
         outbound = tuple(headers) + (Header("Authorization", f"Bearer {bearer}"),)
+        if attachment:
+            outbound += (Header("Connection", "close"),)
         conn = self._connect()
         try:
             conn.request(method, target, body=body, headers={h.name: h.value for h in outbound})
+            if attachment:
+                return HttpAttachmentHandle(stream_id, conn, conn.sock)
             response = conn.getresponse()
         except Exception:
             # Deterministic cleanup: a partially connected socket is closed

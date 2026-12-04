@@ -25,6 +25,9 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from runtime.remote_access.release_verifier import VerificationRefused
+from runtime.remote_access.attachment_reads import (
+    AttachmentExchange, AttachmentReadsBusy, AttachmentSlot, AttachmentTooLarge, guards_attachment,
+)
 from runtime.remote_access.allowlist import template_matches
 from runtime.remote_access.audit import ALLOWED_DETAIL, detail_for, redact_exception
 from runtime.remote_access.authorization import AuthorizationVerifier, AuthorizationVerdict
@@ -344,6 +347,8 @@ class ConnectorGateway:
         bearer = state.bearer
         if target is None or bearer is None:
             return self._redact(_deny("internal", "internal_error", "internal"))
+        if guards_attachment(target, request.stream_type):
+            return self._forward_attachment(request, ctx, state)
         stream_id = f"connector-{uuid.uuid4().hex[:16]}"
         handle = None
         tracked = None
@@ -420,6 +425,59 @@ class ConnectorGateway:
             if handle is not None:
                 _close_partial(handle)
             return self._redact(_forward_failure(exc))
+
+    def _forward_attachment(self, request: RemoteRequest, ctx: GatewayContext, state: PipelineState) -> Decision:
+        stream_id = f"connector-{uuid.uuid4().hex[:16]}"
+        slot = None
+        handle = None
+        exchange = None
+        tracked = None
+        handed_off = False
+        registry_owned = False
+        try:
+            slot = AttachmentSlot(ctx.stream_registry, stream_id)
+            target = state.normalized
+            handle = ctx.forwarder.open_stream(
+                target.method, target.path, target.query, state.headers, request.body, state.bearer,
+                stream_id, attachment=True,
+            )
+            exchange = AttachmentExchange(handle, slot)
+            admitted = ctx.pinned_admission
+            if admitted is not None and (
+                not admitted.ok or admitted.device_id is None or admitted.authorization_epoch is None
+            ):
+                return self._redact(_deny("identity", "identity_denied", "binding"))
+            # open owns even a rejected transport; do not close it again.
+            registry_owned = True
+            tracked = ctx.stream_registry.open(
+                stream_id, exchange,
+                **({"device_id": admitted.device_id, "epoch": admitted.authorization_epoch}
+                   if admitted is not None else {}),
+            )
+            exchange.watch_client(tracked.close)
+            tracked.collect_response()
+            handed_off = True
+            return Decision(allowed=True, audit_category="allowed_request", audit_detail=ALLOWED_DETAIL, stream=tracked)
+        except AttachmentTooLarge:
+            return self._redact(_deny("local_daemon", "daemon_unavailable", "attachment_response_too_large"))
+        except AttachmentReadsBusy:
+            return self._redact(_deny("local_daemon", "daemon_unavailable", "attachment_reads_busy"))
+        except StreamClosed:
+            return self._redact(_deny("revocation", "revocation_stream_closed", "revoked"))
+        except Exception as exc:
+            return self._redact(_forward_failure(exc))
+        finally:
+            if not handed_off:
+                if tracked is not None:
+                    _close_partial(tracked)
+                elif not registry_owned:
+                    if exchange is not None:
+                        _close_partial(exchange)
+                    else:
+                        if handle is not None:
+                            _close_partial(handle)
+                        if slot is not None:
+                            slot.release()
 
     def _redact(self, outcome: DeniedOutcome) -> Decision:
         return Decision(
