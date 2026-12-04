@@ -1,7 +1,7 @@
 # Large private thread attachments
 
 Status: **proposed design, no implementation or release claim**. Owner: Engineering, THR-413,
-root TASK-20531; design TASK-20532, correction TASK-20535. Source baseline:
+root TASK-20531; design TASK-20532, corrections TASK-20535/TASK-20538. Source baseline:
 `6e0829fffaae666207b141729745e36d7f379c8f` (fresh `origin/main`, 2026-12-04).
 
 ## Remaining founder question: private capacity
@@ -65,6 +65,7 @@ inventory is **required future behavior**.
 | `runtime/daemon/auth.py`, `routes/auth.py`, `web/src/lib/api/client.ts` | Default bind is `127.0.0.1` (`runtime/config.py:85`); `GET /auth/bootstrap` rejects non-loopback peers with 403 `not_localhost` (`routes/auth.py:27–37`). Router uses bearer; bootstrap returns it to the loopback SPA; no attachment cookie/session alternative. Browser API sends Authorization. Native shells inject their own selected target's bearer. |
 | Linux `packaging/linux/desktop/{app_scheme.py,app_scheme_webkit.py,client_runtime.py}` | Request body cap 64 MiB; JS byte adaptation and native `bytearray` make copies. Remote non-SSE responses cap at 128 MiB. Range is allowed, **If-Range is absent**; selected target and request-ID headers are mandatory. An element URL alone cannot satisfy these. |
 | Mac `app/mac/Sources/HappyRanchApp/AppScheme.swift`, `HappyRanchSupervisor/AppAPITransport.swift` | Whole request `Data`, 64 MiB admission; remote HTTP parser caps non-SSE at 128 MiB. Local response delegate emits chunks; `AsyncThrowingStream.bufferingOldest(32)` is item-bounded and fails on a dropped event, but is not byte-bounded. Same target/request-ID issue; no media URL shortcut is already proven. |
+| Connector `runtime/remote_access/{gateway.py:378,httpd.py:114,forwarding.py:185}` | Ordinary HTTP collects chunks then joins; receive uses unbounded `readline()`. Request parsing reads the whole body; response serving recomputes Content-Length (forwarded HEAD becomes 0). Existing private/shared caps are exactly 10,485,760 bytes. New remote routes are deny-by-default until explicitly admitted. |
 | Native CSP in `app_scheme.py:30` / `AppScheme.swift:194` | `default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; ... frame-src 'none'; object-src 'none'`. No worker-src is declared. Browser daemon source search did not establish a separate attachment CSP; qualify actual served headers. |
 | CLI `cli/client/client.py:221,269`, `cli/commands/threads.py:639` | Upload file object through legacy multipart; GET uses `r.content`, then `write_bytes`. Compose has multipart; explicit shared remains shared. HTTP client default timeout is 30 seconds, not proof of a transfer-wide deadline. |
 | `runtime/infrastructure/db/thread_guests.py`, `thread_guest_files.py` | Guest upload reads at most 10 MiB +1; guest fetch opens a stream and copies 64 KiB chunks into guest cache subject to its existing size/cache/read-scope checks. No large guest promise. |
@@ -522,8 +523,8 @@ only their named cases.
 
 Two-MiB raw uploads fit the existing 64 MiB body cap locally/remotely. Preserve general
 body/response caps and selected-target/request-ID admission; allow only the exact
-file-proof/idempotency and If-Range headers required here. Validated attachment streams may
-exceed 128 MiB total with advertised exact size; ordinary responses and the SSE exception retain
+file-proof/idempotency and If-Range headers required here. Validated attachment transfers may
+exceed 128 MiB total with advertised exact size and bounded responses; ordinary responses and the SSE exception retain
 their existing behavior.
 
 One **Main document** registers exact source/ETag over the existing bridge. Native binds it to
@@ -567,7 +568,14 @@ T19/T22/T25.
 
 **Full Download bypasses the webview.** User action opens the native Save dialog; stream
 authenticated local/remote bytes to a new owned `.part` sibling, count/hash, fsync and rename
-after completion. No overwrite without native consent; cancel/failure removes only the proven
+after completion. **Every remote native full Save/Download uses sequential authenticated Range
+requests of at most 2 MiB**, writing each validated slice before requesting the next. Require
+exact 206, Content-Range start/end/total, strong ETag and actual byte count; the first 206 fixes
+total/ETag, subsequent requests carry If-Range with that ETag. Reject 200, changed identity,
+short slices or mismatches; cancel/revocation stops requests and removes the partial destination.
+Learn size/ETag from that first 206: no remote attachment HEAD admission or dependence on it.
+Empty files alone use authenticated zero-byte 200/ETag (no satisfiable range), never a nonempty fallback.
+No overwrite without native consent; cancel/failure removes only the proven
 new partial inode, never an uncertain user file. Viewer close preserves Download; target change
 cannot replay it onto another target. Do not pass file bytes through JS/base64 or assume
 custom-scheme WKDownload support. This is admitted read data, not upload staging.
@@ -580,6 +588,35 @@ private-display GTK and authorized Mac app-scheme venues ([Linux
 handbook](../operations/linux-release-handbook.md), [Mac
 probe](../../ci/jenkins/mac-native-probe/README.md#mac-1-product-app-scheme-suite)). Real remote
 connectors, installed shells and non-WAV codecs still need receipts.
+
+### Connector attachment boundary and route ownership
+
+P1R guards ordinary HTTP GETs for exactly `/api/v1/orgs/{slug}/threads/{thread_id}/attachments/{attachment_id}`
+and `/api/v1/orgs/{slug}/artifacts/{name}` (including authorized nested artifact names).
+At this base only private GET is remotely allowed; artifact GET/list/upload are denied.
+P1R retains those denials (no new read entry needed); guarding a byte route never admits it.
+Before collection, refuse declared Content-Length >**10,485,760 bytes**; absent/false lengths
+also stop at counted bound +1. Use attachment-specific `read(min(65536, remaining_bound+1))`,
+coalescing fragments rather than per-line lists; validate framing/count, close/release on refusal,
+and discard collected bytes. No unbounded readline before counting.
+Cancellation/disconnect or revocation closes the tracked exchange and releases its slot/body.
+Return HTTP **502 `{"error":"attachment_response_too_large"}`** for overflow, with localized
+Download failure; a changed If-Range returning a full 1 GB 200 fails before file-sized allocation.
+Today's full ≤10 MiB Downloads pass unchanged. No generic connector streaming or SSE exception.
+
+P4 explicitly enumerates founder operations' methods/templates in `runtime/remote_access/route_policy.json`:
+GET `/thread-file-capabilities`; PUT `B/{operation_id}`, `B/{id}/check/{index}`, `B/{id}/store/{index}`;
+POST `B/{id}/checked`, `/finalize`, `/cancel`, `/status` (each suffix under `B/{id}`).
+P5 owns POST `/thread-message-operations/{send_id}/status`; `B`/org prefixes are defined above.
+P1R/P4/P5 each update policy digest/contract mirrors, including `labs/tenant_isolation/manifest.json`
+and [remote contract](../agent-guides/contracts/remote-access-and-remote-jobs.md). Agent-only routes
+stay denied; no broad `/threads`/wildcards. Deny-by-default, identity/device/revocation, final-hop
+bearer and daemon access checks remain unchanged. These founder native operations are within seq40.
+Advertise remote large-upload capability only when the connector admits all required routes;
+an older connector shows **“Not available on this connection”** and retains the existing 10 MiB path.
+P4 bounds new chunk-route ingress before `httpd` buffers it: ≤2 MiB actual request bytes,
+bounded framing/read/count checks, two active new chunk bodies per connector; valid raw chunks
+therefore pass its whole-body forwarding. Preserve exact proof-header forwarding after identity filtering.
 
 ## CLI contract and compatibility
 
@@ -677,6 +714,7 @@ not just the application's explicit chunk variable.
 | Daemon downloads/send scans | 64 KiB read chunks, ≤8 MiB per application-owned stream including network queues; cap four attachment streams daemon-wide (32 MiB); one serialized send scan/org, two daemon-wide, ≤1 MiB each within bookkeeping/slack. Shared/guest paths retain bounded small-file budgets. |
 | Browser upload/download | ≤8 MiB application transfer buffers per active stream; captured File references/slices, not full JS bytes. One upload and one download plus one active preview; previews retain their separate stated budgets. No service-worker caches of file bodies. |
 | Native | ≤8 MiB application-owned buffers per transfer including all copies; one upload/four read slots =>≤40 MiB transport memory, separately measured native/webview/decoder RSS. Bound AsyncThrowingStream event bytes as well as its existing 32-item count; qualify engine slice retention separately. |
+| Host connector | Acquire slots before body buffering/collection: two new ≤2 MiB upload bodies at ≤8 MiB each, four guarded attachment GETs at ≤24 MiB each (10 MiB collected +join copy +bounded transport/slack) =>≤112 MiB live transfer bytes. A sliced GET stays ≤8 MiB/slot; measure concurrent legacy full Downloads too. Count socket/framework copies; measure legacy multipart separately, no whole-process 112 MiB claim. |
 | Preview/interaction | Reference 4-core/8 GB desktop; ≤256 MiB steady preview RSS increase, p95 app interaction ≤100ms, overlay ≤500ms, Cancel/Close response ≤500ms and owned work stopped ≤1s. After 30 normal +30 interrupted cycles, retained app memory within 20 MiB warmed baseline with no monotonic growth. Record media/OS allocations separately. |
 
 Measure Linux process-tree RSS/PSS at 100 ms, idle/peak, 1 byte/10 MiB/100 MB/ 1 GB, concurrent
@@ -727,8 +765,9 @@ independent review. No maker approves, QA-certifies or merges its own work.
 | --- | --- | --- | --- | --- | --- |
 | P0 design / dev_agent | This spec + `docs/specs/README.md`; architecture review settles contracts with scoped feasibility receipts | None | 4 /8 | This spec, index; no skill edit | Yes; docs only |
 | P1 daemon reader floor / dev_agent | `runtime/infrastructure/thread_scoped_attachment_store.py` descriptor reader, `runtime/daemon/routes/threads.py` GET/HEAD, authorized shared GET in `routes/artifacts.py`; range helper in existing infrastructure attachment domain; separate guest constant in `thread_guest_files.py`; no new writers | P0 approved | 5 /6 | `docs/agent-guides/contracts/threads-and-naming.md`, `org-secrets.md` reader/send distinction; OpenAPI/route-classification mirrors where changed | Yes; read existing small files, large switch off |
-| P2 Linux transport / dev_agent | `packaging/linux/desktop/{app_scheme.py,app_scheme_webkit.py,client_runtime.py}` first qualify short-206 media/control/seek/memory; select bounded scheme or proven GStreamer fallback, header allowlists and native Save; existing GTK/native test areas | P1 wire contract fixed | 6 /8 | `docs/operations/linux-release-handbook.md`; no installed skill changes | Yes; feature registration gated, ordinary routes preserved |
-| P3 Mac transport / dev_agent | `app/mac/Sources/{HappyRanchApp/{AppScheme.swift,AppSchemeScripts.swift},HappyRanchSupervisor/AppAPITransport.swift}`, bridge DTO owner; first short-206 probe and qualified AVPlayer fallback if needed; app/native tests and `scripts/mac_native/suite_app_scheme.py` | P1 wire contract fixed | 6 /8 | `app/mac/README.md`, `ci/jenkins/mac-native-probe/README.md`; no live Jenkins config | Yes; gated; actual probe requires separate authorized venue |
+| P1R connector reads / dev_agent | `runtime/remote_access/{gateway.py,forwarding.py,httpd.py}` attachment response guard, bounded receive and slot ownership above; retain explicit private GET and artifact GET denial, no HEAD; policy/digest/contract mirrors | P1; required before remote native Save in P2/P3 | 5 /6 | Remote contract, policy manifest/hostile contract mirrors | Yes; existing ≤10 MiB Download preserved |
+| P2 Linux transport / dev_agent | `packaging/linux/desktop/{app_scheme.py,app_scheme_webkit.py,client_runtime.py}` first qualify short-206 media/control/seek/memory; select bounded scheme or proven GStreamer fallback, header allowlists and native Save; existing GTK/native test areas | P1 wire contract fixed; P1R before remote Save | 6 /8 | `docs/operations/linux-release-handbook.md`; no installed skill changes | Yes; feature registration gated, ordinary routes preserved |
+| P3 Mac transport / dev_agent | `app/mac/Sources/{HappyRanchApp/{AppScheme.swift,AppSchemeScripts.swift},HappyRanchSupervisor/AppAPITransport.swift}`, bridge DTO owner; first short-206 probe and qualified AVPlayer fallback if needed; app/native tests and `scripts/mac_native/suite_app_scheme.py` | P1 wire contract fixed; P1R before remote Save | 6 /8 | `app/mac/README.md`, `ci/jenkins/mac-native-probe/README.md`; no live Jenkins config | Yes; gated; actual probe requires separate authorized venue |
 | P4 upload custody / dev_agent | New `runtime/infrastructure/thread_file_operations.py` domain owner and `runtime/daemon/routes/thread_files.py`; explicit org schema installer + `OrgState` hookup, configuration model, `content_boundary.py` raw-chunk boundary, `org_secrets` iterator integration; shared reserve/materialize/release seam and new-operation caller; additive op/usage tables; disabled entry | P1 merged first; P0 approved | 6 /8 | New `docs/agent-guides/contracts/thread-file-uploads.md`, affected `org-secrets.md` admission text, OpenAPI/classification/API adapter; formal upload/cancel model + TLC evidence | Yes; policy has no default/activation; do not alter existing schema semantics |
 | P5 send/bind/idempotency / dev_agent | `runtime/daemon/routes/threads.py`, `runtime/infrastructure/db/threads.py`, `db/attachments.py`, new send/bind side-table owner; `_admit_message` bounded scan, frozen shared generation CAS, same-transaction binding/receipt, durable delivery reuse; integrate reservation seam into all legacy/private compose and guest writers named above | P1 +P4 | 6 /8 | `docs/agent-guides/contracts/threads-and-naming.md`, `web-and-cli.md` send result/status, relevant OpenAPI/classification; formal bind/crash model + TLC evidence | Yes; no enabled large uploads |
 | P6 CLI / dev_agent | `cli/client/client.py`, `cli/commands/threads.py`, CLI parser/help/docs; streaming upload/get and status, explicit shared compatibility | P4 +P5 | 5 /6 | `docs/manual/pages/04-reference/` thread command page, thread-file contract; canonical bundled `runtime/skills/bundled/thread/SKILL.md` only if its fetch/upload instructions change (never materialized `.agents/.claude/skills`) | Yes; capability-gated, server stays off |
@@ -738,8 +777,10 @@ independent review. No maker approves, QA-certifies or merges its own work.
 | P10 policy activation source / dev_agent | Existing org config/settings admission plus private usage service/config validation; approved exact limit/warning/policy/floor; persisted usage epoch and health warning; new large-upload off switch remains default false | Founder capacity answer +P4/P5 mixed-writer seam verified; no invented defaults | 5 /7 | `runtime-and-configuration.md`, private storage/operations contract and exact approved ruling; no expiry policy unless separately approved | **No** for settled values/activation; dormant config mechanics belong to P4 |
 | P11 integration/docs/acceptance / dev_agent, frontend_engineer for web-owned changes | Only missed wiring in named preceding areas, API/schema parity, existing private fixture/native probe suites and ordinary daily Product E2E cases under existing policy; no new E2E trigger; reader-floor/rollback package | P2/P3/P5/P6/P8/P9/P10 | 6 /8 | Update this spec status, `docs/specs/README.md`, web/CLI/operations support matrix and affected canonical skills; evidence links | Source checks yes; enablement/done claim **no** until all gates pass |
 
-P1 is the first implementation PR. P2/P3 may proceed in disjoint native files after P1; P4
-follows P1 and owns shared schema/config/API integration. P6/P7 use disjoint CLI/browser areas
+P1 is the first implementation PR; P1R follows it before remote Save. P2/P3 may proceed in
+disjoint native files after P1. P4 owns the enumerated capability/upload policy entries, bounded
+connector chunk ingress and shared schema/config/API integration; P5 owns send-status entries.
+P6/P7 use disjoint CLI/browser areas
 after fixed contracts. Serialize P8/P9's shared catalog/API files and threads.py edits in P1/P5.
 Each PR updates its maintained behavior docs; source delivery includes no deployment/restart,
 auth relaxation, new dependency or live policy change.
@@ -778,16 +819,16 @@ resource peaks. Rejected secret evidence includes **no content or secret detail*
 | T13 disk/inventory failure | Floor exact/+1, inode exhausted, ENOSPC/short write/fsync/COMMIT errors, >100k/incomplete/unsafe inventory | Refuse/hold with truthful capacity result, no Ready partial, reservations never discounted on uncertainty; reads continue where identity valid. | D/H; disposable filesystem/fault venue |
 | T14 A10 ranges | Full, prefix/middle/suffix/open-end, last byte, invalid/multiple/out-of-bounds/huge header, empty; HEAD | Exact 200/206/416 headers and byte comparisons to source slices; HEAD body empty. Seek uses offset, not discarded preceding bytes. | D/H/C; streaming client with read counters |
 | T15 A10/A12 identity | If-Range exact/mismatch/weak; unexpected source replacement; malicious 200 to bounded Range | Correct 206 or standard 200; client consumes only budget +1 before abort on 200; no stale source splice, no full Blob. | H/B/N; fault server +network/memory capture |
-| T16 A12 access | Missing bearer, wrong org/thread/op/actor, nonparticipant, missing/expired/consumed/wrong-purpose invocation; revoke between reads | Denial without unauthorized metadata/content; ended task sessions and consumed invocations read only their exact immutable actor/proof-bound operation/send receipt; cannot new-upload/send/fetch with consumed proof. Each new range and long-stream checkpoint rechecks. | D/H/C/N; synthetic principals |
+| T16 A12 access | Missing bearer, wrong org/thread/op/actor, nonparticipant, missing/expired/consumed/wrong-purpose invocation; revoke between reads; paired connector allowed founder route/method matrix and denied wrong methods, attachment HEAD, artifact GET/list/upload, agent-only/unknown routes | Denial without unauthorized metadata/content; ended task sessions and consumed invocations read only their exact immutable actor/proof-bound operation/send receipt; cannot new-upload/send/fetch with consumed proof. Each new range and long-stream checkpoint rechecks; connector identity/device/revocation, final-hop bearer and daemon checks unchanged. | D/H/C/N; synthetic principals +real connector |
 | T17 A06/R1/R2 custody | Close/reopen draft while upload/send unknown; actual recipient edit, org/thread/native target switch, late callbacks | Original custody retained; no changed-audience reuse; no callback clears/closes replacement draft; corrected recipient-lock copy during active and unresolved work in both locales. | B/N; connected real composers |
 | T18 R1/U17–U20 | Press Send/Enter repeatedly during sending/unknown/status checking; confirmed send failure then explicit retry | One message; immutable snapshot; Ready object IDs reused without reupload after failure; 100% transfer never Sent. Terminal original proof required before corrected new send ID. | B/H/N; request counts +DB messages |
 | T19 A10 done-test media | Large qualified MP4 fast-start/tail-moov, VP8/Opus WebM, MP3 CBR/VBR, PCM WAV; Play, 10/50/90% seeks; two rapid seeks paused | Actual media plays/seek, no preceding 90% or full 1 GB download; ≤8 MiB initial metadata; paused seeks and late callbacks remain paused; unsupported tracks truthful. Measure per claimed browser/shell. | B/N; Chrome/Firefox/Safari +GTK +Mac local/remote |
-| T20 A11 original Download | 1 GB, Unicode/quotes filename, unsupported/unsafe/preview-error source, user cancel/disk-full, viewer close | Exact saved checksum/count; stream to chosen destination, visible failure; viewer close preserves handed-off download; no deletion of prior/uncertain user file. | B/N/C; real destinations/native dialogs |
+| T20 A11 original Download | 1 GB, Unicode/quotes filename, unsupported/unsafe/preview-error source, user cancel/disk-full, viewer close; remote Save ETag change/full-200, short/mismatched slice, midread revocation | Exact saved checksum/count; sequential ≤2 MiB validated remote 206 slices written before next; oversized full-200 refused by connector with fixed 502 before collection (absent/false lengths counted), no file-sized allocation; failure/cancel/revocation removes only owned partial. Viewer close preserves handed-off download; no deletion of prior/uncertain user file. | B/N/C; real destinations/native dialogs +connector fault server |
 | T21 A12 browser custody | Loopback SW restart; live page registers Download then missing clientId, replay, 30s expiry, wrong source/ETag, cross-site Fetch Metadata; media wrong clientId; retire page/target | One matching Download consumes registration with existing bearer/access checks; replay/expiry/cross-site refused. Media repeats ranges only for owning client until retired. No SW means honest unavailable result, no HTTP-LAN support change. | B/H; current Chrome/Firefox/Safari |
-| T22 native transport | First short-206 control/codec/continuation/90% seek probe, stalled consumer, repeated slices, navigation/target retirement; native full Save >128 MiB local/remote | Select proven short-206 or named native-player fallback; bounded bytes/engine memory, webview+document/target registration ownership; native Save bypasses webview; no target replay. | N; private Broadway GTK +authorized Mac app-scheme venue |
+| T22 native transport | First short-206 control/codec/continuation/90% seek probe, stalled consumer, repeated slices, navigation/target retirement; native full Save >128 MiB local/remote; old connector and new route policy | Select proven short-206 or named native-player fallback; bounded bytes/engine/connector memory, webview+document/target registration ownership; native Save bypasses webview; first 206 supplies size/ETag without remote HEAD, no target replay. Only admitted routes expose capability; old connector gives connection-unavailable state, legacy ≤10 MiB works. | N; private Broadway GTK +authorized Mac app-scheme venue +real connector |
 | T23 A14/A17 old sources | Private historical IDs; shared names pinned/unpinned/missing metadata; shared expired/deleted/replaced/pending states; replace unpinned G1 with G2 between scan and commit; disable writer/preview | Same historical source/lifecycle, no migration/renewal/substitution; old shared attachments open; new send pins scanned generation/hash/identity or refuses/rescans on CAS mismatch, never binds unscanned G2. Accepted large private Download works with switch off and reader-floor rollback. | H/B/N/C; seeded legacy DB +reader-floor build |
 | T24 CLI | New/old client-daemon pairs, short/long source, source mutates, SIGINT with confirmed/unknown cancel, fetch failure | Bounded chunked upload/fetch, progress/stdout contract, declared exits; >10 MiB old-daemon refusal no shared fallback; new daemon accepts legacy small path. | C/H; actual CLI processes |
-| T25 A15 memory done-test | 1/10MiB/100MB/1GB, two upload clients +legacy multipart +four slow downloads +send scan | Logical byte budgets enforced, RSS/PSS plateau documented; no 1 GB allocation; admission slots refuse excess before body buffering. Counter and OS measurements agree within explained allocator overhead. | H/B/N; profiler/shaping dev venue |
+| T25 A15 memory done-test | 1/10MiB/100MB/1GB, two upload clients +legacy multipart +four slow downloads +send scan; connector newline-free, missing/false-length and oversized full-200 responses; cancel/revoke stalled remote reads | Logical byte budgets including connector two-upload/four-read slots enforced, RSS/PSS plateau documented; no 1 GB allocation; admission slots refuse excess before body buffering, guard/partial cleanup releases slots on cancel/revocation. Counter and OS measurements agree within explained allocator overhead. | H/B/N; profiler/shaping dev venue +connector process |
 | T26 A08/A09/A13 previews | Existing PRD byte/line/node/pixel budgets at −1/exact/+1, hostile Markdown/HTML/SVG/PDF and codec negatives | Bounded fetch/decode and safe fallback; no active/external content; original Download unaffected. No new preview class. | B/N; Phase 1 fixture matrix +network capture |
 | T27 A01/A16/R3 | Both entry points/repeated occurrences, focused Markdown link, async/error/locale redraw, nonzero nested scroll; Close/Esc | Exact focus/reading/thread position and draft/caret retained; no stale title fallback when link remains; modal trap incl Shift+Tab, inert background. | B/N; 1440×900 and 390×844 EN/zh-CN light/dark 200% +screen reader |
 | T28 A15/A16 | 30 play/seek/open/close plus 30 interrupted cycles, reduced motion, locale changes while uploading/playing | Cleanup within timing/memory bounds; no live owned worker/URL/handle/request after close except explicit Download custody; no locale-triggered mutation or replay. | B/N; process/heap/handle profiler +requests |
