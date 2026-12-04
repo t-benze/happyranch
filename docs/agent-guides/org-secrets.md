@@ -356,7 +356,7 @@ add a RAM-only whole-file checker under one immutable snapshot, with carry acros
 manifest, attachment ID or file bytes before clean EOF, and produces a compact
 length/hash receipt so pass-2 chunks can be verified before writes. The usable
 retained-key and genuinely locked policies above remain unchanged. This is not
-yet a usable upload protocol: durable custody, capacity, deadlines and HTTP
+yet a usable upload protocol: durable custody, deadlines and HTTP
 entry points remain unfinished, and large uploads stay off. A new send still
 requires its own fresh current snapshot; an old upload receipt is not send
 admission. An authorized download of already

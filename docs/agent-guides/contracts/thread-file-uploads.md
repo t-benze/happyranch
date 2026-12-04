@@ -1,6 +1,7 @@
 # Private thread upload custody
 
-Status: **P4 PR A foundation checkpoint; incomplete, not ready for integration**.
+Status: **P4 A1 foundations and capacity seam**. A2 operation service, A3 recovery
+and P5 publication calls, and PR B HTTP integration are separate planned slices.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. HTTP routes, raw-body ingress, connector and API mirrors
 arrive in PR B. No new upload endpoint or usable begin-to-Ready service exists in
@@ -16,7 +17,7 @@ do not provide request admission slots or worker cancellation management yet.
 
 | Callable | Contract |
 | --- | --- |
-| `UploadConfiguration.from_mapping(raw: object) -> UploadConfiguration` | Closed strict model for exactly `private_thread_storage`, `private_thread_free_disk_floor_bytes`, `large_thread_uploads_enabled`; invalid input raises content-free `capacity_unconfigured`. No coercion of strings/Booleans to integers. |
+| `UploadConfiguration.from_mapping(raw: object, *, legacy: bool = False) -> UploadConfiguration` | Closed strict model for exactly `private_thread_storage`, `private_thread_free_disk_floor_bytes`, `large_thread_uploads_enabled`; invalid input raises content-free `capacity_unconfigured`. No coercion of strings/Booleans to integers. `legacy=True` converts invalid settings into the unconfigured model so existing private writers can retain their current behavior. |
 | `configuration.require_begin() -> PrivateThreadStorage` | Missing capacity/floor raises `capacity_unconfigured` first; complete settings with switch off raise `large_uploads_disabled`, for every file size. This gate alone is insufficient to authorize Begin: usage, proof and capacity reservation are still required. |
 | `UploadOwner(...)` | Frozen authenticated permanent actor plus founder, task/session, or thread/integer invocation-row identity. Never accepts an invocation token or bearer. Caller authentication/revalidation is not implemented here. |
 | `UploadDestination(...)` | Frozen draft UUID and either a thread ID or canonical unique permanent recipient tuple, 1..100, each at most 200 ASCII bytes. No thread creation. |
@@ -60,7 +61,11 @@ epoch, reservation, object and cursor records with nonnegative counters,
 operation uniqueness, identity uniqueness for an epoch, and release tombstones.
 Legacy/guest reservations may use an opaque unique usage ID without a new-protocol
 operation row; the optional operation foreign key is for protocol reservations.
-**No accounting service consumes these records yet.**
+The A1 capacity owner consumes usage records. The v1 layout is edited in place
+because it has never been deployed; existing mismatched installations still refuse,
+without automatic repair. Immutable reserve/release receipts and cumulative
+materialization receipts, disk outstanding/inode/floor fields and settlement
+state live in the same usage table, without another quota owner or table.
 
 The declared state vocabulary is the required protocol, not an implemented
 state-machine claim: `checking → storing → finalizing → ready → bound`;
@@ -99,28 +104,169 @@ paths. Missing queries or uncertainty hold/count bytes. Recovery must be an
 explicit fenced call, at most 100 operations or 10 seconds per batch. PR B will
 wire startup recovery and the once-a-minute expiry tick after this exists.
 
-## Capacity and downstream interface gaps
+## Capacity owner: exact A2 / P5 interface
 
-The configuration model contains no numeric defaults. A valid limit/floor is
-positive; warning is 0..limit; policy is `refuse_all_new_files` or
-`refuse_files_over_10_mib`. It is not wired to live config or activation.
-The reserve/materialize/release service, daemon filesystem fence/floor, inode
-checks, statvfs checks, held accounting and bounded persisted inventory are
-**not implemented**. P5 must not wire legacy or guest writers to the table alone.
-Inventory must include historical private files and count once by proven
-identity, stopping at 100,000 entries or 60 seconds per epoch, with an incomplete
-or unsafe epoch returning `usage_unavailable`, never zero.
+Import from `runtime.infrastructure.thread_file_capacity`, which does not import
+upload protocol, secret-store or daemon modules. `thread_file_operations`
+re-exports the existing configuration/error names for compatibility. Callers
+pass an `UploadConfiguration`; nothing reads live settings or activates policy.
+All calls are synchronous worker work, outside the event loop.
 
-There is no stable PR B begin/check/store/finalize/cancel/status/recovery API yet,
-including the ended-session/consumed-invocation receipt exception. There is no
-P5 pin/unpin/bound callable or caller-owned transaction capacity API yet. P6/P8
-must continue treating capability absence as unavailable, retain drafts/Ready
-custody, and wait for the completed domain plus PR B wire contract. These gaps
-are required remaining P4 PR A work, not delegated to PR B or P5.
+```python
+ThreadFileCapacity(runtime_root: Path, org_root: Path, db: Any)
+capacity.reserve(usage_id: str, requested_bytes: int,
+                 configuration: UploadConfiguration, *, protocol: bool,
+                 operation_id: str | None = None) -> CapacityResult
+capacity.fenced() -> ContextManager[None]
+capacity.materialize(conn: sqlite3.Connection, usage_id: str,
+                     allocation: FileAllocation, *, complete: bool = False) -> None
+capacity.release(usage_id: str, *, proof: AbsenceProof | None) -> None
+capacity.check_write(usage_id: str, configuration: UploadConfiguration) -> None
+capacity.usage(configuration: UploadConfiguration) -> CapacityResult
+capacity.inventory(*, restart: bool = False, batch_entries: int = 256) -> CapacityResult
+FileAllocation.from_stat(info: os.stat_result) -> FileAllocation
+FileAllocation(device: int, inode: int, size_bytes: int, allocated_bytes: int)
+AbsenceProof(usage_id: str, device: int | None, inode: int | None,
+             materialized_bytes: int, all_paths_absent: bool,
+             no_writer: bool, no_references: bool)
+CapacityResult(enforced: bool, warning: bool = False, used_bytes: int = 0,
+               reserved_bytes: int = 0, requested_bytes: int = 0)
+```
+
+`db` has the repository's `_conn` and `_lock`; the explicit org installer must
+already have installed/validated the two v1 tables. `org_root` is an immediate
+child of `<runtime_root>/orgs`. The runtime org directory is the exhaustive
+same-filesystem ledger catalogue, including orgs not currently active. Every
+org on that device must have readable usage storage; missing/unreadable storage
+refuses as `usage_unavailable`, never contributes zero. Other devices do not
+share this fence. All cooperative processes on this runtime use the same
+persistent `.thread-file-capacity-<device>.lock`; never unlink it.
+
+**Lock order is filesystem fence, then org DB lock, then SQLite transaction.**
+The fence combines process-local RLock and cross-process flock. Never enter it
+while holding a DB writer/lock. `reserve`, `release` and inventory checkpoints
+own short transactions. Reservation COMMIT precedes **any file creation/write**.
+Never hold the fence or a DB writer during transfer, inventory traversal,
+hashing or fsync. `check_write` takes the same fence for its statvfs/inode probe;
+A2 must invoke it before every chunk and at finalize, after draining any previous
+writer. It is a capacity check, not a staging identity or secret-admission grant.
+Other host writers can still consume space; A2 owns ENOSPC/short-write/fsync
+handling and must retain uncertain bytes/accounting and never return Ready.
+
+P5 acquires `capacity.fenced()`, then `db._lock`, starts its own transaction,
+publishes message/attachment rows and invokes `materialize(conn, ...)`, then
+commits or rolls back before releasing those locks. Materialize neither starts,
+commits nor rolls back that transaction, including when it refuses. The caller
+must roll back all publication work on error. Pass a regular single-link fstat
+receipt **after** a completed write, with cumulative bytes, not a delta; call
+with size zero immediately after create to associate the inode before writing.
+Pass `complete=True` when the actual final extent is known; this retires unused
+unknown-length allowance and remaining disk overhead. Partial receipts move
+landed allocation out of outstanding reservation; sparse/compressed extents
+cannot discount more blocks than actually allocated. Duplicate identity across
+active usage IDs refuses. A prior exact receipt is a no-op even after later
+receipts; a changed receipt at the same cumulative count/completion flag refuses.
+A caller rollback leaves the preexisting durable reservation counted.
+
+Reserve keys are opaque permanent writer IDs (not filenames/credentials), at
+most 200 characters, excluding `@` and `scan:` prefixes. For protocol Begin, A2
+uses known length or 1,000,000,000 for unknown length and the original operation
+FK. Legacy/guest callers use `protocol=False` and normally no operation FK.
+Reserve exact replay compares length, optional operation and protocol kind;
+changed replay refuses. Configuration changes do not evict or enlarge existing
+reservations. The large switch gates protocol Begin only. Complete valid
+capacity settings enforce both policies for **every** private writer even when
+large uploads are off. Missing/invalid settings refuse protocol Begin first as
+`capacity_unconfigured`; valid settings with the switch off give
+`large_uploads_disabled`. Legacy callers construct settings with `legacy=True`;
+unconfigured `reserve` returns `enforced=False` and invalidates the inventory,
+without changing their current file/seat/guest limits or requiring capacity
+storage availability. They still perform today's writes and checks. A fresh
+complete epoch is required before later configured admission. P5 must wire every
+private writer before policy activation; uninstrumented writers cannot use a
+cached epoch safely.
+
+Org accounting uses `used + reserved + incoming <= limit`; equality admits.
+`refuse_files_over_10_mib` bypasses only that inequality for files <=10 MiB,
+never filesystem floor or inode gates. `warning` is true at/above the warning
+threshold using used plus outstanding logical reservations; it never refuses.
+`usage(configuration)` supplies current warning/counts for selection/status.
+CapacityRefusal (413) has exactly `{code,max_bytes,retryable,used_bytes,
+reserved_bytes,requested_bytes,limit_bytes}`, with `max_bytes=None` and
+`retryable=False`. It contains only this org's counts, no paths/names/other orgs.
+
+Disk allowance is one copy rounded to f_frsize, plus 16 metadata/journal blocks
+and one block per 2 MiB chunk (technical overhead, not policy values). Require
+`f_bavail*f_frsize - all_org_outstanding - new_allowance >= floor`, equality
+allowed. Keep one inode outstanding until its create receipt; zero available
+inodes refuses, including chunk/finalize checks. A file already materialized
+is reflected in statvfs and is not reserved again. The floor is subtracted once,
+using the maximum of the supplied floor and active durable floors on this
+filesystem, rather than summing floors across orgs. No total, warning, floor or
+retention value is provisioned or recommended by this implementation.
+
+Release requires an explicit `AbsenceProof` for the exact usage/device/inode and
+materialized extent, including all-path absence, no active writer and no standard
+references. The caller proves these under its custody/reference rules, covering
+both rename names; a missing attachment row is insufficient. No proof or any
+uncertainty sets held and retains all counters. A later certain proof may settle
+that hold. A successful release zeros counters once, removes only matching
+inventory metadata and keeps a replay tombstone; exact double release is a no-op,
+a changed replay refuses. This service never unlinks a file.
+
+## Inventory and fail-closed choices
+
+`inventory` scans only `<org>/threads` (historical founder/agent/guest private
+files, staging and held objects). Shared Artifacts, task attachments and guest
+transit caches outside that tree are excluded. Every directory ancestor is
+opened descriptor-relative with O_NOFOLLOW. Non-regular/non-directory entries,
+symlinks, cross-device entries, inaccessible or missing roots refuse. Hardlinks
+are counted once by device/inode only after **all** links are found inside the
+private tree with identical stat receipts; unknown outside links refuse.
+
+The persisted cursor records pending paths, epoch/generation, verification
+position, elapsed work and a wall deadline. Each call handles at most 256 units;
+each epoch discovers at most 100,000 entries and has at most 60 seconds, including
+verification. A second no-follow pass verifies device/inode/mode/link count/size/
+mtime/ctime for every observed path and directory. Incomplete calls raise
+`usage_unavailable`; retry without restart resumes after process reopen. Unsafe,
+changed, exhausted or concurrent-writer-invalidated epochs require explicit
+`restart=True`, and remain unavailable meanwhile. Concurrent capacity mutations
+advance a generation and fail the scan's final CAS. The walk never moves,
+deletes or migrates bytes. Metadata checkpoints alone use short DB transactions.
+
+Inventory/receipt identities form a union. Observed landed bytes replace the
+matching logical outstanding intent as well as its used extent, preventing
+missed/double-counted partial writes. A fresh epoch with an active reservation
+whose inode is still unknown refuses rather than guessing an association.
+Additional conservative bounds: 16 MiB serialized pending cursor, 1,000 runtime
+org entries per filesystem probe and 1,000 cumulative materialization receipts
+per usage ID. Exhaustion refuses; there is no silent zero/fallback. Integer
+capacity values must fit nonnegative signed SQLite counters.
+
+Capacity errors are `invalid_request` (malformed arguments), `operation_conflict`
+(changed replay, wrong transaction/fence or identity), `capacity_unconfigured`,
+`large_uploads_disabled`, `usage_unavailable`, `disk_capacity_unavailable`,
+`operation_held` and the closed 413 `attachment_quota_exceeded`. Retryability
+defaults false; only a caller with positive effect certainty may mark the generic
+unavailable errors retryable. SQLite materialization errors leave the transaction
+to the caller; they do not authorize publication or reservation release.
+
+## Planned downstream slices
+
+A1 has no operation service, live-config reader, writer wiring or activation.
+A2 owns Begin-to-Ready/cancel/status/live slots/staging; A3 owns expiry/crash
+recovery and P5 pin/unpin/bound calls, subprocess custody windows and the actually
+written 1 GB fixture. PR B owns HTTP/connector/API docs. Those APIs do not exist
+here. P5 uses the capacity signatures above when its writer integration is
+commissioned, but must wait for A3 for pin/bound transitions. Existing readers
+and writers keep their current behavior. Independent review, scoped QA and
+manager merge remain separate gates.
 
 The [bounded model](../../specs/formal/thread-files/README.md) explores required
 upload/cancel/expiry/crash safety, with actual TLC results and negative witnesses.
-It does not qualify the missing production lifecycle/capacity implementation.
+It does not qualify the planned production lifecycle/recovery implementation;
+A1 capacity arithmetic and inventory have separate executable checks.
 
 Fail-closed choices where the spec is silent: reject unexpected objects attached
 to either owned table; preserve exact SQL constraint/index tokens rather than

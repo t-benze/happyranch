@@ -17,80 +17,22 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import Field, model_validator
+
+from runtime.infrastructure.thread_file_capacity import (
+    MAX_FILE_BYTES, UploadCode, UploadConfiguration, UploadError, PrivateThreadStorage,
+    PositiveInt, _Closed,
+)
 
 from runtime.org_secrets.content import REFUSAL_CODE, refuse, snapshot_for
 from runtime.org_secrets.matching import Snapshot
 from runtime.org_secrets.names import SecretError
 
-MAX_FILE_BYTES = 1_000_000_000
 CHUNK_BYTES = 2_097_152
 MAX_CHUNKS = (MAX_FILE_BYTES + CHUNK_BYTES - 1) // CHUNK_BYTES
 INACTIVITY_SECONDS = 120
 CUSTODY_SECONDS = 24 * 60 * 60
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
-
-
-class UploadCode(StrEnum):
-    INVALID_REQUEST = "invalid_request"
-    INVALID_ORDER = "invalid_order"
-    AUTHENTICATION_REQUIRED = "authentication_required"
-    PROOF_INVALID = "proof_invalid"
-    NOT_PARTICIPANT = "not_participant"
-    OWNER_MISMATCH = "operation_owner_mismatch"
-    NOT_FOUND = "operation_not_found"
-    CONFLICT = "operation_conflict"
-    CHUNK_CONFLICT = "chunk_conflict"
-    SOURCE_CHANGED = "source_changed"
-    PROOF_CONSUMED = "proof_consumed"
-    THREAD_NOT_OPEN = "thread_not_open"
-    NOT_READY = "operation_not_ready"
-    EXPIRED = "operation_expired"
-    TOO_LARGE = "attachment_too_large"
-    QUOTA = "attachment_quota_exceeded"
-    TOO_MANY = "too_many_attachments"
-    INVALID_METADATA = "invalid_metadata"
-    BUSY = "upload_busy"
-    STORE_UNAVAILABLE = "store_unavailable"
-    DISABLED = "large_uploads_disabled"
-    UNCONFIGURED = "capacity_unconfigured"
-    USAGE_UNAVAILABLE = "usage_unavailable"
-    DISK_UNAVAILABLE = "disk_capacity_unavailable"
-    HELD = "operation_held"
-    DISK_FULL = "disk_full"
-
-
-_HTTP_STATUS = {
-    **dict.fromkeys((UploadCode.INVALID_REQUEST, UploadCode.INVALID_ORDER), 400),
-    **dict.fromkeys((UploadCode.AUTHENTICATION_REQUIRED, UploadCode.PROOF_INVALID), 401),
-    **dict.fromkeys((UploadCode.NOT_PARTICIPANT, UploadCode.OWNER_MISMATCH), 403),
-    UploadCode.NOT_FOUND: 404,
-    **dict.fromkeys((UploadCode.CONFLICT, UploadCode.CHUNK_CONFLICT, UploadCode.SOURCE_CHANGED,
-                     UploadCode.PROOF_CONSUMED, UploadCode.THREAD_NOT_OPEN, UploadCode.NOT_READY), 409),
-    UploadCode.EXPIRED: 410,
-    **dict.fromkeys((UploadCode.TOO_LARGE, UploadCode.QUOTA), 413),
-    **dict.fromkeys((UploadCode.TOO_MANY, UploadCode.INVALID_METADATA), 422),
-    UploadCode.BUSY: 429,
-    **dict.fromkeys((UploadCode.STORE_UNAVAILABLE, UploadCode.DISABLED, UploadCode.UNCONFIGURED,
-                     UploadCode.USAGE_UNAVAILABLE, UploadCode.DISK_UNAVAILABLE, UploadCode.HELD), 503),
-    UploadCode.DISK_FULL: 507,
-}
-
-
-class UploadError(RuntimeError):
-    """Closed, content-free domain refusal. SecretError keeps its fixed envelope."""
-
-    def __init__(self, code: UploadCode) -> None:
-        self.code = code
-        self.status = _HTTP_STATUS[code]
-        super().__init__(str(code))
-
-    def detail(self, *, certain: bool = False) -> dict[str, object]:
-        return {"code": str(self.code),
-                "max_bytes": MAX_FILE_BYTES if self.code == UploadCode.TOO_LARGE else None,
-                "retryable": certain and self.code in (
-                    UploadCode.BUSY, UploadCode.STORE_UNAVAILABLE, UploadCode.USAGE_UNAVAILABLE,
-                    UploadCode.DISK_UNAVAILABLE, UploadCode.DISK_FULL)}
 
 
 class UploadState(StrEnum):
@@ -104,50 +46,6 @@ class UploadState(StrEnum):
     CANCELLED = "cancelled"
     EXPIRED = "expired"
     HELD = "held"
-
-
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
-
-
-PositiveInt = Annotated[int, Field(gt=0)]
-NonnegativeInt = Annotated[int, Field(ge=0)]
-
-
-class PrivateThreadStorage(_Closed):
-    """No provisioned/default byte values. This is a model, not activation."""
-
-    limit_bytes: PositiveInt
-    warning_bytes: NonnegativeInt
-    over_limit_policy: Literal["refuse_all_new_files", "refuse_files_over_10_mib"]
-
-    @model_validator(mode="after")
-    def _warning_within_limit(self) -> PrivateThreadStorage:
-        if self.warning_bytes > self.limit_bytes:
-            raise ValueError("capacity_unconfigured")
-        return self
-
-
-class UploadConfiguration(_Closed):
-    private_thread_storage: PrivateThreadStorage | None = None
-    private_thread_free_disk_floor_bytes: PositiveInt | None = None
-    large_thread_uploads_enabled: bool = False
-
-    @classmethod
-    def from_mapping(cls, raw: object) -> UploadConfiguration:
-        """Missing, malformed or unknown settings fail closed without echoing input."""
-        try:
-            return cls.model_validate(raw)
-        except ValidationError:
-            raise UploadError(UploadCode.UNCONFIGURED) from None
-
-    def require_begin(self) -> PrivateThreadStorage:
-        # This order is part of the manager-approved contract, even for 0 bytes.
-        if self.private_thread_storage is None or self.private_thread_free_disk_floor_bytes is None:
-            raise UploadError(UploadCode.UNCONFIGURED)
-        if not self.large_thread_uploads_enabled:
-            raise UploadError(UploadCode.DISABLED)
-        return self.private_thread_storage
 
 
 class UploadOwner(_Closed):
@@ -435,6 +333,15 @@ _USAGE_DDL = """CREATE TABLE thread_file_usage_v1 (
  reserved_bytes INTEGER NOT NULL CHECK(reserved_bytes>=0),
  materialized_bytes INTEGER NOT NULL CHECK(materialized_bytes>=0),
  held_bytes INTEGER NOT NULL CHECK(held_bytes>=0),
+ requested_bytes INTEGER NOT NULL DEFAULT 0 CHECK(requested_bytes>=0),
+ disk_reserved_bytes INTEGER NOT NULL DEFAULT 0 CHECK(disk_reserved_bytes>=0),
+ initial_disk_bytes INTEGER NOT NULL DEFAULT 0 CHECK(initial_disk_bytes>=0),
+ disk_floor_bytes INTEGER NOT NULL DEFAULT 0 CHECK(disk_floor_bytes>=0),
+ inode_reserved INTEGER NOT NULL DEFAULT 0 CHECK(inode_reserved IN (0,1)),
+ settlement TEXT NOT NULL DEFAULT 'active' CHECK(settlement IN ('active','complete','held','released')),
+ reserve_json TEXT,
+ materializations_json TEXT NOT NULL DEFAULT '{}',
+ release_json TEXT,
  device INTEGER,
  inode INTEGER,
  extent_bytes INTEGER,
@@ -443,7 +350,7 @@ _USAGE_DDL = """CREATE TABLE thread_file_usage_v1 (
  complete INTEGER NOT NULL CHECK(complete IN (0,1)),
  released INTEGER NOT NULL CHECK(released IN (0,1)),
  updated_at REAL NOT NULL,
- CHECK(released=0 OR (reserved_bytes=0 AND materialized_bytes=0 AND held_bytes=0))
+ CHECK(released=0 OR (reserved_bytes=0 AND materialized_bytes=0 AND held_bytes=0 AND disk_reserved_bytes=0 AND inode_reserved=0 AND settlement='released'))
 )"""
 
 _INDEX_DDL = (
