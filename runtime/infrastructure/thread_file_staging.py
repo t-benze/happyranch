@@ -130,6 +130,61 @@ class StagingFile:
         self.name, self.receipt = "ready", receipt
         self.verify()
 
+    def open_recovery(self, row: dict[str, Any], *, cleanup: bool) -> bool:
+        """Reopen only the generated names; a name never supplies inode proof.
+
+        Rename changes ctime. Its prepared Ready proof instead requires the
+        recorded dev/inode/length and a subsequent whole-file digest. Cleanup
+        alone can accept one interrupted write beyond the committed extent.
+        """
+        try:
+            with self.directories() as dirs:
+                found = []
+                for name in ("part", "ready"):
+                    try:
+                        info = os.stat(name, dir_fd=dirs[-1], follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    found.append((name, info))
+                if not found:
+                    if os.listdir(dirs[-1]):
+                        raise UploadError(UploadCode.HELD)
+                    return False
+                if len(found) != 1 or set(os.listdir(dirs[-1])) != {found[0][0]}:
+                    raise UploadError(UploadCode.HELD)
+                name, info = found[0]
+                actual = identity(info)
+                recorded = (row["device"], row["inode"], row["extent_bytes"],
+                            row["mtime_ns"], row["ctime_ns"])
+                if row["inode"] is None or actual[:2] != recorded[:2]:
+                    raise UploadError(UploadCode.HELD)
+                renamed = name == "ready" and row["state"] in ("finalizing", "held") and not row["cancel_requested"]
+                tail = (cleanup and name == "part" and row["extent_bytes"] == row["store_bytes"]
+                        and row["extent_bytes"] < actual[2] <= min(row["size_bytes"], row["extent_bytes"] + 2_097_152))
+                if actual != recorded and not (renamed and actual[:3] == recorded[:3]) and not tail:
+                    raise UploadError(UploadCode.HELD)
+                self.fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirs[-1])
+                self.name, self.receipt = name, actual
+                self.dirs = []
+                for fd in dirs:
+                    self.dirs.append(os.dup(fd))
+            self.verify()
+            return True
+        except FileNotFoundError:
+            return False
+
+    def remove_absent_directory(self) -> None:
+        """An empty generated UUID slot can be removed without an inode claim."""
+        try:
+            with self.directories() as dirs:
+                if os.listdir(dirs[-1]):
+                    raise UploadError(UploadCode.HELD)
+                os.rmdir(self.operation_id, dir_fd=dirs[-2])
+                for fd in reversed(dirs[:-1]):
+                    os.fsync(fd)
+        except FileNotFoundError:
+            pass
+
     def verify(self) -> os.stat_result:
         if self.fd is None or self.receipt is None:
             raise UploadError(UploadCode.HELD)

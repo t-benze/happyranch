@@ -2,7 +2,9 @@
 
 Status: bounded protocol model for the approved [large attachment
 contract](../../2026-12-04-large-thread-attachments.md). The P4 implementation is
-incomplete. This model is not evidence of working filesystem recovery or HTTP.
+implemented through A3a in the synchronous domain service. HTTP/startup/tick
+wiring and A3b/P5 publication remain separate. This model is not executable
+filesystem, caller-fence, crash-test or HTTP evidence.
 
 One operation has two chunks, one reservation, one possible attachment, and at
 most one crash. Check/clean-manifest COMMIT, exclusive create, inode receipt,
@@ -17,7 +19,7 @@ It is never owned merely by name. `LoseIdentity` abstracts replacement,
 hardlinks, symlinks, missing reference queries or uncertain custody. Both become
 held, with their reservation intact. Reference/pin/Bind abstract the P5
 transaction boundary; this model neither implements nor qualifies P5. After a
-crash, pins are cleared only by fenced reconciliation; committed references win.
+crash, A3a leaves pins untouched for A3b/P5 settlement; committed references win.
 
 The six invariants cover unchecked stored bytes, deletion of bound/uncertain
 objects, release once and only after absence, at most one attachment, preservation
@@ -62,3 +64,18 @@ through the standalone capacity script. The model does not prove those checks.
 A2/A3 own the remaining lifecycle implementation and real-process custody evidence;
 the executable foundations also own strict models, RAM-only whole-file admission
 and the additive schema.
+
+A3a updates Recover to preserve send pins and cancelling outcomes, and to recover
+prepared Ready even when the upload owner's authority ended. ReconcileHeld
+abstracts the later positive full identity/hash/reference proof that permits
+cleanup; it never infers ownership from a generated name. The interrupted-write
+cleanup exception refines `receipt` plus verified stored chunks, and absent
+cancelling release refines the existing Delete/Release split. Hash offsets,
+64 KiB/time batching, metadata details, and repeated concrete kills remain
+outside this finite model. The standalone recovery script exercises those
+concrete boundaries. Author TLC results for this revision are recorded with
+TASK-20609. TLC 2.19 / the same pinned jar and Java venue: current exit 0,
+1,175 generated / 616 distinct states, depth 21, queue empty, all six invariants
+held. Unchecked-write, uncertain-delete and early-release each exit 12 with
+their intended invariant counterexample. Logs and exact commands are in
+`output/TASK-20609/tlc-results.json` and `tlc-*.log` (task recall).

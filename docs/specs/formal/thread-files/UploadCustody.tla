@@ -180,22 +180,34 @@ Crash == /\ fenced /\ crashes = 0 /\ phase # "new"
 
 Recover == /\ ~fenced
            /\ fenced' = TRUE /\ worker' = FALSE
-           /\ pinned' = IF phase = "bound" THEN pinned ELSE FALSE
-           /\ LET recoverReady == phase = "finalizing" /\ file = "renamed"
-                                   /\ synced /\ receipt /\ ~uncertain /\ authorized
-              IN /\ phase' = CASE referenced -> "bound"
+           /\ LET recoverReady == ~pinned /\ ~referenced
+                                   /\ phase = "finalizing" /\ file = "renamed"
+                                   /\ synced /\ receipt /\ ~uncertain
+              IN /\ phase' = CASE pinned -> phase
+                               [] referenced -> "bound"
                                [] uncertain \/ file = "unreceipted" -> "held"
                                [] recoverReady -> "ready"
-                               [] phase \in {"checking", "storing", "finalizing", "cancelling"} -> "failed"
+                               [] phase \in {"checking", "storing", "finalizing"} -> "failed"
                                [] OTHER -> phase
                  /\ attachments' = IF recoverReady THEN attachments + 1 ELSE attachments
            /\ UNCHANGED <<checked, verified, stored, file, intent, receipt,
-                          pending, synced, referenced, uncertain, reserved,
+                          pending, synced, pinned, referenced, uncertain, reserved,
                           releases, authorized, crashes, deletedUnsafe, releasedUnsafe>>
+
+(* A subsequent positive full predicate can resolve a held staging inode.
+   This observation is not inferred from age, PID, a name or restored storage.
+   The finite model abstracts manifest/tail hashing and the concrete evidence. *)
+ReconcileHeld == /\ fenced /\ phase = "held" /\ ~worker
+                 /\ ~pinned /\ ~referenced /\ receipt /\ file \in {"owned", "renamed"}
+                 /\ phase' = "cancelling" /\ uncertain' = FALSE
+                 /\ UNCHANGED <<checked, verified, stored, file, intent, receipt,
+                                worker, pending, synced, pinned, referenced, reserved,
+                                releases, attachments, authorized, fenced, crashes,
+                                deletedUnsafe, releasedUnsafe>>
 
 Next == Begin \/ Check \/ CleanCommit \/ Create \/ Receipt \/ Verify \/ Write
         \/ Finalize \/ Fsync \/ Rename \/ Ready \/ Pin \/ Bind \/ Cancel \/ Expire
-        \/ Drain \/ LoseIdentity \/ Delete \/ Release \/ Revoke \/ Crash \/ Recover
+        \/ Drain \/ LoseIdentity \/ Delete \/ Release \/ Revoke \/ Crash \/ Recover \/ ReconcileHeld
 
 Spec == Init /\ [][Next]_vars
 NoUncheckedByteStored == stored \subseteq verified
