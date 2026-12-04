@@ -11,7 +11,7 @@ import sqlite3
 import stat
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -140,6 +140,24 @@ class CapacityResult:
     used_bytes: int = 0
     reserved_bytes: int = 0
     requested_bytes: int = 0
+    custody: LegacyWriterCustody | None = None
+
+
+class LegacyWriterCustody:
+    """P5 retains until write AND publication finish; close is idempotent.
+
+    recorded=False requires the external P5/P10 drain/reconciliation barrier.
+    Never duplicate or pass this descriptor to another process.
+    """
+
+    def __init__(self, fd: int | None, *, recorded: bool) -> None:
+        self._fd = fd
+        self.recorded = recorded
+
+    def close(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
 
 
 class CapacityRefusal(UploadError):
@@ -161,12 +179,14 @@ class FileAllocation:
     inode: int
     size_bytes: int
     allocated_bytes: int
+    signature: tuple[int, ...] | None = None
 
     @classmethod
     def from_stat(cls, info: os.stat_result) -> FileAllocation:
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise UploadError(UploadCode.USAGE_UNAVAILABLE)
-        return cls(info.st_dev, info.st_ino, info.st_size, info.st_blocks * 512)
+        return cls(info.st_dev, info.st_ino, info.st_size, info.st_blocks * 512,
+                   tuple(_signature(info)))
 
 
 @dataclass(frozen=True)
@@ -216,6 +236,7 @@ class ThreadFileCapacity:
             raise UploadError(UploadCode.USAGE_UNAVAILABLE)
         self.db = db
         self.device = self.org_root.lstat().st_dev
+        self._writers_path = self.org_root / ".thread-file-writers.lock"
         self._local = threading.local()
         self._fence_path = self.runtime_root / f".thread-file-capacity-{self.device}.lock"
         with _LOCKS_GUARD:
@@ -246,6 +267,54 @@ class ThreadFileCapacity:
                     fcntl.flock(fd, fcntl.LOCK_UN)
             finally:
                 os.close(fd)
+
+    def _writers_file(self) -> int:
+        fd = os.open(self._writers_path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()):
+            os.close(fd)
+            raise UploadError(UploadCode.USAGE_UNAVAILABLE)
+        return fd
+
+    def _legacy_custody(self) -> LegacyWriterCustody:
+        # No DB access, filesystem fence wait, or scan wait on the legacy path.
+        # The append-only admission sequence survives a writer's crash/close and
+        # invalidates epochs even when the capacity tables/fence are unavailable.
+        fd = None
+        try:
+            fd = self._writers_file()
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if os.write(fd, b"1") != 1:
+                raise OSError
+            os.fsync(fd)
+            return LegacyWriterCustody(fd, recorded=True)
+        except (OSError, UploadError):
+            # Keep any acquired descriptor: even uncertain admission may retain
+            # useful exclusion. Legacy writes must still succeed. P5/P10 owns
+            # the external barrier when durable recording was impossible.
+            return LegacyWriterCustody(fd, recorded=False)
+
+    @contextmanager
+    def _writers_idle(self) -> Iterator[list[int]]:
+        fd = None
+        try:
+            fd = self._writers_file()
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            info = os.fstat(fd)
+            yield [info.st_dev, info.st_ino, info.st_size]
+        except OSError:
+            raise UploadError(UploadCode.USAGE_UNAVAILABLE) from None
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def _validate_epoch(self, state: dict[str, Any], writers: list[int]) -> None:
+        info = self._observe("")
+        # Directory mtime/link count change normally; only stable root identity
+        # belongs to the epoch. Missing bindings from old cursors fail closed.
+        if (state.get("root") != [info.st_dev, info.st_ino]
+                or info.st_dev != self.device or state.get("writers") != writers):
+            raise UploadError(UploadCode.USAGE_UNAVAILABLE)
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
@@ -286,21 +355,27 @@ class ThreadFileCapacity:
         return conn.execute("SELECT epoch FROM thread_file_usage_v1 WHERE usage_id='@generation'").fetchone()[0]
 
     def _totals(self, conn: sqlite3.Connection) -> tuple[int, int]:
+        with self._writers_idle() as writers:
+            return self._idle_totals(conn, writers)
+
+    def _idle_totals(self, conn: sqlite3.Connection, writers: list[int]) -> tuple[int, int]:
         try:
             inventory = self._row(conn, "@inventory")
         except UploadError:
             raise UploadError(UploadCode.USAGE_UNAVAILABLE) from None
         if not inventory["complete"]:
             raise UploadError(UploadCode.USAGE_UNAVAILABLE)
+        self._validate_epoch(json.loads(inventory["cursor_json"]), writers)
         # Inventory and receipts describe the SAME physical object, never two
-        # copies. Observed landed bytes also replace the matching logical intent.
+        # copies. Ambiguous observations never discount outstanding intent.
         epoch = inventory["epoch"]
-        objects = {(device, inode): size for device, inode, size in conn.execute(
-            "SELECT device,inode,materialized_bytes FROM thread_file_usage_v1 "
+        objects = {(device, inode): (size, json.loads(identity)["signature"])
+                   for device, inode, size, identity in conn.execute(
+            "SELECT device,inode,materialized_bytes,identity_json FROM thread_file_usage_v1 "
             "WHERE kind='object' AND epoch=?", (epoch,))}
         unknown = reserved = 0
-        for device, inode, materialized, held, outstanding in conn.execute(
-                "SELECT device,inode,materialized_bytes,held_bytes,reserved_bytes "
+        for device, inode, materialized, held, outstanding, history_raw in conn.execute(
+                "SELECT device,inode,materialized_bytes,held_bytes,reserved_bytes,materializations_json "
                 "FROM thread_file_usage_v1 WHERE kind='reservation' AND released=0"):
             used = max(materialized, held)
             if device is None or inode is None:
@@ -308,10 +383,16 @@ class ThreadFileCapacity:
                 reserved += outstanding
             else:
                 key = (device, inode)
-                observed = objects.get(key, 0)
-                reserved += max(0, outstanding - max(0, observed - used))
-                objects[key] = max(observed, used)
-        return unknown + sum(objects.values()), reserved
+                observed, signature = objects.get(key, (0, None))
+                if signature is not None:
+                    # Inode numbers are reusable. Only an exact stat observation
+                    # also present in this allocation's receipts proves a union.
+                    histories = json.loads(history_raw).values()
+                    if not any(json.loads(raw)[0].get("signature") == signature for raw in histories):
+                        raise UploadError(UploadCode.USAGE_UNAVAILABLE)
+                reserved += outstanding
+                objects[key] = (max(observed, used), signature)
+        return unknown + sum(size for size, _ in objects.values()), reserved
 
     def _disk(self, conn: sqlite3.Connection, floor: int, incoming: int = 0,
               incoming_inodes: int = 0) -> None:
@@ -377,15 +458,7 @@ class ThreadFileCapacity:
         if protocol:
             configuration.require_begin()
         if policy is None or floor is None:
-            # Preserve legacy behavior even if the dormant tables are unavailable.
-            # A later configured admission still requires a new complete epoch.
-            try:
-                with self._write() as conn:
-                    conn.execute("UPDATE thread_file_usage_v1 SET complete=0 WHERE usage_id='@inventory'")
-                    self._generation(conn, advance=True)
-            except (OSError, sqlite3.Error, UploadError):
-                pass
-            return CapacityResult(False)
+            return CapacityResult(False, custody=self._legacy_custody())
         request = _json([requested_bytes, operation_id, protocol])
         try:
             with self._write() as conn:
@@ -439,8 +512,11 @@ class ThreadFileCapacity:
             raise UploadError(UploadCode.UNCONFIGURED)
         with self.fenced(), self.db._lock:
             row = self._row(self.db._conn, usage_id)
+            if row["kind"] != "reservation":
+                raise UploadError(UploadCode.CONFLICT)
             if row["released"] or row["settlement"] == "held":
                 raise UploadError(UploadCode.HELD)
+            self._totals(self.db._conn)
             self._disk(self.db._conn, floor)
 
     def materialize(self, conn: sqlite3.Connection, usage_id: str, allocation: FileAllocation,
@@ -453,8 +529,13 @@ class ThreadFileCapacity:
         self._caller(conn)
         if type(complete) is not bool:
             raise UploadError(UploadCode.INVALID_REQUEST)
-        for value in asdict(allocation).values():
+        for value in (allocation.device, allocation.inode, allocation.size_bytes, allocation.allocated_bytes):
             _integer(value)
+        if allocation.signature is not None:
+            if (len(allocation.signature) != 7
+                    or list(allocation.signature[:2]) != [allocation.device, allocation.inode]
+                    or allocation.signature[4] != allocation.size_bytes):
+                raise UploadError(UploadCode.INVALID_REQUEST)
         row = self._row(conn, usage_id)
         receipt = _json([asdict(allocation), complete])
         history = json.loads(row["materializations_json"])
@@ -463,7 +544,7 @@ class ThreadFileCapacity:
             if history[key] != receipt:
                 raise UploadError(UploadCode.CONFLICT)
             return
-        if (row["released"] or row["settlement"] in ("held", "complete")
+        if (row["kind"] != "reservation" or row["released"] or row["settlement"] in ("held", "complete")
                 or allocation.device != self.device
                 or allocation.size_bytes < row["materialized_bytes"]
                 or allocation.size_bytes > row["requested_bytes"]
@@ -496,6 +577,8 @@ class ThreadFileCapacity:
         """Own transaction. None/uncertain proof holds all remaining accounting."""
         with self._write() as conn:
             row = self._row(conn, usage_id)
+            if row["kind"] != "reservation":
+                raise UploadError(UploadCode.CONFLICT)
             receipt = _json(asdict(proof)) if proof is not None else None
             if row["released"]:
                 if receipt != row["release_json"]:
@@ -513,8 +596,11 @@ class ThreadFileCapacity:
                 conn.execute("UPDATE thread_file_usage_v1 SET released=1,settlement='released',"
                              "reserved_bytes=0,materialized_bytes=0,held_bytes=0,disk_reserved_bytes=0,"
                              "inode_reserved=0,release_json=? WHERE usage_id=?", (receipt, usage_id))
-                conn.execute("DELETE FROM thread_file_usage_v1 WHERE kind='object' AND device=? AND inode=?",
-                             (row["device"], row["inode"]))
+                if conn.execute("SELECT 1 FROM thread_file_usage_v1 WHERE kind='object' AND device=? AND inode=?",
+                                (row["device"], row["inode"])).fetchone():
+                    # Never delete an observation on a reusable inode number.
+                    # A rescan handles both our deleted file and a new occupant.
+                    conn.execute("UPDATE thread_file_usage_v1 SET complete=0 WHERE usage_id='@inventory'")
             self._generation(conn, advance=True)
 
     @contextmanager
@@ -554,14 +640,17 @@ class ThreadFileCapacity:
         """
         if type(batch_entries) is not int or not 1 <= batch_entries <= 256:
             raise UploadError(UploadCode.INVALID_REQUEST)
-        with self._write() as conn:
+        with ExitStack() as custody, self._write() as conn:
+            writers = custody.enter_context(self._writers_idle())
+            root = self._observe("")
             old = conn.execute("SELECT cursor_json FROM thread_file_usage_v1 WHERE usage_id='@inventory'").fetchone()
             generation = self._generation(conn)
             if restart or old is None:
                 epoch = time.time_ns()
                 state = {"pending": [""], "count": 0, "elapsed": 0.0, "phase": "walk",
                          "after": "", "generation": generation, "epoch": epoch,
-                         "deadline": time.time() + INVENTORY_SECONDS}
+                         "deadline": time.time() + INVENTORY_SECONDS,
+                         "root": [root.st_dev, root.st_ino], "writers": writers}
                 conn.execute("DELETE FROM thread_file_usage_v1 WHERE kind='object'")
                 conn.execute("INSERT OR REPLACE INTO thread_file_usage_v1 "
                              "(usage_id,kind,epoch,reserved_bytes,materialized_bytes,held_bytes,cursor_json,"
@@ -569,8 +658,9 @@ class ThreadFileCapacity:
                              (epoch, _json(state), time.time()))
             else:
                 state = json.loads(old[0])
+                self._validate_epoch(state, writers)
                 if state["phase"] == "complete":
-                    used, reserved = self._totals(conn)
+                    used, reserved = self._idle_totals(conn, writers)
                     return CapacityResult(True, used_bytes=used, reserved_bytes=reserved)
                 if state["phase"] == "invalid" or state["generation"] != generation:
                     raise UploadError(UploadCode.USAGE_UNAVAILABLE)
@@ -632,7 +722,10 @@ class ThreadFileCapacity:
         if len(encoded) > 16 * 1024 * 1024:
             state = {**state, "pending": [], "phase": "invalid"}
             encoded = _json(state)
-        with self._write() as conn:
+        with ExitStack() as custody, self._write() as conn:
+            # Keep exclusion until AFTER COMMIT, including the final checkpoint.
+            writers = custody.enter_context(self._writers_idle())
+            self._validate_epoch(state, writers)
             current = self._row(conn, "@inventory")
             if current["cursor_json"] != snapshot or self._generation(conn) != state["generation"]:
                 raise UploadError(UploadCode.USAGE_UNAVAILABLE)
@@ -663,6 +756,6 @@ class ThreadFileCapacity:
                     state["phase"] = "invalid"
                     conn.execute("UPDATE thread_file_usage_v1 SET cursor_json=? WHERE usage_id='@inventory'", (_json(state),))
                 else:
-                    used, reserved = self._totals(conn)
+                    used, reserved = self._idle_totals(conn, writers)
                     return CapacityResult(True, used_bytes=used, reserved_bytes=reserved)
         raise UploadError(UploadCode.USAGE_UNAVAILABLE)

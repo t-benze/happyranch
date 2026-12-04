@@ -401,6 +401,44 @@ new_reservation >= configured_free_disk_floor`; equality admits. Check statvfs/i
 each chunk and finalize. Cross-org writers share the filesystem fence. Other host writers can
 still cause ENOSPC: return 507, never Ready, and retain uncertain journals/bytes in accounting.
 
+A1 epochs bind to the observed `threads/` device/inode and revalidate that
+identity at reserve (including replay), usage, check_write, scan resume and
+completion. Directory mtime/link count are not bindings; normal additions do
+not replace the root. Other manual changes within the same tree between scans
+are outside this repair. Inventory merges an allocation only on an exact full
+stat signature present in that usage's materialization receipts; inode numbers
+alone can be reused. Unreceipted growth/ambiguous reuse refuses rather than
+discounting an unrelated file. Release zeros only its own reservation; an
+observation sharing its inode invalidates the epoch for a fresh scan instead of
+being deleted. A2 drains the writer and references, unlinks every owned name,
+releases the old allocation, then publishes a replacement allocation; an
+unreleased inode collision refuses materialization even after unlink.
+
+Unconfigured legacy `reserve(..., protocol=False)` still never refuses or waits
+for a scan, DB or filesystem fence. Its `CapacityResult.custody` is an explicit
+`LegacyWriterCustody` with `recorded: bool` and `close() -> None`. P5 must retain
+it across the existing write and publication, drain any cancelled worker, then
+close in finally. A nonblocking shared kernel lock on the persistent per-org
+`.thread-file-writers.lock` plus one appended/fsynced content-free byte per
+admission prevents a complete epoch while the writer lives, and detects writers
+that finish during traversal. Inventory takes nonblocking exclusive custody at
+start/checkpoints through COMMIT and checks the lock device/inode/admission
+sequence at every cached use. Process death drops custody; a restarted scan
+counts the file. Never unlink/truncate/replace the lock or transfer/duplicate
+its descriptor. No legacy writer is wired by A1.
+
+If custody/invalidation cannot be durably recorded, reserve still returns
+unenforced with `custody.recorded=False`; this alone cannot prevent later trust
+when all recording paths are unavailable. **P5/P10 must hold an external
+org-wide admission/activation barrier before starting unenforced writers; keep
+configured admission and cached-epoch trust disabled after any unrecorded
+result.** Drain all writers/publication workers or prove them dead, restore safe
+storage/locks, and complete an explicit `inventory(restart=True)` under that
+barrier before configured admission. Apply this also after uninstrumented or
+uncertain periods and restart where uncertainty cannot be durably remembered;
+no timeout or old complete epoch proves a drain. Exact signatures and transaction
+order are in [the capacity contract](../agent-guides/contracts/thread-file-uploads.md#capacity-owner-exact-a2--p5-interface).
+
 Configuration is explicit org policy (proposed names, not installed settings):
 `private_thread_storage={limit_bytes,warning_bytes,over_limit_policy}` and filesystem
 `private_thread_free_disk_floor_bytes`. `limit_bytes`/floor must be positive integers,

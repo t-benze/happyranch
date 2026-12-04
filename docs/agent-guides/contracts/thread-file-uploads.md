@@ -125,12 +125,16 @@ capacity.check_write(usage_id: str, configuration: UploadConfiguration) -> None
 capacity.usage(configuration: UploadConfiguration) -> CapacityResult
 capacity.inventory(*, restart: bool = False, batch_entries: int = 256) -> CapacityResult
 FileAllocation.from_stat(info: os.stat_result) -> FileAllocation
-FileAllocation(device: int, inode: int, size_bytes: int, allocated_bytes: int)
+FileAllocation(device: int, inode: int, size_bytes: int, allocated_bytes: int,
+               signature: tuple[int, ...] | None = None)
 AbsenceProof(usage_id: str, device: int | None, inode: int | None,
              materialized_bytes: int, all_paths_absent: bool,
              no_writer: bool, no_references: bool)
 CapacityResult(enforced: bool, warning: bool = False, used_bytes: int = 0,
-               reserved_bytes: int = 0, requested_bytes: int = 0)
+               reserved_bytes: int = 0, requested_bytes: int = 0,
+               custody: LegacyWriterCustody | None = None)
+LegacyWriterCustody.recorded: bool
+LegacyWriterCustody.close() -> None
 ```
 
 `db` has the repository's `_conn` and `_lock`; the explicit org installer must
@@ -150,7 +154,7 @@ Never hold the fence or a DB writer during transfer, inventory traversal,
 hashing or fsync. `check_write` takes the same fence for its statvfs/inode probe.
 Every private writer must invoke it before writing and at finalize; A2 calls it
 before every chunk, after draining any previous writer. It reopens the private
-root without following links and verifies its filesystem even with a cached epoch. It is a capacity check, not a staging identity or
+root without following links and verifies its epoch-bound device/inode even with a cached epoch. It is a capacity check, not a staging identity or
 secret-admission grant.
 Other host writers can still consume space; A2 owns ENOSPC/short-write/fsync
 handling and must retain uncertain bytes/accounting and never return Ready.
@@ -181,12 +185,40 @@ capacity settings enforce both policies for **every** private writer even when
 large uploads are off. Missing/invalid settings refuse protocol Begin first as
 `capacity_unconfigured`; valid settings with the switch off give
 `large_uploads_disabled`. Legacy callers construct settings with `legacy=True`;
-unconfigured `reserve` returns `enforced=False` and invalidates the inventory,
+unconfigured `reserve` returns `enforced=False` with an explicit `custody` handle,
 without changing their current file/seat/guest limits or requiring capacity
-storage availability. They still perform today's writes and checks. A fresh
-complete epoch is required before later configured admission. P5 must wire every
-private writer before policy activation; uninstrumented writers cannot use a
-cached epoch safely.
+storage availability. They still perform today's writes and checks.
+
+**P5 unenforced order:** reserve, retain `result.custody`, perform the existing
+write and publication (or drain/finish rollback), then `custody.close()` in a
+finally block. Never close while a worker can still write; cancellation must
+first join/drain that worker. This path does no DB work and never waits for the
+filesystem fence or inventory. It takes a nonblocking shared kernel lock on the
+persistent per-org `.thread-file-writers.lock`, appends/fsyncs one content-free
+byte per admission, and holds the descriptor through publication. Do not unlink,
+truncate, replace, duplicate or transfer that lock/descriptor. The append size is
+a durable admission sequence, not a byte-usage estimate. Kernel process death
+releases custody; the next restarted inventory counts any crash leftovers.
+Inventory takes nonblocking exclusive custody at both checkpoints, held through
+COMMIT, and binds each epoch to the lock's device/inode/sequence. A writer that
+finishes during traversal still changes that sequence and invalidates the scan.
+Every cached-epoch use checks both exclusion and that sequence; missing tables
+or the filesystem fence do not defeat this independent custody mechanism.
+
+**P5/P10 unavailable-custody rule:** legacy admission always succeeds, including
+when the custody file cannot be opened/locked/updated/fsynced; the handle then
+has `recorded=False`. Such a result supplies no trustworthy invalidation proof.
+P5 must hold its own org-wide configured-admission/activation barrier before
+starting any unenforced writer, and keep configured admission and inventory
+trust disabled if any writer reports `recorded=False`. After *all* unenforced
+writers and publication workers have drained (or are positively dead), restore
+safe storage/locks and force `inventory(restart=True)` to completion under that
+barrier before configured admission can resume. Never restore an earlier cached
+epoch or infer a drain from a timeout. P10 must apply the same barrier/fresh-scan
+rule after every uninstrumented or uncertain period, including process restart
+where that uncertainty cannot be durably remembered. This module cannot record
+an obligation when all recording paths are unavailable. P5 must wire every
+private writer before activation; no such wiring or activation is in A1.
 
 Org accounting uses `used + reserved + incoming <= limit`; equality admits.
 `refuse_files_over_10_mib` bypasses only that inequality for files <=10 MiB,
@@ -207,14 +239,27 @@ using the maximum of the supplied floor and active durable floors on this
 filesystem, rather than summing floors across orgs. No total, warning, floor or
 retention value is provisioned or recommended by this implementation.
 
-Release requires an explicit `AbsenceProof` for the exact usage/device/inode and
+Only reservation rows accept release/materialize/check_write; inventory object and
+cursor IDs cannot be used to zero observed bytes. Release requires an explicit `AbsenceProof` for the exact usage/device/inode and
 materialized extent, including all-path absence, no active writer and no standard
 references. The caller proves these under its custody/reference rules, covering
 both rename names; a missing attachment row is insufficient. No proof or any
 uncertainty sets held and retains all counters. A later certain proof may settle
-that hold. A successful release zeros counters once, removes only matching
-inventory metadata and keeps a replay tombstone; exact double release is a no-op,
-a changed replay refuses. This service never unlinks a file.
+that hold. A successful release zeros only that reservation once and keeps a
+replay tombstone; exact double release is a no-op, a changed replay refuses.
+It never deletes observations by device/inode: those numbers can be reused by
+another file. If any observation shares the numbers, invalidate the epoch and
+require a restarted inventory. This handles both the real released object and
+an unrelated replacement without losing bytes. This service never unlinks.
+
+**A2 cleanup order:** drain the writer, prove no references, unlink every owned
+name, then release the exact old allocation before publishing a new allocation
+that reuses its inode. Materialization refuses duplicate device/inode across
+unreleased usage IDs, including an already-unlinked old allocation. A scan
+finishing between unlink and release must not merge a new occupant against the
+old receipt; ambiguous identity returns `usage_unavailable`. Settle the old
+usage, publish the new cumulative receipt, then explicitly restart inventory as
+needed. Uncertainty keeps the old reservation/hold; it never licenses reuse.
 
 ## Inventory and fail-closed choices
 
@@ -227,7 +272,13 @@ are counted once by device/inode only after **all** links are found inside the
 private tree with identical stat receipts; unknown outside links refuse.
 
 The persisted cursor records pending paths, epoch/generation, verification
-position, elapsed work and a wall deadline. Each call handles at most 256 units;
+position, elapsed work, wall deadline, the observed private root device/inode,
+and the writer-custody sequence. Root identity is rechecked on reserve (including
+exact replay), usage, check_write, scan resume and scan completion. Directory
+mtime, size and link count are not root-identity bindings: adding ordinary files
+or subdirectories does not look like root replacement. Other out-of-band file
+changes inside a still-identical tree between scans are outside this repair.
+Each call handles at most 256 units;
 each epoch discovers at most 100,000 entries and has at most 60 seconds, including
 verification. A second no-follow pass verifies device/inode/mode/link count/size/
 mtime/ctime for every observed path and directory. Incomplete calls raise
@@ -237,9 +288,14 @@ changed, exhausted or concurrent-writer-invalidated epochs require explicit
 advance a generation and fail the scan's final CAS. The walk never moves,
 deletes or migrates bytes. Metadata checkpoints alone use short DB transactions.
 
-Inventory/receipt identities form a union. Observed landed bytes replace the
-matching logical outstanding intent as well as its used extent, preventing
-missed/double-counted partial writes. A fresh epoch with an active reservation
+Inventory/receipt identities form a union only when the full observed stat
+signature (device/inode/mode/link count/size/mtime_ns/ctime_ns) matches one of
+that allocation's recorded cumulative receipts, not device/inode alone.
+`FileAllocation.from_stat` carries that signature; hand-built receipts without
+it cannot prove a union. Unreceipted growth is ambiguous with inode reuse and
+refuses accounting until a cumulative receipt is published and a fresh scan
+can complete. No outstanding reservation is discounted on that ambiguity.
+A fresh epoch with an active reservation
 whose inode is still unknown refuses rather than guessing an association.
 Additional conservative bounds: 16 MiB serialized pending cursor, 1,000 runtime
 org entries per filesystem probe and 1,000 cumulative materialization receipts
