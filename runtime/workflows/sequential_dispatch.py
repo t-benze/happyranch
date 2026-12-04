@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
@@ -939,6 +940,11 @@ class SequentialDispatcher:
     def queue_started(self, task_id: str) -> dict:
         from runtime.orchestrator.task_pause import TaskInvocation, release_live
         _check(self.queue_admission_allowed(task_id), 'sequential_queue_unavailable')
+        if self._hold_pristine_history(task_id):
+            owner = dict(invocation=None, binding=None, history_allowance_hold=True)
+            with self.org.db._lock:
+                self._queue_live.setdefault(task_id, {})[id(owner)] = owner
+            return owner
         with self._reader() as conn:
             run, visit, _ = self._entry(conn, task_id)
             task = self.org.db.get_task(task_id)
@@ -976,6 +982,38 @@ class SequentialDispatcher:
                     exc.add_note(f'sequential queue preparation settlement failed: {type(cleanup_error).__name__}')
             raise
         return owner
+
+    def _hold_pristine_history(self, task_id: str) -> bool:
+        """Only arithmetic may hold, before a SID or invocation is created."""
+        from runtime.workflows.sequential_history_allowance import (
+            HistoryAllowanceExhausted, fresh_capacity, own_counters, require_room,
+        )
+        from runtime.workflows.sequential_task_history import read_write_history
+        from runtime.workflows.sequential_initiator import hold_and_wake_uncommitted
+        capture = self._capture_authority(task_id)
+        async def check() -> bool:
+            async with self.org.workflow_authority._async_writer_lock, self.org.teams_lock, self.org.db_lock:
+                with self.org.workflow_authority.admission_writer(capture) as conn:
+                    run, visit, compiled = self._entry(conn, task_id)
+                    if run.get('engine_version', 1) != 2:
+                        return False
+                    _check(self.queue_admission_allowed(task_id), 'sequential_queue_unavailable')
+                    with self.org.db._lock:
+                        _check(not self._queue_live.get(task_id), 'sequential_queue_unavailable')
+                    selected = read_write_history(conn, expected_org_slug=self.org.slug,
+                        deadline=time.monotonic() + 5, run_ids=frozenset((run['id'],)), run_write=True)
+                    if not selected.run_owned:
+                        return False
+                    try:
+                        require_room(selected.data, own_counters(selected.budget), fresh_capacity(),
+                            native=selected.budget._native_usage)
+                    except HistoryAllowanceExhausted:
+                        hold_and_wake_uncommitted(conn, self.org.db, org_slug=self.org.slug,
+                            run_id=run['id'], visit_id=visit['id'], expected_cas=run['cas'], compiled=compiled,
+                            authority=self.org.workflow_authority, capture=capture, allowance_exhausted=True)
+                        return True
+                    return False
+        return self._on_loop(check())
 
     def _record_preparation_free_refusal(self, task_id: str, sid: str) -> None:
         from runtime.workflows.sequential_launch_refusals import record_refusal
@@ -1036,7 +1074,8 @@ class SequentialDispatcher:
         from runtime.infrastructure.task_pause_controls import PauseControlError
         with self.org.db._lock:
             owners = list(self._queue_live.get(task_id, {}).values())
-            if len(owners) == 1 and owners[0].get('preparation_free_refusal') is True:
+            if len(owners) == 1 and (owners[0].get('preparation_free_refusal') is True
+                                   or owners[0].get('history_allowance_hold') is True):
                 return
         with self._reader() as conn:
             self._entry(conn, task_id)

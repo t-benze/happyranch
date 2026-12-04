@@ -6014,3 +6014,9 @@ The small-meter cases change only test-side fresh allowance capacity, leaving
 caller meters, native constants and the org-wide reservation unchanged.
 Boundary, native exhaustion and maximum callback/identity room cases use real
 product constants. Full schema, retired units and Product E2E are excluded.
+
+`--pr2-run=allowance-pristine` drives queue_started before SID/render/prepare,
+then replay, projection, source receive/consume and cancel with an unaffected
+sibling. `allowance-prepared` keeps a real private native preparation outstanding
+and refuses both a second queue owner and a false pristine hold. No backend
+probe or launch occurs. These extend the same private schema venue.

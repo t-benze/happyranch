@@ -416,3 +416,16 @@ the run and wakes its initiator in one transaction, keeping the original native
 callback. Proof recording, cancellation and source notification receipt or
 consumption never check this allowance. Keep the run Held or cancel it when no
 fitting continuation remains. Compatibility layouts retain their prior behavior.
+
+
+PR2 checks a queued visit's own allowance before rendering, choosing a SID or
+creating TaskInvocation. Arithmetic exhaustion writes one Held event with
+`history_allowance_exhausted`, closure `{kind: pristine, result_id: null}` and
+its initiator notification in the same transaction. It authenticates unbound
+native task state, no callback/failure disposition and no journal entry for the
+visit along its native ancestry; no preparation or refusal receipt is invented.
+A prepared or commit-entered original remains outstanding under its existing
+owner. The three-genuine-receipt rendering hold is unchanged. Saved pristine
+holds replay through the same native-absence check and can cancel immediately.
+API/OpenAPI GenericHoldView, CLI's machine cause, Web type and bilingual banner
+all carry the same cause.

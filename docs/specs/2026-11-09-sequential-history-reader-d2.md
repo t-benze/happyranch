@@ -371,7 +371,7 @@ ledger is cumulative over the start batch and this run's earlier controls,
 reasons and supplements. A short reason alone does not guarantee room after
 that history has grown on the compatibility path. Eligible pending-layout
 growth now leaves covered-cancel room in both the main and native ledgers.
-The pristine queue hold is the next stage; all existing meter/reservation
+The pristine queue hold is delivered; all existing meter/reservation
 constants and the run limit stay unchanged.
 
 
@@ -387,3 +387,16 @@ future callback/control rows. Code-owned selected-layout reference acquisition
 uses a separate finite ledger on the same deadline for new layouts only; actual
 schema, comparison and native ABI checks retain the caller's meter and old-layout
 charging is byte-identical. No schema comparison is cached.
+
+
+PR2 checks a queued visit's own allowance before rendering, choosing a SID or
+creating TaskInvocation. Arithmetic exhaustion writes one Held event with
+`history_allowance_exhausted`, closure `{kind: pristine, result_id: null}` and
+its initiator notification in the same transaction. It authenticates unbound
+native task state, no callback/failure disposition and no journal entry for the
+visit along its native ancestry; no preparation or refusal receipt is invented.
+A prepared or commit-entered original remains outstanding under its existing
+owner. The three-genuine-receipt rendering hold is unchanged. Saved pristine
+holds replay through the same native-absence check and can cancel immediately.
+API/OpenAPI GenericHoldView, CLI's machine cause, Web type and bilingual banner
+all carry the same cause.

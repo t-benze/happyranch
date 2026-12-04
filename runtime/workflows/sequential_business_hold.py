@@ -331,6 +331,43 @@ def generic_closed_visit(conn: sqlite3.Connection, *, run: dict, visit: dict, bu
                 result_id=None if callback is None else callback['result_id'])
 
 
+def pristine_hold_proof(conn: sqlite3.Connection, *, run: dict, visit: dict,
+                        budget: _ReadBudget) -> dict:
+    """Prove native absence without manufacturing a preparation disposition."""
+    from runtime.infrastructure.task_pause_controls import decode_journal
+    from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
+    from runtime.workflows.sequential_engine import _engine_rows
+    from runtime.workflows._read_exhaustion import journal_charge
+    _require(visit['session_id'] is None and visit['result_id'] is None
+        and generic_closed_visit(conn, run=run, visit=visit, budget=budget)['kind'] == 'never_launched',
+        'hold_pristine_conflict')
+    current, seen = visit['task_id'], set()
+    while current is not None:
+        budget.step()
+        _require(current not in seen and len(seen) < 256, 'hold_pristine_conflict')
+        seen.add(current)
+        if sharing_journal(conn, budget):
+            acquired = read_journal(conn, current, budget)
+            journal = None if acquired is None else acquired[1]
+        else:
+            with journal_charge(budget):
+                rows = _engine_rows(conn, 'task_pause_controls', budget, 'root_task_id=?', (current,))
+                journal = None
+                if rows:
+                    raw = rows[0]['admission_journal_json']
+                    budget.reserve(24 * len(raw.encode('utf8')) + 512)
+                    journal = decode_journal(raw)
+        if journal is not None:
+            with journal_charge(budget):
+                for entry in journal['entries']:
+                    budget.step()
+                    _require(entry['task_id'] != visit['task_id'], 'hold_pristine_native_pending')
+        parents = _native_rows(conn, 'tasks', ('parent_task_id',), (('text', 'null'),), current, budget)
+        _require(len(parents) == 1, 'hold_pristine_conflict')
+        current = parents[0][0]
+    return dict(kind='pristine', result_id=None)
+
+
 def generic_hold_cause(conn: sqlite3.Connection, *, run: dict, visit: dict, compiled: object,
                        budget: _ReadBudget, unavailable: bool = False, launch_refused: bool = False,
                        saved_cause: str | None = None, allowance_exhausted: bool = False) -> tuple[str, dict]:
@@ -338,7 +375,11 @@ def generic_hold_cause(conn: sqlite3.Connection, *, run: dict, visit: dict, comp
     from runtime.workflows.sequential_definition import SequentialContractError, parse_generic_callback
     proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget)
     if allowance_exhausted or saved_cause == 'history_allowance_exhausted':
-        _require(not unavailable and not launch_refused and proof['kind'] == 'settled', 'hold_allowance_unsettled')
+        _require(not unavailable and not launch_refused, 'hold_allowance_unsettled')
+        if proof['kind'] == 'never_launched':
+            proof = pristine_hold_proof(conn, run=run, visit=visit, budget=budget)
+        else:
+            _require(proof['kind'] == 'settled', 'hold_allowance_unsettled')
         return 'history_allowance_exhausted', proof
     if launch_refused:
         from runtime.workflows.sequential_launch_refusals import refusal_proof

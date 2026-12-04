@@ -592,6 +592,119 @@ def _layout(ns: dict[str, Any]) -> None:
     print('PASS selected layout: finite reference, same deadline, exact damaged-shape refusal, classic main-identical')
 
 
+@contextmanager
+def _queue_loop(f: Any) -> Iterator[None]:
+    import asyncio
+    import threading
+    loop = asyncio.new_event_loop()
+    runner = threading.Thread(target=loop.run_forever)
+    previous = f.org.orchestrator._main_loop
+    f.org.orchestrator._main_loop = loop
+    runner.start()
+    try:
+        yield
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        runner.join(5)
+        assert not runner.is_alive()
+        loop.close()
+        f.org.orchestrator._main_loop = previous
+
+
+def _pristine(ns: dict[str, Any]) -> None:
+    from scripts.workflow_run_baseline import _batch
+    from runtime.workflows.sequential_history import read_sequential_history
+    from runtime.workflows.sequential_views import read_projection_v2
+    with ns['s5fixture'](admitted=False, recoveries=2) as f:
+        _batch(ns, f, 'pristine', count=2)
+        ns['s5release'](f)
+        sibling = f.batch_ids[1].run_id
+        tables = ('workflow_seq_runs', 'workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_evidence',
+                  'workflow_seq_outputs', 'workflow_seq_controls', 'workflow_seq_node_counters')
+        def sibling_rows() -> tuple:
+            return tuple(tuple(tuple(row) for row in f.conn.execute('SELECT * FROM ' + table + ' WHERE '
+                + ('id' if table == 'workflow_seq_runs' else 'run_id') + '=?', (sibling,))) for table in tables)
+        unaffected = sibling_rows()
+        with _queue_loop(f):
+            before = tuple(f.conn.iterdump())
+            assert f.dispatcher._hold_pristine_history(f.ids.visit_task_id) is False
+            assert tuple(f.conn.iterdump()) == before, 'fitting pristine check wrote'
+            from dataclasses import asdict
+            from runtime.workflows.sequential_history_allowance import hold_room
+            data, opening = _sample(f)
+            room = hold_room(data)
+            audits = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM audit_log ORDER BY id'))
+            results = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM task_results ORDER BY id'))
+            proofs = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id'))
+            with _meter(25), patch.object(f.org.orchestrator, '_build_session_id', side_effect=AssertionError('SID invented')), \
+                    patch.object(f.dispatcher, '_render_node_instruction', side_effect=AssertionError('render before allowance')), \
+                    patch('runtime.orchestrator.task_pause.TaskInvocation', side_effect=AssertionError('invocation invented')):
+                owner = f.dispatcher.queue_started(f.ids.visit_task_id)
+                assert owner == dict(invocation=None, binding=None, history_allowance_hold=True)
+                f.dispatcher.dispatch(f.ids.visit_task_id)
+                f.dispatcher.queue_finished(f.ids.visit_task_id, owner)
+            run = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)
+            visit = ns['s4row'](f, 'workflow_seq_visits', f.ids.visit_id)
+            event = ns['s4row'](f, 'workflow_seq_events', run['held_event_id'])
+            body = json.loads(event['event_bytes'])
+            assert (run['state'], run['progress'], run['event_count'], visit['state'], visit['selected']) == ('held', None, 2, 'held', 0)
+            assert body['cause'] == 'history_allowance_exhausted' and body['closure'] == dict(kind='pristine', result_id=None)
+            assert visit['session_id'] is None and visit['result_id'] is None
+            assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM audit_log ORDER BY id')) == audits
+            assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM task_results ORDER BY id')) == results
+            assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id')) == proofs
+            assert not f.dispatcher._queue_live and not f.db._task_pause_store._live
+            assert sibling_rows() == unaffected
+            _, held = _sample(f)
+            delta = {key: max(0, getattr(held, key) - getattr(opening, key)) for key in ('bytes', 'work', 'rows', 'sql')}
+            assert all(delta[key] <= getattr(room, key) for key in delta), (delta, room)
+            print('PRISTINE_ROOM', json.dumps(dict(delta=delta, room=asdict(room))), flush=True)
+            assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
+            view = f.dispatcher._on_loop(read_projection_v2(f.org, kind='run', selected=f.ids.run_id)).model_dump(mode='json')
+            assert view['run']['hold']['cause'] == 'history_allowance_exhausted', view
+            ns['s5newsession'](f, 'pristine-source')
+            page = ns['s5page'](f, 'pristine-source', write=True)
+            assert [row['cause'] for row in page['notifications']] == ['history_allowance_exhausted']
+            ns['s5consume'](f, 'pristine-source', dict(action='workflow_wait'), lambda: dict(wait=True))
+            with _meter(25):
+                _cancel(ns, f)
+            assert sibling_rows() == unaffected
+            assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
+    print('PASS pristine hold: before SID/render/preparation, no invented receipt, replay/view/wake/consume/cancel, sibling unchanged')
+
+
+def _prepared(ns: dict[str, Any]) -> None:
+    from scripts.workflow_run_baseline import _batch
+    from scripts.workflow_run_write_cases import _refused
+    from runtime.orchestrator.task_pause import TaskInvocation
+    from runtime.workflows.sequential_initiator import hold_and_wake_uncommitted
+    with ns['s5fixture'](admitted=False, recoveries=2) as f:
+        _batch(ns, f, 'allowance-prepared')
+        ns['s5release'](f)
+        task = f.db.get_task(f.ids.visit_task_id)
+        invocation = TaskInvocation(f.org.orchestrator, task, task.assigned_agent, 'allowance-prepared-sid',
+            owner='sequential', workflow_dispatcher=f.dispatcher)
+        invocation.prepare()  # Native journal/reservation only; no launch or backend probe.
+        assert invocation.prepare_complete and not invocation.commit_entered
+        journal = f.db._task_pause_store.row_uncommitted(f.parent.id if hasattr(f, 'parent') else 's5-parent')['journal']
+        before = tuple(f.conn.iterdump())
+        reservation = invocation.move_reservation
+        with _queue_loop(f), _meter(25):
+            _refused(lambda: f.dispatcher.queue_started(task.id), 'sequential_queue_unavailable')
+            capture = f.org.workflow_authority.capture_admission()
+            run = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)
+            def forbidden_hold() -> None:
+                with f.org.workflow_authority.admission_writer(capture) as conn:
+                    hold_and_wake_uncommitted(conn, f.db, org_slug='scratch', run_id=run['id'],
+                        visit_id=f.ids.visit_id, expected_cas=run['cas'], compiled=f.compiled,
+                        authority=f.org.workflow_authority, capture=capture, allowance_exhausted=True)
+            _refused(forbidden_hold, 'workflow_seq_hold_pristine_native_pending')
+        assert tuple(f.conn.iterdump()) == before, 'prepared owner was converted to pristine hold'
+        assert invocation.store._live[invocation.identity] is invocation and invocation.move_reservation is reservation
+        assert f.db._task_pause_store.row_uncommitted('s5-parent')['journal'] == journal
+    print('PASS prepared owner remains original and outstanding; no pristine hold or synthetic closure')
+
+
 def run_allowance_cases(ns: dict[str, Any], selected: str) -> None:
-    {'allowance-covered-boundary': _covered_boundary, 'allowance-layout': _layout, 'allowance-start-stop': _start_stop, 'allowance-start-boundary': _start_boundary, 'allowance-native': _native_allowance, 'allowance-start': _start, 'allowance-accept': _acceptance,
+    {'allowance-prepared': _prepared, 'allowance-pristine': _pristine, 'allowance-covered-boundary': _covered_boundary, 'allowance-layout': _layout, 'allowance-start-stop': _start_stop, 'allowance-start-boundary': _start_boundary, 'allowance-native': _native_allowance, 'allowance-start': _start, 'allowance-accept': _acceptance,
      'allowance-controls': _controls, 'allowance-room': _room_maxima, 'allowance-native-limit': _native_cancel_limit}[selected](ns)

@@ -173,7 +173,7 @@ pr2_layout_case = None
 pr2_run_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-run='):
     pr2_run_case = sys.argv[1].split('=', 1)[1]
-    assert pr2_run_case in ('damage', 'damage-core', 'control-damage', 'allowance-covered-boundary', 'allowance-layout', 'allowance-start-stop', 'allowance-start-boundary', 'allowance-native', 'allowance-native-limit', 'allowance-room', 'allowance-start', 'allowance-accept', 'allowance-controls', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids', 'source-unfinished', 'source-questions', 'source-damage', 'source-payload-cancel', 'unit-costs', 'admission-shared-batch', 'admission-distinct-batch', 'admission-shared-successive', 'admission-distinct-successive')
+    assert pr2_run_case in ('damage', 'damage-core', 'control-damage', 'allowance-prepared', 'allowance-pristine', 'allowance-covered-boundary', 'allowance-layout', 'allowance-start-stop', 'allowance-start-boundary', 'allowance-native', 'allowance-native-limit', 'allowance-room', 'allowance-start', 'allowance-accept', 'allowance-controls', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids', 'source-unfinished', 'source-questions', 'source-damage', 'source-payload-cancel', 'unit-costs', 'admission-shared-batch', 'admission-distinct-batch', 'admission-shared-successive', 'admission-distinct-successive')
     if pr2_run_case == 'choice':
         s7a_case = 'read_set_choice'
     else:
