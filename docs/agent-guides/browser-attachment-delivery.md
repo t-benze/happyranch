@@ -71,9 +71,9 @@ status as often. With none of them Firefox 161 stopped the worker after 60 secon
 
 **If the browser kills the worker anyway.** The page reports `interrupted` with `worker_stopped` at
 its next check, within about 16 seconds. Chrome marks the file failed. **Firefox can list the
-partial file as complete**, under its final name: it ends the body like a normal end of file, whatever
-`Content-Length`, status, encoding or kind of stream the response had. Nothing in the page or the
-worker can prevent that, so the copy for `interrupted` must tell the user to delete that file.
+partial file as complete**, under its final name: it ends the body like a normal end of file. Firefox
+161 did so with and without `Content-Length`, as 200 or 206, chunked or gzip-encoded, and with byte,
+transform and page-made streams. So the copy for `interrupted` must tell the user to delete that file.
 Every other ending (cancel, retirement, reload, navigation, a closed tab, lost access, a changed
 source, an early close, a stall) leaves no finished file in either browser.
 
