@@ -35,6 +35,9 @@ class SaveBridge:
             if self.active is not None:
                 self.active["ownership"]["retired"] = True
                 self.active["reader"].cancel(reason)
+                # The GTK loop may stop before the queued dismissal runs.
+                # Cancel first so a waking worker cannot start a transfer.
+                self.active["decision"].set()
             dialog = self.dialog
         if dialog is not None:
             def dismiss() -> bool:

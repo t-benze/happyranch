@@ -38,6 +38,10 @@ results close their folder handles and cannot prevent a later Save. No filesyste
 work holds target_lock or another lock GTK synchronously takes. Cancel/publication compete
 in one short locked state transition: cancel first prevents publication; publishing first
 lets the worker finish the disk outcome despite later cancellation. GTK never joins workers.
+Retirement cancels the reader before signalling the current decision event under target_lock;
+the queued dialog dismissal is retained for a live loop. A pending question worker can close
+its own folder after GTK quits without another callback. A late snapshot or newer decision
+event encounters cancellation at the next reader check before waiting or sending a GET.
 Viewer close/unsubscribe preserves Save. Local interruption retires local Saves before
 resetting epoch/port; remote Saves are unaffected. The reader pins epoch/endpoint/session
 so missed callbacks cannot replay later slices. Navigation and close drop obsolete callbacks.
@@ -70,7 +74,9 @@ GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_client
 The socket fixture covers local/remote controlled upstreams, bounded range validation and
 Save cleanup; ENOSPC is honestly injected at os.write. The GTK cases drive the shipping Main
 bridge, real Save chooser and replacement question in English/Chinese, including snapshot/
-question retirement, late workers and renewed consent. Set `HAPPYRANCH_SAVE_OUTPUT` to an
+question retirement, same-callback app close/GTK quit without later pumping, late snapshots,
+decision-event replacement, cancel then close, answer/close orderings and a new Save after
+navigation. Set `HAPPYRANCH_SAVE_OUTPUT` to an
 existing task output directory for chooser and replacement-question screenshots. These
 fixtures alone do not prove a 1 GB real-daemon/connector memory plateau or installed acceptance.
 Run required static checks with `scripts/local_ci.sh all` on the committed head via a durable

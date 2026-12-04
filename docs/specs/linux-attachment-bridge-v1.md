@@ -82,6 +82,12 @@ Cancel/target replacement/local service replacement/document retirement/app clos
 chooser, snapshot and question states. A slow snapshot does not block GTK or a later Save
 after cancellation. Its late result is ignored and its handle closed by its original worker;
 GTK never closes folder handles, waits for workers or performs filesystem/network work.
+Retirement cancels the reader and signals its current decision event under target_lock,
+before queuing the live-loop dialog dismissal. Closing the scheme and quitting GTK in
+the same callback therefore releases a waiting question worker without another GTK
+dispatch. If a selection stores a newer event after retirement, the worker's next
+reader check observes cancellation before it can wait; a blocked snapshot does the same
+when it returns, closing its folder on that worker even after GTK has stopped.
 All filesystem/network work runs outside target_lock and other locks GTK synchronously
 acquires. After validated writes/hash/file fsync, `begin_publish()` checks ownership/cancel
 and enters publishing under target_lock, then releases it before any rename or directory

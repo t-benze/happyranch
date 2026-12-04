@@ -486,7 +486,9 @@ class GTKTests(unittest.TestCase):
                      for moment in ("beforeQuestion", "atQuestion", "afterAnswer")]
         endings = [(reason, state) for reason in ("cancel", "target", "navigate", "local", "close")
                    for state in ("snapshot", "question")]
-        cases = mutations + endings + [("decline", "question"), ("arrival", "snapshot"),
+        cases = mutations + endings + [("close", "newDecision"), ("cancelClose", "question"),
+                                       ("answerClose", "question"), ("closeAnswer", "question"),
+                                       ("decline", "question"), ("arrival", "snapshot"),
                                        ("freeArrival", "snapshot"), ("folderMove", "question")]
         for language in ("en", "zh-CN"):
             for kind, moment in cases:
@@ -506,13 +508,34 @@ class GTKTests(unittest.TestCase):
                         destination.write_bytes(b"consented")
                     scheme = native.AppScheme(bundle, peer.server.server_port, root / "web", attachment_save=True)
                     scheme.locale = {"current": language, "persisted": False}
-                    window = Gtk.ApplicationWindow(application=self.app)
+                    closing = kind in ("close", "cancelClose", "answerClose", "closeAnswer")
+                    application = Gtk.Application(application_id="org.happyranch.SaveCloseSmoke",
+                        flags=Gio.ApplicationFlags.NON_UNIQUE) if closing else self.app
+                    if closing:
+                        application.register(None)
+                    window = Gtk.ApplicationWindow(application=application)
                     window.add(scheme.view)
                     window.show_all()
                     entered, release = threading.Event(), threading.Event()
                     workers, handles = [], []
                     identity, save = transfer.destination_identity, transfer.save
                     before = len([r for r in peer.requests if "/attachments/" in r[0]])
+                    def shutdown(_application=None):
+                        scheme.close()
+                        application.quit()
+                    def stopped_worker():
+                        # Observe shutdown before dispatching any queued GTK idle.
+                        release.set()
+                        worker = scheme.attachment_saves.worker
+                        worker.join(2)
+                        self.assertFalse(worker.daemon)
+                        self.assertFalse(worker.is_alive(), "Save worker must end after GTK quits without another callback")
+                        for fd in handles:
+                            with self.assertRaises(OSError, msg="snapshot folder must close before GTK resumes"):
+                                os.fstat(fd)
+                        self.assertEqual(len([r for r in peer.requests if "/attachments/" in r[0]]), before)
+                        self.assertEqual(destination.read_bytes(), b"consented")
+                        self.assertFalse(list(folder.glob(".happyranch-save-*.part")))
                     def evaluate(source):
                         values = []
                         def done(view, result, _data):
@@ -560,6 +583,11 @@ class GTKTests(unittest.TestCase):
                             self.assertTrue(release.wait(4))
                         return result
                     def saving(*args, **kwargs):
+                        if kind == "answerClose":
+                            # Hold the accepted transfer before any GET so close
+                            # can retire it even if the worker wins scheduling.
+                            entered.set()
+                            self.assertTrue(release.wait(4))
                         if moment == "afterAnswer":
                             mutate()
                         return save(*args, **kwargs)
@@ -568,6 +596,28 @@ class GTKTests(unittest.TestCase):
                         self.pump(lambda: scheme.bridge_token is not None)
                         with patch.object(transfer, "destination_identity", snapshot), patch.object(transfer, "save", saving):
                             dialog = start(1, destination)
+                            if moment == "newDecision":
+                                # Retire during construction, before selected stores
+                                # its newer Event. The worker's entry check must
+                                # reject cancellation instead of waiting on it.
+                                event = threading.Event
+                                newer = []
+                                def retiring_event():
+                                    decision = event()
+                                    if not newer:
+                                        newer.append(decision)
+                                        shutdown()
+                                    return decision
+                                def select_and_quit(_application):
+                                    with patch.object(threading, "Event", retiring_event):
+                                        dialog.response(Gtk.ResponseType.ACCEPT)
+                                application.connect("activate", select_and_quit)
+                                self.assertEqual(application.run([]), 0)
+                                self.assertIs(scheme.attachment_saves.active["decision"], newer[0])
+                                self.assertFalse(newer[0].is_set())
+                                self.assertFalse(handles, "cancel before worker entry must not open a folder")
+                                stopped_worker()
+                                continue
                             began = time.monotonic()
                             # A response directly exercises the shipping GTK signal;
                             # built-in GTK overwrite confirmation is separately checked.
@@ -585,12 +635,28 @@ class GTKTests(unittest.TestCase):
                                     mutate()
                                 if kind not in ("cancel", "target", "navigate", "local", "close"):
                                     release.set()
-                            if kind in ("cancel", "target", "navigate", "local", "close"):
+                            if kind in ("cancel", "target", "navigate", "local", "close", "cancelClose", "answerClose", "closeAnswer"):
                                 if moment == "question":
                                     self.pump(lambda: getattr(scheme.attachment_saves, "question", None) is not None
                                               or scheme.attachment_saves.active is None)
                                     self.assertIsNotNone(getattr(scheme.attachment_saves, "question", None), "native question precedes every overwrite")
                                     self.assertEqual(len([r for r in peer.requests if "/attachments/" in r[0]]), before)
+                                if closing:
+                                    if kind == "cancelClose":
+                                        evaluate("await happyranchConnection.call('attachment.cancelSave','{\"version\":1,\"requestId\":\"00000000-0000-0000-0000-000000000001\"}');return null;")
+                                    question = scheme.attachment_saves.question
+                                    def close_and_quit(_application):
+                                        if kind == "answerClose":
+                                            question.response(Gtk.ResponseType.ACCEPT)
+                                        scheme.close()
+                                        if kind == "closeAnswer":
+                                            question.response(Gtk.ResponseType.ACCEPT)
+                                        application.quit()
+                                    application.connect("activate", close_and_quit)
+                                    self.assertEqual(application.run([]), 0)
+                                    self.assertTrue(handles, "question/blocked snapshot must own an actual folder")
+                                    stopped_worker()
+                                    continue
                                 if kind == "cancel":
                                     evaluate("await happyranchConnection.call('attachment.cancelSave','{\"version\":1,\"requestId\":\"00000000-0000-0000-0000-000000000001\"}');return null;")
                                 elif kind == "target":
@@ -619,6 +685,16 @@ class GTKTests(unittest.TestCase):
                                     self.assertTrue(workers[0].is_alive())
                                     self.assertEqual(evaluate("return results[0].result;"), "saved")
                                     self.assertEqual((chosen / "later.bin").read_bytes(), peer.data)
+                                if kind == "navigate" and moment == "question":
+                                    scheme.view.load_uri(native.ORIGIN + "/?new-document")
+                                    self.pump(lambda: scheme.bridge_token is not None)
+                                    later = start(2, chosen / "after-navigation.bin")
+                                    later.response(Gtk.ResponseType.ACCEPT)
+                                    self.pump(lambda: scheme.attachment_saves.active is None)
+                                    workers.append(scheme.attachment_saves.worker)
+                                    self.assertEqual(evaluate("return results[0].result;"), "saved")
+                                    self.assertEqual((chosen / "after-navigation.bin").read_bytes(), peer.data)
+                                    self.assertEqual(destination.read_bytes(), b"consented")
                                 release.set()
                                 continue
                             if kind == "freeArrival":
@@ -682,6 +758,10 @@ class GTKTests(unittest.TestCase):
                     finally:
                         release.set()
                         scheme.close()
+                        # Explicit recovery only after the shutdown assertions:
+                        # the old-production red proof must not strand Python.
+                        if scheme.attachment_saves.active is not None:
+                            scheme.attachment_saves.active["decision"].set()
                         if scheme.attachment_saves.worker is not None:
                             workers.append(scheme.attachment_saves.worker)
                         for worker in workers:
