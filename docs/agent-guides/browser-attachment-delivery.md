@@ -22,8 +22,10 @@ No screen uses this yet; the attachment viewer keeps its existing Blob path unti
   worker cannot show an old app. It is registered on first use, never at startup and never in a
   desktop shell.
 - **Server.** The daemon never serves that path: `web_static.py` answers 404, not the app page.
-  Download navigates a hidden sandboxed frame, so a refusal cannot replace the app. Browser pages
-  carry no CSP, so no `worker-src` is needed; the shells' own CSP is unchanged.
+  Download navigates a hidden sandboxed frame, so a refusal cannot replace the app. (The Vite dev
+  server answers unknown paths with its index page; the frame cannot run it and the page reports
+  `not_intercepted`.) Browser pages carry no CSP, so no `worker-src` is needed; the shells' own
+  CSP is unchanged.
 - **Custody.** Registrations live in worker memory only. The worker asks the live owning page for
   the existing bearer before each daemon request; every daemon access check still runs.
 - **Address.** The key is 256 random bits. It is local dispatch, not a credential.

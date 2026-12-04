@@ -39,9 +39,9 @@ const { build } = await import(join(WEB, 'node_modules/esbuild/lib/main.js'));
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const MIB = 1024 * 1024;
 
-const bundle = (await build({
+const bundled = (await build({
   entryPoints: [join(WEB, 'src/lib/attachmentTransport.ts')], bundle: true, format: 'esm', write: false, logLevel: 'error',
-})).outputFiles[0].contents;
+})).outputFiles[0].text;
 const workerSource = readFileSync(join(WEB, 'public/attachment-stream-worker.js'), 'utf8');
 
 /** Each entry is one credible regression; the replaced text must exist. */
@@ -55,7 +55,15 @@ const MUTATIONS = {
   'short-is-finished': ["if (count !== expected) throw new Refusal('closed_early');", ''],
   'no-slice-check': ["const problem = res.headers.get('ETag')", "const problem = false && res.headers.get('ETag')"],
   'no-busy-retry': ['busy < BUSY_DELAYS_MS.length', 'false'],
-  'endless-busy': ['busy < BUSY_DELAYS_MS.length', 'true'],
+  'no-refresh': ["if (res.status === 401 && !refreshed)", 'if (false)'],
+  'ignore-retire': ["reply({ known: retire((reg) => reg.owner === owner && reg.key === data.key) });", 'reply({ known: true });'],
+  // Any failure after the start looks like a normal end of file.
+  'failure-is-end': ["        end(response, reasonOf(error));\n        return;", '        finish(response);\n        controller.close();\n        return;'],
+  'silent-media': ["void tell(reg, { state: 'error', reason });", ''],
+  'no-range': ["? request.headers.get('Range') : null;", '? null : null;'],
+  'ascii-name': ["; filename*=UTF-8''${encoded}`", '`'],
+  // In the page's module, not the worker.
+  'page:trust-any-origin': ['if (!globalThis.isSecureContext)', 'if (false)'],
   'no-ping': ["if (owner) owner.postMessage({ tag: TAG, kind: 'ping' });", 'if (owner) return;'],
   'no-reregister': ['if (!reg && KEY.test(key)', 'if (false && KEY.test(key)'],
   'whole-range': ['const last = Math.min(response.position + response.next - 1, response.end);', 'const last = response.end;'],
@@ -63,12 +71,14 @@ const MUTATIONS = {
   'accept-200': ['if (res.status === 206 || (reg.size', 'if (res.status === 200) return checkedBody(response, res, start, last);\n    if (res.status === 206 || (reg.size'],
   'any-source': ['&& typeof reg.path === \'string\' && SOURCE.test(reg.path)\n', ''],
 };
-function mutated(source) {
-  if (!mutation) return source;
+function mutated(source, page = false) {
+  if (!mutation || page !== mutation.startsWith('page:')) return source;
   const [from, to] = MUTATIONS[mutation];
   if (!source.includes(from)) throw new Error(`mutation ${mutation} does not apply`);
   return source.replace(from, to);
 }
+
+const bundle = mutated(bundled, true);
 
 // ---------------------------------------------------------------- proxy
 
@@ -1106,7 +1116,7 @@ try {
     console.log(`${browserName} ${name}: ${receipt.cases[name].result} ${receipt.cases[name].error ?? ''}`);
   }
 } finally {
-  writeFileSync(join(out, `${browserName}-${arg('group', 'main')}${mutation ? `-mutant-${mutation}` : ''}.json`), `${JSON.stringify(receipt, null, 1)}\n`);
+  writeFileSync(join(out, `${browserName}-${arg('group', 'main')}${mutation ? `-mutant-${mutation.replace(':', '-')}` : ''}.json`), `${JSON.stringify(receipt, null, 1)}\n`);
   await Promise.race([app?.close(), sleep(5000)]);
   for (const child of children) {
     try { process.kill(-child.pid, 'SIGKILL'); } catch { /* Already gone. */ }
