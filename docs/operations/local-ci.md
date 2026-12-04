@@ -122,6 +122,21 @@ carrier repeat keeps unchanged main's 409 and exact storage. Source questions,
 the history allowance and the full 2B inventory remain separate work. Run the
 complete final selector union and local CI through the durable jobs contract.
 
+The same venue supports `--pr2-run=allowance-interrupt`: it interrupts the real
+candidate event INSERT through the existing SQL and deadline guards and checks
+that the original exception, whole rollback and later fitting acceptance survive.
+`--pr2-run=allowance-history3` checks a short history before the full durable-job
+`--pr2-run=allowance-history` measurement. The latter uses legal authored limits
+up to64 visits, includes retry/rebrief recovery, and measures hold and covered
+Held/Running cancellation deltas at3,6,16 and the largest reachable prefix. An
+unchanged meter may end the history earlier; that is recorded explicitly.
+`--pr2-run=allowance-visits-2k`, `allowance-visits-20k`, `allowance-visits-200k`
+and `allowance-visits-max` record the D27 visit boundary with one unfinished run;
+`allowance-visits-2k-three` and `allowance-visits-20k-three` retain three unfinished
+runs. These are measurements with the product constants, not threshold tuning
+or a claim of flat cost. They reuse the private schema fixture and synthetic
+native closure inputs; no provider or host launch is involved.
+
 ## Focused OpenCode v2 transport
 
 ```bash

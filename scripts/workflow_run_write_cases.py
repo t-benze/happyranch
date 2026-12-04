@@ -915,7 +915,13 @@ def _source_forty(ns: dict[str, Any]) -> None:
 
 
 def run_write_cases(ns: dict[str, Any], selected: str) -> None:
-    if selected.startswith('allowance-'):
+    if selected.startswith('allowance-visits-'):
+        from scripts.workflow_history_evidence_cases import run_visit_case
+        run_visit_case(ns, selected)
+    elif selected in ('allowance-history3', 'allowance-history'):
+        from scripts.workflow_history_evidence_cases import run_history_cases
+        run_history_cases(ns, selected)
+    elif selected.startswith('allowance-'):
         from scripts.workflow_history_allowance_cases import run_allowance_cases
         run_allowance_cases(ns, selected)
     elif selected.startswith('admission-'):
