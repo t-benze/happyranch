@@ -5,10 +5,13 @@ See docs/agent-guides/contracts/thread-file-uploads.md for caller ownership.
 from __future__ import annotations
 
 import fcntl
+import heapq
+import itertools
 import json
 import os
 import sqlite3
 import stat
+import sys
 import threading
 import time
 from contextlib import ExitStack, contextmanager
@@ -155,9 +158,9 @@ class LegacyWriterCustody:
         self.recorded = recorded
 
     def close(self) -> None:
-        if self._fd is not None:
-            os.close(self._fd)
-            self._fd = None
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            os.close(fd)
 
 
 class CapacityRefusal(UploadError):
@@ -264,7 +267,13 @@ class ThreadFileCapacity:
                     self._local.fenced = False
                     fcntl.flock(fd, fcntl.LOCK_UN)
             finally:
-                os.close(fd)
+                try:
+                    os.close(fd)
+                except OSError:
+                    # Unlock already completed. A lock-file close error says
+                    # nothing about data committed by the caller; never turn
+                    # that COMMIT into an apparent transaction failure or retry.
+                    pass
 
     def _writers_file(self) -> int:
         fd = os.open(self._writers_path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
@@ -369,21 +378,31 @@ class ThreadFileCapacity:
         # is ALWAYS added separately, never discounted by this union. Release
         # preserves observations and invalidates any colliding epoch.
         epoch = inventory["epoch"]
-        objects = {(device, inode): size for device, inode, size in conn.execute(
+        objects = conn.execute(
             "SELECT device,inode,materialized_bytes FROM thread_file_usage_v1 "
-            "WHERE kind='object' AND epoch=?", (epoch,))}
+            "WHERE kind='object' AND epoch=? ORDER BY device,inode", (epoch,))
         unknown = reserved = 0
-        for device, inode, materialized, held, outstanding in conn.execute(
-                "SELECT device,inode,materialized_bytes,held_bytes,reserved_bytes "
-                "FROM thread_file_usage_v1 WHERE kind='reservation' AND released=0"):
-            used = max(materialized, held)
-            reserved += outstanding
-            if device is None or inode is None:
-                unknown += used
-            else:
-                key = (device, inode)
-                objects[key] = max(objects.get(key, 0), used)
-        return unknown + sum(objects.values()), reserved
+
+        def allocations() -> Iterator[tuple[int, int, int]]:
+            nonlocal unknown, reserved
+            for device, inode, materialized, held, outstanding in conn.execute(
+                    "SELECT device,inode,materialized_bytes,held_bytes,reserved_bytes "
+                    "FROM thread_file_usage_v1 WHERE kind='reservation' AND released=0 ORDER BY device,inode"):
+                used = max(materialized, held)
+                reserved += outstanding
+                if device is None or inode is None:
+                    unknown += used
+                else:
+                    yield device, inode, used
+
+        # Both cursors use partial identity indexes. Keep only one group at a
+        # time: a body must not allocate a 100,000-object inventory dictionary.
+        def key(row: Any) -> tuple[int, int]:
+            return row[0], row[1]
+
+        used = sum(max(row[2] for row in group) for _, group in itertools.groupby(
+            heapq.merge(objects, allocations(), key=key), key=key))
+        return unknown + used, reserved
 
     def _disk(self, conn: sqlite3.Connection, floor: int, incoming: int = 0,
               incoming_inodes: int = 0) -> None:
@@ -440,6 +459,27 @@ class ThreadFileCapacity:
                 *, protocol: bool, operation_id: str | None = None) -> CapacityResult:
         """Own short transaction; durable before the caller creates any file."""
         _integer(requested_bytes)
+        if (type(protocol) is not bool or not isinstance(usage_id, str) or not usage_id
+                or usage_id.startswith(("@", "scan:")) or len(usage_id) > 200):
+            raise UploadError(UploadCode.INVALID_REQUEST)
+        # Legacy custody is deliberately outside the configured writer interval.
+        if not protocol and (configuration.private_thread_storage is None
+                             or configuration.private_thread_free_disk_floor_bytes is None):
+            return CapacityResult(False, custody=self._legacy_custody())
+        with self._write() as conn:
+            return self.reserve_in(conn, usage_id, requested_bytes, configuration,
+                                   protocol=protocol, operation_id=operation_id)
+
+    def reserve_in(self, conn: sqlite3.Connection, usage_id: str, requested_bytes: int,
+                   configuration: UploadConfiguration, *, protocol: bool,
+                   operation_id: str | None = None) -> CapacityResult:
+        """Reserve in the caller's fenced transaction, atomically with its owner.
+
+        Never starts, commits or rolls back. Caller rolls back ALL work on error.
+        Configured writers only; the public reserve wrapper owns legacy custody.
+        """
+        self._caller(conn)
+        _integer(requested_bytes)
         if type(protocol) is not bool or not isinstance(usage_id, str):
             raise UploadError(UploadCode.INVALID_REQUEST)
         if not usage_id or usage_id.startswith("@") or usage_id.startswith("scan:") or len(usage_id) > 200:
@@ -449,40 +489,57 @@ class ThreadFileCapacity:
         if protocol:
             configuration.require_begin()
         if policy is None or floor is None:
-            return CapacityResult(False, custody=self._legacy_custody())
+            raise UploadError(UploadCode.UNCONFIGURED)
         request = _json([requested_bytes, operation_id, protocol])
-        try:
-            with self._write() as conn:
-                existing = conn.execute("SELECT reserve_json FROM thread_file_usage_v1 WHERE usage_id=?",
-                                        (usage_id,)).fetchone()
-                if existing is not None:
-                    if existing[0] != request:
-                        raise UploadError(UploadCode.CONFLICT)
-                    used, reserved = self._totals(conn)
-                    return CapacityResult(True, used + reserved >= policy.warning_bytes,
-                                          used, reserved, requested_bytes)
-                used, reserved = self._totals(conn)
-                if (used + reserved + requested_bytes > policy.limit_bytes
-                        and (policy.over_limit_policy == "refuse_all_new_files"
-                             or requested_bytes > SMALL_FILE_BYTES)):
-                    raise CapacityRefusal(used, reserved, requested_bytes, policy.limit_bytes)
-                block = os.statvfs(self.org_root).f_frsize
-                if block <= 0:
-                    raise UploadError(UploadCode.DISK_UNAVAILABLE)
-                budget = self.disk_budget(requested_bytes, block)
-                _integer(budget)
-                self._disk(conn, floor, budget, 1)
-                conn.execute("INSERT INTO thread_file_usage_v1 "
-                             "(usage_id,kind,epoch,operation_id,reserved_bytes,materialized_bytes,held_bytes,"
-                             "requested_bytes,disk_reserved_bytes,initial_disk_bytes,inode_reserved,disk_floor_bytes,reserve_json,"
-                             "complete,released,updated_at) VALUES (?,'reservation',0,?,?,0,0,?,?,?,?,?,?,0,0,?)",
-                             (usage_id, operation_id, requested_bytes, requested_bytes, budget, budget,
-                              1, floor, request, time.time()))
-                self._generation(conn, advance=True)
-                return CapacityResult(True, used + reserved + requested_bytes >= policy.warning_bytes,
-                                      used, reserved + requested_bytes, requested_bytes)
-        except (OSError, sqlite3.Error):
-            raise UploadError(UploadCode.USAGE_UNAVAILABLE) from None
+        existing = conn.execute("SELECT reserve_json FROM thread_file_usage_v1 WHERE usage_id=?",
+                                (usage_id,)).fetchone()
+        if existing is not None:
+            if existing[0] != request:
+                raise UploadError(UploadCode.CONFLICT)
+            used, reserved = self._totals(conn)
+            return CapacityResult(True, used + reserved >= policy.warning_bytes,
+                                  used, reserved, requested_bytes)
+        admission, budget = self._admission(conn, requested_bytes, configuration)
+        used, reserved = admission.used_bytes, admission.reserved_bytes
+        conn.execute("INSERT INTO thread_file_usage_v1 "
+                     "(usage_id,kind,epoch,operation_id,reserved_bytes,materialized_bytes,held_bytes,"
+                     "requested_bytes,disk_reserved_bytes,initial_disk_bytes,inode_reserved,disk_floor_bytes,reserve_json,"
+                     "complete,released,updated_at) VALUES (?,'reservation',0,?,?,0,0,?,?,?,?,?,?,0,0,?)",
+                     (usage_id, operation_id, requested_bytes, requested_bytes, budget, budget,
+                      1, floor, request, time.time()))
+        self._generation(conn, advance=True)
+        return CapacityResult(True, used + reserved + requested_bytes >= policy.warning_bytes,
+                              used, reserved + requested_bytes, requested_bytes)
+
+    def preflight(self, requested_bytes: int, configuration: UploadConfiguration) -> CapacityResult:
+        """Content-free settings/usage/floor gate before snapshot or row allocation.
+
+        Does not walk files or reserve. reserve_in repeats these checks at COMMIT.
+        """
+        _integer(requested_bytes)
+        configuration.require_begin()
+        with self.fenced(), self.db._lock:
+            return self._admission(self.db._conn, requested_bytes, configuration)[0]
+
+    def _admission(self, conn: sqlite3.Connection, requested_bytes: int,
+                   configuration: UploadConfiguration) -> tuple[CapacityResult, int]:
+        policy = configuration.private_thread_storage
+        floor = configuration.private_thread_free_disk_floor_bytes
+        if policy is None or floor is None:
+            raise UploadError(UploadCode.UNCONFIGURED)
+        used, reserved = self._totals(conn)
+        if (used + reserved + requested_bytes > policy.limit_bytes
+                and (policy.over_limit_policy == "refuse_all_new_files"
+                     or requested_bytes > SMALL_FILE_BYTES)):
+            raise CapacityRefusal(used, reserved, requested_bytes, policy.limit_bytes)
+        block = os.statvfs(self.org_root).f_frsize
+        if block <= 0:
+            raise UploadError(UploadCode.DISK_UNAVAILABLE)
+        budget = self.disk_budget(requested_bytes, block)
+        _integer(budget)
+        self._disk(conn, floor, budget, 1)
+        return CapacityResult(True, used + reserved + requested_bytes >= policy.warning_bytes,
+                              used, reserved, requested_bytes), budget
 
     def usage(self, configuration: UploadConfiguration) -> CapacityResult:
         """Selection/status warning; large-upload switch does not gate this read."""
@@ -562,32 +619,38 @@ class ThreadFileCapacity:
     def release(self, usage_id: str, *, proof: AbsenceProof | None) -> None:
         """Own transaction. None/uncertain proof holds all remaining accounting."""
         with self._write() as conn:
-            row = self._row(conn, usage_id)
-            if row["kind"] != "reservation":
+            self.release_in(conn, usage_id, proof=proof)
+
+    def release_in(self, conn: sqlite3.Connection, usage_id: str,
+                   *, proof: AbsenceProof | None) -> None:
+        """Settle in the caller's fenced transaction with its terminal receipt."""
+        self._caller(conn)
+        row = self._row(conn, usage_id)
+        if row["kind"] != "reservation":
+            raise UploadError(UploadCode.CONFLICT)
+        receipt = _json(asdict(proof)) if proof is not None else None
+        if row["released"]:
+            if receipt != row["release_json"]:
                 raise UploadError(UploadCode.CONFLICT)
-            receipt = _json(asdict(proof)) if proof is not None else None
-            if row["released"]:
-                if receipt != row["release_json"]:
-                    raise UploadError(UploadCode.CONFLICT)
-                return
-            certain = (proof is not None and proof.usage_id == usage_id
-                       and proof.device == row["device"] and proof.inode == row["inode"]
-                       and proof.materialized_bytes == row["materialized_bytes"]
-                       and proof.all_paths_absent is True and proof.no_writer is True
-                       and proof.no_references is True)
-            if not certain:
-                conn.execute("UPDATE thread_file_usage_v1 SET settlement='held',"
-                             "held_bytes=max(held_bytes,materialized_bytes) WHERE usage_id=?", (usage_id,))
-            else:
-                conn.execute("UPDATE thread_file_usage_v1 SET released=1,settlement='released',"
-                             "reserved_bytes=0,materialized_bytes=0,held_bytes=0,disk_reserved_bytes=0,"
-                             "inode_reserved=0,release_json=? WHERE usage_id=?", (receipt, usage_id))
-                if conn.execute("SELECT 1 FROM thread_file_usage_v1 WHERE kind='object' AND device=? AND inode=?",
-                                (row["device"], row["inode"])).fetchone():
-                    # Never delete an observation on a reusable inode number.
-                    # A rescan handles both our deleted file and a new occupant.
-                    conn.execute("UPDATE thread_file_usage_v1 SET complete=0 WHERE usage_id='@inventory'")
-            self._generation(conn, advance=True)
+            return
+        certain = (proof is not None and proof.usage_id == usage_id
+                   and proof.device == row["device"] and proof.inode == row["inode"]
+                   and proof.materialized_bytes == row["materialized_bytes"]
+                   and proof.all_paths_absent is True and proof.no_writer is True
+                   and proof.no_references is True)
+        if not certain:
+            conn.execute("UPDATE thread_file_usage_v1 SET settlement='held',"
+                         "held_bytes=max(held_bytes,materialized_bytes) WHERE usage_id=?", (usage_id,))
+        else:
+            conn.execute("UPDATE thread_file_usage_v1 SET released=1,settlement='released',"
+                         "reserved_bytes=0,materialized_bytes=0,held_bytes=0,disk_reserved_bytes=0,"
+                         "inode_reserved=0,release_json=? WHERE usage_id=?", (receipt, usage_id))
+            if conn.execute("SELECT 1 FROM thread_file_usage_v1 WHERE kind='object' AND device=? AND inode=?",
+                            (row["device"], row["inode"])).fetchone():
+                # Never delete an observation on a reusable inode number.
+                # A rescan handles both our deleted file and a new occupant.
+                conn.execute("UPDATE thread_file_usage_v1 SET complete=0 WHERE usage_id='@inventory'")
+        self._generation(conn, advance=True)
 
     @contextmanager
     def _directory(self, relative: str) -> Iterator[int]:
@@ -597,11 +660,18 @@ class ThreadFileCapacity:
         try:
             for part in parts:
                 child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                os.close(fd)
-                fd = child
+                parent, fd = fd, child
+                os.close(parent)
             yield fd
         finally:
-            os.close(fd)
+            # If parent close failed, fd already owns the child. Preserve the
+            # first error while still closing that child, never the parent twice.
+            unwinding = sys.exc_info()[0] is not None
+            try:
+                os.close(fd)
+            except OSError:
+                if not unwinding:
+                    raise
 
     def _observe(self, relative: str) -> os.stat_result:
         if relative == "":
