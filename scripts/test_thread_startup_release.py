@@ -4922,6 +4922,36 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
             for sample in measured[1:]:
                 self.assertEqual(measured[0][key], sample[key], key + ' must not grow with prior visits/history/journal')
 
+    async def test_history_allowance_cannot_gate_original_proofs(self) -> None:
+        from scripts.workflow_history_allowance_cases import _meter
+        from runtime.workflows.sequential_proof import terminal_proof, outer_proof
+        callback = json.dumps(dict(format='workflow-sequential-callback@2', outcome='done',
+            content_base64='eyJ4IjoxfQ==', findings=[]), sort_keys=True, separators=(',', ':'))
+        calls = []
+        def proof(name: str, writer: Any, *args: Any, **kwargs: Any) -> Any:
+            with _meter(1), patch('runtime.workflows.sequential_history_allowance.require_room',
+                    side_effect=AssertionError('original proof consulted history allowance')):
+                result = writer(*args, **kwargs)
+            calls.append(name)
+            return result
+        def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+            if phase == 'before':
+                stack.enter_context(patch('runtime.workflows.sequential_proof.terminal_proof',
+                    side_effect=lambda *a, **kw: proof('terminal', terminal_proof, *a, **kw)))
+                stack.enter_context(patch('runtime.workflows.sequential_proof.outer_proof',
+                    side_effect=lambda *a, **kw: proof('outer', outer_proof, *a, **kw)))
+        result = await self.scenario(workflow=True, visit_fault=False, visit_producer=True,
+            visit_callback=callback, visit_inspect=inspect)
+        self.assertEqual(calls, ['terminal', 'outer'])
+        self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+        self.assertEqual(result.hook_errors, [])
+        self.assertEqual(result.producer_errors, [])
+        self.assertEqual(result.visit_errors, [])
+        self.assertEqual(result.callbacks, [True])
+        columns = result.visit_after['columns']['workflow_seq_runs']
+        run = dict(zip(columns, result.visit_after['workflow_seq_runs'][0], strict=True))
+        self.assertEqual((run['state'], run['terminal_outcome']), ('finished', 'completed'))
+
     async def test_refusal_diagnostics_preserve_handling_and_detail(self) -> None:
         """Actual original tail + sweep + ASGI detail, with safe temporary diagnostics."""
         import asyncio

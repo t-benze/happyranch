@@ -6020,3 +6020,13 @@ then replay, projection, source receive/consume and cancel with an unaffected
 sibling. `allowance-prepared` keeps a real private native preparation outstanding
 and refuses both a second queue owner and a false pristine hold. No backend
 probe or launch occurs. These extend the same private schema venue.
+
+PR2 outcome evidence adds `--pr2-run=allowance-race` (two synchronized workers,
+twice), `allowance-states` (Held immediate cancellation, Running fence and finish,
+exact prior dependency retention plus bounded delta, later source redelivery and
+consumption, unaffected sibling), and the existing standalone native fixture:
+`uv run --frozen --python 3.14 python -B -m unittest scripts.test_thread_startup_release.NativeTerminalSettlementTests.test_history_allowance_cannot_gate_original_proofs -v`.
+The native test fakes backend observations using the established fixture; it
+never runs a real probe or launch. Acceptance rollback observes the actual
+mounted dispatcher's queue/owners, outbox and rows, and primes a real shared
+journal copy which must be invalidated and recharged after rollback.

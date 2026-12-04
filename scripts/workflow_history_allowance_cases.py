@@ -23,12 +23,25 @@ def _meter(mebibytes: int) -> Iterator[None]:
         yield
 
 
-def _accept(ns: dict[str, Any], f: Any) -> str | None:
-    from runtime.workflows.sequential_dispatch import SequentialDispatcher
+def _accept(ns: dict[str, Any], f: Any, *, check_rollback_cache: bool = False) -> str | None:
     capture = f.org.workflow_authority.capture_admission()
     with f.org.workflow_authority.admission_writer(capture) as conn:
-        return SequentialDispatcher(f.org)._accept_generic_uncommitted(conn,
-            run_id=f.ids.run_id, visit_id=f.ids.visit_id, capture=capture)
+        if not check_rollback_cache:
+            return f.dispatcher._accept_generic_uncommitted(conn,
+                run_id=f.ids.run_id, visit_id=f.ids.visit_id, capture=capture)
+        from runtime.workflows.sequential_history import _sql_budget
+        from runtime.infrastructure.task_pause_journal import enable_journal_sharing, read_journal
+        meter = _ReadBudget()
+        with _sql_budget(conn, meter):
+            enable_journal_sharing(conn)
+            original = read_journal(conn, 's5-parent', meter)
+            assert original is not None
+            opening = meter.consumed
+            result = f.dispatcher._accept_generic_uncommitted(conn,
+                run_id=f.ids.run_id, visit_id=f.ids.visit_id, capture=capture)
+            assert read_journal(conn, 's5-parent', meter) == original
+            assert meter.consumed - opening >= 24 * len(original[0].encode()), 'abandoned journal copy survived rollback'
+            return result
 
 
 def _cancel(ns: dict[str, Any], f: Any) -> None:
@@ -41,9 +54,9 @@ def _cancel(ns: dict[str, Any], f: Any) -> None:
     assert ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['terminal_outcome'] == 'cancelled'
 
 
-def _prepare_result(ns: dict[str, Any], f: Any) -> None:
+def _prepare_result(ns: dict[str, Any], f: Any, *, count: int = 1) -> None:
     from scripts.workflow_run_baseline import _batch
-    _batch(ns, f, 'allowance-target')
+    _batch(ns, f, 'allowance-target', count=count)
     ns['s5release'](f)
     ns['s4closed'](f, f.ids.visit_id, summary=ns['s4bsummary'](), terminal='success')
     f.conn.execute('UPDATE task_results SET confidence_score=80 WHERE confidence_score IS NULL')
@@ -85,19 +98,23 @@ def _start(ns: dict[str, Any]) -> None:
 
 def _acceptance(ns: dict[str, Any]) -> None:
     from runtime.workflows.sequential_history import read_sequential_history
-    from runtime.workflows.sequential_dispatch import SequentialDispatcher
     with ns['s5fixture'](admitted=False, recoveries=2) as f:
         _prepare_result(ns, f)
         assert _accept(ns, f), 'fitting acceptance advances'
         assert ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['progress'] == 'queued'
     with ns['s5fixture'](admitted=False, recoveries=2) as f:
         _prepare_result(ns, f)
+        with f.db._task_pause_store.writer(f.source.id) as (root, row):
+            if row is None:
+                f.db._task_pause_store.ensure_uncommitted(root['id'])
         native = [tuple(row) for row in f.conn.execute('SELECT * FROM task_results ORDER BY id')]
         proofs = [tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id')]
         tasks = [row[0] for row in f.conn.execute('SELECT id FROM tasks ORDER BY id')]
         owners = dict(getattr(f.db, '_task_pause_store', None)._live) if getattr(f.db, '_task_pause_store', None) else {}
+        queue = tuple(f.queue._queue._queue)
+        outbox = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_outbox ORDER BY id'))
         with _meter(25):
-            assert _accept(ns, f) is None
+            assert _accept(ns, f, check_rollback_cache=True) is None
             run = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)
             assert run['state'] == 'held' and run['event_count'] == 2 and run['visit_count'] == 1
             event = ns['s4row'](f, 'workflow_seq_events', run['held_event_id'])
@@ -110,7 +127,9 @@ def _acceptance(ns: dict[str, Any]) -> None:
             assert [tuple(row) for row in f.conn.execute('SELECT * FROM task_results ORDER BY id')] == native
             assert [tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id')] == proofs
             assert (dict(getattr(f.db, '_task_pause_store', None)._live) if getattr(f.db, '_task_pause_store', None) else {}) == owners
-            assert not SequentialDispatcher(f.org)._queue_live
+            assert not f.dispatcher._queue_live
+            assert tuple(f.queue._queue._queue) == queue
+            assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_outbox ORDER BY id')) == outbox
             assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
             # Original result remains unaccepted. The source still receives and
             # consumes the same-transaction wake on the smaller meter.
@@ -674,6 +693,8 @@ def _pristine(ns: dict[str, Any]) -> None:
 
 
 def _prepared(ns: dict[str, Any]) -> None:
+    import threading
+    from types import SimpleNamespace
     from scripts.workflow_run_baseline import _batch
     from scripts.workflow_run_write_cases import _refused
     from runtime.orchestrator.task_pause import TaskInvocation
@@ -699,12 +720,158 @@ def _prepared(ns: dict[str, Any]) -> None:
                         visit_id=f.ids.visit_id, expected_cas=run['cas'], compiled=f.compiled,
                         authority=f.org.workflow_authority, capture=capture, allowance_exhausted=True)
             _refused(forbidden_hold, 'workflow_seq_hold_pristine_native_pending')
+            # A genuine commit entry that loses to an already-terminal native
+            # context still has its original preparation; it is never pristine.
+            assert invocation.commit(SimpleNamespace(_lock=threading.RLock(), _terminal_reason='cancelled')) is False
+            assert invocation.commit_entered and not invocation.attempt_committed
+            _refused(lambda: f.dispatcher.queue_started(task.id), 'sequential_queue_unavailable')
+            _refused(forbidden_hold, 'workflow_seq_hold_pristine_native_pending')
+            # Missing durable custody cannot erase a still-live original. This
+            # is a corrupt private input, restored from the exact saved DB.
+            with sqlite3.connect(':memory:') as checkpoint:
+                f.conn.backup(checkpoint)
+                try:
+                    f.conn.execute("DELETE FROM task_pause_controls WHERE root_task_id='s5-parent'")
+                    f.conn.commit()
+                    orphan = tuple(f.conn.iterdump())
+                    assert f.dispatcher.queue_admission_allowed(task.id), 'must reach the live-original guard'
+                    _refused(lambda: f.dispatcher.queue_started(task.id), 'sequential_queue_unavailable')
+                    assert tuple(f.conn.iterdump()) == orphan
+                finally:
+                    checkpoint.backup(f.conn)
         assert tuple(f.conn.iterdump()) == before, 'prepared owner was converted to pristine hold'
         assert invocation.store._live[invocation.identity] is invocation and invocation.move_reservation is reservation
         assert f.db._task_pause_store.row_uncommitted('s5-parent')['journal'] == journal
     print('PASS prepared owner remains original and outstanding; no pristine hold or synthetic closure')
 
 
+def _race(ns: dict[str, Any]) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from scripts.workflow_run_baseline import _batch
+    from runtime.workflows.sequential_engine import SequentialRefusal
+    for iteration in range(2):
+        with ns['s5fixture'](admitted=False, recoveries=2) as f, _queue_loop(f):
+            _batch(ns, f, 'pristine-race')
+            ns['s5release'](f)
+            barrier, seen, lock = threading.Barrier(2), set(), threading.Lock()
+            real = f.dispatcher.queue_admission_allowed
+            def simultaneous(task: str, **kwargs: Any) -> bool:
+                result = real(task, **kwargs)
+                thread = threading.get_ident()
+                with lock:
+                    first = thread != f.org.orchestrator._main_loop._thread_id and thread not in seen
+                    seen.add(thread)
+                if first:
+                    assert result, 'both workers must observe the original queued visit'
+                    barrier.wait(5)
+                return result
+            def worker() -> Any:
+                try:
+                    return f.dispatcher.queue_started(f.ids.visit_task_id)
+                except SequentialRefusal as error:
+                    assert error.code == 'sequential_queue_unavailable'
+                    return 'lost_queue'
+            with _meter(25), patch.object(f.dispatcher, 'queue_admission_allowed', simultaneous), \
+                    patch.object(f.org.orchestrator, '_build_session_id', side_effect=AssertionError('race prepared losing visit')):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = [pool.submit(worker) for _ in range(2)]
+                    results = [future.result(15) for future in futures]
+            assert results.count('lost_queue') == 1 and sum(type(item) is dict for item in results) == 1
+            owner = next(item for item in results if type(item) is dict)
+            assert owner == dict(invocation=None, binding=None, history_allowance_hold=True)
+            f.dispatcher.queue_finished(f.ids.visit_task_id, owner)
+            assert f.conn.execute("SELECT count(*) FROM workflow_seq_events WHERE kind='held'").fetchone()[0] == 1
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 1
+            assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.ids.visit_task_id,)).fetchone()[0] == 0
+            assert not f.db._task_pause_store._live and not f.dispatcher._queue_live
+            _cancel(ns, f)
+            print('PASS two-worker pristine race', iteration, 'one hold, one wake, no preparation', flush=True)
+
+
+def _states(ns: dict[str, Any]) -> None:
+    from dataclasses import asdict
+    from scripts.workflow_run_baseline import _batch
+    from runtime.workflows.sequential_history_allowance import cancel_room
+    from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+    from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
+    for state in ('held', 'cancelling'):
+        with ns['s5fixture'](admitted=False, recoveries=2) as f:
+            if state == 'held':
+                _prepare_result(ns, f, count=2)
+                with _meter(25):
+                    assert _accept(ns, f) is None
+            else:
+                _batch(ns, f, 'allowance-cancelling', count=2)
+                ns['s5release'](f)
+                visit = ns['s4row'](f, 'workflow_seq_visits', f.ids.visit_id)
+                f.conn.execute("UPDATE workflow_seq_visits SET state='running',session_id='allowance-running' WHERE id=?", (visit['id'],))
+                f.conn.execute("UPDATE workflow_seq_runs SET progress='executing' WHERE id=?", (f.ids.run_id,))
+                f.conn.execute("UPDATE tasks SET status='in_progress',current_session_id='allowance-running' WHERE id=?", (visit['task_id'],))
+                f.conn.commit()
+            sibling = f.batch_ids[1].run_id
+            def sibling_rows() -> tuple:
+                return tuple(tuple(tuple(row) for row in f.conn.execute('SELECT * FROM ' + table + ' WHERE '
+                    + ('id' if table == 'workflow_seq_runs' else 'run_id') + '=?', (sibling,))) for table in (
+                        'workflow_seq_runs', 'workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_evidence',
+                        'workflow_seq_outputs', 'workflow_seq_controls', 'workflow_seq_node_counters'))
+            unaffected = sibling_rows()
+            data, opening = _sample(f)
+            room = cancel_room(data)
+            capture = f.org.workflow_authority.capture_admission()
+            # Cancel and finish must not even ask for allowance. Product reader
+            # limits still apply; this patch only detects an accidental gate.
+            with _meter(25), patch('runtime.workflows.sequential_history_allowance.require_room',
+                    side_effect=AssertionError('cancel checked allowance')):
+                with f.org.workflow_authority.admission_writer(capture) as conn:
+                    native_cancel_fence_uncommitted(conn, f.db, org_slug='scratch', run_id=f.ids.run_id,
+                        compiled=f.compiled, authority=f.org.workflow_authority, capture=capture,
+                        origin='founder_cancel', deadline=time.monotonic()+5)
+                if state == 'cancelling':
+                    fenced = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)
+                    assert fenced['progress'] == 'cancelling' and fenced['state'] == 'running'
+                    assert not f.conn.execute('SELECT 1 FROM workflow_seq_outputs').fetchone()
+                    ns['s4closed'](f, f.ids.visit_id, summary=ns['s4bsummary'](), terminal='success', preserve_session=True)
+                    proofs = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id'))
+                    with f.org.workflow_authority.admission_writer(capture) as conn:
+                        finish_cancel_and_wake_uncommitted(conn, f.db, org_slug='scratch', run=fenced,
+                            compiled=f.compiled, authority=f.org.workflow_authority, capture=capture)
+                    assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id')) == proofs
+            final, after = _sample(f)
+            assert final['workflow_seq_runs'][0]['terminal_outcome'] == 'cancelled'
+            allowed = {'workflow_seq_runs', 'workflow_seq_visits', 'workflow_seq_events', 'workflow_seq_evidence', 'workflow_seq_inbox'}
+            for table, rows in data.items():
+                if table in ('workflow_seq_runs', 'workflow_seq_visits'):
+                    continue
+                previous = {tuple(sorted(row.items())) for row in rows}
+                current = {tuple(sorted(row.items())) for row in final[table]}
+                assert previous <= current, (state, table, 'earlier dependency changed')
+                if table not in allowed:
+                    assert current == previous, (state, table, 'unallowed read-set delta')
+            expected = {'workflow_seq_events': 1 if state == 'held' else 2,
+                'workflow_seq_evidence': 0 if state == 'held' else 2, 'workflow_seq_inbox': 1}
+            for table, count in expected.items():
+                assert len(final[table]) - len(data[table]) == count, (state, table)
+            delta = {key: max(0, getattr(after, key) - getattr(opening, key)) for key in ('bytes', 'work', 'rows', 'sql')}
+            assert all(delta[key] <= getattr(room, key) for key in delta), (state, delta, room)
+            print('STATE_CANCEL_DELTA', json.dumps(dict(state=state, delta=delta, room=asdict(room))), flush=True)
+            assert sibling_rows() == unaffected
+            # Finished notification redelivery across later sessions cannot
+            # grow this run's cancellation selection or consult its allowance.
+            with _meter(1), patch('runtime.workflows.sequential_history_allowance.require_room',
+                    side_effect=AssertionError('source session checked allowance')):
+                ns['s5newsession'](f, state+'-redelivery-first')
+                page = ns['s5page'](f, state+'-redelivery-first', write=True)
+                ns['s5newsession'](f, state+'-redelivery-next')
+                again = ns['s5page'](f, state+'-redelivery-next', write=True)
+                assert page['notifications'] == again['notifications'] and page['notifications']
+                ns['s5consume'](f, state+'-redelivery-next', dict(action='workflow_wait'), lambda: dict(wait=True))
+            after_source, _ = _sample(f)
+            assert after_source == final, 'source redelivery/consumption entered run read set'
+            assert sibling_rows() == unaffected
+            print('PASS outcome', state, 'then finished redelivery/consume/decision; exact prior read set plus bounded delta; sibling unchanged', flush=True)
+
+
 def run_allowance_cases(ns: dict[str, Any], selected: str) -> None:
-    {'allowance-prepared': _prepared, 'allowance-pristine': _pristine, 'allowance-covered-boundary': _covered_boundary, 'allowance-layout': _layout, 'allowance-start-stop': _start_stop, 'allowance-start-boundary': _start_boundary, 'allowance-native': _native_allowance, 'allowance-start': _start, 'allowance-accept': _acceptance,
+    {'allowance-states': _states, 'allowance-race': _race, 'allowance-prepared': _prepared, 'allowance-pristine': _pristine, 'allowance-covered-boundary': _covered_boundary, 'allowance-layout': _layout, 'allowance-start-stop': _start_stop, 'allowance-start-boundary': _start_boundary, 'allowance-native': _native_allowance, 'allowance-start': _start, 'allowance-accept': _acceptance,
      'allowance-controls': _controls, 'allowance-room': _room_maxima, 'allowance-native-limit': _native_cancel_limit}[selected](ns)

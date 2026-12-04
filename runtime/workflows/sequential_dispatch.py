@@ -1000,6 +1000,7 @@ class SequentialDispatcher:
                     _check(self.queue_admission_allowed(task_id), 'sequential_queue_unavailable')
                     with self.org.db._lock:
                         _check(not self._queue_live.get(task_id), 'sequential_queue_unavailable')
+                        _check(not self.org.db._task_pause_store.live_for_task(task_id), 'sequential_queue_unavailable')
                     selected = read_write_history(conn, expected_org_slug=self.org.slug,
                         deadline=time.monotonic() + 5, run_ids=frozenset((run['id'],)), run_write=True)
                     if not selected.run_owned:
