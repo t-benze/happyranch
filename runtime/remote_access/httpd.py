@@ -5,7 +5,7 @@ Both the LAB-ONLY conformance adapter and the Supported-DIY customer-owned-
 network adapter run the SAME security-critical serving mechanics: parse the
 raw HTTP request into a ``RemoteRequest``, never log raw request lines,
 serve a gateway ``Decision`` (deny => 403 category-only JSON, or 503 for
-release verification refusal; allowed HTTP
+release verification refusal; guarded attachment overflow/busy => fixed 502/503; allowed HTTP
 => relayed loopback response; allowed SSE => tracked-stream pump that stops
 on revocation), and send only category-level JSON errors. Keeping one shared
 implementation avoids divergent copies of the serving path across providers.
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from runtime.remote_access.pairing import PinnedPairingManager
 
 from runtime.remote_access.models import Decision, Header, RemoteRequest
+from runtime.remote_access.attachment_reads import client_socket
 
 _DENY_STATUS = 403
 
@@ -148,11 +149,25 @@ def send_json(handler: BaseHTTPRequestHandler, status: int, payload: dict) -> No
 
 def serve_decision(handler: BaseHTTPRequestHandler, decision: Decision) -> None:
     """Serve one gateway ``Decision`` to the wire. Denials are 403 with the
-    stable category only (503 for release verification refusal); allowed HTTP relays the loopback response; allowed
+    stable category only (503 for release verification refusal, fixed 502/503
+    for attachment overflow/busy); allowed HTTP relays the loopback response; allowed
     SSE pumps the tracked stream until EOF/closure (fail closed on
     revocation — the sealed handle raises and the pump terminates)."""
     if not decision.allowed:
         category = decision.audit_category or "denied"
+        reason = decision.denied.reason if decision.denied else None
+        if reason in {"attachment_response_too_large", "attachment_reads_busy"}:
+            # Fixed bytes and no upstream headers, across every provider.
+            handler.close_connection = True
+            body = b'{"error":"' + reason.encode("ascii") + b'"}'
+            handler.send_response(502 if reason == "attachment_response_too_large" else 503)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            handler.wfile.write(body)
+            handler.wfile.flush()
+            return
         status = 503 if decision.denied and decision.denied.reason == "release_verification_refused" else _DENY_STATUS
         send_json(handler, status, {"error": category})
         return
@@ -170,6 +185,14 @@ def serve_decision(handler: BaseHTTPRequestHandler, decision: Decision) -> None:
         handler.wfile.flush()
         return
     if decision.stream is not None:
+        if getattr(decision.stream, "guarded_attachment", False):
+            try:
+                decision.stream.serve_response(handler)
+            except Exception:
+                handler.close_connection = True
+            finally:
+                decision.stream.close()
+            return
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream")
         handler.send_header("Connection", "close")
@@ -237,7 +260,11 @@ class BaseConnectorHandler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             send_json(self, 400, {"error": "bad_request"})
             return
-        self.serve_request(request, datetime.now(timezone.utc))
+        token = client_socket.set(self.connection)
+        try:
+            self.serve_request(request, datetime.now(timezone.utc))
+        finally:
+            client_socket.reset(token)
 
     def serve_request(self, request: RemoteRequest, now: datetime) -> None:
         raise NotImplementedError

@@ -1,5 +1,90 @@
 # Remote access and remote jobs contracts
 
+## Bounded attachment responses (THR-413 P1R)
+
+After the unchanged admission pipeline normalizes and allows a request, only
+ordinary HTTP GET responses on these exact byte routes use the attachment guard:
+`/api/v1/orgs/{slug}/threads/{thread_id}/attachments/{attachment_id}` and
+`/api/v1/orgs/{slug}/artifacts/{name}` (including nested artifact names).
+The shipped policy still denies artifact GET/list/upload and attachment HEAD;
+the matcher grants no access. No route-policy or tenant-isolation manifest
+digest change is needed. Other HTTP routes, SSE and WebSocket retain their
+existing behavior. This guard has no dependency on the P1 daemon implementation.
+
+The total upstream response head is limited to **65,536 bytes inclusive**:
+status line, all header lines and their terminating blank lines, including every
+interim 1xx response, share one counter. The limit is enforced while reading,
+before `http.client` accumulates or parses headers. Exactly 65,536 bytes passes;
+one additional byte closes upstream and uses the existing local-daemon-unavailable
+denial (HTTP **403** `{"error":"daemon_unavailable"}`), with no upstream headers
+or body delivered. This limit is the engineering manager's choice where the
+spec is silent. Body bytes are neither counted nor lost when the head ends.
+Ordinary 200/206/304 headers, including Content-Range, ETag and Content-Disposition
+with an encoded filename, retain their existing forwarding behavior. Other
+routes retain ordinary `http.client` parsing. Disconnect, revocation and stop
+interrupt stalled or dripping head reads through the existing exchange owner.
+
+The response body limit is **10,485,760 bytes inclusive**, on every status with
+a body, including 200, 206 and errors. A declared Content-Length above the limit
+is rejected before a payload read. Bodyless statuses (1xx, 204, 205, 304) ignore
+representation lengths. Otherwise counted reads stop at limit +1, including
+missing or falsely small lengths. Payload reads use `read1` in windows no larger
+than `min(65536, remaining_limit_plus_one)`, coalescing fragments in one bytearray;
+there is no payload readline, per-line list or full body join copy. Chunk sizes,
+CRLF delimiters and trailers are validated with bounded framing reads. The
+attachment-only final hop requests `Connection: close` and checks declared
+length against actual EOF; either a short or an extra body is daemon-unavailable,
+never a truncated success. A falsely small length whose actual body exceeds the
+cap is overflow. Successful responses preserve bytes, status (including 206),
+Content-Range, ETag and the headers forwarded by the existing serving surface.
+
+Overflow discards the collected body, closes upstream and returns exactly
+HTTP **502** `{"error":"attachment_response_too_large"}` with no upstream
+headers or file bytes. Framing/transport failures retain the existing local
+daemon-unavailable denial. Lab, DIY and both managed handler profiles share
+these serving mechanics. Audit categories remain tenant-neutral and contain
+no paths, body content or credentials.
+
+There are **four guarded GET slots per connector process**, shared across
+gateway instances and registry rotations. A slot is acquired before opening or
+collecting the upstream response and held through delivery or drop. At the
+engineering manager's specified overload boundary, excess requests **wait up to
+10 seconds**, holding no upstream body, then return exactly HTTP **503**
+`{"error":"attachment_reads_busy"}`. A freed slot can serve a waiting request;
+FIFO ordering is not promised. Other routes do not acquire these slots.
+
+Each slot stays within the **24 MiB live transfer budget**, including collection,
+any copy, bounded transport and framework overhead. Collection avoids the full
+join copy; delivery uses a memoryview and bounded socket sends, serializing
+headers a field at a time. A guarded write has a **10-second no-progress
+timeout**, reset after each successful send, so a client making progress may
+take longer than ten seconds overall. An attachment-only disconnect watcher
+checks at 100 ms intervals during collection/delivery; socket EOF/hangup or
+revocation interrupts stalled and dripping reads. macOS uses kqueue EOF and
+Linux uses poll RDHUP, including a FIN behind queued request bytes.
+
+The existing StreamRegistry remains the sole lifecycle owner: membership and
+sealing stay atomic, and physical-close callbacks run outside its lock and
+inside its acknowledgement barrier. Guarded collection and delivery retain
+the tracked wrapper. Close first shuts down the captured upstream socket
+(and a delivering client socket), then waits for active code to drop every
+body/view before freeing the slot exactly once. Closing a buffered response
+alone can wait on its reader lock and is insufficient. Success, overflow,
+upstream errors, disconnect, revocation and supervisor shutdown all drop the
+body and release the slot through this owner.
+
+Standalone disposable socket verification (no live daemon, provider, tailnet,
+tenant-isolation workflow or Product E2E):
+`PYTHONPATH=$PWD uv run --frozen pytest scripts/test_attachment_reads.py -v -s`.
+The memory case samples an isolated connector process's RSS/PSS/anonymous
+memory with four maximum payloads; clients remain in the parent. Report the
+baseline and incremental peak separately: allocator retention, thread stacks,
+socket/framework overhead and the bounded synthetic upstream are included in
+the increment, not treated as file bytes or a whole-process 96 MiB limit.
+The largest-head/body case also measures traced peak allocations across the
+real gateway, forwarder and shared httpd with a 65,536-byte head and a
+10,485,760-byte body, including the receiving client, against 24 MiB for one slot.
+
 ## Home-network port upgrade (THR-327 seq758)
 
 Home mode fixes coordination/embedded DERP at LAN TCP 28443, STUN at LAN UDP
