@@ -509,11 +509,11 @@ class GTKTests(unittest.TestCase):
                     scheme = native.AppScheme(bundle, peer.server.server_port, root / "web", attachment_save=True)
                     scheme.locale = {"current": language, "persisted": False}
                     closing = kind in ("close", "cancelClose", "answerClose", "closeAnswer")
-                    # Each stopped-loop case owns its application lifecycle;
-                    # it needs no D-Bus application name on the suite's bus.
-                    application = Gtk.Application(flags=Gio.ApplicationFlags.NON_UNIQUE) if closing else self.app
-                    if closing:
-                        self.assertTrue(application.register(None))
+                    # Only one Gtk.Application may export its profiler on the
+                    # process's shared bus connection. Quit the suite's app,
+                    # then replace it in teardown after the shutdown checks.
+                    application = self.app
+                    self.assertTrue(application.get_is_registered())
                     window = Gtk.ApplicationWindow(application=application)
                     window.add(scheme.view)
                     window.show_all()
@@ -780,6 +780,9 @@ class GTKTests(unittest.TestCase):
                                 os.fstat(fd)
                         window.destroy()
                         scheme = window = None
+                        if closing:
+                            type(self).app = Gtk.Application(application_id="org.happyranch.ClientSmoke")
+                            self.assertTrue(self.app.register(None))
                         import gc
                         gc.collect()
 
