@@ -1,0 +1,824 @@
+"""Synchronous, process-local upload operation owner (P4 A2).
+
+PR B authenticates owners and runs EVERY call, including body admission/status,
+on worker threads. A3 owns restart reconciliation and caller-transaction bind.
+No HTTP, live settings, credential parsing or standard attachment publication.
+"""
+from __future__ import annotations
+
+import errno
+import functools
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+import time
+import weakref
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+from runtime.infrastructure.thread_file_capacity import (
+    AbsenceProof, CapacityResult, FileAllocation, ThreadFileCapacity, UploadCode,
+    UploadConfiguration, UploadError,
+)
+from runtime.infrastructure.thread_file_operations import (
+    CHUNK_BYTES, CUSTODY_SECONDS, INACTIVITY_SECONDS, MAX_FILE_BYTES, CheckedFile,
+    UploadDestination, UploadOwner, WholeFileCheck,
+    validate_thread_file_schema,
+)
+from runtime.infrastructure.thread_file_staging import StagingFile, disk_backed
+from runtime.org_secrets.names import SecretError
+from runtime.org_secrets.content import REFUSAL_CODE, REFUSAL_MESSAGE
+
+# True means current mutation authority. False means positively verified
+# historical receipt authority only. Other refusals raise a closed UploadError.
+Revalidate = Callable[[], bool]
+_TERMINAL = {"failed", "cancelled", "expired", "bound"}
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _uuid(value: str) -> None:
+    try:
+        if not isinstance(value, str) or str(UUID(value)) != value:
+            raise ValueError
+    except (ValueError, TypeError, AttributeError):
+        raise UploadError(UploadCode.INVALID_REQUEST) from None
+
+
+class _Draining(UploadError):
+    def __init__(self) -> None:
+        super().__init__(UploadCode.EXPIRED)
+
+
+def _closed(call: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(call)
+    def bounded(*args: Any, **kwargs: Any) -> Any:
+        body = args[1] if len(args) > 1 and isinstance(args[1], BodyAdmission) else None
+        if body is not None and not body.guard.acquire(blocking=False):
+            raise UploadError(UploadCode.BUSY)
+        try:
+            try:
+                return call(*args, **kwargs)
+            except (UploadError, SecretError) as error:
+                if (len(args) > 1 and isinstance(args[1], BodyAdmission)
+                        and (isinstance(error, SecretError) or error.code in (
+                            UploadCode.CHUNK_CONFLICT, UploadCode.SOURCE_CHANGED, UploadCode.TOO_LARGE,
+                            UploadCode.HELD, UploadCode.DISK_FULL))):
+                    args[0]._fail(args[1].operation, str(error.code))
+                raise
+            except (OSError, sqlite3.Error) as error:
+                disk_full = isinstance(error, OSError) and error.errno == errno.ENOSPC
+                if len(args) > 1 and isinstance(args[1], BodyAdmission) and not disk_full:
+                    args[1].operation.uncertain = True
+                elif call.__name__ == "cancel" and len(args) > 1:
+                    service = args[0]
+                    with service._map_lock:
+                        op = service._ops.get(args[1])
+                    if op is not None:
+                        op.uncertain = True
+                        op.cancel.set()
+                        if op.lock.acquire(blocking=False):
+                            try:
+                                service._hold(op)
+                            finally:
+                                op.lock.release()
+                if len(args) > 1 and isinstance(args[1], BodyAdmission):
+                    args[0]._fail(args[1].operation, str(UploadCode.DISK_FULL if disk_full else UploadCode.HELD))
+                raise UploadError(UploadCode.DISK_FULL if disk_full else UploadCode.HELD) from None
+        finally:
+            if body is not None:
+                body.guard.release()
+    return bounded
+
+
+class _Slots:
+    """Only counters under this lock; never SQLite, hashing, I/O or callbacks."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.live: dict[tuple[str, str], str] = {}
+        self.scans: set[tuple[str, str]] = set()
+        self.bodies: set[tuple[str, str]] = set()
+
+    def claim(self, key: tuple[str, str], actor: str) -> None:
+        with self.lock:
+            if (len(self.live) >= 100 or sum(k[0] == key[0] for k in self.live) >= 20
+                    or sum(a == actor for a in self.live.values()) >= 5
+                    or len(self.scans) >= 2):
+                raise UploadError(UploadCode.BUSY)
+            self.live[key] = actor
+            self.scans.add(key)
+
+    def body(self, key: tuple[str, str]) -> None:
+        with self.lock:
+            if len(self.bodies) >= 2 or any(k[0] == key[0] for k in self.bodies):
+                raise UploadError(UploadCode.BUSY)
+            self.bodies.add(key)
+
+    def release(self, key: tuple[str, str], *, terminal: bool = False) -> None:
+        with self.lock:
+            self.scans.discard(key)
+            if terminal:
+                self.live.pop(key, None)
+
+
+_SLOTS = _Slots()
+_SERVICES: weakref.WeakValueDictionary[str, ThreadFileUploads] = weakref.WeakValueDictionary()
+_SERVICES_LOCK = threading.Lock()
+
+
+@dataclass(repr=False)
+class _Operation:
+    operation_id: str
+    owner: UploadOwner
+    local: bool = True
+    lock: Any = field(default_factory=threading.Lock)
+    cancel: threading.Event = field(default_factory=threading.Event)
+    begin_input: tuple[Any, ...] | None = None
+    check: WholeFileCheck | None = None
+    checked_file: CheckedFile | None = None
+    staging: StagingFile | None = None
+    written_hash: Any = field(default_factory=hashlib.sha256)
+    written_bytes: int = 0
+    terminal_target: str = "cancelled"
+    uncertain: bool = False
+
+
+@dataclass(repr=False)
+class BodyAdmission:
+    """Lexically held by PR B from BEFORE read through synchronous worker exit.
+
+    Do not transfer to a task that can outlive the context or exit this context
+    while its worker is still running. Cancellation must join that worker first.
+    """
+
+    service: ThreadFileUploads
+    operation: _Operation
+    phase: str
+    revalidate: Revalidate
+    active: bool = True
+    consumed: bool = False
+    guard: Any = field(default_factory=threading.RLock, repr=False)
+
+
+class ThreadFileUploads:
+    def __init__(self, runtime_root: Path, org_root: Path, db: Any,
+                 configuration: UploadConfiguration, *, clock: Callable[[], float] = time.time) -> None:
+        self.capacity = ThreadFileCapacity(runtime_root, org_root, db)
+        self.db, self.configuration, self.clock = db, configuration, clock
+        self.org_key = str(org_root.absolute())
+        self._map_lock = threading.Lock()
+        self._ops: dict[str, _Operation] = {}
+        self._retired: OrderedDict[str, None] = OrderedDict()
+        # Register exclusively before reading rows; no SQLite under registry lock.
+        with _SERVICES_LOCK:
+            if self.org_key in _SERVICES:
+                raise UploadError(UploadCode.CONFLICT)
+            _SERVICES[self.org_key] = self
+        with db._lock:
+            validate_thread_file_schema(db._conn)
+            cursor = db._conn.execute("SELECT * FROM thread_file_operations_v1 "
+                                     "WHERE state NOT IN ('failed','cancelled','expired','bound')")
+            columns = [d[0] for d in cursor.description]
+            rows = [dict(zip(columns, row)) for row in cursor]
+        for row in rows:
+            owner = self._owner(row)
+            self._ops[row["operation_id"]] = _Operation(row["operation_id"], owner, local=False)
+            if row["state"] not in _TERMINAL:
+                with _SLOTS.lock:
+                    _SLOTS.live[self._key(row["operation_id"])] = owner.actor_id
+
+    def _key(self, operation_id: str) -> tuple[str, str]:
+        return self.org_key, operation_id
+
+    @staticmethod
+    def _owner(row: dict[str, Any]) -> UploadOwner:
+        return UploadOwner(actor_id=row["actor_id"], kind=row["proof_kind"], task_id=row["task_id"],
+                           session_id=row["session_id"], proof_thread_id=row["proof_thread_id"],
+                           invocation_id=row["invocation_id"])
+
+    @staticmethod
+    def _live(owner: UploadOwner, revalidate: Revalidate) -> None:
+        if revalidate() is not True:
+            raise UploadError(UploadCode.PROOF_CONSUMED if owner.kind == "invocation" else UploadCode.PROOF_INVALID)
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        # The exact operation lock may already be held; no service-wide lock is.
+        with self.capacity.fenced(), self.db._lock:
+            conn = self.db._conn
+            if conn.in_transaction:
+                raise UploadError(UploadCode.CONFLICT)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    @staticmethod
+    def _read(conn: sqlite3.Connection, operation_id: str) -> dict[str, Any]:
+        cursor = conn.execute("SELECT * FROM thread_file_operations_v1 WHERE operation_id=?", (operation_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise UploadError(UploadCode.NOT_FOUND)
+        return dict(zip((d[0] for d in cursor.description), row))
+
+    def _row(self, operation_id: str) -> dict[str, Any]:
+        with self.db._lock:
+            return self._read(self.db._conn, operation_id)
+
+    def _get(self, operation_id: str, owner: UploadOwner, *, mutation: bool = True) -> _Operation:
+        _uuid(operation_id)
+        row = self._row(operation_id)
+        if self._owner(row) != owner:
+            raise UploadError(UploadCode.OWNER_MISMATCH)
+        with self._map_lock:
+            op = self._ops.get(operation_id)
+        if mutation and (op is None or not op.local):
+            raise UploadError(UploadCode.EXPIRED)
+        if op is None:
+            # Terminal historical rows need no resident process state.
+            op = _Operation(operation_id, owner, local=False)
+        return op
+
+    def _deadline(self, row: dict[str, Any]) -> float:
+        if row["state"] in ("ready", "bound"):
+            return row["expires_at"]
+        return min(row["expires_at"], row["last_byte_at"] + INACTIVITY_SECONDS)
+
+    def _checkpoint(self, op: _Operation, revalidate: Revalidate) -> None:
+        self._live(op.owner, revalidate)
+        if op.cancel.is_set():
+            raise _Draining()
+        row = self._row(op.operation_id)
+        if row["state"] in _TERMINAL or row["state"] == "held":
+            raise UploadError(UploadCode.HELD if row["state"] == "held" else UploadCode.EXPIRED)
+        if self.clock() >= self._deadline(row):
+            op.terminal_target = "expired"
+            op.cancel.set()
+            raise _Draining()
+
+    def _update(self, conn: sqlite3.Connection, op: _Operation, values: dict[str, Any],
+                revalidate: Revalidate | None = None) -> None:
+        row = self._read(conn, op.operation_id)
+        if revalidate is not None:
+            self._live(op.owner, revalidate)
+            if op.cancel.is_set() or row["cancel_requested"]:
+                raise _Draining()
+            if self.clock() >= self._deadline(row):
+                op.terminal_target = "expired"
+                op.cancel.set()
+                raise _Draining()
+        assignments = ",".join(name + "=?" for name in values)
+        cursor = conn.execute("UPDATE thread_file_operations_v1 SET " + assignments +
+                              ",revision=revision+1 WHERE operation_id=? AND revision=?",
+                              (*values.values(), op.operation_id, row["revision"]))
+        if cursor.rowcount != 1:
+            raise UploadError(UploadCode.CONFLICT)
+
+    def _status(self, row: dict[str, Any], *, capacity: bool) -> dict[str, Any]:
+        counts = None
+        if capacity:
+            try:
+                usage = self.capacity.usage(self.configuration)
+                policy = self.configuration.private_thread_storage
+                if policy is not None:
+                    counts = dict(used_bytes=usage.used_bytes, reserved_bytes=usage.reserved_bytes,
+                                  limit_bytes=policy.limit_bytes, warning_bytes=policy.warning_bytes,
+                                  warning=usage.warning)
+            except (UploadError, OSError, sqlite3.Error):
+                pass
+        error = None
+        if row["error_code"]:
+            try:
+                error = UploadError(UploadCode(row["error_code"])).detail()
+            except ValueError:
+                # SecretError's fixed refusal code, without any match details.
+                error = ({"code": REFUSAL_CODE, "message": REFUSAL_MESSAGE}
+                         if row["error_code"] == REFUSAL_CODE else UploadError(UploadCode.HELD).detail())
+        current_bytes = row["check_bytes"] if row["state"] == "checking" else row["store_bytes"]
+        return dict(version=1, operation_id=row["operation_id"], state=row["state"],
+                    check_bytes=row["check_bytes"], store_bytes=row["store_bytes"],
+                    size_bytes=row["size_bytes"], chunk_bytes=CHUNK_BYTES,
+                    next_index=(current_bytes + CHUNK_BYTES - 1) // CHUNK_BYTES,
+                    expires_at=datetime.fromtimestamp(row["expires_at"], timezone.utc).isoformat(),
+                    attachment_id=row["attachment_id"], sha256=row["sha256"], capacity=counts,
+                    error=error, committed_message=None if row["state"] != "bound" else
+                    dict(thread_id=row["thread_id"], message_seq=row["message_seq"], send_id=row["send_id"]))
+
+    @_closed
+    def status(self, operation_id: str, owner: UploadOwner, revalidate: Revalidate) -> dict[str, Any]:
+        # Caller verifies the historical row/participation even for False. No
+        # snapshot, inventory or fresh capacity lookup in receipt-only mode.
+        active = revalidate() is True
+        self._get(operation_id, owner, mutation=False)
+        return self._status(self._row(operation_id), capacity=active)
+
+    @_closed
+    def refresh_usage(self, *, restart: bool = False, batch_entries: int = 256) -> CapacityResult:
+        """One bounded inventory slice, explicitly scheduled by PR B off-loop."""
+        return self.capacity.inventory(restart=restart, batch_entries=batch_entries)
+
+    @_closed
+    def begin(self, operation_id: str, owner: UploadOwner, destination: UploadDestination,
+              revalidate: Revalidate, *, display_name: str, content_type: str | None,
+              size_bytes: int | None) -> dict[str, Any]:
+        _uuid(operation_id)
+        self._live(owner, revalidate)
+        self.configuration.require_begin()
+        if size_bytes is not None and (type(size_bytes) is not int or size_bytes < 0):
+            raise UploadError(UploadCode.INVALID_REQUEST)
+        if size_bytes is not None and size_bytes > MAX_FILE_BYTES:
+            raise UploadError(UploadCode.TOO_LARGE)
+        signature = (destination, display_name, content_type, size_bytes)
+        try:
+            persisted = self._row(operation_id)
+        except UploadError as error:
+            if error.code != UploadCode.NOT_FOUND:
+                raise
+            persisted = None
+        with self._map_lock:
+            op = self._ops.get(operation_id)
+            if op is None:
+                if persisted is not None:
+                    if self._owner(persisted) != owner:
+                        raise UploadError(UploadCode.OWNER_MISMATCH)
+                    raise UploadError(UploadCode.EXPIRED)
+                op = _Operation(operation_id, owner, begin_input=signature)
+                self._ops[operation_id] = op
+                new = True
+            else:
+                new = False
+        if not new:
+            if op.owner != owner:
+                raise UploadError(UploadCode.OWNER_MISMATCH)
+            if not op.lock.acquire(blocking=False):
+                raise UploadError(UploadCode.BUSY)
+            try:
+                self._get(operation_id, owner)
+                if op.begin_input != signature:
+                    raise UploadError(UploadCode.CONFLICT)
+                self._live(owner, revalidate)
+                return self._status(self._row(operation_id), capacity=True)
+            finally:
+                op.lock.release()
+        claimed = committed = False
+        op.lock.acquire()
+        try:
+            _SLOTS.claim(self._key(operation_id), owner.actor_id)
+            claimed = True
+            requested = MAX_FILE_BYTES if size_bytes is None else size_bytes
+            self.capacity.preflight(requested, self.configuration)
+            with self.capacity._directory("") as private_root:
+                disk_backed(private_root)
+            op.check = WholeFileCheck.from_org(self.capacity.org_root, display_name=display_name,
+                                               content_type=content_type, declared_size=size_bytes)
+            now = self.clock()
+            with self._transaction() as conn:
+                self._live(owner, revalidate)
+                values = dict(operation_id=operation_id, actor_id=owner.actor_id, proof_kind=owner.kind,
+                              task_id=owner.task_id, session_id=owner.session_id,
+                              proof_thread_id=owner.proof_thread_id, invocation_id=owner.invocation_id,
+                              destination_json=destination.model_dump_json(), draft_id=destination.draft_id,
+                              state="checking", revision=0, created_at=now, last_byte_at=now,
+                              expires_at=now + CUSTODY_SECONDS, reserved_bytes=requested,
+                              check_bytes=0, store_bytes=0, create_intent=0, cleanup_state="none",
+                              cancel_requested=0)
+                conn.execute("INSERT INTO thread_file_operations_v1 (" + ",".join(values) +
+                             ") VALUES (" + ",".join("?" for _ in values) + ")", tuple(values.values()))
+                self._live(owner, revalidate)
+                self.capacity.reserve_in(conn, operation_id, requested, self.configuration,
+                                         protocol=True, operation_id=operation_id)
+                # Reservation admission can wait on SQLite/filesystem probes.
+                self._live(owner, revalidate)
+            committed = True
+        except (OSError, sqlite3.Error):
+            # A transport/storage exception after COMMIT may have committed. A
+            # readable durable owner retains its slot/reservation, never an
+            # ownerless allocation or a second Begin effect.
+            try:
+                self._row(operation_id)
+            except UploadError:
+                pass
+            else:
+                committed = True
+                op.uncertain = True
+                self._hold(op)
+            raise UploadError(UploadCode.USAGE_UNAVAILABLE) from None
+        finally:
+            if not committed:
+                if op.check is not None:
+                    op.check.discard()
+                if claimed:
+                    _SLOTS.release(self._key(operation_id), terminal=True)
+                with self._map_lock:
+                    self._ops.pop(operation_id, None)
+            op.lock.release()
+        return self._status(self._row(operation_id), capacity=True)
+
+    @contextmanager
+    def _worker(self, op: _Operation, revalidate: Revalidate) -> Iterator[None]:
+        if not op.lock.acquire(blocking=False):
+            raise UploadError(UploadCode.BUSY)
+        try:
+            try:
+                self._checkpoint(op, revalidate)
+            except _Draining:
+                raise UploadError(UploadCode.EXPIRED) from None
+            with self._transaction() as conn:
+                self._update(conn, op, {"writer_id": str(uuid4())}, revalidate)
+            try:
+                yield
+            except _Draining:
+                pass
+            except (SecretError, UploadError) as error:
+                if isinstance(error, SecretError) or error.code in (
+                        UploadCode.CHUNK_CONFLICT, UploadCode.SOURCE_CHANGED, UploadCode.TOO_LARGE,
+                        UploadCode.HELD, UploadCode.DISK_FULL):
+                    self._fail(op, str(error.code))
+                raise
+            except (OSError, sqlite3.Error) as error:
+                op.uncertain = isinstance(error, sqlite3.Error)
+                code = UploadCode.DISK_FULL if isinstance(error, OSError) and error.errno == errno.ENOSPC else UploadCode.HELD
+                self._fail(op, str(code))
+                raise UploadError(code) from None
+        except _Draining:
+            pass
+        except (OSError, sqlite3.Error):
+            op.uncertain = True
+            raise UploadError(UploadCode.HELD) from None
+        finally:
+            # We are the worker and all byte/hash/fsync work has returned. No
+            # canceller ever closes this descriptor or releases these slots.
+            try:
+                row = self._row(op.operation_id)
+                if op.uncertain:
+                    self._hold(op)
+                elif op.cancel.is_set() or row["cancel_requested"]:
+                    self._cleanup(op)
+                elif row["state"] not in _TERMINAL:
+                    with self._transaction() as conn:
+                        self._update(conn, op, {"writer_id": None})
+            finally:
+                op.lock.release()
+
+    @contextmanager
+    def admit_body(self, operation_id: str, owner: UploadOwner, revalidate: Revalidate,
+                   *, phase: str) -> Iterator[BodyAdmission]:
+        """Take before reading. Hold through body read AND joined worker return."""
+        self._live(owner, revalidate)
+        op = self._get(operation_id, owner)
+        if phase not in ("checking", "storing"):
+            raise UploadError(UploadCode.INVALID_REQUEST)
+        if self._row(operation_id)["state"] != phase:
+            raise UploadError(UploadCode.INVALID_ORDER)
+        key = self._key(operation_id)
+        _SLOTS.body(key)
+        body = BodyAdmission(self, op, phase, revalidate)
+        try:
+            with self._worker(op, revalidate):
+                try:
+                    yield body
+                finally:
+                    # Even an early adapter/context exit must join the actual
+                    # chunk call before retiring descriptors or admission.
+                    with body.guard:
+                        body.active = False
+        finally:
+            body.active = False
+            with _SLOTS.lock:
+                _SLOTS.bodies.discard(key)
+
+    def _body(self, body: BodyAdmission, phase: str) -> _Operation:
+        if not body.active or body.service is not self or body.phase != phase:
+            raise UploadError(UploadCode.INVALID_ORDER)
+        with body.guard:
+            if body.consumed:
+                raise UploadError(UploadCode.INVALID_ORDER)
+            body.consumed = True
+        op = body.operation
+        self._checkpoint(op, body.revalidate)
+        if self._row(op.operation_id)["state"] != phase:
+            raise UploadError(UploadCode.INVALID_ORDER)
+        return op
+
+    @_closed
+    def check_chunk(self, body: BodyAdmission, index: int, data: bytes) -> dict[str, Any]:
+        op = self._body(body, "checking")
+        if op.check is None:
+            raise UploadError(UploadCode.EXPIRED)
+        advanced = op.check.add(index, data)
+        with self._transaction() as conn:
+            self._update(conn, op, {"check_bytes": op.check.byte_count,
+                                    **({"last_byte_at": self.clock()} if advanced else {})}, body.revalidate)
+        return self._status(self._row(op.operation_id), capacity=True)
+
+    @_closed
+    def checked(self, operation_id: str, owner: UploadOwner, revalidate: Revalidate,
+                *, byte_count: int, sha256: str) -> dict[str, Any]:
+        self._live(owner, revalidate)
+        op = self._get(operation_id, owner)
+        row = self._row(operation_id)
+        if row["state"] in ("storing", "finalizing", "ready", "bound"):
+            if type(byte_count) is not int or row["size_bytes"] != byte_count or row["sha256"] != sha256:
+                raise UploadError(UploadCode.CONFLICT)
+            return self._status(row, capacity=True)
+        if row["state"] != "checking":
+            raise UploadError(UploadCode.INVALID_ORDER)
+        with self._worker(op, revalidate):
+            if op.check is None:
+                raise UploadError(UploadCode.EXPIRED)
+            # An incomplete refresh/floor refusal must leave pass 1 retryable;
+            # do not commit storing before the pre-create capacity gate passes.
+            self.capacity.check_write(operation_id, self.configuration)
+            receipt = op.check.checked(byte_count, sha256)
+            with self._transaction() as conn:
+                self._update(conn, op, dict(state="storing", metadata_json=_json({
+                    "display_name": receipt.display_name, "content_type": receipt.content_type}),
+                    size_bytes=receipt.size_bytes, manifest=receipt.manifest, sha256=receipt.sha256,
+                    snapshot_revision=receipt.snapshot_revision, snapshot_availability=receipt.snapshot_availability,
+                    attachment_id="att-" + str(uuid4()), create_intent=1), revalidate)
+            op.checked_file = receipt
+            op.check.discard()
+            op.check = None
+            _SLOTS.release(self._key(operation_id))
+            op.staging = StagingFile(self.capacity, operation_id)
+            info = op.staging.create(lambda: self._checkpoint(op, revalidate))
+            with self._transaction() as conn:
+                self._update(conn, op, self._stat_values(info), revalidate)
+                self._materialize(conn, op, info, revalidate)
+        return self._status(self._row(operation_id), capacity=True)
+
+    def _materialize(self, conn: sqlite3.Connection, op: _Operation, info: os.stat_result,
+                     revalidate: Revalidate, *, complete: bool = False) -> None:
+        self._live(op.owner, revalidate)
+        self.capacity.materialize(conn, op.operation_id, FileAllocation.from_stat(info), complete=complete)
+        self._live(op.owner, revalidate)
+
+    @staticmethod
+    def _stat_values(info: os.stat_result) -> dict[str, Any]:
+        return dict(device=info.st_dev, inode=info.st_ino, extent_bytes=info.st_size,
+                    mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
+
+    @_closed
+    def store_chunk(self, body: BodyAdmission, index: int, data: bytes) -> dict[str, Any]:
+        op = self._body(body, "storing")
+        receipt, stage = op.checked_file, op.staging
+        if receipt is None or stage is None or stage.fd is None:
+            raise UploadError(UploadCode.HELD)
+        row = self._row(op.operation_id)
+        next_index = (row["store_bytes"] + CHUNK_BYTES - 1) // CHUNK_BYTES
+        if type(index) is not int or index < 0 or type(data) is not bytes:
+            raise UploadError(UploadCode.INVALID_REQUEST)
+        if index > next_index:
+            raise UploadError(UploadCode.INVALID_ORDER)
+        receipt.verify_chunk(index, data)
+        if index < next_index:
+            return self._status(row, capacity=True)
+        self.capacity.check_write(op.operation_id, self.configuration)
+        stage.verify()
+        self._checkpoint(op, body.revalidate)
+        written = os.write(stage.fd, data)
+        op.written_hash.update(memoryview(data)[:written])
+        op.written_bytes += written
+        info = stage.wrote()
+        if written != len(data):
+            raise UploadError(UploadCode.DISK_FULL)
+        with self._transaction() as conn:
+            self._update(conn, op, {**self._stat_values(info), "store_bytes": op.written_bytes,
+                                    "last_byte_at": self.clock()}, body.revalidate)
+            self._materialize(conn, op, info, body.revalidate)
+        return self._status(self._row(op.operation_id), capacity=True)
+
+    @_closed
+    def finalize(self, operation_id: str, owner: UploadOwner, revalidate: Revalidate) -> dict[str, Any]:
+        self._live(owner, revalidate)
+        op = self._get(operation_id, owner)
+        row = self._row(operation_id)
+        if row["state"] in ("ready", "bound"):
+            return self._status(row, capacity=True)
+        if row["state"] != "storing" or row["store_bytes"] != row["size_bytes"]:
+            raise UploadError(UploadCode.INVALID_ORDER)
+        with self._worker(op, revalidate):
+            stage = op.staging
+            if stage is None:
+                raise UploadError(UploadCode.HELD)
+            self.capacity.check_write(operation_id, self.configuration)
+            with self._transaction() as conn:
+                self._update(conn, op, {"state": "finalizing"}, revalidate)
+            size, digest = stage.digest(lambda: self._checkpoint(op, revalidate))
+            if size != row["size_bytes"] or digest != row["sha256"]:
+                raise UploadError(UploadCode.SOURCE_CHANGED)
+            stage.sync()
+            stage.rename(lambda: self._checkpoint(op, revalidate))
+            info = stage.verify()
+            with self._transaction() as conn:
+                self._update(conn, op, {**self._stat_values(info), "state": "ready", "writer_id": None}, revalidate)
+                self._materialize(conn, op, info, revalidate, complete=True)
+            # No file/metadata mutation after Ready, including chmod/touch/link.
+            stage.close()
+            op.staging = None
+        return self._status(self._row(operation_id), capacity=True)
+
+    def _fail(self, op: _Operation, code: str) -> None:
+        if op.cancel.is_set():
+            return
+        op.terminal_target = "failed"
+        op.cancel.set()
+        try:
+            with self._transaction() as conn:
+                self._update(conn, op, {"state": "cancelling", "cancel_requested": 1,
+                                        "cleanup_state": "pending", "error_code": code})
+        except (OSError, sqlite3.Error, UploadError):
+            # Durable reservation/create intent still count uncertainty. Cleanup
+            # below cannot release without a successful final writer transaction.
+            pass
+
+    @_closed
+    def cancel(self, operation_id: str, owner: UploadOwner, revalidate: Revalidate) -> dict[str, Any]:
+        self._live(owner, revalidate)
+        _uuid(operation_id)
+        stored = self._row(operation_id)
+        if self._owner(stored) != owner:
+            raise UploadError(UploadCode.OWNER_MISMATCH)
+        if stored["state"] in _TERMINAL:
+            return self._status(stored, capacity=True)
+        op = self._get(operation_id, owner)
+        with self._transaction() as conn:
+            row = self._read(conn, operation_id)
+            self._live(owner, revalidate)
+            if row["state"] in _TERMINAL or row["state"] == "held":
+                return self._status(row, capacity=False)
+            if row["pinned_send_id"] is not None:
+                raise UploadError(UploadCode.NOT_READY)
+            self._update(conn, op, {"state": "cancelling", "cancel_requested": 1,
+                                    "cleanup_state": "pending"})
+            op.cancel.set()
+        if op.lock.acquire(blocking=False):
+            try:
+                self._cleanup(op)
+            finally:
+                op.lock.release()
+        return self._status(self._row(operation_id), capacity=True)
+
+    def _unreferenced(self, conn: sqlite3.Connection, row: dict[str, Any]) -> bool:
+        if (row["state"] == "bound" or row["pinned_send_id"] is not None or row["send_id"] is not None
+                or row["thread_id"] is not None or row["message_seq"] is not None):
+            return False
+        attachment = row["attachment_id"]
+        # Missing standard queries fail closed even for a pre-clean operation.
+        scoped = conn.execute("SELECT 1 FROM thread_scoped_attachments WHERE attachment_id=? LIMIT 1",
+                              (attachment,)).fetchone()
+        message = conn.execute("SELECT 1 FROM thread_message_attachments WHERE thread_attachment_id=? "
+                               "OR artifact_name=? LIMIT 1", (attachment, attachment)).fetchone()
+        # A3 owns exact P5 send/bind projections. Their presence is never treated
+        # as absence of references by this earlier slice.
+        p5 = conn.execute("SELECT 1 FROM sqlite_schema WHERE name IN "
+                          "('thread_message_operations_v1','thread_file_bind_intents_v1')").fetchone()
+        return scoped is None and message is None and p5 is None
+
+    def _hold(self, op: _Operation) -> None:
+        try:
+            with self._transaction() as conn:
+                self._update(conn, op, {"state": "held", "cleanup_state": "held",
+                                        "writer_id": None, "error_code": str(UploadCode.HELD)})
+                self.capacity.release_in(conn, op.operation_id, proof=None)
+        except (OSError, sqlite3.Error, UploadError):
+            # No false terminal receipt; old intent/reservation remains live.
+            pass
+        finally:
+            if op.check is not None:
+                op.check.discard()
+                op.check = None
+            _SLOTS.release(self._key(op.operation_id))
+            if op.staging is not None:
+                op.staging.close()
+                op.staging = None
+
+    def _retire(self, op: _Operation) -> None:
+        # Persisted ID/owner/outcome tombstones are NEVER evicted or recycled.
+        # Bound RAM retention only; older terminal Begin uses status to reconcile.
+        op.checked_file = None
+        with self._map_lock:
+            self._retired[op.operation_id] = None
+            self._retired.move_to_end(op.operation_id)
+            while len(self._retired) > 100:
+                old, _ = self._retired.popitem(last=False)
+                self._ops.pop(old, None)
+
+    def _cleanup(self, op: _Operation, *, deadline: float | None = None) -> None:
+        """Called only by the actual drained worker or with its lock acquired."""
+        stage = op.staging
+        try:
+            row = self._row(op.operation_id)
+            if row["state"] in _TERMINAL:
+                return
+            if op.check is not None:
+                op.check.discard()
+                op.check = None
+            _SLOTS.release(self._key(op.operation_id))
+            if stage is None:
+                stage = StagingFile(self.capacity, op.operation_id)
+                if row["inode"] is not None:
+                    stage.open_ready((row["device"], row["inode"], row["extent_bytes"],
+                                      row["mtime_ns"], row["ctime_ns"]))
+            if op.uncertain:
+                raise UploadError(UploadCode.HELD)
+            if stage.fd is not None:
+                # A create without a committed receipt is uncertain even when
+                # this process still has the descriptor: A3 reconciles it.
+                if row["inode"] is None:
+                    raise UploadError(UploadCode.HELD)
+                def budget() -> None:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise UploadError(UploadCode.HELD)
+
+                size, digest = stage.digest(budget)
+                expected = row["sha256"] if row["state"] == "ready" else op.written_hash.hexdigest()
+                expected_size = row["size_bytes"] if row["state"] == "ready" else op.written_bytes
+                if size != expected_size or digest != expected:
+                    raise UploadError(UploadCode.HELD)
+                with self._transaction() as conn:
+                    current = self._read(conn, op.operation_id)
+                    if not self._unreferenced(conn, current):
+                        raise UploadError(UploadCode.HELD)
+                    self._update(conn, op, {"state": "cancelling", "cleanup_state": "pending"})
+                    stage.unlink()
+                    stage.remove_empty_directory()
+                stage.sync_absence()
+                # Unlinked bytes remain allocated while this descriptor is
+                # open. Retire it BEFORE absence/release, in this actual worker.
+                stage.close()
+            if not stage.absent():
+                raise UploadError(UploadCode.HELD)
+            with self._transaction() as conn:
+                current = self._read(conn, op.operation_id)
+                if not self._unreferenced(conn, current) or not stage.absent():
+                    raise UploadError(UploadCode.HELD)
+                usage = self.capacity._row(conn, op.operation_id)
+                proof = AbsenceProof(op.operation_id, usage["device"], usage["inode"],
+                                     usage["materialized_bytes"], True, True, True)
+                self.capacity.release_in(conn, op.operation_id, proof=proof)
+                self._update(conn, op, {"state": op.terminal_target, "cleanup_state": "absent",
+                                        "writer_id": None, "error_code": str(UploadCode.EXPIRED)
+                                        if op.terminal_target == "expired" else current["error_code"]})
+            _SLOTS.release(self._key(op.operation_id), terminal=True)
+            self._retire(op)
+        except (OSError, sqlite3.Error, UploadError):
+            self._hold(op)
+        finally:
+            if stage is not None:
+                stage.close()
+            op.staging = None
+
+    @_closed
+    def expire_due(self, *, max_operations: int = 100, max_seconds: float = 10.0) -> int:
+        """Bounded live-process expiry; never resumes or settles old-process rows."""
+        if (type(max_operations) is not int or not 1 <= max_operations <= 100
+                or type(max_seconds) not in (int, float) or not 0 < max_seconds <= 10):
+            raise UploadError(UploadCode.INVALID_REQUEST)
+        stop = time.monotonic() + max_seconds
+        with self.db._lock:
+            ids = [r[0] for r in self.db._conn.execute(
+                "SELECT operation_id FROM thread_file_operations_v1 WHERE state NOT IN "
+                "('failed','cancelled','expired','bound','held') AND "
+                "(expires_at<=? OR (state!='ready' AND last_byte_at<=?)) ORDER BY expires_at LIMIT ?",
+                (self.clock(), self.clock() - INACTIVITY_SECONDS, max_operations))]
+        with self._map_lock:
+            operations = tuple(self._ops[i] for i in ids if i in self._ops)
+        visited = 0
+        for op in operations:
+            if visited >= max_operations or time.monotonic() >= stop:
+                break
+            if not op.local:
+                continue
+            row = self._row(op.operation_id)
+            if row["state"] in _TERMINAL or row["state"] == "held" or self.clock() < self._deadline(row):
+                continue
+            visited += 1
+            with self._transaction() as conn:
+                current = self._read(conn, op.operation_id)
+                if current["state"] in _TERMINAL or current["pinned_send_id"] is not None:
+                    continue
+                self._update(conn, op, {"state": "cancelling", "cancel_requested": 1,
+                                        "cleanup_state": "pending", "error_code": str(UploadCode.EXPIRED)})
+                op.terminal_target = "expired"
+                op.cancel.set()
+            if op.lock.acquire(blocking=False):
+                try:
+                    self._cleanup(op, deadline=stop)
+                finally:
+                    op.lock.release()
+        return visited

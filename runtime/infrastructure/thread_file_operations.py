@@ -356,9 +356,11 @@ _USAGE_DDL = """CREATE TABLE thread_file_usage_v1 (
 _INDEX_DDL = (
     "CREATE INDEX thread_file_operations_v1_expiry ON thread_file_operations_v1(state,expires_at)",
     "CREATE UNIQUE INDEX thread_file_usage_v1_identity ON thread_file_usage_v1(epoch,device,inode) WHERE kind='object'",
+    "CREATE INDEX thread_file_usage_v1_reservations ON thread_file_usage_v1(device,inode) WHERE kind='reservation' AND released=0",
 )
 _SCHEMA = {"thread_file_operations_v1": _OPERATIONS_DDL, "thread_file_usage_v1": _USAGE_DDL,
-           "thread_file_operations_v1_expiry": _INDEX_DDL[0], "thread_file_usage_v1_identity": _INDEX_DDL[1]}
+           "thread_file_operations_v1_expiry": _INDEX_DDL[0], "thread_file_usage_v1_identity": _INDEX_DDL[1],
+           "thread_file_usage_v1_reservations": _INDEX_DDL[2]}
 
 
 class UploadSchemaError(RuntimeError):

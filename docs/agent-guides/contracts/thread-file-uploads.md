@@ -1,11 +1,10 @@
 # Private thread upload custody
 
-Status: **P4 A1 foundations and capacity seam**. A2 operation service, A3 recovery
+Status: **P4 A1 foundations plus A2 operation service**. A3 restart recovery
 and P5 publication calls, and PR B HTTP integration are separate planned slices.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. HTTP routes, raw-body ingress, connector and API mirrors
-arrive in PR B. No new upload endpoint or usable begin-to-Ready service exists in
-this checkpoint. Existing 10 MiB writers retain their behavior. Large uploads
+arrive in PR B. A2 is a synchronous domain service, with no HTTP endpoint. Existing 10 MiB writers retain their behavior. Large uploads
 remain off; no capacity, warning, floor or retention value is provisioned.
 
 ## Implemented owner and callable components
@@ -13,7 +12,7 @@ remain off; no capacity, warning, floor or retention value is provisioned.
 `runtime/infrastructure/thread_file_operations.py` owns these foundations. Every
 call is synchronous worker work; the HTTP adapter must keep snapshot/keyring
 access, matching, hashing and SQLite work off the event loop. These components
-do not provide request admission slots or worker cancellation management yet.
+remain usable independently; the A2 service below owns slots and cancellation.
 
 | Callable | Contract |
 | --- | --- |
@@ -67,14 +66,12 @@ without automatic repair. Immutable reserve/release receipts and cumulative
 materialization receipts, disk outstanding/inode/floor fields and settlement
 state live in the same usage table, without another quota owner or table.
 
-The declared state vocabulary is the required protocol, not an implemented
-state-machine claim: `checking → storing → finalizing → ready → bound`;
+The A2 state vocabulary follows the required protocol: `checking → storing → finalizing → ready → bound`;
 `cancelling` drains owned work, `failed`/`cancelled`/`expired` are terminal,
-and `held` retains uncertain custody and accounting. The implementation still
-needs durable CAS transitions, 120-second byte inactivity and 24-hour custody,
-which status must never renew. Pins and bound transitions are not callable yet.
+and `held` retains uncertain custody and accounting. A2 implements durable CAS transitions, 120-second byte inactivity and 24-hour
+custody; status never renews either. Pins and bound transitions arrive in A3.
 
-## Custody and crash requirements still to implement
+## Custody and restart boundary
 
 After clean admission, stage only at
 `<org>/threads/.upload-staging/<operation_uuid>/`, with generated names,
@@ -85,7 +82,7 @@ Verify each complete pass-2 chunk before writing; verify whole length/hash again
 fsync file/directories, rename atomically, then COMMIT Ready metadata. Finish all
 identity-changing work before P1 can read the eventual bound file.
 
-| Crash window | Required upload recovery; not implemented in this checkpoint |
+| Crash window | Required A3 restart recovery (A2 never continues old-process rows) |
 | --- | --- |
 | Before Begin / lost Begin response | No file; original UUID distinguishes absent from checking reservation. |
 | Pass 1 / secret refusal / clean EOF before manifest COMMIT | No persisted content. Restart fails nonrecoverable checking; release only after proven no file. |
@@ -337,11 +334,9 @@ to the caller; they do not authorize publication or reservation release.
 
 ## Planned downstream slices
 
-A1 has no operation service, live-config reader, writer wiring or activation.
-A2 owns Begin-to-Ready/cancel/status/live slots/staging; A3 owns expiry/crash
-recovery and P5 pin/unpin/bound calls, subprocess custody windows and the actually
-written 1 GB fixture. PR B owns HTTP/connector/API docs. Those APIs do not exist
-here. P5 uses the capacity signatures above when its writer integration is
+There is no live-config reader, writer wiring or activation in A1/A2.
+A2 owns Begin-to-Ready/cancel/status/live slots/staging and live expiry; A3 owns
+restart recovery and P5 pin/unpin/bound calls and subprocess custody windows. PR B owns HTTP/connector/API docs. The A3 APIs do not exist here. P5 uses the capacity signatures above when its writer integration is
 commissioned, but must wait for A3 for pin/bound transitions. Existing readers
 and writers keep their current behavior. Independent review, scoped QA and
 manager merge remain separate gates.
@@ -357,3 +352,128 @@ repair mismatches; include explicit chunk lengths in the compact manifest; scan
 both supplied MIME and the normalized/extension-derived MIME independently.
 Non-protocol writers may own a usage key without inventing an upload operation.
 No capacity value, retention policy or activation choice follows.
+
+
+## A2 operation service and PR B duties
+
+Import `ThreadFileUploads` and `BodyAdmission` from
+`runtime.infrastructure.thread_file_upload_service`. All methods are synchronous
+worker-thread work, including status, snapshot selection, admission and inventory.
+The constructor does not install tables or walk files. One service per org per
+process; a second concurrent instance refuses `operation_conflict`.
+
+```python
+Revalidate = Callable[[], bool]
+ThreadFileUploads(runtime_root: Path, org_root: Path, db: Any,
+                  configuration: UploadConfiguration, *, clock: Callable[[], float] = time.time)
+service.begin(operation_id: str, owner: UploadOwner, destination: UploadDestination,
+              revalidate: Revalidate, *, display_name: str, content_type: str | None,
+              size_bytes: int | None) -> dict[str, Any]  # exact Status
+service.admit_body(operation_id: str, owner: UploadOwner, revalidate: Revalidate,
+                   *, phase: str) -> ContextManager[BodyAdmission]  # checking or storing
+service.check_chunk(body: BodyAdmission, index: int, data: bytes) -> dict[str, Any]
+service.checked(operation_id: str, owner: UploadOwner, revalidate: Revalidate,
+                *, byte_count: int, sha256: str) -> dict[str, Any]
+service.store_chunk(body: BodyAdmission, index: int, data: bytes) -> dict[str, Any]
+service.finalize(operation_id: str, owner: UploadOwner, revalidate: Revalidate) -> dict[str, Any]
+service.status(operation_id: str, owner: UploadOwner, revalidate: Revalidate) -> dict[str, Any]
+service.cancel(operation_id: str, owner: UploadOwner, revalidate: Revalidate) -> dict[str, Any]
+service.expire_due(*, max_operations: int = 100, max_seconds: float = 10.0) -> int
+service.refresh_usage(*, restart: bool = False, batch_entries: int = 256) -> CapacityResult
+```
+
+PR B authenticates before constructing `UploadOwner`; the callback rechecks the
+same exact session/invocation, participation and destination gates. True means
+live mutation authority. False is allowed only after **positive historical row
+verification** for the receipt-only exception. Other refusals raise UploadError.
+Status with False performs no fresh capacity/snapshot/inventory lookup. Never
+pass unverified identities or treat a failed lookup as historical verification.
+Revalidation occurs after a body and immediately before effect/receipt changes.
+No raw bearer or invocation token enters this service or its rows.
+
+Take `admit_body` **before** any network read/buffering. Retain the context through
+read and the joined synchronous check/store call, including disconnect/cancel.
+It may be handed between worker threads sequentially; do not call it concurrently or detach its worker. The context also joins an
+in-flight domain chunk call before retiring its descriptor or slots. One admitted body accepts one chunk call. After
+context exit, obtain status if cancellation drained the call. PR B owns strict
+framing, cap+1 ingress, EOF, proof header parsing and event-loop offloading.
+
+Daemon-global counters enforce 100 live operations (Ready and held count), 2
+operations retaining scan state, 2 bodies, and 1 body per org/operation. There
+are 20 live operations/org and 5/per permanent actor. These counters never hold
+SQLite, scan, hash, write or fsync work. The exact operation lock serializes
+workers. Cancel records cancelling and returns while that worker drains; only
+the worker's finally path closes its descriptor and retires its slots. It never
+releases the reservation before absence proof. Status can run during final hash.
+
+Begin performs settings, size, usage/floor and storage-type checks before pinned
+metadata matching, then atomically commits the content-free owner and reservation.
+`checked` commits the clean manifest and create intent, then creates generated
+0700/0600 staging and commits its zero-byte inode receipt. Chunks match the full
+pass-1 length/hash before write; short writes, ENOSPC, fsync failures and uncertain
+COMMITs cannot become Ready. Finalize reads the held descriptor in 64 KiB blocks,
+verifies whole length/hash, syncs file/directories, uses an exclusive atomic rename,
+syncs directories and commits Ready plus completed accounting. Ready replay does
+not touch the file. No standard attachment row is created.
+
+Run bounded `refresh_usage` slices in background workers before first Begin;
+continue incomplete epochs with restart=False. Explicitly restart after unsafe
+or invalidated epochs, particularly after cancel/release collides with an
+inventory observation. Begin never inventories synchronously. A normal cancel
+can invalidate capacity, so PR B must schedule another refresh until complete;
+status then has capacity again. A2 removes its proven held empty UUID directory after file cleanup and syncs
+the surviving parent; normal cancellation does not accumulate inventory entries.
+Unknown orphan directories are never deleted here.
+
+Tick `expire_due` each minute. It handles only operations owned by this service
+process, at most 100 due candidates and a 10-second own-work/hash budget. An
+active worker is asked to drain; its slot remains occupied until it returns.
+Byte inactivity applies to transfers; Ready uses the original 24-hour custody
+expiry. Budget-exhausted or uncertain cleanup holds/counts the object. Historical
+nonterminal rows remain counted and mutation-refused (`operation_expired`); A3
+must settle them under the existing exclusive daemon/org fences before reuse.
+No restart recovery or P5 pin/unpin/bound API is supplied by A2. A3 must extend
+standard-reference checking when P5's two tables exist; A2 holds on their presence.
+
+Additional A1 capacity methods (existing wrappers unchanged):
+
+```python
+capacity.preflight(requested_bytes: int, configuration: UploadConfiguration) -> CapacityResult
+capacity.reserve_in(conn: sqlite3.Connection, usage_id: str, requested_bytes: int,
+                    configuration: UploadConfiguration, *, protocol: bool,
+                    operation_id: str | None = None) -> CapacityResult
+capacity.release_in(conn: sqlite3.Connection, usage_id: str, *, proof: AbsenceProof | None) -> None
+```
+
+`preflight` is content-free and does not reserve/walk. The two `_in` calls require
+filesystem fence → org DB lock → caller transaction, and never commit/rollback.
+They make owner/reservation Begin and terminal/release settlement atomic; callers
+must roll back every effect on error. The undeployed v1 validator adds one partial index for active reservations.
+Capacity totals merge two index-ordered cursors instead of allocating the full
+100,000-object inventory dictionary during an active body. No column or
+reserve/materialize/release accounting meaning changes. P5 retains the A1 materialize API, and must
+wait for A3's upload pin/bind APIs.
+
+All errors use UploadCode and its existing closed mapping; secret refusal retains
+SecretError. Busy and wrong-phase calls do not invalidate accepted bytes. Divergent
+check/store input invalidates the operation. Missing reference queries, unknown
+P5 tables, changed/symlinked/hardlinked staging, unknown inode or COMMIT effects
+remain held and counted. No automatic retryability is inferred from an exception.
+
+Conservative choices: disk staging permits known local disk filesystem formats
+only (Linux ext/XFS/Btrfs/ZFS/F2FS; Darwin local APFS/HFS); memory/network/FUSE/overlay
+or unknown formats refuse before the first body. No TMPDIR staging. Only proven held empty UUID directories are removed; unknown directories remain. An uncertain transaction is held even if a later read might
+suggest absence. RAM retains at most 100 terminal operation objects per org,
+in addition to live operations; persisted ID/owner/outcome tombstones are never
+evicted or recycled. Once the in-memory Begin signature is gone, Begin refuses
+operation_expired and the original owner reconciles through stored status.
+Terminal cancel receipts still replay directly from SQLite. A Ready file is immutable until explicit cancel/expiry. Neither
+these choices nor fixtures select policy defaults or enable uploads.
+
+Standalone service checks: `uv run --frozen python scripts/test_thread_file_service.py -v`.
+The actually written 1 GB/1-byte subprocess qualification is the same script with
+`--qualify`; run it as a durable job. Existing A1 component/capacity scripts and
+OpenAPI snapshot checks remain required. No new CI trigger or retired suite.
+The TLA+ state vocabulary and ordering still match: clean → create intent → inode
+receipt → verified write → fsync/rename → Ready, cancelling drains before deletion,
+and uncertainty holds. A3 recovery/Pin/Bind remain abstract model actions.

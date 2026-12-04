@@ -1,0 +1,912 @@
+"""Disposable A2 real-file/SQLite checks; never a daemon or retired-suite run.
+
+Run: uv run --frozen python scripts/test_thread_file_service.py -v
+Large-file qualification (durable job): same command with --qualify.
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import errno
+import gc
+import hashlib
+import json
+import os
+import resource
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tracemalloc
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from runtime.infrastructure.database import Database
+from runtime.infrastructure.thread_file_capacity import UploadCode, UploadConfiguration, UploadError
+from runtime.infrastructure.thread_file_operations import (
+    CHUNK_BYTES, MAX_FILE_BYTES, UploadDestination, UploadOwner, install_thread_file_schema,
+)
+from runtime.infrastructure.thread_file_staging import StagingFile
+from runtime.infrastructure.thread_file_upload_service import ThreadFileUploads
+from runtime.org_secrets.keyring import OSKeyring
+from runtime.org_secrets.matching import BLOCK_BYTES
+from runtime.org_secrets.names import SecretError
+from runtime.org_secrets.store import OrgSecrets, _STORES
+from runtime.infrastructure import thread_file_upload_service as service_module
+
+
+def configuration(*, enabled: bool = True, limit: int = 10_000_000_000) -> UploadConfiguration:
+    # Policy numbers exist ONLY in disposable fixtures, never production defaults.
+    return UploadConfiguration.from_mapping({"private_thread_storage": {
+        "limit_bytes": limit, "warning_bytes": limit - 1, "over_limit_policy": "refuse_all_new_files"},
+        "private_thread_free_disk_floor_bytes": 4096, "large_thread_uploads_enabled": enabled})
+
+
+class Fixture:
+    def __init__(self) -> None:
+        self.stack = ExitStack()
+        # Test-side isolation of process counters; no production reset seam.
+        self.stack.enter_context(patch.object(service_module, "_SLOTS", service_module._Slots()))
+        self.tmp = self.stack.enter_context(tempfile.TemporaryDirectory(prefix="upload-a2-"))
+        self.root = Path(self.tmp)
+        self.now = 1000.0
+        self.keys: dict[str, bytes] = {}
+        self.locked = False
+
+        def read(backend: OSKeyring) -> bytes | None:
+            if self.locked:
+                raise SecretError("key_locked", 423)
+            return self.keys.get(backend.account)
+
+        def create(backend: OSKeyring) -> bytes:
+            self.keys[backend.account] = b"k" * 32
+            return self.keys[backend.account]
+
+        self.stack.enter_context(patch.object(OSKeyring, "read", read))
+        self.stack.enter_context(patch.object(OSKeyring, "create", create))
+        self.services: list[ThreadFileUploads] = []
+        self.a = self.service("alpha")
+        self.b = self.service("beta")
+        self.owner = UploadOwner(actor_id="synthetic-agent", kind="task", task_id="TASK-1", session_id="synthetic-session")
+        self.destination = UploadDestination(kind="compose", draft_id=str(uuid4()), recipients=("founder",))
+
+    def service(self, name: str) -> ThreadFileUploads:
+        org = self.root / "orgs" / name
+        (org / "threads").mkdir(parents=True)
+        db = Database(org / "happyranch.db")
+        self.stack.callback(db.close)
+        install_thread_file_schema(db)
+        store = OrgSecrets(org)
+        _STORES[org.resolve()] = store
+        self.stack.callback(_STORES.pop, org.resolve(), None)
+        service = ThreadFileUploads(self.root, org, db, configuration(), clock=lambda: self.now)
+        self.services.append(service)
+        self.refresh(service)
+        return service
+
+    @staticmethod
+    def refresh(service: ThreadFileUploads) -> Any:
+        for i in range(2000):
+            try:
+                return service.refresh_usage(restart=i == 0)
+            except UploadError as error:
+                if error.code != UploadCode.USAGE_UNAVAILABLE:
+                    raise
+        raise AssertionError("fresh inventory failed to complete")
+
+    def begin(self, data: bytes = b"x", *, service: ThreadFileUploads | None = None,
+              operation_id: str | None = None, size: int | None = -1,
+              owner: UploadOwner | None = None, name: str = "synthetic.bin") -> str:
+        service = service or self.a
+        operation_id = operation_id or str(uuid4())
+        service.begin(operation_id, owner or self.owner, self.destination, lambda: True,
+                      display_name=name, content_type=None, size_bytes=len(data) if size == -1 else size)
+        return operation_id
+
+    def chunk(self, operation_id: str, index: int, data: bytes, *, phase: str = "checking",
+              service: ThreadFileUploads | None = None, authority: Any = lambda: True) -> Any:
+        service = service or self.a
+        with service.admit_body(operation_id, self.owner, authority, phase=phase) as body:
+            call = service.check_chunk if phase == "checking" else service.store_chunk
+            return call(body, index, data)
+
+    def checked(self, operation_id: str, data: bytes, *, service: ThreadFileUploads | None = None) -> Any:
+        return (service or self.a).checked(operation_id, self.owner, lambda: True,
+                                           byte_count=len(data), sha256=hashlib.sha256(data).hexdigest())
+
+    def ready(self, data: bytes = b"x", *, service: ThreadFileUploads | None = None) -> str:
+        service = service or self.a
+        operation_id = self.begin(data, service=service)
+        for i in range(0, len(data), CHUNK_BYTES):
+            self.chunk(operation_id, i // CHUNK_BYTES, data[i:i + CHUNK_BYTES], service=service)
+        self.checked(operation_id, data, service=service)
+        for i in range(0, len(data), CHUNK_BYTES):
+            self.chunk(operation_id, i // CHUNK_BYTES, data[i:i + CHUNK_BYTES], phase="storing", service=service)
+        service.finalize(operation_id, self.owner, lambda: True)
+        return operation_id
+
+    def status(self, operation_id: str, *, service: ThreadFileUploads | None = None) -> Any:
+        return (service or self.a).status(operation_id, self.owner, lambda: True)
+
+    def path(self, operation_id: str, name: str = "part") -> Path:
+        return self.a.capacity.org_root / "threads" / ".upload-staging" / operation_id / name
+
+    def close(self) -> None:
+        for service in self.services:
+            for operation_id, op in list(service._ops.items()):
+                try:
+                    service.cancel(operation_id, op.owner, lambda: True)
+                except UploadError:
+                    pass
+        self.stack.close()
+        gc.collect()
+
+
+class ServiceChecks(unittest.TestCase):
+    def setUp(self) -> None:
+        self.f = Fixture()
+        self.addCleanup(self.f.close)
+
+    def error(self, code: UploadCode, call: Any, *args: Any, **kwargs: Any) -> None:
+        with self.assertRaises(UploadError) as caught:
+            call(*args, **kwargs)
+        self.assertEqual(caught.exception.code, code)
+
+    def census(self) -> tuple[Any, ...]:
+        f = self.f
+        files = sorted(str(p.relative_to(f.a.capacity.org_root)) for p in
+                       (f.a.capacity.org_root / "threads").rglob("*"))
+        conn = f.a.db._conn
+        return (files, list(conn.execute("SELECT metadata_json,manifest,sha256,attachment_id,device,inode,store_bytes "
+                                         "FROM thread_file_operations_v1")),
+                list(conn.execute("SELECT * FROM thread_scoped_attachments")),
+                list(conn.execute("SELECT * FROM thread_message_attachments")))
+
+    def health(self, operation_id: str) -> None:
+        """Fresh inventory, status and another Begin after EVERY normal step."""
+        f = self.f
+        usage = f.refresh(f.a)
+        files = [p for p in (f.a.capacity.org_root / "threads").rglob("*") if p.is_file()]
+        real = sum(p.stat().st_size for p in files)
+        self.assertEqual(usage.used_bytes, real)
+        row = f.a._row(operation_id)
+        s = f.status(operation_id)
+        self.assertEqual(s["state"], row["state"])
+        self.assertEqual(s["capacity"]["used_bytes"], real)
+        outstanding = f.a.db._conn.execute("SELECT coalesce(sum(reserved_bytes),0) FROM thread_file_usage_v1 "
+                                          "WHERE kind='reservation' AND released=0").fetchone()[0]
+        self.assertEqual(s["capacity"]["reserved_bytes"], outstanding)
+        other = f.begin(b"")
+        self.assertEqual(f.a.cancel(other, f.owner, lambda: True)["state"], "cancelled")
+
+    def test_lifecycle_inventory_and_replays(self) -> None:
+        f = self.f
+        data = b"a" * CHUNK_BYTES + b"tail"
+        operation_id = f.begin(data)
+        self.health(operation_id)
+        for index, block in enumerate((data[:CHUNK_BYTES], b"tail")):
+            before = self.census()
+            first = f.chunk(operation_id, index, block)
+            replay = f.chunk(operation_id, index, block)
+            self.assertEqual(first, replay)
+            # Only content-free counters have changed on disk.
+            self.assertEqual(self.census()[0:4], before)
+            self.health(operation_id)
+        with patch.object(f.a.capacity, "check_write", side_effect=UploadError(UploadCode.USAGE_UNAVAILABLE)):
+            self.error(UploadCode.USAGE_UNAVAILABLE, f.checked, operation_id, data)
+        self.assertEqual(f.status(operation_id)["state"], "checking")
+        self.assertIsNone(f.a._row(operation_id)["manifest"])
+        self.assertFalse(f.path(operation_id).exists())
+        f.checked(operation_id, data)
+        self.assertEqual(f.path(operation_id).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(f.path(operation_id).parent.stat().st_mode & 0o777, 0o700)
+        self.health(operation_id)  # checked includes durable create + zero receipt
+        for index, block in enumerate((data[:CHUNK_BYTES], b"tail")):
+            f.chunk(operation_id, index, block, phase="storing")
+            self.assertEqual(f.chunk(operation_id, index, block, phase="storing")["store_bytes"],
+                             min(len(data), (index + 1) * CHUNK_BYTES))
+            self.health(operation_id)
+        s = f.a.finalize(operation_id, f.owner, lambda: True)
+        self.assertEqual(s["state"], "ready")
+        info = f.path(operation_id, "ready").stat()
+        self.assertEqual(hashlib.sha256(f.path(operation_id, "ready").read_bytes()).hexdigest(), s["sha256"])
+        self.assertEqual(f.a.finalize(operation_id, f.owner, lambda: True), s)
+        self.assertEqual(f.checked(operation_id, data), s)
+        self.assertEqual(info, f.path(operation_id, "ready").stat())
+        self.health(operation_id)
+        self.assertEqual(f.a.db._conn.execute("SELECT count(*) FROM thread_scoped_attachments").fetchone()[0], 0)
+        self.assertEqual(f.a.cancel(operation_id, f.owner, lambda: True)["state"], "cancelled")
+        self.assertEqual(f.a.cancel(operation_id, f.owner, lambda: True)["state"], "cancelled")
+        self.health(operation_id)
+        abandoned = f.begin()
+        f.now += 120
+        self.assertEqual(f.a.expire_due(), 1)
+        self.assertEqual(f.status(abandoned)["state"], "expired")
+        self.health(abandoned)
+
+    def test_order_and_changed_source(self) -> None:
+        f = self.f
+        operation_id = f.begin()
+        self.error(UploadCode.INVALID_ORDER, f.chunk, operation_id, 1, b"x")
+        f.chunk(operation_id, 0, b"x")
+        self.error(UploadCode.CONFLICT, f.a.begin, operation_id, f.owner, f.destination, lambda: True,
+                   display_name="changed.bin", content_type=None, size_bytes=1)
+        self.error(UploadCode.CHUNK_CONFLICT, f.chunk, operation_id, 0, b"y")
+        self.assertEqual(f.status(operation_id)["state"], "failed")
+        operation_id = f.begin()
+        f.chunk(operation_id, 0, b"x")
+        f.checked(operation_id, b"x")
+        self.error(UploadCode.SOURCE_CHANGED, f.chunk, operation_id, 0, b"y", phase="storing")
+        self.assertEqual(f.status(operation_id)["state"], "failed")
+        self.assertFalse(f.path(operation_id).exists())
+
+    def test_secret_refusal_has_no_content_on_disk(self) -> None:
+        f = self.f
+        store = _STORES[f.a.capacity.org_root.resolve()]
+        for value in (b"z", "跨界\nsynthetic-value".encode(), b"v" * 65_536):
+            store.mutate("create", "SYNTHETIC", value.decode(), str(uuid4()))
+            for boundary in (BLOCK_BYTES, CHUNK_BYTES):
+                for split in sorted({1, max(1, len(value) - 1)}):
+                    data = b"x" * (boundary - split) + value + b"tail"
+                    operation_id = f.begin(data)
+                    before = self.census()
+                    with self.assertRaises(SecretError):
+                        for offset in range(0, len(data), CHUNK_BYTES):
+                            f.chunk(operation_id, offset // CHUNK_BYTES, data[offset:offset + CHUNK_BYTES])
+                    after = self.census()
+                    self.assertEqual(after, before)
+                    def serial(census: Any) -> Any:
+                        return [census[0], *[[list(row) for row in table] for table in census[1:]]]
+                    print("SECRET_CENSUS " + json.dumps(dict(boundary=boundary, split=split,
+                          value_bytes=len(value), before=serial(before), after=serial(after))), flush=True)
+                    self.assertEqual(f.status(operation_id)["state"], "failed")
+                    f.refresh(f.a)
+            store.mutate("delete", "SYNTHETIC", None, str(uuid4()))
+        before = self.census()
+        store.mutate("create", "SYNTHETIC", "synthetic-name", str(uuid4()))
+        with self.assertRaises(SecretError):
+            f.begin(name="synthetic-name.bin")
+        self.assertEqual(self.census(), before)
+
+    def test_snapshot_changes_and_key_availability(self) -> None:
+        f = self.f
+        root = f.a.capacity.org_root.resolve()
+        store = _STORES[root]
+        for phase in ("checking", "storing", "finalizing"):
+            for action in ("create", "replace", "delete"):
+                store.mutate("create", "OLD", "old-synthetic-value", str(uuid4()))
+                data = b"new-synthetic-value"
+                operation_id = f.begin(data)
+                if phase != "checking":
+                    f.chunk(operation_id, 0, data)
+                    f.checked(operation_id, data)
+                if phase == "finalizing":
+                    f.chunk(operation_id, 0, data, phase="storing")
+
+                def change() -> None:
+                    if action == "create":
+                        store.mutate("create", "NEW", data.decode(), str(uuid4()))
+                    elif action == "replace":
+                        store.mutate("replace", "OLD", data.decode(), str(uuid4()))
+                    else:
+                        store.mutate("delete", "OLD", None, str(uuid4()))
+
+                if phase == "finalizing":
+                    original = StagingFile.digest
+
+                    def during(stage: StagingFile, checkpoint: Any) -> Any:
+                        change()
+                        return original(stage, checkpoint)
+
+                    with patch.object(StagingFile, "digest", during):
+                        s = f.a.finalize(operation_id, f.owner, lambda: True)
+                else:
+                    change()
+                    if phase == "checking":
+                        try:
+                            f.chunk(operation_id, 0, data)
+                        except SecretError:
+                            self.fail("original snapshot was replaced during an admitted command")
+                        f.checked(operation_id, data)
+                    f.chunk(operation_id, 0, data, phase="storing")
+                    s = f.a.finalize(operation_id, f.owner, lambda: True)
+                self.assertEqual(s["state"], "ready")
+                f.a.cancel(operation_id, f.owner, lambda: True)
+                for name in ("OLD", "NEW"):
+                    # Delete only fixture entries that actually still exist.
+                    if name == "NEW" and action == "create" or name == "OLD" and action != "delete":
+                        store.mutate("delete", name, None, str(uuid4()))
+                f.refresh(f.a)
+        operation_id = f.begin()
+        with patch.object(store, "_read", side_effect=SecretError("store_unavailable", 503)):
+            f.chunk(operation_id, 0, b"x")
+            f.checked(operation_id, b"x")
+            f.chunk(operation_id, 0, b"x", phase="storing")
+            self.assertEqual(f.a.finalize(operation_id, f.owner, lambda: True)["state"], "ready")
+            with self.assertRaises(SecretError):
+                f.begin()
+        f.a.cancel(operation_id, f.owner, lambda: True)
+        f.refresh(f.a)
+        store.mutate("create", "RETAINED", "x", str(uuid4()))
+        f.locked = True
+        with self.assertRaises(SecretError):
+            f.begin(name="x.bin")  # retained key still matches metadata
+        _STORES[root] = OrgSecrets(root)
+        operation_id = f.ready(b"x")  # genuinely locked cold store preserves the documented gap
+        row = f.a._row(operation_id)
+        self.assertEqual(row["snapshot_availability"], "key_locked")
+
+    def test_authority_receipts_and_body_boundary(self) -> None:
+        f = self.f
+        operation_id = f.begin()
+        active = [True]
+        with f.a.admit_body(operation_id, f.owner, lambda: active[0], phase="checking") as body:
+            before = f.a._row(operation_id)
+            active[0] = False  # session ended while PR B read the body
+            self.error(UploadCode.PROOF_INVALID, f.a.check_chunk, body, 0, b"x")
+            after = f.a._row(operation_id)
+            self.assertEqual(before, after)
+        with patch.object(f.a.capacity, "usage", side_effect=AssertionError("receipt did fresh capacity lookup")):
+            self.assertIsNone(f.a.status(operation_id, f.owner, lambda: False)["capacity"])
+        other = UploadOwner(actor_id="other", kind="founder")
+        self.error(UploadCode.OWNER_MISMATCH, f.a.status, operation_id, other, lambda: True)
+        self.error(UploadCode.PROOF_INVALID, f.a.cancel, operation_id, f.owner, lambda: False)
+        invocation = UploadOwner(actor_id="reply-agent", kind="invocation", proof_thread_id="THR-1", invocation_id=2)
+        second = f.begin(owner=invocation)
+        self.error(UploadCode.PROOF_CONSUMED, f.a.finalize, second, invocation, lambda: False)
+        self.assertIsNone(f.a.status(second, invocation, lambda: False)["capacity"])
+
+    def test_limits_and_parallel_body_admission(self) -> None:
+        f = self.f
+        one = f.begin()
+        two = f.begin(service=f.b)
+        self.error(UploadCode.BUSY, f.begin)
+        with f.a.admit_body(one, f.owner, lambda: True, phase="checking"):
+            with f.b.admit_body(two, f.owner, lambda: True, phase="checking"):
+                with self.assertRaises(UploadError) as caught:
+                    with f.a.admit_body(one, f.owner, lambda: True, phase="checking"):
+                        self.fail("parallel body admitted")
+                self.assertEqual(caught.exception.code, UploadCode.BUSY)
+        f.a.cancel(one, f.owner, lambda: True)
+        f.b.cancel(two, f.owner, lambda: True)
+        # Ready counts, but releases its scan slot. Five live operations/actor.
+        ready = [f.ready() for _ in range(5)]
+        self.error(UploadCode.BUSY, f.begin)
+        for operation_id in ready:
+            f.a.cancel(operation_id, f.owner, lambda: True)
+        f.refresh(f.a)
+        self.assertEqual(f.status(f.begin())["state"], "checking")
+
+    def test_cancel_during_real_workers(self) -> None:
+        f = self.f
+        for phase in ("checking", "storing", "finalizing"):
+            operation_id = f.begin()
+            if phase != "checking":
+                f.chunk(operation_id, 0, b"x")
+                f.checked(operation_id, b"x")
+            if phase == "finalizing":
+                f.chunk(operation_id, 0, b"x", phase="storing")
+            entered, resume = threading.Event(), threading.Event()
+            original = StagingFile.digest
+            from runtime.infrastructure.thread_file_operations import WholeFileCheck
+            original_check = WholeFileCheck.add
+            original_write = os.write
+
+            def stopped(stage: StagingFile, checkpoint: Any) -> Any:
+                entered.set()
+                if not resume.wait(3):
+                    raise AssertionError("worker was not released")
+                return original(stage, checkpoint)
+
+            def worker() -> None:
+                if phase == "finalizing":
+                    f.a.finalize(operation_id, f.owner, lambda: True)
+                else:
+                    with f.a.admit_body(operation_id, f.owner, lambda: True, phase=phase) as body:
+                        (f.a.check_chunk if phase == "checking" else f.a.store_chunk)(body, 0, b"x")
+
+            def stopped_check(check: Any, index: int, data: bytes) -> Any:
+                entered.set()
+                if not resume.wait(3):
+                    raise AssertionError("scan worker was not released")
+                return original_check(check, index, data)
+
+            def stopped_write(fd: int, data: bytes) -> int:
+                entered.set()
+                if not resume.wait(3):
+                    raise AssertionError("write worker was not released")
+                return original_write(fd, data)
+
+            with (concurrent.futures.ThreadPoolExecutor() as executor,
+                  patch.object(StagingFile, "digest", stopped),
+                  patch.object(WholeFileCheck, "add", stopped_check),
+                  patch("runtime.infrastructure.thread_file_upload_service.os.write", stopped_write)):
+                future = executor.submit(worker)
+                self.assertTrue(entered.wait(3))
+                start = time.monotonic()
+                self.assertIn(f.status(operation_id)["state"], (phase, "finalizing"))
+                self.assertLess(time.monotonic() - start, .5)
+                s = f.a.cancel(operation_id, f.owner, lambda: True)
+                self.assertEqual(s["state"], "cancelling")
+                self.assertEqual(f.a.capacity._row(f.a.db._conn, operation_id)["released"], 0)
+                if phase != "checking":
+                    self.assertIsNotNone(f.a._ops[operation_id].staging.fd)
+                resume.set()
+                future.result(timeout=3)
+            self.assertEqual(f.status(operation_id)["state"], "cancelled")
+            self.health(operation_id)
+
+    def test_replacement_links_and_reference_during_cancel(self) -> None:
+        f = self.f
+        for damage in ("replacement", "hardlink", "reference", "symlink"):
+            operation_id = f.ready()
+            path = f.path(operation_id, "ready")
+            if damage == "replacement":
+                path.rename(path.with_name("displaced"))
+                path.write_bytes(b"y")
+                path.chmod(0o600)
+            elif damage == "symlink":
+                path.rename(path.with_name("displaced"))
+                path.symlink_to("displaced")
+            elif damage == "hardlink":
+                os.link(path, path.with_name("other-link"))
+            else:
+                original = StagingFile.digest
+
+                def insert(stage: StagingFile, checkpoint: Any) -> Any:
+                    result = original(stage, checkpoint)
+                    attachment = f.status(operation_id)["attachment_id"]
+                    # Full standard table layout and real FK to a synthetic thread.
+                    conn = f.a.db._conn
+                    conn.execute("PRAGMA foreign_keys=OFF")
+                    conn.execute("INSERT INTO thread_scoped_attachments "
+                                 "(attachment_id,thread_id,display_name,size_bytes,uploaded_by,created_at) "
+                                 "VALUES (?,'THR-synthetic','synthetic',1,'synthetic','synthetic')", (attachment,))
+                    conn.commit()
+                    conn.execute("PRAGMA foreign_keys=ON")
+                    return result
+
+                with patch.object(StagingFile, "digest", insert):
+                    self.assertEqual(f.a.cancel(operation_id, f.owner, lambda: True)["state"], "held")
+            if damage != "reference":
+                self.assertEqual(f.a.cancel(operation_id, f.owner, lambda: True)["state"], "held")
+            self.assertTrue(path.exists())
+            self.assertEqual(f.a.capacity._row(f.a.db._conn, operation_id)["released"], 0)
+            # Unsafe inventory refuses; ordinary referenced files remain countable.
+            if damage == "symlink":
+                break
+            f.refresh(f.a)
+
+    def test_configuration_atomic_reservation_and_io_failures(self) -> None:
+        f = self.f
+        for cfg, code in ((UploadConfiguration(), UploadCode.UNCONFIGURED),
+                          (configuration(enabled=False), UploadCode.DISABLED),
+                          (configuration(limit=1), UploadCode.QUOTA)):
+            f.a.configuration = cfg
+            self.error(code, f.begin, b"xx")
+            self.assertEqual(f.a.db._conn.execute("SELECT count(*) FROM thread_file_operations_v1").fetchone()[0], 0)
+        f.a.configuration = configuration()
+        with patch.object(f.a.capacity, "reserve_in", side_effect=sqlite3.OperationalError("synthetic failure")):
+            self.error(UploadCode.USAGE_UNAVAILABLE, f.begin)
+        self.assertEqual(f.a.db._conn.execute("SELECT count(*) FROM thread_file_operations_v1").fetchone()[0], 0)
+        self.assertEqual(f.a.db._conn.execute("SELECT count(*) FROM thread_file_usage_v1 WHERE kind='reservation'").fetchone()[0], 0)
+        f.a.configuration = configuration(limit=1)
+        exact = f.begin()
+        self.error(UploadCode.QUOTA, f.begin)
+        f.a.cancel(exact, f.owner, lambda: True)
+        f.a.configuration = configuration()
+        for failure in ("ENOSPC", "short", "fsync"):
+            payload = b"xy"
+            operation_id = f.begin(payload)
+            f.chunk(operation_id, 0, payload)
+            f.checked(operation_id, payload)
+            if failure == "fsync":
+                f.chunk(operation_id, 0, payload, phase="storing")
+                with patch("runtime.infrastructure.thread_file_staging.os.fsync", side_effect=OSError(errno.EIO, "synthetic")):
+                    self.error(UploadCode.HELD, f.a.finalize, operation_id, f.owner, lambda: True)
+            else:
+                real_write = os.write
+                def short(fd: int, data: bytes) -> int:
+                    return real_write(fd, data[:1])
+                with f.a.admit_body(operation_id, f.owner, lambda: True, phase="storing") as body:
+                    with patch("runtime.infrastructure.thread_file_upload_service.os.write",
+                               side_effect=OSError(errno.ENOSPC, "synthetic") if failure == "ENOSPC" else short):
+                        # PR B may catch a domain error while retaining admission;
+                        # the actual context exit must still settle the failure.
+                        self.error(UploadCode.DISK_FULL, f.a.store_chunk, body, 0, payload)
+            self.assertNotEqual(f.status(operation_id)["state"], "ready")
+            f.refresh(f.a)
+
+    def test_sizes_and_status_never_renews(self) -> None:
+        f = self.f
+        for size in (0, 1, 999_999_999, 1_000_000_000):
+            operation_id = f.begin(size=size)
+            self.assertEqual(f.a.capacity._row(f.a.db._conn, operation_id)["requested_bytes"], size)
+            f.a.cancel(operation_id, f.owner, lambda: True)
+        self.error(UploadCode.TOO_LARGE, f.begin, size=MAX_FILE_BYTES + 1)
+        operation_id = f.begin()
+        before = f.a._row(operation_id)
+        f.now += 119
+        f.status(operation_id)
+        self.assertEqual(f.a._row(operation_id), before)
+        f.now += 1
+        f.a.expire_due()
+        self.assertEqual(f.status(operation_id)["state"], "expired")
+        operation_id = f.ready()
+        f.now += 24 * 60 * 60
+        f.a.expire_due()
+        self.assertEqual(f.status(operation_id)["state"], "expired")
+
+    def test_old_process_rows_are_receipts_only(self) -> None:
+        f = self.f
+        operation_id = f.begin()
+        # Constructor observes persisted rows after process-local owner is gone;
+        # no disk or sqlite rows are edited to manufacture recovery authority.
+        from runtime.infrastructure import thread_file_upload_service as module
+        with module._SERVICES_LOCK:
+            module._SERVICES.pop(f.a.org_key)
+        reopened = ThreadFileUploads(f.root, f.a.capacity.org_root, f.a.db, configuration(), clock=lambda: f.now)
+        self.assertEqual(reopened.status(operation_id, f.owner, lambda: False)["state"], "checking")
+        for call in (reopened.cancel, reopened.finalize):
+            self.error(UploadCode.EXPIRED, call, operation_id, f.owner, lambda: True)
+        self.assertEqual(reopened.expire_due(), 0)
+        self.assertEqual(reopened.capacity._row(f.a.db._conn, operation_id)["released"], 0)
+
+    def test_call_state_table(self) -> None:
+        """Every public call in every persisted state, with real files/rows.
+
+        Non-shipping P5 bound and in-flight phase labels are table fixtures;
+        real threaded cancellation is independently exercised above.
+        """
+        f = self.f
+        states = ("checking", "storing", "finalizing", "ready", "bound", "cancelling",
+                  "failed", "cancelled", "expired", "held")
+        calls = ("begin", "check", "checked", "store", "finalize", "status", "cancel", "expire", "refresh")
+        for state in states:
+            for call in calls:
+                with self.subTest(state=state, call=call):
+                    operation_id = f.begin()
+                    f.chunk(operation_id, 0, b"x")
+                    if state != "checking":
+                        f.checked(operation_id, b"x")
+                    if state not in ("checking", "storing"):
+                        f.chunk(operation_id, 0, b"x", phase="storing")
+                        f.a.finalize(operation_id, f.owner, lambda: True)
+                    # Exact SQL fixtures for states whose creators are deferred
+                    # or whose normal worker must remain busy in real execution.
+                    if state not in ("checking", "storing", "ready"):
+                        with f.a._transaction() as conn:
+                            op = f.a._ops[operation_id]
+                            values: dict[str, Any] = {"state": state}
+                            if state == "bound":
+                                values.update(send_id=str(uuid4()), thread_id="THR-fixture", message_seq=1)
+                            f.a._update(conn, op, values)
+                    expected_error = None
+                    if call == "begin":
+                        invoke = lambda: f.a.begin(operation_id, f.owner, f.destination, lambda: True,
+                                                    display_name="synthetic.bin", content_type=None, size_bytes=1)
+                    elif call == "check":
+                        invoke = lambda: f.chunk(operation_id, 0, b"x")
+                        expected_error = None if state == "checking" else UploadCode.INVALID_ORDER
+                    elif call == "checked":
+                        invoke = lambda: f.checked(operation_id, b"x")
+                        expected_error = None if state in ("checking", "storing", "finalizing", "ready", "bound") else UploadCode.INVALID_ORDER
+                    elif call == "store":
+                        invoke = lambda: f.chunk(operation_id, 0, b"x", phase="storing")
+                        expected_error = None if state == "storing" else UploadCode.INVALID_ORDER
+                    elif call == "finalize":
+                        invoke = lambda: f.a.finalize(operation_id, f.owner, lambda: True)
+                        expected_error = None if state in ("ready", "bound") else UploadCode.INVALID_ORDER
+                    elif call == "status":
+                        invoke = lambda: f.status(operation_id)
+                    elif call == "cancel":
+                        invoke = lambda: f.a.cancel(operation_id, f.owner, lambda: True)
+                    elif call == "expire":
+                        f.now += 86_400
+                        invoke = f.a.expire_due
+                    else:
+                        invoke = lambda: f.refresh(f.a)
+                    if expected_error is None:
+                        result = invoke()
+                        if call in ("begin", "status"):
+                            self.assertEqual(result["state"], state)
+                        if call == "cancel":
+                            self.assertEqual(result["state"], state if state in
+                                             ("failed", "cancelled", "expired", "bound", "held") else "cancelled")
+                    else:
+                        self.error(expected_error, invoke)
+                    print(f"STATE {state} CALL {call}: observed", flush=True)
+                    # Table fixtures with terminal labels must not consume live
+                    # slots forever in this one process. Restore solely fixture
+                    # labels, then use the real cancellation path for disposal.
+                    op = f.a._ops[operation_id]
+                    if f.status(operation_id)["state"] in ("bound", "held", "failed", "expired", "cancelled"):
+                        with f.a._transaction() as conn:
+                            f.a._update(conn, op, {"state": "ready" if f.path(operation_id, "ready").exists() else "checking",
+                                                   "send_id": None, "thread_id": None, "message_seq": None})
+                    f.a.cancel(operation_id, f.owner, lambda: True)
+                    f.refresh(f.a)
+
+    def test_commit_failure_holds_and_begin_is_atomic(self) -> None:
+        f = self.f
+
+        class CommitFault:
+            def __init__(self, conn: sqlite3.Connection, *, after: bool) -> None:
+                self.conn, self.after = conn, after
+                self.armed = True
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self.conn, name)
+
+            def commit(self) -> None:
+                if self.armed:
+                    self.armed = False
+                    if self.after:
+                        self.conn.commit()
+                    raise sqlite3.OperationalError("synthetic COMMIT failure")
+                self.conn.commit()
+
+        for after in (False, True):
+            operation_id = str(uuid4())
+            original = f.a.db._conn
+            f.a.db._conn = CommitFault(original, after=after)
+            try:
+                self.error(UploadCode.USAGE_UNAVAILABLE, f.begin, operation_id=operation_id)
+            finally:
+                f.a.db._conn = original
+            owner = original.execute("SELECT state FROM thread_file_operations_v1 WHERE operation_id=?", (operation_id,)).fetchone()
+            usage = original.execute("SELECT released FROM thread_file_usage_v1 WHERE usage_id=?", (operation_id,)).fetchone()
+            self.assertEqual(owner is None, usage is None)
+            if after:
+                self.assertEqual(owner[0], "held")
+                self.assertEqual(usage[0], 0)
+        operation_id = f.begin()
+        f.chunk(operation_id, 0, b"x")
+        f.checked(operation_id, b"x")
+        original = f.a.db._conn
+        proxy = CommitFault(original, after=False)
+        proxy.armed = False
+        f.a.db._conn = proxy
+        try:
+            with f.a.admit_body(operation_id, f.owner, lambda: True, phase="storing") as body:
+                proxy.armed = True  # the chunk metadata COMMIT, after write
+                self.error(UploadCode.HELD, f.a.store_chunk, body, 0, b"x")
+        finally:
+            f.a.db._conn = original
+        self.assertEqual(f.status(operation_id)["state"], "held")
+        self.assertEqual(f.a.capacity._row(original, operation_id)["released"], 0)
+        self.assertTrue(f.path(operation_id).exists())
+
+    def test_caller_floor_two_org_race_and_memory_storage(self) -> None:
+        f = self.f
+        budget = f.a.capacity.disk_budget(1, 1)
+        fs = type("FS", (), {"f_bavail": 4096 + budget, "f_frsize": 1, "f_favail": 10})()
+        barrier = threading.Barrier(2)
+
+        def race(service: ThreadFileUploads) -> tuple[str, str | None]:
+            barrier.wait(timeout=3)
+            try:
+                return "admitted", f.begin(service=service)
+            except UploadError as error:
+                return str(error.code), None
+
+        with patch("runtime.infrastructure.thread_file_capacity.os.statvfs", return_value=fs):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(executor.map(race, (f.a, f.b)))
+            self.assertEqual(sorted(r[0] for r in results), ["admitted", "disk_capacity_unavailable"])
+        for service, (outcome, operation_id) in zip((f.a, f.b), results):
+            if operation_id:
+                service.cancel(operation_id, f.owner, lambda: True)
+        with patch("runtime.infrastructure.thread_file_upload_service.disk_backed",
+                   side_effect=UploadError(UploadCode.DISK_UNAVAILABLE)):
+            self.error(UploadCode.DISK_UNAVAILABLE, f.begin)
+        self.assertFalse((f.a.capacity.org_root / "threads" / ".upload-staging").exists())
+
+    def test_org_and_daemon_live_limits(self) -> None:
+        f = self.f
+        services = (f.a, f.b, f.service("gamma"), f.service("delta"), f.service("epsilon"))
+        original = f.owner
+        for org_index, service in enumerate(services):
+            for actor_index in range(4):
+                f.owner = UploadOwner(actor_id=f"actor-{org_index}-{actor_index}", kind="founder")
+                for _ in range(5):
+                    f.ready(b"", service=service)
+            f.owner = UploadOwner(actor_id=f"extra-{org_index}", kind="founder")
+            self.error(UploadCode.BUSY, f.begin, b"", service=service)
+        sixth = f.service("zeta")
+        self.error(UploadCode.BUSY, f.begin, b"", service=sixth)
+        f.owner = original
+
+    def test_expiry_drains_body_and_slots(self) -> None:
+        f = self.f
+        operation_id = f.begin()
+        with f.a.admit_body(operation_id, f.owner, lambda: True, phase="checking"):
+            f.now += 120
+            self.assertEqual(f.a.expire_due(), 1)
+            self.assertEqual(f.status(operation_id)["state"], "cancelling")
+            self.assertEqual(f.a.capacity._row(f.a.db._conn, operation_id)["released"], 0)
+            self.error(UploadCode.INVALID_ORDER, f.chunk, operation_id, 0, b"x")
+        self.assertEqual(f.status(operation_id)["state"], "expired")
+        self.health(operation_id)
+
+    def test_all_body_limits_and_descriptor_retirement(self) -> None:
+        f = self.f
+        services = (f.a, f.b, f.service("gamma"))
+        ids = []
+        for service in services:
+            operation_id = f.begin(service=service)
+            f.chunk(operation_id, 0, b"x", service=service)
+            f.checked(operation_id, b"x", service=service)
+            ids.append(operation_id)
+        with (f.a.admit_body(ids[0], f.owner, lambda: True, phase="storing"),
+              f.b.admit_body(ids[1], f.owner, lambda: True, phase="storing")):
+            with self.assertRaises(UploadError) as caught:
+                with services[2].admit_body(ids[2], f.owner, lambda: True, phase="storing"):
+                    self.fail("third daemon body admitted")
+            self.assertEqual(caught.exception.code, UploadCode.BUSY)
+        stage = f.a._ops[ids[0]].staging
+        original = f.a.capacity.release_in
+
+        def release(conn: Any, usage_id: str, *, proof: Any) -> None:
+            if proof is not None and usage_id == ids[0]:
+                self.assertIsNone(stage.fd, "reservation released before descriptor retired")
+            original(conn, usage_id, proof=proof)
+
+        with patch.object(f.a.capacity, "release_in", release):
+            self.assertEqual(f.a.cancel(ids[0], f.owner, lambda: True)["state"], "cancelled")
+
+    def test_slow_work_holds_no_shared_writer_or_fence(self) -> None:
+        f = self.f
+        from runtime.infrastructure.thread_file_operations import WholeFileCheck
+        original_add, original_digest, original_sync = WholeFileCheck.add, StagingFile.digest, StagingFile.sync
+
+        def unlocked() -> None:
+            self.assertFalse(f.a.db._conn.in_transaction)
+            self.assertFalse(f.a.db._lock._is_owned())
+            self.assertFalse(getattr(f.a.capacity._local, "fenced", False))
+
+        def add(check: Any, index: int, data: bytes) -> Any:
+            unlocked()
+            return original_add(check, index, data)
+
+        def digest(stage: StagingFile, checkpoint: Any) -> Any:
+            unlocked()
+            return original_digest(stage, checkpoint)
+
+        def sync(stage: StagingFile) -> None:
+            unlocked()
+            original_sync(stage)
+
+        with (patch.object(WholeFileCheck, "add", add), patch.object(StagingFile, "digest", digest),
+              patch.object(StagingFile, "sync", sync)):
+            operation_id = f.ready()
+            f.a.cancel(operation_id, f.owner, lambda: True)
+
+    def test_body_exit_joins_the_actual_chunk_worker(self) -> None:
+        f = self.f
+        operation_id = f.begin(b"xy")
+        f.chunk(operation_id, 0, b"xy")
+        f.checked(operation_id, b"xy")
+        context = f.a.admit_body(operation_id, f.owner, lambda: True, phase="storing")
+        body = context.__enter__()
+        entered, resume = threading.Event(), threading.Event()
+        real_write = os.write
+
+        def stopped(fd: int, data: bytes) -> int:
+            entered.set()
+            if not resume.wait(3):
+                raise AssertionError("write worker was not released")
+            return real_write(fd, data)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            try:
+                with patch("runtime.infrastructure.thread_file_upload_service.os.write", stopped):
+                    worker = executor.submit(f.a.store_chunk, body, 0, b"xy")
+                    self.assertTrue(entered.wait(3))
+                    f.a.cancel(operation_id, f.owner, lambda: True)
+                    exiting = executor.submit(context.__exit__, None, None, None)
+                    time.sleep(.05)
+                    self.assertFalse(exiting.done(), "body admission retired before chunk worker ended")
+                    self.assertIsNotNone(f.a._ops[operation_id].staging.fd)
+                    self.assertEqual(f.a.capacity._row(f.a.db._conn, operation_id)["released"], 0)
+                    resume.set()
+                    with self.assertRaises(UploadError):
+                        worker.result(timeout=3)
+                    exiting.result(timeout=3)
+            finally:
+                resume.set()
+        self.assertEqual(f.status(operation_id)["state"], "cancelled")
+
+
+def file_qualification(size: int) -> None:
+    f = Fixture()
+    try:
+        start = time.monotonic()
+        operation_id = f.begin(size=size)
+        tracemalloc.start()
+        digest = hashlib.sha256()
+        block = b"x" * CHUNK_BYTES
+        for index, offset in enumerate(range(0, size, CHUNK_BYTES)):
+            data = block if size - offset >= CHUNK_BYTES else block[:size - offset]
+            digest.update(data)
+            f.chunk(operation_id, index, data)
+        f.a.checked(operation_id, f.owner, lambda: True, byte_count=size, sha256=digest.hexdigest())
+        for index, offset in enumerate(range(0, size, CHUNK_BYTES)):
+            data = block if size - offset >= CHUNK_BYTES else block[:size - offset]
+            f.chunk(operation_id, index, data, phase="storing")
+        s = f.a.finalize(operation_id, f.owner, lambda: True)
+        path = f.path(operation_id, "ready")
+        assert s["state"] == "ready" and path.stat().st_size == size
+        independent = hashlib.sha256()
+        with path.open("rb", buffering=0) as stream:
+            while data := stream.read(64 * 1024):
+                independent.update(data)
+        assert independent.hexdigest() == s["sha256"] == digest.hexdigest()
+        usage = f.refresh(f.a)
+        assert usage.used_bytes == size and usage.reserved_bytes == 0
+        _, traced_peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        assert traced_peak <= 8 * 1024 * 1024, traced_peak
+        print(json.dumps(dict(size=size, sha256=s["sha256"], ready=True,
+                              traced_peak_bytes=traced_peak, elapsed=time.monotonic() - start,
+                              maxrss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)), flush=True)
+        if size == MAX_FILE_BYTES:
+            over = f.begin(size=None)
+            before = sorted(str(p) for p in (f.a.capacity.org_root / "threads").rglob("*"))
+            try:
+                for index, offset in enumerate(range(0, MAX_FILE_BYTES + 1, CHUNK_BYTES)):
+                    data = block if MAX_FILE_BYTES + 1 - offset >= CHUNK_BYTES else block[:MAX_FILE_BYTES + 1 - offset]
+                    f.chunk(over, index, data)
+            except UploadError as error:
+                assert error.code == UploadCode.TOO_LARGE
+            else:
+                raise AssertionError("counted 1000000001 admitted")
+            assert f.status(over)["state"] == "failed"
+            assert sorted(str(p) for p in (f.a.capacity.org_root / "threads").rglob("*")) == before
+            print("COUNTED 1000000001: attachment_too_large, no new file", flush=True)
+    finally:
+        f.close()
+
+
+def qualify() -> None:
+    samples = []
+    for size in (1, MAX_FILE_BYTES):
+        process = subprocess.Popen([sys.executable, __file__, "--size", str(size)], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        peak_rss = peak_pss = 0
+        while process.poll() is None:
+            try:
+                values = dict((k, int(v.strip().split()[0])) for k, v in
+                              (line.split(":", 1) for line in Path(f"/proc/{process.pid}/smaps_rollup").read_text().splitlines()[1:]))
+                peak_rss = max(peak_rss, values.get("Rss", 0))
+                peak_pss = max(peak_pss, values.get("Pss", 0))
+            except (OSError, ValueError):
+                pass
+            time.sleep(.1)
+        stdout, stderr = process.communicate()
+        print(stdout, end="")
+        print(stderr, end="", file=sys.stderr)
+        if process.returncode != 0:
+            raise SystemExit(process.returncode)
+        if sys.platform == "linux":
+            assert peak_rss > 0 and peak_pss > 0, "Linux RSS/PSS sampling unavailable"
+        samples.append(dict(size=size, sampled_rss_kib=peak_rss, sampled_pss_kib=peak_pss))
+    print(json.dumps(dict(memory_samples=samples, interval_seconds=.1,
+                         rss_delta_kib=samples[1]["sampled_rss_kib"] - samples[0]["sampled_rss_kib"],
+                         pss_delta_kib=samples[1]["sampled_pss_kib"] - samples[0]["sampled_pss_kib"])), flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--size"]:
+        file_qualification(int(sys.argv[2]))
+    elif sys.argv[1:2] == ["--qualify"]:
+        qualify()
+    else:
+        unittest.main()
