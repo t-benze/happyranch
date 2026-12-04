@@ -5271,9 +5271,19 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
             sort_keys=True, separators=(',', ':'))
         observed = {}
         def source_inspect(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+            from runtime.orchestrator.host_supervisor import AdmissionRequest
             from runtime.models import TaskRecord
             from runtime.workflows import sequential_cancellation_tail as tail
             from runtime.orchestrator import run_step
+            def fixed_width_request(**kwargs: Any) -> Any:
+                # Hold owned metadata width constant while sibling history grows.
+                # Round before construction so every original identity check
+                # still compares the same genuine request and receipt.
+                if kwargs.get('enqueued_at') is not None:
+                    kwargs['enqueued_at'] = float(int(kwargs['enqueued_at']))
+                return AdmissionRequest(**kwargs)
+            stack.enter_context(patch('runtime.orchestrator.host_supervisor.AdmissionRequest',
+                side_effect=fixed_width_request))
             for index in range(siblings):
                 org.db.insert_task(TaskRecord(id=f'TASK-finished-{index}', parent_task_id='TASK-terminal',
                     status='completed', completed_at='2026-12-03T00:00:00+00:00', brief='Unrelated finished sibling'))
@@ -5363,6 +5373,89 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         result = await self.scenario(workflow=True, batches=2, visit_fault=False, visit_producer=True,
             visit_callback=summary, source_inspect=source_inspect, visit_inspect=visit_inspect, visit_sweep=True)
         return result, observed
+
+    async def test_finished_notification_reaches_three_original_source_sessions(self) -> None:
+        import asyncio
+        import base64
+        from runtime.orchestrator.host_supervisor import AdmissionRequest, LaunchResult
+        from runtime.orchestrator.task_pause import TaskInvocation, release_live, settle_live
+        from runtime.orchestrator.team_move import _task_tail
+        from runtime.platform.session_backend import LaunchSpec
+        from runtime.workflows.sequential_initiator import delivered_page
+        summary = json.dumps(dict(format='workflow-sequential-callback@2', outcome='done',
+            content_base64=base64.b64encode(b'{"report":"original"}').decode('ascii'), findings=[]),
+            sort_keys=True, separators=(',', ':'))
+        observed = []
+
+        async def later_sessions(org: Any) -> None:
+            supervisor = org.orchestrator._host_supervisor
+            runs = [tuple(row) for row in org.db.execute('SELECT * FROM workflow_seq_runs ORDER BY id')]
+            self.assertEqual(org.db.execute("SELECT count(*) FROM workflow_seq_runs WHERE state='finished' "
+                "AND terminal_outcome='completed'").fetchone()[0], 1)
+            # start_source uses the real batch writer directly; supply the
+            # ordinary delegated state its native Start decision would set.
+            org.db.update_task('TASK-terminal', block_kind='delegated')
+            for ordinal in range(3):
+                source = org.db.get_task('TASK-terminal')
+                owner = TaskInvocation(org.orchestrator, source, source.assigned_agent,
+                    'notification-original-source-' + str(ordinal))
+                spec = LaunchSpec(('synthetic-never-executed',))
+                owner.final_prompt = lambda: spec
+                await asyncio.to_thread(owner.prepare)
+                request = AdmissionRequest(org=org.slug, agent_id=owner.agent, invocation_kind='task',
+                    logical_id=source.id, executor_profile='synthetic', on_started=owner.started)
+                decision = dict(action='workflow_wait', run_ids=[],
+                    **({'consume_notifications': []} if ordinal < 2 else {}))
+
+                def body(_: Any) -> Any:
+                    with org.db.coherent_read_view() as conn:
+                        page = delivered_page(conn, source.id, owner.agent, owner.session_id)
+                    self.assertEqual(len(page['notifications']), 1, 'genuine admission must snapshot the pending notification')
+                    observed.append((owner.session_id, page))
+                    self.assertTrue(org.db.admit_task_completion_callback(task_id=source.id, agent=owner.agent,
+                        session_id=owner.session_id, output_summary='Original source notification decision',
+                        confidence_score=85, decision_json=json.dumps(decision, sort_keys=True, separators=(',', ':'))))
+                    return LaunchResult(success=True, duration_seconds=0)
+
+                async with org.orchestrator._workflow_continuation.callback_admission(source.id, decision):
+                    await asyncio.to_thread(supervisor.run, request, launch_spec=spec, launch_body=body,
+                        final_prelaunch_validator=owner, on_terminal=owner.host_terminal)
+                self.assertEqual(len(observed), ordinal + 1,
+                    'genuine admission must snapshot the pending notification')
+
+                def close() -> None:
+                    pending: list = []
+                    token = _task_tail.set(pending)
+                    try:
+                        release_live(owner)
+                    finally:
+                        _task_tail.reset(token)
+                    settle_live(owner, cleanup=SimpleNamespace(kind='safe', processes=[]))
+                await asyncio.to_thread(close)
+                key = observed[-1][1]['notifications'][0]['notification_id']
+                self.assertEqual([tuple(row) for row in org.db.execute(
+                    'SELECT notification_id FROM workflow_seq_pending')], [] if ordinal == 2 else [(key,)])
+                self.assertEqual(org.db.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0],
+                    int(ordinal == 2))
+                self.assertEqual(owner.store.row_uncommitted(source.id)['journal']['entries'], [])
+                self.assertEqual([tuple(row) for row in org.db.execute('SELECT * FROM workflow_seq_runs ORDER BY id')], runs)
+
+        def inspect(phase: str, org: Any, *args: Any) -> Any:
+            if phase == 'settled':
+                return later_sessions(org)
+            return None
+
+        result = await self.scenario(workflow=True, batches=2, visit_fault=False, visit_producer=True,
+            visit_callback=summary, visit_sweep=True, visit_inspect=inspect)
+        self.assertEqual(result.visit_errors + result.producer_errors + result.hook_errors + result.source_errors, [])
+        self.assertEqual(len({sid for sid, _ in observed}), 3)
+        self.assertEqual(observed[0][1], observed[1][1])
+        self.assertEqual(observed[1][1], observed[2][1])
+        columns = result.visit_after['columns']['workflow_seq_consumption_receipts']
+        receipts = [dict(zip(columns, row, strict=True)) for row in result.visit_after['workflow_seq_consumption_receipts']]
+        receipt = json.loads(next(row['receipt_bytes'] for row in receipts if row['session_id'] == observed[-1][0]))
+        self.assertEqual(receipt['consume_notifications'],
+            [observed[0][1]['notifications'][0]['notification_id']])
 
     async def test_member_stop_keeps_original_proofs_and_other_members(self) -> None:
         counters = {}

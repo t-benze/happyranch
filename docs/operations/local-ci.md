@@ -137,6 +137,28 @@ runs. These are measurements with the product constants, not threshold tuning
 or a claim of flat cost. They reuse the private schema fixture and synthetic
 native closure inputs; no provider or host launch is involved.
 
+The same venue supports `--pr2-run=acceptance-unfinished`: all six operations
+at1/2/3 unfinished org runs, with independent sources. It forwards every original
+cancellation-headroom acquisition and reservation, reporting those costs and
+the remaining counters separately. Fresh SQLite connections disable prepared
+statement caching, as in the paired compatibility measurement, so seed cache
+warmth cannot masquerade as SQL growth. Only the original org-wide reservation
+and its inputs grow. `--pr2-run=acceptance-ordinary` varies unrelated ordinary
+tasks, results and audits independently at0/50/500 using the same six-operation
+flat-cost keeper.
+
+`--pr2-run=acceptance-notifications-smoke` uses real start/finish/delivery/receipt
+writers for100 notifications. `--pr2-run=acceptance-notifications` continues
+through100/1000/10000/100000 and must run as a durable job. It retains three old
+unconsumed notifications while consuming later ones, then measures actual
+delivery, default mixed-run page consumption and done checks at every size,
+including the all-consumed state. No cloned history or query-only corpus enters
+these operations. The fixture's current-session observations stay synthetic;
+`NativeTerminalSettlementTests.test_finished_notification_reaches_three_original_source_sessions`
+separately drives genuine private TaskInvocation admission, callback and original
+close for three later source sessions through the established fake backend.
+Neither venue launches a provider, daemon or real systemd operation.
+
 ## Focused OpenCode v2 transport
 
 ```bash
@@ -5644,7 +5666,9 @@ and checks rollback and index removal.
 drives the real private provider body through the Founder member-stop route
 before native exit, with callback-before and callback-after cases. Original
 terminal/outer hooks and the sweep finish only that run; callback bytes, source
-and sibling remain unchanged.
+and sibling remain unchanged. The stopped-original fixture fixes the enqueue
+timestamp's serialized width so the exact native byte/work comparison isolates
+sibling history; all native request equality and cost assertions remain active.
 `--s6b=targeted_restart` uses three admitted runs (Held, originally proved,
 prepared-unbound), commits one family stop, then attaches a fresh dispatcher and
 Pause store and drives the real sweep twice. The proved member finishes, the

@@ -231,7 +231,20 @@ def _seed(ns: dict[str, Any], f: Any, dimension: str, size: int) -> None:
                 limits=f.compiled.definition.limits)
             asyncio.run(settings_operation(f.org, key=key, command=command,
                 revalidate=lambda: None, kind=command.format))
-    elif dimension in ('unrelated_ordinary_history', 'terminal_siblings', 'lineage_depth'):
+    elif dimension in ('unrelated_ordinary_results', 'unrelated_ordinary_audits'):
+        key = 'baseline-native-independent'
+        f.db.insert_task(TaskRecord(id=key, assigned_agent='s3_author', team='engineering',
+            task_type='subtask', status='completed', brief='Fixed independent history owner'))
+        for index in range(size):
+            if dimension == 'unrelated_ordinary_results':
+                f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,output_summary,created_at) '
+                    'VALUES (?,?,?,?,?,?)', (key, 's3_author', 'baseline-native-session', 'completed',
+                        'Private fixed-width result', '2026-12-03T00:00:00+00:00'))
+            else:
+                f.conn.execute('INSERT INTO audit_log(task_id,agent,action,payload,timestamp) VALUES (?,?,?,?,?)',
+                    (key, 's3_author', 'baseline_ordinary', '{}', '2026-12-03T00:00:00+00:00'))
+        f.conn.commit()
+    elif dimension in ('unrelated_ordinary_history', 'unrelated_ordinary_tasks', 'terminal_siblings', 'lineage_depth'):
         parent = f.source.parent_task_id
         for index in range(size):
             key = 'baseline-native-%06d' % index

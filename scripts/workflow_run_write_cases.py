@@ -66,10 +66,11 @@ def _damage_cases(ns: dict[str, Any]) -> None:
             print('PASS PR2 run damage', 'pending' if pending else 'classic', 'own' if own else 'other', flush=True)
 
 
-def _flat_cases(ns: dict[str, Any], *, source_only: bool) -> None:
+def _flat_cases(ns: dict[str, Any], *, source_only: bool, dimensions: dict | None = None) -> None:
     from scripts.workflow_run_baseline import _batch, _DIMENSIONS, _measure, _operations, _seed
     results = []
-    dimensions = {'earlier_source_batches': _DIMENSIONS['earlier_source_batches']} if source_only else _DIMENSIONS
+    if dimensions is None:
+        dimensions = {'earlier_source_batches': _DIMENSIONS['earlier_source_batches']} if source_only else _DIMENSIONS
     for dimension, sizes in dimensions.items():
         for size in sizes:
             with ns['s5fixture'](admitted=False, recoveries=2) as f:
@@ -915,7 +916,10 @@ def _source_forty(ns: dict[str, Any]) -> None:
 
 
 def run_write_cases(ns: dict[str, Any], selected: str) -> None:
-    if selected.startswith('allowance-visits-'):
+    if selected.startswith('acceptance-'):
+        from scripts.workflow_acceptance_evidence_cases import run_acceptance_cases
+        run_acceptance_cases(ns, selected)
+    elif selected.startswith('allowance-visits-'):
         from scripts.workflow_history_evidence_cases import run_visit_case
         run_visit_case(ns, selected)
     elif selected in ('allowance-history3', 'allowance-history'):
