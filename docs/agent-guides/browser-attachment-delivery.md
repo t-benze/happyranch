@@ -57,9 +57,11 @@ requires a same-origin referrer; a refusal does not use the key up.
 
 Closing a viewer keeps a Download. Leaving the page, or `retireAll()`, stops it.
 
-**Long Downloads.** Browsers stop a worker after about 30 seconds without an event, even during a
-response. While a response is open the worker messages the owning page every 15 seconds and the
-page's answer is the event that keeps it running. If a browser stops it anyway the page reports
+**Long Downloads.** A browser may stop a worker that gets no event for a while, even during a
+response. Two things send it one about every 15 seconds while a response is open: the page's
+answer to the worker's ping, and the page's own status poll for a Download. In a 470-second Download with
+slices of up to four minutes, Firefox 161 needed one of the two (either was enough) and Chrome 151
+finished even without both. If a browser stops it anyway the page reports
 `interrupted`. Chrome also marks the file failed. **Firefox lists the cut-off file as
 completed**, so `interrupted` copy must tell the user to delete that file.
 
