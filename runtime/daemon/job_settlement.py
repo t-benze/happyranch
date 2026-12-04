@@ -1,11 +1,11 @@
 """Single retained-job proof, terminal writer and notification owner."""
 from __future__ import annotations
 
-import asyncio
 import json as _json
 import logging
 import sqlite3
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -163,11 +163,9 @@ def _retained_job_death_proof(db: Any, home: Path, root: Path, record: JobRecord
 
 
 def _commit_retained_job(org: Any, record: JobRecord, identity: dict, *,
-                         refusal: HTTPException, automatic: bool) -> str:
+                         refusal: HTTPException, automatic: bool, attachment: tuple) -> str:
     from runtime.daemon.jobs_runner import _RUNNER_TASKS, _require_job_attachment
-    from runtime.runtime import daemon_home
-
-    db, slug, root, home = org.db, org.slug, org.root, daemon_home()
+    db, slug, root, home = attachment
     store = db._task_pause_store
     reason = 'prior_boot_process_dead' if identity['source'] == 'audit_prior_boot' else 'orphaned_process_dead'
     # The existing root/DB terminal writer serializes against finalizers and
@@ -198,6 +196,8 @@ def _commit_retained_job(org: Any, record: JobRecord, identity: dict, *,
         if _retained_job_death_proof(db, home, root, record) != identity:
             raise refusal
         if automatic and not _automatic_leader_absent(identity):
+            raise refusal
+        if (db, record.id) in _RUNNER_TASKS:
             raise refusal
         if not db._transition_job_to_terminal_uncommitted(record.id, status=JobStatus.FAILED,
                 exit_code=None, finished_at=_now_iso(), duration_ms=None,
@@ -236,6 +236,8 @@ def _automatic_leader_absent(proof: dict) -> bool:
     try:
         with Path('/proc/sys/kernel/random/boot_id').open('rb') as stream:
             boot = stream.read(129).decode('ascii').strip()
+        if len(boot) > 128 or str(uuid.UUID(boot)) != boot:
+            return False
         if boot != identity['boot_id']:
             return True  # Earlier-boot identity, decided by the common proof.
         try:
@@ -248,12 +250,13 @@ def _automatic_leader_absent(proof: dict) -> bool:
     return False  # Occupied, unreadable and ambiguous are all vetoes.
 
 
-def recover_dead_retained_job(org: Any, record: JobRecord) -> str | None:
+def recover_dead_retained_job(org: Any, record: JobRecord, *, admission_deadline: float) -> str | None:
     """Native sweep caller: cheap checks, first proof, then common writer."""
     from runtime.daemon import jobs_runner
     from runtime.runtime import daemon_home
 
-    db = org.db
+    db, slug, root, home = org.db, org.slug, org.root, daemon_home()
+    attachment = db, slug, root, home
     store = getattr(db, '_task_pause_store', None)
     if store is None or jobs_runner._JOBS_SHUTTING_DOWN or not db._lock.acquire(blocking=False):
         return None
@@ -264,7 +267,9 @@ def recover_dead_retained_job(org: Any, record: JobRecord) -> str | None:
         root_id = store.root_uncommitted(record.task_id)['id']
     finally:
         db._lock.release()
-    proof = _retained_job_death_proof(db, daemon_home(), org.root, record)
+    if time.monotonic() >= admission_deadline:
+        return None
+    proof = _retained_job_death_proof(db, home, root, record)
     if proof is None or not _automatic_leader_absent(proof):
         return None
     gate = store.gate(root_id)
@@ -277,7 +282,10 @@ def recover_dead_retained_job(org: Any, record: JobRecord) -> str | None:
             if jobs_runner._JOBS_SHUTTING_DOWN:
                 return None
             refusal = HTTPException(409, detail={'code': 'job_liveness_unknown'})
-            return _commit_retained_job(org, record, proof, refusal=refusal, automatic=True)
+            with jobs_runner._retained_job_registration_slot(db, record.id) as admitted:
+                if not admitted:
+                    return None
+                return _commit_retained_job(org, record, proof, refusal=refusal, automatic=True, attachment=attachment)
         finally:
             db._lock.release()
     except (HTTPException, DeferredTeamMove, PauseControlError):
@@ -291,12 +299,13 @@ async def stop_dead_retained_job(org: Any, record: JobRecord, *, refusal: HTTPEx
     from runtime.infrastructure.async_work import joined_thread
     from runtime.runtime import daemon_home
 
-    db = org.db
+    db, slug, root, home = org.db, org.slug, org.root, daemon_home()
+    attachment = db, slug, root, home
     if getattr(db, '_task_pause_store', None) is None or (db, record.id) in _RUNNER_TASKS:
         raise refusal
-    identity = await joined_thread(_retained_job_death_proof, db, daemon_home(), org.root, record)
+    identity = await joined_thread(_retained_job_death_proof, db, home, root, record)
     if identity is None:
         raise refusal
-    reason = _commit_retained_job(org, record, identity, refusal=refusal, automatic=False)
+    reason = _commit_retained_job(org, record, identity, refusal=refusal, automatic=False, attachment=attachment)
     await notify_settled_job(org, record.id, reason)
     return {'ok': True, 'id': record.id}

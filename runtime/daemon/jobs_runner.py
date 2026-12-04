@@ -16,11 +16,12 @@ import os
 import shutil
 import signal
 import sys
-from contextlib import nullcontext
+import threading
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator
 
 from runtime.org_secrets.matching import BLOCK_BYTES, StreamingMasker
 from runtime.org_secrets.output import current_snapshot
@@ -243,7 +244,26 @@ class _JobCause:
 
 _INFLIGHT: dict[tuple, _JobRegistration] = {}
 _RUNNER_TASKS: dict[tuple, _JobRegistration] = {}
+# Only short registry mutations hold this mutex. A per-job reservation fences
+# installation without making the loop wait for native proof/history/SQLite.
+_REGISTRATION_LOCK = threading.RLock()
+_RETAINED_SETTLEMENTS: set[tuple] = set()
 _KILL_REASON_OVERRIDE: dict[tuple, _JobCause] = {}
+
+
+@contextmanager
+def _retained_job_registration_slot(db: Any, job_id: str) -> Iterator[bool]:
+    key = db, job_id
+    with _REGISTRATION_LOCK:
+        admitted = key not in _RUNNER_TASKS and key not in _RETAINED_SETTLEMENTS
+        if admitted:
+            _RETAINED_SETTLEMENTS.add(key)
+    try:
+        yield admitted
+    finally:
+        if admitted:
+            with _REGISTRATION_LOCK:
+                _RETAINED_SETTLEMENTS.remove(key)
 
 
 def _owner_identity(owner):
@@ -524,26 +544,31 @@ def _install_runner_task(job_id: str, task: asyncio.Task, *, db: Any, org_slug: 
                          move_owner: Any, record: Any) -> _JobRegistration:
     """Loop-owned registry/callback installation; never reads the database."""
     from runtime.orchestrator.team_move import DeferredTeamMove
-    key = db, job_id
-    if key in _RUNNER_TASKS:
+    if not _REGISTRATION_LOCK.acquire(blocking=False):
         raise DeferredTeamMove('job_registration_unavailable')
-    r = _JobRegistration(db, org_slug, job_id, record.task_id, record.agent_name,
-        task, move_owner, None if move_owner is None else _owner_identity(move_owner),
-        attempt=None if move_owner is None else _attempt_identity(move_owner))
-    _RUNNER_TASKS[key] = r
-    def finished(done):
-        error = None if done.cancelled() else done.exception()
-        # Failed/ambiguous persistence keeps the actual uncertain registration.
-        if r.released and done is r.task and _RUNNER_TASKS.get(key) is r:
-            del _RUNNER_TASKS[key]
-            if error is not None:
-                logging.getLogger(__name__).error('Released job postcommit tail failed: %r', error)
-        elif _RUNNER_TASKS.get(key) is r:
-            logging.getLogger(__name__).error(
-                'job_liveness_unknown: retaining original job owner %s/%s after unfinished tail: %r',
-                r.org_slug, r.job_id, error)
-    task.add_done_callback(finished)
-    return r
+    try:
+        key = db, job_id
+        if key in _RUNNER_TASKS or key in _RETAINED_SETTLEMENTS:
+            raise DeferredTeamMove('job_registration_unavailable')
+        r = _JobRegistration(db, org_slug, job_id, record.task_id, record.agent_name,
+            task, move_owner, None if move_owner is None else _owner_identity(move_owner),
+            attempt=None if move_owner is None else _attempt_identity(move_owner))
+        _RUNNER_TASKS[key] = r
+        def finished(done):
+            error = None if done.cancelled() else done.exception()
+            # Failed/ambiguous persistence keeps the actual uncertain registration.
+            if r.released and done is r.task and _RUNNER_TASKS.get(key) is r:
+                del _RUNNER_TASKS[key]
+                if error is not None:
+                    logging.getLogger(__name__).error('Released job postcommit tail failed: %r', error)
+            elif _RUNNER_TASKS.get(key) is r:
+                logging.getLogger(__name__).error(
+                    'job_liveness_unknown: retaining original job owner %s/%s after unfinished tail: %r',
+                    r.org_slug, r.job_id, error)
+        task.add_done_callback(finished)
+        return r
+    finally:
+        _REGISTRATION_LOCK.release()
 
 
 def register_runner_task(job_id: str, task: asyncio.Task, *, db, org_slug, move_owner=None):

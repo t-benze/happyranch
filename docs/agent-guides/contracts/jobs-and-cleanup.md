@@ -856,7 +856,9 @@ waiter-priority/general job service pattern. One second stops admission of new
 work; a candidate with a positive first proof completes full history validation
 and the final proof/CAS decision even if history is slow. Unprovable rows cause
 no full producer-history read. Busy root/DB admission defers; proof envelopes
-retain their own limits. Native work is joined before database close.
+retain their own limits. Native work is joined before database close. An exact-job registration
+reservation fences the native writer; loop installation never waits on its
+proof, history or SQLite work, and unrelated job registrations remain independent.
 
 Persisted terminal-job waiters are reconsidered independently of notifications;
 invalid/empty/non-list/non-string or oversized job lists and nonterminal jobs
