@@ -774,14 +774,35 @@ No init/force/remote/rebase workaround or completion after failed merge.
 True requires all required children and final exact original-branch/HEAD oracle
 AFTER completion: behind ends U; equal stays L=U; local-ahead preserves EXACT L;
 divergence refuses FF. Exit0/any descendant of U alone cannot establish freshness.
-Any incomplete possible mutating attempt retains uncertainty, including failed
-completion after HEAD advances and later no-start/cancel/probe failure. Equal
+Any unclosed possible mutating attempt retains uncertainty, including failed
+completion after HEAD advances and later no-start/cancel/probe failure. A proven
+partial refresh remains false even when its original preparation closes. Equal
 HEAD/branch/porcelain or a settled child never proves no effects. Checkout/config/
 transport stability remains cooperative despite the participating-runtime lease; last-window/ABA and transactional
 correspondence of remote observations remain limitations, with no rollback.
-All probes/prechecks/children/final checks and siblings share ONE original30-second
-batch deadline including scan and executor-queue delay; exhausted/unattempted
-siblings stay false. Read-only control output is privately bounded4096B and must
+All probes/prechecks/children/final checks and siblings share ONE original 30-second
+batch deadline including scan and executor-queue delay. Discovery, lease waiting
+and new Git commands stop at 18 seconds, before intent/attempted records. A child
+already admitted is stopped at 20 seconds, retaining ten seconds for the existing
+TERM/KILL, consuming wait and original records. Those ten seconds pay for up to
+2.25 seconds of kill/exit capture, ONE database stall of up to five seconds at any
+command or closing-record step (the in-process lock or SQLite writer lock),
+up to .5 seconds of SQLite admission margin, and 2.25 seconds for remaining records. With
+that single stall and worst legal kill time, original end and closure records
+complete, launch proceeds, and incomplete repositories remain false/stale.
+A stall of ten seconds or more at command end, or any genuinely unproven end,
+still refuses launch. One stall between five and ten seconds, or several stalls,
+may close only with complete original proof; otherwise launch is refused.
+This bound assumes the other record steps fit their stated allowance; it is not
+an OS scheduling guarantee. Final prelaunch validation,
+retained lease validation and evidence lock waits keep the original 30-second
+deadline, so crossing the new-work cutoff after attempted does not veto that
+original launch. Pause, cancel and shutdown checks are unchanged. A proven stop
+closes preparation and permits launch with incomplete repositories false/stale;
+this includes stopping after fetch/merge or before required submodule work.
+Missing end proof or storage stalls exhausting the original deadline still refuse;
+no absent-unit inference, proof reconstruction or automatic relaunch is added.
+Read-only control output is privately bounded4096B and must
 be complete/validated, with lazy object fetching disabled. Child stdout is
 discarded; each mutating child's private stderr retains
 at most4096 bytes plus bounded read scratch, draining/discarding excess while the
@@ -804,7 +825,9 @@ with a separate false result for that name, and acquires distinct resources in
 revalidated inside each lease; aliases never receive a new timeout. The lease lasts through
 admission, final validation, actual worker return and evidence completion. All
 siblings, queue/lease/host admission, probes and Git commands share the original
-30-second batch. Current path/config/transport are revalidated between phases.
+30-second batch, with new-work admission ending at 18 seconds and running Git
+stopped at 20 seconds to reserve proof/recording time. Current path/config/transport
+are revalidated between phases.
 Manual Git, hooks, other hosts and arbitrary same-UID writers do not cooperate;
 last-window/ABA, OS cleanup and persistence timing limits remain.
 

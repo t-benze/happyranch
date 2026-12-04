@@ -125,7 +125,15 @@ with a separate false result for that name, and acquires distinct resources in
 revalidated inside each lease; aliases never receive a new timeout. The lease lasts through
 admission, final validation, actual worker return and evidence completion. All
 siblings, queue/lease/host admission, probes and Git commands share the original
-30-second batch. Current path/config/transport are revalidated between phases.
+30-second batch, with new-work admission ending at 18 seconds and running Git
+stopped at 20 seconds to reserve proof/recording time. The ten-second tail covers
+up to 2.25 seconds of kill/exit capture, ONE database stall of up to five seconds
+at any command or closing step (the in-process lock or SQLite writer lock),
+up to .5 seconds of SQLite admission margin, and 2.25 seconds for remaining records. This
+permits launch with complete original proof and incomplete repositories false.
+A ten-second-or-longer command-end stall or an unproven end still refuses;
+intermediate or repeated stalls close only with complete original proof.
+Current path/config/transport are revalidated between phases.
 Manual Git, hooks, other hosts and arbitrary same-UID writers do not cooperate;
 last-window/ABA, OS cleanup and persistence timing limits remain.
 
