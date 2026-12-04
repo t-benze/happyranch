@@ -390,9 +390,10 @@ def fence_terminal_source(org: Any, task_id: str, *, settlement: bool = False) -
         budget = _ReadBudget()
         with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
             from runtime.workflows.sequential_source_history import session_mode
-            from runtime.workflows.sequential_source_questions import source_rows
+            from runtime.workflows.sequential_engine import _engine_rows
             _, narrow = session_mode(conn, budget)
-            task = source_rows(conn, task_id, budget)
+            task = _engine_rows(conn, 'tasks', budget, 'id=?', (task_id,),
+                columns=('id', 'status', 'assigned_agent'))
             if not task or task[0]['status'] not in ('failed', 'cancelled', 'superseded'):
                 return False
             if selected_owner(conn, task_id, org.slug, targeted=narrow)[0] != 'seq_source_wait_set':

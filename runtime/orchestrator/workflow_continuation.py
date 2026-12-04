@@ -622,12 +622,13 @@ class WorkflowContinuation:
         drain_source_cancellations(self.org, task_id, settlement=settlement)
         if terminal:
             return None
-        from runtime.workflows.sequential_source_questions import source_rows
+        from runtime.workflows.sequential_engine import _engine_rows
         from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
         from types import SimpleNamespace
         budget = _ReadBudget()
         with self.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-            rows = source_rows(conn, task_id, budget)
+            rows = _engine_rows(conn, 'tasks', budget, 'id=?', (task_id,),
+                columns=('id', 'status', 'task_type', 'block_kind', 'cancelled_at'))
         task = SimpleNamespace(**rows[0]) if rows else None
         if task is None or not ready(self.org.orchestrator, task):
             return None
