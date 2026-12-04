@@ -120,7 +120,7 @@ five-second deadline and ten-second all-org startup envelope. Selected catalog
 and fresh-creation readers keep their separately documented original contracts.
 No old operational grammar is reconstructed or accepted as empty.
 
-PR2 stage 2A adds a second exact layout under the unchanged marker `2`.
+The pending storage layout is a second exact layout under the unchanged marker `2`.
 Fresh creation includes the key-only `workflow_seq_pending` table, two inbox /
 consumption triggers, unfinished-run indexes, run-leading evidence/output/outbox/
 inbox indexes and a retained-kind ownership index. `SequentialLayout.pending`
@@ -3735,6 +3735,12 @@ source-outer publication now validates only its original proof and membership.
 
 
 ### PR2 per-run history allowance
+
+`history_allowance_exhausted` means the next step would leave too little room
+to hold and cancel this run safely. The run keeps its original result. The
+initiator can leave it Held, cancel with a reason of 512 characters or fewer,
+or try shorter retry/rebrief text. A longer cancel reason may be refused whole;
+all proofs survive, and a shorter reason can be sent in a new session.
 
 Only new-layout engine-2 run-owned growth checks its authenticated cancellation
 read set against a fresh finite meter. Start checks each run separately and

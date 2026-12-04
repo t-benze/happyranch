@@ -61,20 +61,22 @@ between operations. Wall time is descriptive. The measurement selectors do not
 assert flat cost yet; refusals and input-preparation failures are labelled.
 An optional absolute `WORKFLOW_BASELINE_OUTPUT` ending in `.gz` saves the full
 meter records compressed while writing. Use a durable job for the full matrix.
-The notification selector covers the large consumed/sparse query campaign;
-full-operation flat-cost assertions belong to the later PR 2 stages.
+The baseline notification selector covers query measurements. The separate
+`acceptance-notifications` selector below exercises full operations using real
+writer histories; query-only measurements never substitute for that result.
 
 The per-run core adds `--pr2-run=damage`: a real native cancel fence accepts a
 healthy run beside a damaged earlier source run; own-run damage and the classic
 layout still refuse with the original cause and no committed effects. Complete
 history remains the damage oracle. `--pr2-run=flat-source` measures start,
-advance and single-run cancel at the original 0/1/3 earlier-batch sizes;
+advance, hold/retry, single-run cancel, done-check and source settlement at the
+original0/1/3 earlier-batch sizes;
 `--pr2-run=flat` extends those operations across all seven baseline dimensions.
 Both reuse the original nested/reset meter observer. They require exact bytes,
 work and rows outside the deliberately linear ancestor dimension, with at most
 10,000 charged SQL steps' spread for nested 1,000-step tick rounding and index
-depth. This is preliminary core evidence, not the >=40 finished/consumed source
-or complete 2B acceptance campaign. The full dimensional selection uses a job.
+depth. `source-forty` below separately covers40 finished/consumed source runs;
+the full dimensional selection uses a job.
 `--pr2-run=damage-core` adds 86 own/other/classic cases across admission pins,
 hash/sequence/projection, native closure, outputs, recovery, batch, ownership and
 pending custody. Each refused native cancel preserves the complete storage
@@ -118,8 +120,8 @@ route, original clean-close retry, and three unchanged unknown retry/sweep
 cycles. Native preparations and real workflow writers use synthetic private
 orgs and closure inputs; no provider/systemd launch occurs. Rollback probes
 abort only after a fitting real fence; they never inject exhaustion. Finished
-carrier repeat keeps unchanged main's 409 and exact storage. Source questions,
-the history allowance and the full 2B inventory remain separate work. Run the
+carrier repeat keeps unchanged main's409 and exact storage. Source questions
+and the history allowance use their separate selectors below. Run the
 complete final selector union and local CI through the durable jobs contract.
 
 The same venue supports `--pr2-run=allowance-interrupt`: it interrupts the real
@@ -1649,7 +1651,7 @@ comparison; its successful capacity gate moves to I2. All caps/checks remain.
 
 ### S9 reader parity keepers
 
-PR2 stage 2A uses the existing private schema venue on Python 3.14:
+Pending-layout checks use the existing private schema venue on Python3.14:
 
 ```bash
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=compatibility
@@ -6042,7 +6044,7 @@ the original unknown journal and proofs. Completion-audit exhaustion retains its
 causal meter for both complete and absence-reader callers.
 
 
-PR2 Stage2C uses focused `--pr2-run=allowance-layout`, `allowance-start`,
+The history allowance uses focused `--pr2-run=allowance-layout`, `allowance-start`,
 `allowance-start-boundary`, `allowance-start-stop`, `allowance-accept`,
 `allowance-controls`, `allowance-native`, `allowance-native-limit` and
 `allowance-room` selectors in the existing private synthetic schema venue,

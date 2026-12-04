@@ -289,7 +289,7 @@ select their unchanged compatibility path before mutation; refusal never causes
 fallback. Member-only capture uses the same lookup for exactly its own carrier
 and visits; source, siblings and ordinary descendants stay outside its set.
 
-PR2 stage 2A fresh org storage has a trigger-maintained, key-only pending
+Fresh org storage has a trigger-maintained, key-only pending
 notification list and query indexes, recognized as a complete second layout
 under marker 2. Installed readers accept both exact shapes; existing org startup
 never upgrades. Pending keys have no authority; immutable inbox/consumption
@@ -408,6 +408,12 @@ in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
 PR3 audit. Delivery/consumption/receipt already validate exact page keys;
 source-outer publication now validates only its original proof and membership.
 
+
+`history_allowance_exhausted` means the next step would leave too little room
+to hold and cancel this run safely. The run keeps its result. Its initiator can
+leave it Held, cancel with a reason of 512 characters or fewer, or try shorter
+retry or rebrief text. A longer cancel reason can be refused whole; send a
+shorter one in a new session as described above.
 
 A start or Held retry/rebrief/reassign that would leave too little history room
 is refused whole with `history_allowance_exhausted`. No run is finished by that

@@ -354,7 +354,7 @@ authority, audit or modeled lifecycle transition changes follow.
 
 ## PR2 current control and source scope
 
-The later PR2 pending-layout path supersedes the original Group A whole-source
+The delivered pending-layout path supersedes the original Group A whole-source
 replay described above: source questions and original publication authenticate
 fixed run headers, keyed memberships and their exact page/result custody.
 Damaged unfinished sibling events belong to that sibling's own next write and
@@ -371,6 +371,10 @@ ledger is cumulative over the start batch and this run's earlier controls,
 reasons and supplements. A short reason alone does not guarantee room after
 that history has grown on the compatibility path. Eligible pending-layout
 growth now leaves covered-cancel room in both the main and native ledgers.
+`history_allowance_exhausted` means the next step would leave too little room
+to hold and cancel the run. The run keeps its result; the initiator can leave
+it Held, cancel with a reason of 512 characters or fewer, or try shorter retry
+or rebrief text. Other refusal causes keep their existing behavior.
 The pristine queue hold is delivered; all existing meter/reservation
 constants and the run limit stay unchanged.
 

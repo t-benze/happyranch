@@ -16,8 +16,14 @@ The ninth index, `workflow_seq_source_session_results` on native
 `task_results(task_id,agent,session_id)`, preserves the exact current-session
 result predicate without scanning prior source sessions. It follows the same
 fresh-only/offline-only installation and rollback rules.
-There is no shipped intermediate pending shape to recognize. It does not change replay, engine-1/retained behavior, settings, roles,
-admission, run caps or budgets.
+There is no intermediate pending shape to recognize. Migration preserves every
+existing row, engine-1/retained behavior, settings, roles, run cap and budget.
+After explicit migration, an engine-2-only org with no retained operational rows
+uses the run-owned replay, bounded notification custody and per-run history
+allowance described in the [workflow contract](../agent-guides/contracts/reusable-workflows.md#pr2-per-run-history-allowance).
+Compatibility rows keep the original reading. The org-wide cancellation
+reservation and shared native-journal limits still apply. This storage procedure
+never runs automatically when an existing org starts or loads.
 
 1. Prepare a verified backup using the SQLite backup/checkpoint steps in the
    [operator checklist](sequential-coding-cutover.md#happyranch-operator-checklist-separate-operating-authority-required)
