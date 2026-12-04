@@ -509,9 +509,9 @@ class GTKTests(unittest.TestCase):
                     scheme = native.AppScheme(bundle, peer.server.server_port, root / "web", attachment_save=True)
                     scheme.locale = {"current": language, "persisted": False}
                     closing = kind in ("close", "cancelClose", "answerClose", "closeAnswer")
-                    application = Gtk.Application(application_id="org.happyranch.SaveCloseSmoke."
-                        + language.replace("-", "") + "." + kind + "." + moment,
-                        flags=Gio.ApplicationFlags.NON_UNIQUE) if closing else self.app
+                    # Each stopped-loop case owns its application lifecycle;
+                    # it needs no D-Bus application name on the suite's bus.
+                    application = Gtk.Application(flags=Gio.ApplicationFlags.NON_UNIQUE) if closing else self.app
                     if closing:
                         self.assertTrue(application.register(None))
                     window = Gtk.ApplicationWindow(application=application)
