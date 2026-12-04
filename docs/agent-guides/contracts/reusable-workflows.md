@@ -128,6 +128,11 @@ another reader. Explicit run-owned
 writes replay the addressed run in full, validate its original 1–8-command batch
 separately, and read every original batch command's pinned definition, settings and receipt. Native metadata
 discrimination keeps its original checks and limits over that run and batch.
+Controls replay the addressed run once at the end of their transaction; any
+refusal rolls back the whole control. Before overwriting running progress,
+active unbound visit state/selection or a replacement visit counter, narrow
+checks preserve the damaged-column refusal that final replay would otherwise
+lose. Immutable history remains visible to that final replay.
 Each own inbox row has point consumption/pending equivalence checks; source
 delivery, consumption and receipt history is outside run replay. Other runs'
 events and old settings generations no longer veto that run's write. Complete

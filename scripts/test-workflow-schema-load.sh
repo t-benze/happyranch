@@ -173,7 +173,7 @@ pr2_layout_case = None
 pr2_run_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-run='):
     pr2_run_case = sys.argv[1].split('=', 1)[1]
-    assert pr2_run_case in ('damage', 'damage-core', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids', 'source-unfinished', 'source-questions', 'source-damage', 'source-payload-cancel', 'unit-costs', 'admission-shared-batch', 'admission-distinct-batch', 'admission-shared-successive', 'admission-distinct-successive')
+    assert pr2_run_case in ('damage', 'damage-core', 'control-damage', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids', 'source-unfinished', 'source-questions', 'source-damage', 'source-payload-cancel', 'unit-costs', 'admission-shared-batch', 'admission-distinct-batch', 'admission-shared-successive', 'admission-distinct-successive')
     if pr2_run_case == 'choice':
         s7a_case = 'read_set_choice'
     else:
@@ -9912,7 +9912,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     # outside this publication's current-result read set.
                     scoped_outer = not pr2_classic and case in (
                         'source_outer_earlier', 'source_outer_receipt', 'source_outer_capacity')
-                    if scoped_outer:
+                    if scoped_outer or (case == 'source_outer_sibling' and not pr2_classic):
                         expected.pop(case)
                     real_validate = sequential_initiator._validate_write
                     def after_proof(*args, **kwargs):
@@ -10009,6 +10009,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 saved, queued = s5snap(f), f.queue._queue.qsize()
                                 s5release(f)
                                 assert s5snap(f) == saved and f.queue._queue.qsize() == queued, 'Group A exact outer replay changed bytes/effects'
+                    if case == 'source_outer_sibling' and not pr2_classic:
+                        from scripts.workflow_run_write_cases import _refuse_member_cancel
+                        _refuse_member_cancel(globals(), f, 1)
                     with s5reopen(f) as reopened:
                         assert tuple(reopened.execute('SELECT run_id,evidence_bytes,evidence_digest FROM workflow_seq_evidence WHERE visit_id IS NULL')) == tuple(
                             f.conn.execute('SELECT run_id,evidence_bytes,evidence_digest FROM workflow_seq_evidence WHERE visit_id IS NULL'))
@@ -10674,8 +10677,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 damage(f, 'workflow_seq_consumption_receipts',
                                     'UPDATE workflow_seq_consumption_receipts SET receipt_digest=?', ('0'*64,))
                             before = s5snap(f)
-                            refused_damage = (defect in ('sibling_event', 'receipt') and pr2_classic) or (
-                                defect == 'sibling_event' and stage == 'dependencies')
+                            refused_damage = defect in ('sibling_event', 'receipt') and pr2_classic
                             try:
                                 if stage == 'dependencies':
                                     with s5reopen(f) as conn:
@@ -10703,6 +10705,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 assert s5snap(f) == before, (stage, defect, 'refusal leaked rows')
                             else:
                                 assert not refused_damage, (stage, defect, 'affected corruption accepted')
+                            if defect == 'sibling_event' and not pr2_classic:
+                                from scripts.workflow_run_write_cases import _refuse_member_cancel
+                                _refuse_member_cancel(globals(), f, 1)
                             print('PASS S7a initiator_scope', stage, defect, flush=True)
             if case in ('dispatch_scope', 'hold_scope'):
                 for defect in ('valid', 'unrelated', 'sibling_event'):

@@ -218,8 +218,6 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
                 run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
             return _hashed(row['receipt_bytes'], row['receipt_digest'])
         _require(db._retry_claim_matches(actor), 'control_actor_conflict')
-        validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
-            run_ids=frozenset((run['id'],)))
         data = _rows(conn, run, budget)
         if run['held_event_id'] is not None:
             held = next(row for row in data['workflow_seq_events'] if row['id'] == run['held_event_id'])
@@ -233,6 +231,16 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
         disposition = reduce_generic_control(compiled, command, run=run, counters=counts, limits=limits)
         _require(run['cas'] == capture.prior_cas, 'control_cas_conflict')
         visit = next((row for row in data['workflow_seq_visits'] if row['id'] == run['active_visit_id']), None)
+        # Final replay rolls back any damaged history. These are the mutable
+        # columns a cancel can overwrite before that replay can observe them.
+        if run['state'] == 'running' and visit is not None:
+            terminal = _engine_rows(conn, 'workflow_seq_evidence', budget,
+                "run_id=? AND visit_id=? AND kind='terminal'", (run['id'], visit['id']), columns=('id',))
+            expected_progress = 'result_pending_settlement' if terminal else 'executing' if visit['session_id'] else 'queued'
+            _require(run['progress'] == expected_progress, 'generic_projection_conflict')
+            _require(visit['selected'] == 1, 'generic_outstanding_conflict')
+            if visit['session_id'] is None:
+                _require(visit['state'] == 'queued', 'generic_visit_conflict')
         immediate = disposition == 'cancel' and (visit is None or visit['session_id'] is None)
         # Defensive for invalid histories: a launched cancel needs fence + finish.
         # Valid non-cancel writers leave Running <=4094, so both always fit.
@@ -247,6 +255,12 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
         if disposition == 'replace':
             previous = max((row for row in data['workflow_seq_visits'] if row['node_id'] == run['held_node_id']),
                            key=lambda row: row['ordinal'])
+            # The replacement upsert overwrites this one counter. Other
+            # counters and all immutable evidence remain visible to final replay.
+            for row in data['workflow_seq_node_counters']:
+                if row['node_id'] == previous['node_id']:
+                    _require(row['visits'] == sum(item['node_id'] == row['node_id']
+                        for item in data['workflow_seq_visits']), 'control_counter_conflict')
             generic_closed_visit(conn, run=run, visit=previous, budget=budget)
             from runtime.workflows.sequential_run_validation import generic_selection
             node = next(item for item in compiled.definition.nodes if item.id == previous['node_id'])

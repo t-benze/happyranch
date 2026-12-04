@@ -160,6 +160,95 @@ def _control(ns: dict[str, Any], f: Any, action: str) -> None:
     ns['s4apply'](f, command, task_id='damage-retry-' + f.ids.run_id)
 
 
+def _refuse_member_cancel(ns: dict[str, Any], f: Any, index: int) -> None:
+    """Source observation may omit replay; the member's own write may not."""
+    from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+    before = tuple(f.conn.iterdump())
+    capture = f.org.workflow_authority.capture_admission()
+    def cancel() -> None:
+        with f.org.workflow_authority.admission_writer(capture) as conn:
+            native_cancel_fence_uncommitted(conn, f.db, org_slug='scratch',
+                run_id=f.batch_ids[index].run_id, compiled=f.compiled,
+                authority=f.org.workflow_authority, capture=capture,
+                origin='founder_cancel', deadline=time.monotonic() + 5)
+    _refused(cancel, 'workflow_seq_digest_invalid')
+    assert tuple(f.conn.iterdump()) == before, 'damaged member write changed database'
+
+
+def _control_damage(ns: dict[str, Any]) -> None:
+    from runtime.infrastructure.db.tasks import RetryClaim
+    from scripts.workflow_run_baseline import _batch
+    # One genuine held/retried/held history owns all seven storage families.
+    with ns['s5fixture'](admitted=False, recoveries=3) as f:
+        _batch(ns, f, 'control-damage')
+        ns['s5release'](f)
+        ns['s5hold'](f)
+        _control(ns, f, 'retry')
+        run = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)
+        ns['s4closed'](f, run['active_visit_id'])
+        from runtime.workflows.sequential_initiator import hold_and_wake_uncommitted
+        capture = f.org.workflow_authority.capture_admission()
+        with f.org.workflow_authority.admission_writer(capture) as conn:
+            hold_and_wake_uncommitted(conn, f.db, org_slug='scratch', run_id=f.ids.run_id,
+                visit_id=run['active_visit_id'], expected_cas=run['cas'], compiled=f.compiled,
+                authority=f.org.workflow_authority, capture=capture)
+        cases = (
+            ('events', 'workflow_seq_events', 'event_digest', '0' * 64, 'digest_invalid'),
+            ('visits', 'workflow_seq_visits', 'input_selection_digest', '0' * 64, 'digest_invalid'),
+            ('evidence', 'workflow_seq_evidence', 'evidence_digest', '0' * 64, 'business_hold_proof_digest'),
+            ('controls', 'workflow_seq_controls', 'request_digest', '0' * 64, 'digest_invalid'),
+            ('counters', 'workflow_seq_node_counters', 'visits', 1, 'control_counter_conflict'),
+            ('inbox', 'workflow_seq_inbox', 'notification_digest', '0' * 64, 'digest_invalid'),
+            ('run', 'workflow_seq_runs', 'assignment_generation', 12, 'generic_projection_conflict'),
+        )
+        with sqlite3.connect(':memory:') as saved:
+            f.conn.backup(saved)
+            for action in ('retry', 'rebrief', 'reassign', 'cancel'):
+                for name, table, column, value, suffix in cases:
+                    saved.backup(f.conn)
+                    command = ns['s4command'](f, action)
+                    sid = 'control-damage-' + action + '-' + name
+                    ns['s5newsession'](f, sid)
+                    f.conn.execute('UPDATE tasks SET block_kind=NULL WHERE id=?', (f.source.id,))
+                    result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) '
+                        'VALUES (?,?,?,?,?,?)', (f.source.id, f.source.assigned_agent, sid, 'completed',
+                            ns['s4bytes'](dict(action='workflow_control', workflow=command)).decode(),
+                            '2026-12-04T00:00:00+00:00')).lastrowid
+                    f.conn.commit()
+                    f.actor = RetryClaim.from_task(f.db.get_task(f.source.id), result_row_id=result)
+                    from runtime.workflows.sequential_control import prepare_control
+                    prepared = prepare_control(f.org, command_bytes=ns['s4bytes'](command), compiled=f.compiled)
+                    key = 'id' if table == 'workflow_seq_runs' else 'run_id'
+                    _damage(f.conn, table, f'UPDATE {table} SET {column}=? WHERE {key}=?', (value, f.ids.run_id))
+                    before = tuple(f.conn.iterdump())
+                    _refused(lambda: ns['s4apply'](f, command, prepared=prepared), 'workflow_seq_' + suffix)
+                    assert tuple(f.conn.iterdump()) == before, (action, name, 'database changed')
+                    print('PASS D25 whole-database rollback', action, name, flush=True)
+            saved.backup(f.conn)
+    # Cancellation overwrites progress and an unbound active visit's state.
+    for column, value, table, suffix in (
+            ('progress', 'executing', 'workflow_seq_runs', 'generic_projection_conflict'),
+            ('state', 'running', 'workflow_seq_visits', 'generic_visit_conflict')):
+        with ns['s5fixture'](admitted=False, recoveries=2) as f:
+            _batch(ns, f, 'control-running-damage')
+            command = ns['s4command'](f, 'cancel')
+            f.conn.execute('UPDATE tasks SET block_kind=NULL WHERE id=?', (f.source.id,))
+            result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) '
+                'VALUES (?,?,?,?,?,?)', (f.source.id, f.source.assigned_agent, f.source.current_session_id, 'completed',
+                    ns['s4bytes'](dict(action='workflow_control', workflow=command)).decode(),
+                    '2026-12-04T00:00:00+00:00')).lastrowid
+            f.conn.commit()
+            f.actor = RetryClaim.from_task(f.db.get_task(f.source.id), result_row_id=result)
+            from runtime.workflows.sequential_control import prepare_control
+            prepared = prepare_control(f.org, command_bytes=ns['s4bytes'](command), compiled=f.compiled)
+            _damage(f.conn, table, f'UPDATE {table} SET {column}=? WHERE id=?',
+                (value, f.ids.run_id if table.endswith('runs') else f.ids.visit_id))
+            before = tuple(f.conn.iterdump())
+            _refused(lambda: ns['s4apply'](f, command, prepared=prepared), 'workflow_seq_' + suffix)
+            assert tuple(f.conn.iterdump()) == before
+            print('PASS D25 pre-overwrite check', table, column, flush=True)
+
+
 def _damage_core(ns: dict[str, Any]) -> None:
     """One restored real history per pair, with outputs, closure and recovery."""
     import asyncio
@@ -828,6 +917,8 @@ def _source_forty(ns: dict[str, Any]) -> None:
 def run_write_cases(ns: dict[str, Any], selected: str) -> None:
     if selected.startswith('admission-'):
         _admission_bounds(ns, selected)
+    elif selected == 'control-damage':
+        _control_damage(ns)
     elif selected == 'unit-costs':
         from scripts.workflow_source_question_cases import _unit_costs
         _unit_costs(ns)
