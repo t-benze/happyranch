@@ -187,6 +187,17 @@ class CapacityChecks(unittest.TestCase):
                        configuration(floor=1), protocol=False)
         self.a.release("higher-floor", proof=self.absent("higher-floor"))
 
+        threads = self.a.org_root / "threads"
+        saved = threads.with_name("threads-original")
+        threads.rename(saved)
+        threads.symlink_to(self.b.org_root / "threads", target_is_directory=True)
+        try:
+            self.error(UploadCode.USAGE_UNAVAILABLE, self.a.reserve, "changed-root", 1,
+                       config, protocol=False)
+        finally:
+            threads.unlink()
+            saved.rename(threads)
+
     def test_two_org_race(self) -> None:
         barrier = threading.Barrier(8)
         config = configuration(floor=10)

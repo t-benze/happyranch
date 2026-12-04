@@ -56,6 +56,9 @@ then all four configs were rerun. That initial failure is retained in task outpu
 
 This finite model abstracts hash/secret correctness, real disk identities,
 deadlines (Expire is nondeterministic), capacity arithmetic, batching, multiple
-orgs, transport framing, OS worker retirement and liveness. These still require
-implementation and real-process evidence. The executable checkpoint currently
-owns strict models, RAM-only whole-file admission and additive schema only.
+orgs, transport framing, OS worker retirement and liveness. A1 separately checks
+capacity arithmetic, inventory, two-org contention and reservation death/reopen
+through the standalone capacity script. The model does not prove those checks.
+A2/A3 own the remaining lifecycle implementation and real-process custody evidence;
+the executable foundations also own strict models, RAM-only whole-file admission
+and the additive schema.

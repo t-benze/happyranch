@@ -319,6 +319,10 @@ class ThreadFileCapacity:
         outstanding = inodes = 0
         effective_floor = floor
         try:
+            # A cached epoch cannot authorize a replaced/mounted private root.
+            with self._directory("") as directory:
+                if os.fstat(directory).st_dev != self.device:
+                    raise UploadError(UploadCode.USAGE_UNAVAILABLE)
             with os.scandir(self.runtime_root / "orgs") as entries:
                 for index, entry in enumerate(entries):
                     if index >= 1000 or not entry.is_dir(follow_symlinks=False):

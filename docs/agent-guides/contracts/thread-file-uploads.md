@@ -147,9 +147,11 @@ The fence combines process-local RLock and cross-process flock. Never enter it
 while holding a DB writer/lock. `reserve`, `release` and inventory checkpoints
 own short transactions. Reservation COMMIT precedes **any file creation/write**.
 Never hold the fence or a DB writer during transfer, inventory traversal,
-hashing or fsync. `check_write` takes the same fence for its statvfs/inode probe;
-A2 must invoke it before every chunk and at finalize, after draining any previous
-writer. It is a capacity check, not a staging identity or secret-admission grant.
+hashing or fsync. `check_write` takes the same fence for its statvfs/inode probe.
+Every private writer must invoke it before writing and at finalize; A2 calls it
+before every chunk, after draining any previous writer. It reopens the private
+root without following links and verifies its filesystem even with a cached epoch. It is a capacity check, not a staging identity or
+secret-admission grant.
 Other host writers can still consume space; A2 owns ENOSPC/short-write/fsync
 handling and must retain uncertain bytes/accounting and never return Ready.
 
