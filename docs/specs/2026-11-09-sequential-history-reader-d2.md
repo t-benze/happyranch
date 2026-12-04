@@ -351,3 +351,23 @@ replay remain unchanged. The mixed terminal-source fence still uses group 7b;
 historical @1 source settlement, all-run discovery, full views and STOP-1 global
 certifications retain their existing paths. No lock/order, budget, transaction,
 authority, audit or modeled lifecycle transition changes follow.
+
+## PR2 current control and source scope
+
+The later PR2 pending-layout path supersedes the original Group A whole-source
+replay described above: source questions and original publication authenticate
+fixed run headers, keyed memberships and their exact page/result custody.
+Damaged unfinished sibling events belong to that sibling's own next write and
+the PR3 audit. Direct controls replay the addressed run once before COMMIT;
+refusal rolls back the whole transaction. Narrow pre-overwrite checks retain
+progress, unbound visit state/selection and replacement counter validation.
+
+Keep a cancel reason to 512 characters or fewer; a longer one can be refused,
+then send a shorter one in a new session or use Founder cancellation. The parser
+still accepts 16,384 characters. A fitting longer reason works as before; a
+native-ledger exhaustion returns `call_budget_exhausted` with the database and
+proofs unchanged. This is an existing native limit. Its 32,768-step / 16 MiB
+ledger is cumulative over the start batch and this run's earlier controls,
+reasons and supplements. A short reason alone does not guarantee room after
+that history has grown. The per-run allowance and pristine hold remain unshipped;
+all existing meter/reservation constants and the run limit stay unchanged.

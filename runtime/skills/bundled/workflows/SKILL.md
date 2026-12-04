@@ -219,6 +219,15 @@ stored delivered page on workflow start/control/wait; `[]` consumes none. A
 notification is not settlement or completion proof. Ordinary decisions do not
 acknowledge the page.
 
+Keep a cancel reason to 512 characters or fewer; a longer one can be refused,
+then send a shorter one in a new source session or use Founder cancellation.
+The parser limit remains 16,384 characters. A longer reason works when it fits;
+`call_budget_exhausted` refuses it whole, changes nothing and keeps every proof.
+The native check has one cumulative 32,768-step / 16 MiB ledger for the run's
+start batch and earlier controls, including reasons and supplements. Earlier
+growth and the other documented refusal causes can still refuse a short cancel;
+the per-run allowance is not yet delivered. Do not change a limit or proof.
+
 Cancel fences future work; it does not undo edits or external effects. A queued,
 never-launched step may close immediately. A launched cancellation remains
 `cancelling` until original positive closure; unknown execution stays outstanding.
@@ -383,9 +392,9 @@ fingerprint/ownership checks retain the brief/note values they actually use.
 
 D17 clause(c): damaged unfinished-run events no longer veto readiness, prompt,
 done, control/wait observation or original source-outer publication. The run's
-own next write still replays it and refuses; the control writer does so before
-mutation. Source identity, wait set, membership and page custody still refuse
-damage. The prompt names each unfinished run as one small row; cost is linear
+own next write still replays it and refuses; the control writer replays once
+before commit and rolls the entire transaction back on refusal. Source identity,
+wait set, membership and page custody still refuse damage. The prompt names each unfinished run as one small row; cost is linear
 in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
 PR3 audit. Delivery/consumption/receipt already validate exact page keys;
 source-outer publication now validates only its original proof and membership.

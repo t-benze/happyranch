@@ -24,6 +24,17 @@ and the existing CLI error display. No exception text, exception class name or
 authority code is emitted. This diagnostic changes no catch, rollback, control
 publication or containment permission. Code-only clients remain compatible.
 
+Keep a cancel reason to 512 characters or fewer; a longer one can be refused,
+then send a shorter one in a new source session or use Founder cancellation.
+The parser still accepts up to 16,384 characters. Longer reasons work when the
+existing native read ledger has room; exhaustion refuses the whole cancel with
+`call_budget_exhausted`, changes nothing and preserves every proof. The native
+32,768-step / 16 MiB ledger is cumulative over the original start batch and
+this run's earlier result-owned controls, reasons and supplements. This is an
+existing limit, not a new parser restriction. The per-run allowance is not yet
+delivered, so a short reason alone is no guarantee against earlier growth or
+the other documented refusal causes.
+
 Result-owned control HTTP409 responses also add the same safe fields while
 preserving their existing code and status. The terminal-source fence,
 cancellation tail, original proof settlement and sweep report the same closed
@@ -3707,9 +3718,9 @@ fingerprint/ownership checks retain the brief/note values they actually use.
 
 D17 clause(c): damaged unfinished-run events no longer veto readiness, prompt,
 done, control/wait observation or original source-outer publication. The run's
-own next write still replays it and refuses; the control writer does so before
-mutation. Source identity, wait set, membership and page custody still refuse
-damage. The prompt names each unfinished run as one small row; cost is linear
+own next write still replays it and refuses; the control writer replays once
+before commit and rolls the entire transaction back on refusal. Source identity,
+wait set, membership and page custody still refuse damage. The prompt names each unfinished run as one small row; cost is linear
 in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
 PR3 audit. Delivery/consumption/receipt already validate exact page keys;
 source-outer publication now validates only its original proof and membership.
