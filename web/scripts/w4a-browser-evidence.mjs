@@ -32,8 +32,8 @@
  * the three profiles and requires the dist's own build log:
  *   node scripts/w4a-browser-evidence.mjs --slice feature-flags --dist <dist> \
  *     --expect-profile production|local|local-wh-off --build-log <build.log> --out <dir>
- * THR-390 PR8 list attribute filters + export (local dist, task_attributes_ui=true):
- *   node scripts/w4a-browser-evidence.mjs --slice task-attr-list --dist <tmp>/dist-local --out <dir> --head <sha> [--tal-case F05,EXP,...]
+ * THR-390 PR8 list attribute filters (local dist, task_attributes_ui=true):
+ *   node scripts/w4a-browser-evidence.mjs --slice task-attr-list --dist <tmp>/dist-local --out <dir> --head <sha> [--tal-case F05,STA01,...]
  * THR-402 Create agent (one entry point) vs. first-roster auto-selection (ordinary dist):
  *   node scripts/w4a-browser-evidence.mjs --slice agents-create --dist <dist> --out <dir> --head <sha> [--ac-case AC-W,AC-T,AC-AUTO,AC-CLOSE,AC-MGR,AC-TEAMS,AC-LOC]
  * THR-408 W2 Health trends line joins + restart evidence (ordinary dist):

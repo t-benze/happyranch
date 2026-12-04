@@ -24,7 +24,7 @@ import { renderThreadErrorDetail, type ThreadErrorDetail } from '@/lib/threadErr
  * right-aligned group-by segmented control.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Download, Filter, Info, Plus, RefreshCw } from 'lucide-react';
+import { AlertCircle, Filter, Info, Plus, RefreshCw } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { features } from '@/config/features';
 import { useDefinitionList } from '@/hooks/task-attributes';
@@ -33,11 +33,9 @@ import type { AttributeFilter, AttributeValues } from '@/lib/api/types';
 import { AttributeFilterClauses, type DefinitionsState } from './attributes/AttributeFilterClauses';
 import { AppliedFilterChips } from './attributes/AppliedFilterChips';
 import { RowAttributeValues } from './attributes/RowAttributeValues';
-import { ExportDialog } from './attributes/ExportDialog';
 import { classifyListError, refusalMessage } from './attributes/classifyListError';
-import { clauseText } from './attributes/clauseText';
 import {
-  EMPTY_FILTERS, attributesFromDraft, clauseKey as clauseKeyOf, draftFromAttributes, exportStatus, hasAnyFilter, parseListFilters,
+  EMPTY_FILTERS, attributesFromDraft, clauseKey as clauseKeyOf, draftFromAttributes, hasAnyFilter, parseListFilters,
   serializeListFilters, validateDraft, type DraftClause, type DraftError, type ListFilterModel,
 } from './attributes/filterModel';
 import { SegmentedControl } from '@/design-system/primitives/SegmentedControl';
@@ -317,7 +315,6 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
     draftFromAttributes(url?.model.attributes ?? [], () => ++clauseId.current));
   const [draftErrors, setDraftErrors] = useState<ReadonlyMap<number, DraftError>>(new Map());
   const [includeArchived, setIncludeArchived] = useState(false);
-  const [exportOpen, setExportOpen] = useState(false);
   const defs = url?.definitions.byKey ?? NO_DEFINITIONS;
   const appliedAttributes = url?.model.attributes ?? [];
   const agents = useAgentsList();
@@ -521,15 +518,6 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
   // Filtered ordinary result exhausted with no rows, while the filter-free
   // attention band may still show its own rows.
   const filteredEmpty = !!url && hasAnyFilter(url.model) && ordinaryExhausted && !hasUsableTasks;
-  const exportScope = url ? exportStatus(url.model) : { ok: false as const };
-  const exportDisabled = !url || suppressOrdinary || ordinaryLoading || !exportScope.ok;
-  const exportSelection = url && exportScope.ok && orgSlug ? {
-    slug: orgSlug,
-    ...(exportScope.status ? { status: exportScope.status, statusLabel: statusLabel(exportScope.status) } : {}),
-    ...(url.model.agent ? { assignedAgent: url.model.agent, agentLabel: presentation.label(url.model.agent) } : {}),
-    attributes: url.model.attributes,
-    clauseTexts: url.model.attributes.map((occurrence) => clauseText(occurrence, defs, t)),
-  } : null;
   const removeAppliedClause = (index: number) => url?.apply({
     ...url.model, attributes: url.model.attributes.filter((_, position) => position !== index),
   });
@@ -561,12 +549,6 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
           <Button variant="ghost" size="sm" aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
             <Filter size={14} aria-hidden /> {t('tasks.page.filter')}{appliedAttributes.length > 0 ? ` · ${appliedAttributes.length}` : ''}
           </Button>
-          {url && (
-            <Button variant="outline" size="sm" disabled={exportDisabled} onClick={() => setExportOpen(true)}
-              data-testid="tasks-export-open">
-              <Download size={14} aria-hidden /> {t('tasks.filters.attr.export')}
-            </Button>
-          )}
           </div>
           }
         />
@@ -651,7 +633,6 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
               <p className="text-text-secondary mb-2 text-xs">{t('tasks.filters.attr.archivedClause', { key: url.model.attributes.map(occurrenceKey).filter((key) => defs.get(key)?.archived).join(', ') })}</p>
             )}
             <p className="text-text-muted mb-3 flex items-start gap-1.5 text-xs"><Info size={13} aria-hidden className="mt-px shrink-0" />{t('tasks.filters.attr.scope')}</p>
-            {!exportScope.ok && <p className="text-text-secondary mb-3 text-xs" data-testid="tasks-export-status-scope">{t('tasks.export.statusScope')}</p>}
             {appliedAttributes.length > 0 && ordinaryLoading && <p className="text-text-muted mb-2 text-xs" role="status">{t('tasks.filters.attr.applying')}</p>}
             {listClass && (
               <div role="alert" data-testid="tasks-filter-refusal" className="border-feedback-danger bg-danger-soft mb-6 flex items-start gap-2 rounded-lg border p-4">
@@ -828,9 +809,6 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
         ) : null}
         </ContentWrap>
         {newTaskOpen && <NewTaskDialog onClose={() => setNewTaskOpen(false)} />}
-        {exportOpen && exportSelection && !exportDisabled && (
-          <ExportDialog selection={exportSelection} onClose={() => setExportOpen(false)} />
-        )}
       </main>
     </div>
   );

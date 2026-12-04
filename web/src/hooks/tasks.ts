@@ -45,9 +45,6 @@ export const useTasksListStreams: ReturnType<typeof useData>['tasks']['useTasksL
   filters,
 ) => useData().tasks.useTasksListStreams(filters);
 
-export const useTaskRootsExport: ReturnType<typeof useData>['tasks']['useTaskRootsExport'] = () =>
-  useData().tasks.useTaskRootsExport();
-
 export const useTask: ReturnType<typeof useData>['tasks']['useTask'] = (
   taskId,
 ) => useData().tasks.useTask(taskId);

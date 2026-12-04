@@ -1,6 +1,6 @@
 /**
  * Handwritten wire types for the PR5 roots attribute filters (THR-390 PR8).
- * Filters and export only; definitions stay in `taskAttributes.ts`.
+ * Filters only; definitions stay in `taskAttributes.ts`.
  *
  * GET /tasks/roots and GET /tasks/roots/export accept repeatable
  * `attr_min=KEY=NUMBER`, `attr_max=KEY=NUMBER`, `attr_set=KEY` and
@@ -18,7 +18,7 @@ export type AttributeFilter = readonly [AttributeFilterParam, string];
 /** Rows of a filtered roots list carry the sorted filtered keys' current values. */
 export type AttributeValues = Record<string, AttributePresence>;
 
-/** 422 `attribute_filter_*` / `task_export_invalid` and 413 `task_export_too_large` detail. */
+/** 422 `attribute_filter_*` detail. */
 export interface AttributeFilterErrorDetail {
   code: string;
   errors?: Record<string, string[]>;
