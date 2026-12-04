@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any, Iterator
@@ -25,6 +27,250 @@ from runtime.orchestrator import workspace_adapters as adapters
 from runtime.orchestrator.host_supervisor import build_default_host_supervisor
 from runtime.orchestrator.task_pause import TaskInvocation
 from runtime.platform.macos_process_group import MacOSProcessGroupBackend
+
+
+class DeadlineLock:
+    """Real private DB contention, with its duration advanced by a fake clock."""
+
+    def __init__(self, lock: Any, clock: list[float]) -> None:
+        self.lock, self.clock = lock, clock
+        self.release_holder = threading.Event()
+        self.holder: threading.Thread | None = None
+        self.until = 0.0
+
+    def hold(self, seconds: float) -> None:
+        held = threading.Event()
+        self.until = self.clock[0] + seconds
+        def hold() -> None:
+            with self.lock:
+                held.set()
+                self.release_holder.wait(5)
+        self.holder = threading.Thread(target=hold)
+        self.holder.start()
+        assert held.wait(2), 'private DB lock holder did not start'
+
+    def close(self) -> None:
+        self.release_holder.set()
+        if self.holder is not None:
+            self.holder.join(2)
+            assert not self.holder.is_alive()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self.holder is not None and not self.release_holder.is_set() and not self.lock._is_owned():
+            if not blocking:
+                return False
+            if timeout >= 0 and self.clock[0] + timeout < self.until:
+                self.clock[0] += timeout
+                return False
+            self.clock[0] = max(self.clock[0], self.until)
+            self.close()
+        return self.lock.acquire(blocking, timeout)
+
+    def __enter__(self) -> Any:
+        self.acquire()
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.lock.release()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.lock, name)
+
+
+class DeadlineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovery_and_lease_preserve_reserve(self) -> None:
+        from runtime.platform.session_backend import CapabilityReport, Capability, CapabilityLevel
+        for stage in ('scan', 'identity', 'lease'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as folder:
+                scratch = Path(folder)
+                with git_environment(scratch):
+                    workspace, _, _ = stale_clone(scratch)
+                    clock = [0.0]
+                    detect = adapters.PersistentWorkspaceSetup.detect_repo_names
+                    repository = adapters._repo_refresh_repository
+                    def scan(path: Path) -> list[str]:
+                        names = detect(path)
+                        if stage == 'scan':
+                            clock[0] = 20.0
+                        return names
+                    def identity(path: Path) -> dict:
+                        value = repository(path)
+                        if stage == 'identity':
+                            clock[0] = 20.0
+                        return value
+                    class Cancel(threading.Event):
+                        def wait(self, timeout: float | None = None) -> bool:
+                            clock[0] += timeout
+                            return False
+                    report = CapabilityReport('synthetic', '1',
+                        {Capability.KILLS_TREE_GUARANTEED: CapabilityLevel.GUARANTEED})
+                    supervisor = SimpleNamespace(probe=lambda: report)
+                    work = []
+                    with adapters._repo_refresh_lease(workspace/'repos'/'sample',
+                            deadline=time.monotonic()+2, cancel_requested=None), patch.object(
+                            adapters, 'time', SimpleNamespace(monotonic=lambda: clock[0])), patch.object(
+                            adapters.PersistentWorkspaceSetup, 'detect_repo_names', scan), patch.object(
+                            adapters, '_repo_refresh_repository', identity):
+                        results = adapters._repo_refresh_batch(workspace, object(), supervisor, 30.0, Cancel(), work)
+                    self.assertEqual(results, {'sample': False})
+                    self.assertEqual(work, [])
+                    self.assertAlmostEqual(clock[0], 20.0, places=6)
+
+    async def test_command_boundaries_keep_original_closure_budget(self) -> None:
+        await self.cases(('before_intent', 'intent', 'attempted', 'before_start', 'started',
+                         'running', 'consumed', 'finished', 'worker_returned', 'outer_closed', 'closed',
+                         'after_fetch', 'after_merge', 'before_submodule'))
+
+    async def test_exhausted_reserve_and_unproven_end_still_refuse(self) -> None:
+        await self.cases(('long_lock', 'unproven', 'hard_deadline'), refused=True)
+
+    async def cases(self, cases: tuple[str, ...], *, refused: bool = False) -> None:
+        selected = os.environ.get('HAPPYRANCH_TEST_REPO_DEADLINE_CASE')
+        if selected is not None:
+            self.assertIn(selected, cases)
+            await self.deadline_case(selected, refused=refused)
+            return
+        # Match the owning startup suite's per-case source-compilation isolation.
+        def run_case(case: str) -> Any:
+            return subprocess.run([sys.executable, '-B', '-W', 'ignore::ResourceWarning',
+                '-m', 'unittest', self.id(), '-v'], capture_output=True, text=True, timeout=20,
+                env=dict(os.environ, HAPPYRANCH_TEST_REPO_DEADLINE_CASE=case))
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            results = list(workers.map(run_case, cases))
+        for case, result in zip(cases, results, strict=True):
+            with self.subTest(boundary=case):
+                self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-8000:])
+
+    async def deadline_case(self, boundary: str, *, refused: bool = False) -> None:
+        from dataclasses import replace
+        from runtime.orchestrator.launch_refusals import settle_refusal
+        from runtime.platform.session_backend import CleanupStatus
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            with git_environment(scratch):
+                generated, _, _ = stale_clone(scratch)
+                async with fixture(scratch/'org') as (org, _):
+                    workspace = org.root/'workspaces'/'worker'
+                    (generated/'repos').rename(workspace/'repos')
+                    if boundary == 'before_submodule':
+                        git(workspace/'repos'/'sample', 'config', 'submodule.recurse', 'true')
+                    org.db.insert_task(TaskRecord(id='TASK-deadline', brief='Synthetic deadline',
+                        assigned_agent='worker', team='retiring'))
+                    observer = CollectionObserver(org=org.slug, root=org.root, db=org.db)
+                    org.db._memory_collection_context = SimpleNamespace(db=org.db, memory_collection=observer)
+                    owner = TaskInvocation(org.orchestrator, org.db.get_task('TASK-deadline'), 'worker', 'deadline-sid')
+                    owner.prepare()
+                    clock, fired, launches = [0.0], [], []
+                    lock = DeadlineLock(org.db._lock, clock)
+                    emit = adapters._RepoPreparationEvidence.emit
+                    revalidate = adapters._RepoPreparationEvidence.revalidate
+                    close = adapters._repo_close_preparation
+                    child = adapters._repo_refresh_child
+
+                    def fault(at: str) -> None:
+                        if at != boundary or fired:
+                            return
+                        fired.append(at)
+                        clock[0] = 30.1 if at == 'hard_deadline' else 22.1 if at in {
+                            'running', 'started', 'consumed', 'finished', 'long_lock',
+                            'worker_returned', 'outer_closed', 'closed'} else 20.1
+                        if at not in {'before_intent', 'running', 'unproven', 'hard_deadline'}:
+                            lock.hold(11.0 if at == 'long_lock' else 1.8)
+
+                    def observed_emit(evidence: Any, phase: str, **facts: Any) -> int:
+                        if phase == 'finished':
+                            fault('finished')
+                            fault('long_lock')
+                        if phase in {'worker_returned', 'outer_closed'}:
+                            fault(phase)
+                        result = emit(evidence, phase, **facts)
+                        if phase in {'intent', 'attempted', 'started', 'consumed'}:
+                            fault(phase)
+                        if phase == 'finished' and facts.get('command') in {'fetch', 'merge'}:
+                            fault('after_' + facts['command'])
+                        # Reach closing records with an incomplete first identity.
+                        if phase == 'finished' and boundary in {'worker_returned', 'outer_closed', 'closed'}:
+                            clock[0] = 20.1
+                        return result
+
+                    def observed_revalidate(evidence: Any) -> None:
+                        revalidate(evidence)
+                        fault('before_intent')
+
+                    def observed_close(*args: Any) -> bool:
+                        fault('closed')
+                        return close(*args)
+
+                    def observed_child(repo: Path, arguments: list[str], **kwargs: Any) -> Any:
+                        if arguments[0] == 'submodule':
+                            fault('before_submodule')
+                        return child(repo, arguments, **kwargs)
+
+                    class Backend(MacOSProcessGroupBackend):
+                        def prepare(self, request: Any, policy: Any) -> Any:
+                            pending = super().prepare(request, policy)
+                            fault('before_start')
+                            fault('hard_deadline')
+                            return pending
+
+                        def launch(self, pending: Any, spec: Any) -> Any:
+                            running = super().launch(pending, spec)
+                            launches.append(clock[0])
+                            poll = running.process.poll
+                            def observed_poll() -> Any:
+                                if boundary == 'running' and not fired:
+                                    fault('running')
+                                    return None
+                                return poll()
+                            running.process.poll = observed_poll
+                            return running
+
+                        def finish(self, *args: Any, **kwargs: Any) -> Any:
+                            receipt = super().finish(*args, **kwargs)
+                            if boundary == 'unproven':
+                                fault('unproven')
+                                return replace(receipt, quiescent=False, cleanup_status=CleanupStatus.INCOMPLETE)
+                            return receipt
+
+                    supervisor = build_default_host_supervisor(backend=Backend())
+                    result, error = None, None
+                    try:
+                        with patch.object(org.db, '_lock', lock), patch.object(adapters, 'time',
+                                SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep)), patch.object(
+                                adapters._RepoPreparationEvidence, 'emit', observed_emit), patch.object(
+                                adapters._RepoPreparationEvidence, 'revalidate', observed_revalidate), patch.object(
+                                adapters, '_repo_close_preparation', observed_close), patch.object(
+                                adapters, '_repo_refresh_child', observed_child):
+                            try:
+                                result = adapters.refresh_workspace_repos(workspace, preparation=owner,
+                                    host_supervisor=supervisor, _deadline=30.0)
+                            except (OSError, RuntimeError) as exc:
+                                error = type(exc).__name__
+                    finally:
+                        lock.close()
+                    history = org.db.repository_preparation_history_uncommitted('TASK-deadline')
+                    phases = Counter(row['event']['phase'] for row in history)
+                    self.assertEqual(fired, [boundary], (boundary, error, phases))
+                    if refused:
+                        self.assertTrue(settle_refusal(owner, OSError('synthetic refusal'), prepared=True))
+                        self.assertEqual(org.db.get_task('TASK-deadline').status, TaskStatus.FAILED)
+                        self.assertTrue(any(not e.closed or e.uncertain for e in owner._repository_preparations.values()))
+                    else:
+                        self.assertIsNone(error, (boundary, phases))
+                        self.assertEqual(result, {'sample': False}, boundary)
+                        self.assertTrue(all(e.closed and not e.uncertain for e in owner._repository_preparations.values()),
+                            (boundary, phases))
+                        self.assertEqual(phases['attempted'], phases['consumed'], (boundary, phases))
+                        self.assertEqual(phases['consumed'], phases['finished'], (boundary, phases))
+                        if boundary not in {'after_fetch', 'after_merge', 'before_submodule'}:
+                            self.assertLessEqual(len(launches), 1, 'cutoff must stop the next child before its intent')
+                        commands = [row['event']['command'] for row in history if row['event']['phase'] == 'attempted']
+                        if boundary == 'after_fetch':
+                            self.assertNotIn('merge', commands)
+                        if boundary in {'after_merge', 'before_submodule'}:
+                            self.assertIn('merge', commands)
+                            self.assertNotIn('submodule', commands)
+                        self.assertTrue(owner.commit(), 'proven original closure must allow ordinary task admission')
 
 
 # Faults occur in an owned Git child's tail, after real Git exits successfully.

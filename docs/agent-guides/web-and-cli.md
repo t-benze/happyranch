@@ -1796,11 +1796,15 @@ preparation cleanup. Unknown deferred entries cannot authorize a fresh launch.
 Native pre-effect source/artifact validation, repo-scan and missing launch-seam refusals
 retain their no-effect disposition. Repository refresh also refuses before pull
 on detached HEAD or missing/unusable/unreadable upstream; skipped repos stay false
-and warn of stale source. Every executed pull failure/timeout/exception retains
-uncertainty, including dirty/non-fast-forward and recursive partial effects;
+and warn of stale source. An executed refresh failure/timeout/exception whose
+original preparation cannot close retains uncertainty, including recursive partial effects;
 equal HEAD/branch/porcelain summaries never prove no effects. Read-only upstream
 lookup is admission only, not a remote-state lock. All observations/pulls share
-one 30-second batch deadline; exhausted/unattempted siblings stay false. Thread/dream/
+one 30-second batch deadline. New-work admission (including discovery/lease waits)
+ends at 20 seconds; running Git ends at 22 seconds, reserving the remainder for
+native cleanup and original proof/closure records. Final launch validation and
+record lock waits retain the original deadline. Proven closure permits launch
+with incomplete repositories false/stale; unproven ends still refuse. Thread/dream/
 wake/Todo await off-loop refresh under the SAME native preparation-effects scope,
 joining its worker before cancellation propagates and settlement runs. Timeout
 never certifies process-tree quiescence; existing unknown owners remain sticky.

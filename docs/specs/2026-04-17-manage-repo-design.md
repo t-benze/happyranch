@@ -96,7 +96,8 @@ Any absolute payload path works. The bundled source is
 `runtime/skills/bundled/manage-repo/SKILL.md`. The `--from-file` rule preserves
 single-line invocation across executor permission matchers.
 
-Session spawn fast-forward-refreshes existing clones under a 30-second batch
+Session spawn stops new refresh commands at 20 seconds and running Git at
+22 seconds, reserving cleanup/recording time inside the unchanged 30-second batch
 budget. Agents warned of stale source fetch and read `origin/<branch>` explicitly
 and never reset the primary checkout. Refresh observations, runner/unload/runtime
 replacement fencing and shutdown lifetime details already live in

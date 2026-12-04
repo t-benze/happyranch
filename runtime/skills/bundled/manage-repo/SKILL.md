@@ -90,7 +90,8 @@ While the leftover folder exists without `.git`, **update** and **remove** retur
 entry instead, **remove** also works after deleting that leftover folder, using
 the remove payload shown above and the same command form.
 
-Session spawn fast-forward-refreshes existing clones under a 30-second batch
+Session spawn stops new refresh commands at 20 seconds and running Git at
+22 seconds, reserving cleanup/recording time inside the unchanged 30-second batch
 budget. If the prompt warns a repo is stale, fetch and read `origin/<branch>`
 explicitly; never reset the primary checkout.
 
