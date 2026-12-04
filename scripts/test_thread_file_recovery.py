@@ -251,7 +251,9 @@ def child(mode: str, root: Path, window: str, size: int) -> None:
             raise AssertionError("recovery did not finish")
         repeat = service.recover(lock.proof)
         assert repeat == result, (repeat, result)
-        print(json.dumps({"result": asdict(result), "calls": len(results), "observation": observation(service),
+        recovery_seconds = time.monotonic() - started
+        print(json.dumps({"result": asdict(result), "calls": len(results), "recovery_seconds": recovery_seconds,
+                          "observation": observation(service),
                           "elapsed_seconds": time.monotonic() - started,
                           "maxrss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}), flush=True)
         os.close(lock.fd)
@@ -588,7 +590,15 @@ def qualify() -> None:
         obs = result["observation"]
         assert obs["rows"][0]["state"] == "ready", result
         assert obs["total"] == 1_000_000_000 and obs["live"] == 1
-        assert next(iter(obs["files"].values()))["bytes"] == 1_000_000_000
+        file = next(iter(obs["files"].values()))
+        expected = hashlib.sha256()
+        full, tail = divmod(1_000_000_000, CHUNK_BYTES)
+        block = b"x" * CHUNK_BYTES
+        for _ in range(full):
+            expected.update(block)
+        expected.update(block[:tail])
+        assert file["bytes"] == 1_000_000_000
+        assert file["sha256"] == obs["rows"][0]["sha256"] == expected.hexdigest()
         print(json.dumps({"qualification": "written-1000000000-killed-after-rename", "total_seconds": time.monotonic() - began, **result}))
 
 
