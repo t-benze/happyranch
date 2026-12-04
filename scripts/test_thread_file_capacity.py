@@ -6,6 +6,7 @@ No live daemon, retired test suite, or operation service is exercised.
 from __future__ import annotations
 
 import concurrent.futures
+import errno
 import json
 import multiprocessing
 import os
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -56,6 +58,36 @@ def legacy_child(root: str, pipe: Any) -> None:
     (capacity.org_root / "threads" / "legacy-killed").write_bytes(b"x" * 100)
     pipe.send((result.enforced, result.custody.recorded))
     signal.pause()
+
+
+@contextmanager
+def released_close(root: Path, target: int) -> Any:
+    original = os.close
+    sentinels: list[int] = []
+    calls: list[int] = []
+
+    def close(fd: int) -> None:
+        calls.append(fd)
+        original(fd)
+        if fd == target and calls.count(target) == 1:
+            while True:
+                unrelated = os.open(root / f"unrelated-{len(sentinels)}", os.O_CREAT | os.O_RDWR, 0o600)
+                sentinels.append(unrelated)
+                assert unrelated <= target, "released descriptor was not naturally reused"
+                if unrelated == target:
+                    break
+            os.write(target, b"unrelated")
+            raise OSError(errno.EIO, "synthetic released close")
+
+    try:
+        with patch("runtime.infrastructure.thread_file_capacity.os.close", close):
+            yield calls
+    finally:
+        for fd in sentinels:
+            try:
+                original(fd)
+            except OSError:
+                pass
 
 
 class CapacityChecks(unittest.TestCase):
@@ -120,6 +152,71 @@ class CapacityChecks(unittest.TestCase):
                 conn.rollback()
             else:
                 conn.commit()
+
+    def test_legacy_custody_close_error_is_still_idempotent(self) -> None:
+        result = self.a.reserve("legacy-close", 1, UploadConfiguration(), protocol=False)
+        custody = result.custody
+        target = custody._fd
+        with released_close(self.root, target) as calls:
+            with self.assertRaises(OSError) as caught:
+                custody.close()
+            self.assertEqual(caught.exception.errno, errno.EIO)
+            custody.close()
+            self.assertEqual(calls.count(target), 1)
+            self.assertIsNone(custody._fd)
+            self.assertEqual(os.pread(target, 9, 0), b"unrelated")
+            os.write(target, b"still works")
+
+    def test_directory_parent_close_error_closes_child_once(self) -> None:
+        original_open, original_close = os.open, os.close
+        opened: list[int] = []
+
+        def track(path: Any, *args: Any, **kwargs: Any) -> int:
+            fd = original_open(path, *args, **kwargs)
+            opened.append(fd)
+            return fd
+
+        # Retain the context before entering so its first root fd can be
+        # targeted without guessing a descriptor number or changing production.
+        target: list[int] = []
+        original_close_calls: list[int] = []
+        sentinels: list[int] = []
+
+        def close(fd: int) -> None:
+            original_close_calls.append(fd)
+            original_close(fd)
+            if not target:
+                target.append(fd)
+                while True:
+                    other = original_open(self.root / f"parent-unrelated-{len(sentinels)}", os.O_CREAT | os.O_RDWR, 0o600)
+                    sentinels.append(other)
+                    self.assertLessEqual(other, fd)
+                    if other == fd:
+                        break
+                os.write(fd, b"unrelated")
+                raise OSError(errno.EIO, "synthetic released parent close")
+            # A second released-but-error close must not mask the parent EIO.
+            raise OSError(errno.ENOSPC, "synthetic released child close")
+
+        try:
+            with patch("runtime.infrastructure.thread_file_capacity.os.open", track), patch("runtime.infrastructure.thread_file_capacity.os.close", close):
+                with self.assertRaises(OSError) as caught:
+                    with self.a._directory(""):
+                        self.fail("parent close error must refuse traversal")
+                self.assertEqual(caught.exception.errno, errno.EIO)
+                self.assertEqual(original_close_calls, opened)
+                self.assertEqual(len(opened), 2)
+                with self.assertRaises(OSError) as child_error:
+                    os.fstat(opened[-1])
+                self.assertEqual(child_error.exception.errno, errno.EBADF)
+                self.assertEqual(os.pread(target[0], 9, 0), b"unrelated")
+                os.write(target[0], b"still works")
+        finally:
+            for fd in set(opened + sentinels):
+                try:
+                    original_close(fd)
+                except OSError:
+                    pass
 
     def test_capacity_schema_contract(self) -> None:
         self.a.reserve("schema", 1, configuration(), protocol=False)

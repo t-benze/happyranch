@@ -93,8 +93,16 @@ class StagingFile:
                         raise UploadError(UploadCode.HELD)
                 yield opened
             finally:
-                for fd in reversed(opened):
-                    os.close(fd)
+                first_error: OSError | None = None
+                while opened:
+                    fd = opened.pop()
+                    try:
+                        os.close(fd)
+                    except OSError as error:
+                        if first_error is None:
+                            first_error = error
+                if first_error is not None:
+                    raise first_error
 
     def create(self, authorize: Callable[[], None]) -> os.stat_result:
         with self.directories(create=True, authorize=authorize) as dirs:
@@ -247,9 +255,16 @@ class StagingFile:
             os.fsync(fd)
 
     def close(self) -> None:
-        if self.fd is not None:
-            os.close(self.fd)
-            self.fd = None
-        while self.dirs:
-            os.close(self.dirs[-1])
-            self.dirs.pop()
+        # close(2) can release the number before reporting an error. Give up
+        # every number first; retrying could close another thread's descriptor.
+        fd, self.fd = self.fd, None
+        dirs, self.dirs = self.dirs, []
+        first_error: OSError | None = None
+        for owned in ([fd] if fd is not None else []) + list(reversed(dirs)):
+            try:
+                os.close(owned)
+            except OSError as error:
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            raise first_error

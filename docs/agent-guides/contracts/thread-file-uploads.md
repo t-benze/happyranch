@@ -410,8 +410,8 @@ reservation release follows absence proof. Status can run during final hash.
 Retirement makes at most two passes to cover a cancellation race; persistent
 storage failure never retains a worker or body slot. If even the held receipt
 cannot commit, the old durable row, file, reservation and live slot remain
-counted. Process-local pending retirement is eligible for the next expiry tick
-regardless of durable phase or deadline, or for explicit cancel once storage
+counted. Process-local pending row settlement is eligible for the next expiry
+tick regardless of durable phase or deadline, or for explicit cancel once storage
 works again. A committed held receipt remains counted for A3 reconciliation;
 a tick does not infer deletion authority from restored storage.
 
@@ -464,10 +464,17 @@ not touch the file. After that transaction is known committed, caller mistakes,
 late duplicates, authority refusal and descriptor/retirement bookkeeping errors
 cannot move Ready to failed or held. Only explicit cancellation, custody expiry
 or real file-identity uncertainty may retire that custody. The Ready transaction
-already clears writer_id; retirement never writes it again. A failed descriptor
-close retains the exact remaining descriptors in the operation and a pending
-bookkeeping retry for the next tick, while the Ready file and accounting stay
-unchanged. Successful partial closes are removed from that descriptor list.
+already clears writer_id; retirement never writes it again. Descriptor numbers
+are relinquished before close and closed at most once, even if close reports an
+error after the kernel released the number. All remaining descriptors are tried
+before the first close error is reported; a descriptor that actually stayed open
+is an accepted leak. Ready close errors leave its row, file and accounting
+unchanged, with no descriptor retry. A close error after cleanup unlink cannot
+produce absence proof: the row remains held and counted. Failed row settlement
+may retry on a tick, but close never retries. Directory traversal and legacy
+writer custody follow the same close-once rule. The filesystem fence unlocks in
+the existing order; an error closing its lock descriptor after COMMIT cannot
+make committed data appear failed.
 An uncertain Ready COMMIT still follows the conservative held path; a local
 successful-commit marker is never inferred from a failed transaction. No
 standard attachment row is created.
@@ -557,8 +564,10 @@ The actually written 1 GB/1-byte subprocess qualification is the same script wit
 OpenAPI snapshot checks remain required. No new CI trigger or retired suite.
 The TLA+ state vocabulary and ordering still match: clean → create intent → inode
 receipt → verified write → fsync/rename → Ready, cancelling drains before deletion,
-and uncertainty holds. Phase guards/replays and descriptor bookkeeping stutter
-in that abstraction; no state or effect order changed in the overlap repair.
+and uncertainty holds. Phase guards/replays and close-once descriptor retirement
+stutter in that abstraction; no state or effect order changed in the overlap
+repair. The model does not represent kernel descriptor reuse; the standalone
+close-then-EIO cases check unrelated handles as well as upload custody.
 The model does not represent two competing callers or stale pre-lock snapshots,
 so its safety result is not a proof of those interleavings. A3 recovery/Pin/Bind
 remain abstract model actions.

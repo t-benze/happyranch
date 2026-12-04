@@ -11,6 +11,7 @@ import json
 import os
 import sqlite3
 import stat
+import sys
 import threading
 import time
 from contextlib import ExitStack, contextmanager
@@ -157,9 +158,9 @@ class LegacyWriterCustody:
         self.recorded = recorded
 
     def close(self) -> None:
-        if self._fd is not None:
-            os.close(self._fd)
-            self._fd = None
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            os.close(fd)
 
 
 class CapacityRefusal(UploadError):
@@ -266,7 +267,13 @@ class ThreadFileCapacity:
                     self._local.fenced = False
                     fcntl.flock(fd, fcntl.LOCK_UN)
             finally:
-                os.close(fd)
+                try:
+                    os.close(fd)
+                except OSError:
+                    # Unlock already completed. A lock-file close error says
+                    # nothing about data committed by the caller; never turn
+                    # that COMMIT into an apparent transaction failure or retry.
+                    pass
 
     def _writers_file(self) -> int:
         fd = os.open(self._writers_path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
@@ -653,11 +660,18 @@ class ThreadFileCapacity:
         try:
             for part in parts:
                 child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                os.close(fd)
-                fd = child
+                parent, fd = fd, child
+                os.close(parent)
             yield fd
         finally:
-            os.close(fd)
+            # If parent close failed, fd already owns the child. Preserve the
+            # first error while still closing that child, never the parent twice.
+            unwinding = sys.exc_info()[0] is not None
+            try:
+                os.close(fd)
+            except OSError:
+                if not unwinding:
+                    raise
 
     def _observe(self, relative: str) -> os.stat_result:
         if relative == "":

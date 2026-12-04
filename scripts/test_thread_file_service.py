@@ -49,6 +49,42 @@ def configuration(*, enabled: bool = True, limit: int = 10_000_000_000) -> Uploa
         "private_thread_free_disk_floor_bytes": 4096, "large_thread_uploads_enabled": enabled})
 
 
+@contextmanager
+def close_released_error(root: Path, targets: tuple[int, ...]) -> Any:
+    """Real close + EIO, followed by natural reuse by unrelated opens."""
+    original_close = os.close
+    opened: list[int] = []
+    attempts = dict.fromkeys(targets, 0)
+    reused: list[int] = []
+
+    def close(fd: int) -> None:
+        if fd in attempts:
+            attempts[fd] += 1
+            original_close(fd)
+            if attempts[fd] == 1:
+                while True:
+                    sentinel = os.open(root / f"unrelated-{len(opened)}", os.O_CREAT | os.O_RDWR, 0o600)
+                    opened.append(sentinel)
+                    assert sentinel <= fd, "released descriptor was not naturally reused"
+                    if sentinel == fd:
+                        break
+                os.write(sentinel, b"unrelated")
+                reused.append(sentinel)
+                raise OSError(errno.EIO, f"synthetic released close {fd}")
+            return
+        original_close(fd)
+
+    try:
+        with patch.object(service_module.os, "close", close):
+            yield attempts, reused
+    finally:
+        for fd in opened:
+            try:
+                original_close(fd)
+            except OSError:
+                pass
+
+
 class Fixture:
     def __init__(self) -> None:
         self.stack = ExitStack()
@@ -298,6 +334,8 @@ class ServiceChecks(unittest.TestCase):
         f = self.f
         for fault in ("close", "directory_close", "retirement_write", "retirement_read"):
             with self.subTest(fault=fault):
+                f = Fixture()
+                self.addCleanup(f.close)
                 f.refresh(f.a)
                 op = f.begin()
                 f.chunk(op, 0, b"x")
@@ -306,16 +344,9 @@ class ServiceChecks(unittest.TestCase):
                 local = f.a._ops[op]
                 stage = local.staging
                 original_update, original_row = f.a._update, f.a._row
-                original_close = os.close
-                closed: list[int] = []
                 ready = [False]
-
-                def close(fd: int) -> None:
-                    if ready[0] and fd in stage.dirs:
-                        if closed:
-                            raise OSError(errno.EIO, "synthetic partial directory close")
-                        closed.append(fd)
-                    original_close(fd)
+                target = stage.fd if fault == "close" else stage.dirs[-1]
+                close_result = None
 
                 def update(conn: Any, operation: Any, values: Any, *args: Any, **kwargs: Any) -> None:
                     if ready[0] and values == {"writer_id": None}:
@@ -329,40 +360,42 @@ class ServiceChecks(unittest.TestCase):
                         raise sqlite3.OperationalError("synthetic post-Ready read failure")
                     return original_row(operation_id)
 
-                with ExitStack() as patches:
-                    patches.enter_context(patch.object(f.a, "_update", update))
-                    if fault == "close":
-                        patches.enter_context(patch.object(stage, "close", side_effect=OSError(errno.EIO, "synthetic")))
-                    if fault == "directory_close":
-                        patches.enter_context(patch.object(service_module.os, "close", close))
-                    if fault == "retirement_read":
-                        patches.enter_context(patch.object(f.a, "_row", row))
-                    try:
-                        f.a.finalize(op, f.owner, lambda: True)
-                    except UploadError as error:
-                        self.assertEqual(error.code, UploadCode.HELD)
-                self.assertEqual(f.status(op)["state"], "ready")
-                self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
-                self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 0)
-                if fault == "close":
-                    self.assertIs(local.staging, stage)
-                    self.assertIsNotNone(stage.fd)
-                    self.assertEqual(os.fstat(stage.fd).st_size, 1)
+                with ExitStack() as resources:
+                    if fault in ("close", "directory_close"):
+                        close_result = resources.enter_context(close_released_error(f.root, (target,)))
+                    with ExitStack() as patches:
+                        patches.enter_context(patch.object(f.a, "_update", update))
+                        if fault == "retirement_read":
+                            patches.enter_context(patch.object(f.a, "_row", row))
+                        try:
+                            f.a.finalize(op, f.owner, lambda: True)
+                        except UploadError as error:
+                            self.assertEqual(error.code, UploadCode.HELD)
+                    self.assertEqual(f.status(op)["state"], "ready")
+                    self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
+                    self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 0)
+                    if close_result is not None:
+                        attempts, reused = close_result
+                        self.assertEqual(reused, [target])
+                        self.assertEqual(attempts, {target: 1})
+                        # EIO may follow kernel release. Retaining/retrying
+                        # that integer can close another daemon worker's fd.
+                        self.assertIsNone(local.staging)
+                        self.assertIsNone(stage.fd)
+                        self.assertEqual(stage.dirs, [])
+                    before = (f.a._row(op), f.a.capacity._row(f.a.db._conn, op))
                     f.a.expire_due()
-                    self.assertIsNone(stage.fd)
-                    self.assertIsNone(local.staging)
-                if fault == "directory_close":
-                    self.assertTrue(closed)
-                    self.assertIs(local.staging, stage)
-                    self.assertNotIn(closed[0], stage.dirs)
-                    for fd in stage.dirs:
-                        os.fstat(fd)
-                    f.a.expire_due()
-                    self.assertEqual(stage.dirs, [])
-                    self.assertIsNone(local.staging)
-                self.assertEqual(f.status(op)["state"], "ready")
-                self.assertEqual(f.refresh(f.a).used_bytes, 1)
-                f.a.cancel(op, f.owner, lambda: True)
+                    stage.close()
+                    self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), before)
+                    self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
+                    self.assertEqual(f.refresh(f.a).used_bytes, 1)
+                    self.assertEqual(f.a.cancel(op, f.owner, lambda: True)["state"], "cancelled")
+                    self.assertFalse(f.path(op, "ready").exists())
+                    self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 1)
+                    if close_result is not None:
+                        self.assertEqual(attempts, {target: 1})
+                        self.assertEqual(os.pread(target, 9, 0), b"unrelated")
+                        os.write(target, b"still works")
 
     def test_late_replay_revalidates_authority_without_mutation(self) -> None:
         f = self.f
@@ -395,27 +428,212 @@ class ServiceChecks(unittest.TestCase):
                                  b"x" if method == "finalize" else b"")
                 f.a.cancel(op, f.owner, lambda: True)
 
-    def test_ready_close_retry_does_not_starve_expiry(self) -> None:
+    def test_ready_close_error_does_not_starve_expiry(self) -> None:
+        f = self.f
+        for kind in ("file", "directory"):
+            with self.subTest(kind=kind):
+                f.refresh(f.a)
+                op = f.begin()
+                f.chunk(op, 0, b"x")
+                f.checked(op, b"x")
+                f.chunk(op, 0, b"x", phase="storing")
+                stage = f.a._ops[op].staging
+                target = stage.fd if kind == "file" else stage.dirs[-1]
+                with close_released_error(f.root, (target,)) as (attempts, reused):
+                    f.a.finalize(op, f.owner, lambda: True)
+                    self.assertEqual(f.status(op)["state"], "ready")
+                    self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
+                    self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["materialized_bytes"], 1)
+                    # A later normal expiry reopens custody; there is no
+                    # descriptor retry and no false unclosed-inode hold.
+                    f.now += 86400
+                    f.a.expire_due()
+                    stage.close()
+                    self.assertEqual(reused, [target])
+                    self.assertEqual(attempts, {target: 1})
+                    self.assertEqual(os.pread(target, 9, 0), b"unrelated")
+                    self.assertEqual(f.status(op)["state"], "expired")
+                    self.assertFalse(f.path(op, "ready").exists())
+                    self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 1)
+                    f.a.cancel(op, f.owner, lambda: True)
+                    self.assertEqual(os.pread(target, 9, 0), b"unrelated")
+
+    def test_cleanup_close_error_holds_without_reclosing(self) -> None:
+        f = self.f
+        for kind in ("file", "directory"):
+            with self.subTest(kind=kind):
+                f.refresh(f.a)
+                op = f.begin()
+                f.chunk(op, 0, b"x")
+                f.checked(op, b"x")
+                f.chunk(op, 0, b"x", phase="storing")
+                stage = f.a._ops[op].staging
+                target = stage.fd if kind == "file" else stage.dirs[-1]
+                with close_released_error(f.root, (target,)) as (attempts, reused):
+                    result = f.a.cancel(op, f.owner, lambda: True)
+                    self.assertEqual(result["state"], "held")
+                    self.assertFalse(f.path(op).exists())
+                    row, usage = f.a._row(op), f.a.capacity._row(f.a.db._conn, op)
+                    self.assertEqual(usage["released"], 0)
+                    self.assertEqual(usage["materialized_bytes"], 1)
+                    self.assertGreaterEqual(usage["held_bytes"], 1)
+                    self.assertIsNone(f.a._ops[op].staging)
+                    f.a.expire_due()
+                    f.a.cancel(op, f.owner, lambda: True)
+                    stage.close()
+                    self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), (row, usage))
+                    self.assertEqual(reused, [target])
+                    self.assertEqual(attempts, {target: 1})
+                    self.assertEqual(os.pread(target, 9, 0), b"unrelated")
+                    self.assertIsNone(stage.fd)
+                    self.assertEqual(stage.dirs, [])
+
+    def test_hold_close_error_retries_settlement_only(self) -> None:
         f = self.f
         op = f.begin()
         f.chunk(op, 0, b"x")
         f.checked(op, b"x")
         f.chunk(op, 0, b"x", phase="storing")
+        local = f.a._ops[op]
+        stage = local.staging
+        target = stage.fd
+        other_link = f.path(op).with_name("other-link")
+        os.link(f.path(op), other_link)
+        original_update = f.a._update
+        failed = [False]
+
+        def update(conn: Any, operation: Any, values: Any, *args: Any, **kwargs: Any) -> None:
+            if values.get("state") == "held" and not failed[0]:
+                failed[0] = True
+                raise sqlite3.OperationalError("synthetic hold settlement failure")
+            original_update(conn, operation, values, *args, **kwargs)
+
+        with close_released_error(f.root, (target,)) as (attempts, reused):
+            with patch.object(f.a, "_update", update):
+                self.assertEqual(f.a.cancel(op, f.owner, lambda: True)["state"], "cancelling")
+            self.assertTrue(local.retirement_pending)
+            f.a.expire_due()
+            self.assertEqual(f.status(op)["state"], "held")
+            self.assertFalse(local.retirement_pending)
+            self.assertIsNone(local.staging)
+            usage = f.a.capacity._row(f.a.db._conn, op)
+            self.assertEqual(usage["released"], 0)
+            self.assertEqual(usage["materialized_bytes"], 1)
+            self.assertGreaterEqual(usage["held_bytes"], 1)
+            before = (f.a._row(op), usage)
+            f.a.expire_due()
+            f.a.cancel(op, f.owner, lambda: True)
+            stage.close()
+            self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), before)
+            self.assertEqual(f.path(op).read_bytes(), b"x")
+            self.assertEqual(other_link.read_bytes(), b"x")
+            self.assertEqual(reused, [target])
+            self.assertEqual(attempts, {target: 1})
+            self.assertEqual(os.pread(target, 9, 0), b"unrelated")
+
+    def test_staging_close_reports_first_error_after_all_descriptors(self) -> None:
+        f = self.f
+        op = f.begin()
+        f.chunk(op, 0, b"x")
+        f.checked(op, b"x")
         stage = f.a._ops[op].staging
-        with patch.object(stage, "close", side_effect=OSError(errno.EIO, "synthetic persistent close")):
-            f.a.finalize(op, f.owner, lambda: True)
-            self.assertEqual(f.status(op)["state"], "ready")
-            self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
-            f.now += 86400
-            # Expiry has real cleanup authority even while descriptor-only
-            # retirement keeps failing. An unclosed/unlinked inode stays held.
-            self.error(UploadCode.HELD, f.a.expire_due)
-        self.assertEqual(f.status(op)["state"], "held")
-        self.assertFalse(f.path(op, "ready").exists())
-        self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 0)
-        self.assertIs(f.a._ops[op].staging, stage)
-        self.assertEqual(os.fstat(stage.fd).st_size, 1)
-        stage.close()
+        targets = (stage.fd, *reversed(stage.dirs))
+        with close_released_error(f.root, targets) as (attempts, reused):
+            with self.assertRaises(OSError) as caught:
+                stage.close()
+            self.assertEqual(str(caught.exception), str(OSError(errno.EIO, f"synthetic released close {targets[0]}")))
+            self.assertEqual(attempts, dict.fromkeys(targets, 1))
+            self.assertEqual(reused, list(targets))
+            stage.close()
+            self.assertIsNone(stage.fd)
+            self.assertEqual(stage.dirs, [])
+            self.assertEqual(attempts, dict.fromkeys(targets, 1))
+            for fd in targets:
+                self.assertEqual(os.pread(fd, 9, 0), b"unrelated")
+            self.assertEqual(f.path(op).read_bytes(), b"")
+            self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 0)
+
+    def test_staging_directories_close_all_after_error(self) -> None:
+        f = self.f
+        op = f.begin()
+        f.chunk(op, 0, b"x")
+        f.checked(op, b"x")
+        stage = f.a._ops[op].staging
+        with ExitStack() as stack:
+            dirs = stack.enter_context(stage.directories())
+            targets = tuple(reversed(dirs))
+            with close_released_error(f.root, targets) as (attempts, reused):
+                with self.assertRaises(OSError) as caught:
+                    stack.close()
+                self.assertEqual(str(caught.exception), str(OSError(errno.EIO, f"synthetic released close {targets[0]}")))
+                self.assertEqual(attempts, dict.fromkeys(targets, 1))
+                self.assertEqual(reused, list(targets))
+                before = (f.a._row(op), f.a.capacity._row(f.a.db._conn, op))
+                f.a.expire_due()
+                self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), before)
+                f.a.cancel(op, f.owner, lambda: True)
+                stage.close()
+                for fd in targets:
+                    self.assertEqual(os.pread(fd, 9, 0), b"unrelated")
+
+    def test_ready_fence_close_error_preserves_commit(self) -> None:
+        f = self.f
+        op = f.begin()
+        f.chunk(op, 0, b"x")
+        f.checked(op, b"x")
+        f.chunk(op, 0, b"x", phase="storing")
+        original_open, original_close = os.open, os.close
+        fence_fds: set[int] = set()
+        fired: list[int] = []
+        sentinels: list[int] = []
+        snapshot: list[Any] = []
+
+        def opened(path: Any, *args: Any, **kwargs: Any) -> int:
+            fd = original_open(path, *args, **kwargs)
+            if path == f.a.capacity._fence_path:
+                fence_fds.add(fd)
+            return fd
+
+        def close(fd: int) -> None:
+            if fd in fence_fds:
+                fence_fds.remove(fd)
+                if not fired and f.a._row(op)["state"] == "ready":
+                    snapshot.append((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)))
+                    original_close(fd)
+                    fired.append(fd)
+                    while True:
+                        other = original_open(f.root / f"fence-unrelated-{len(sentinels)}", os.O_CREAT | os.O_RDWR, 0o600)
+                        sentinels.append(other)
+                        self.assertLessEqual(other, fd)
+                        if other == fd:
+                            break
+                    os.write(fd, b"unrelated")
+                    raise OSError(errno.EIO, "synthetic released fence close")
+            original_close(fd)
+
+        try:
+            with patch.object(service_module.os, "open", opened), patch.object(service_module.os, "close", close):
+                try:
+                    result = f.a.finalize(op, f.owner, lambda: True)
+                except UploadError as error:
+                    self.fail(f"lock close turned committed Ready into failure: {error.code}")
+                self.assertEqual(result["state"], "ready")
+                self.assertEqual(len(fired), 1)
+                self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), snapshot[0])
+                self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
+                self.assertEqual(f.refresh(f.a).used_bytes, 1)
+                f.a.expire_due()
+                self.assertEqual(os.pread(fired[0], 9, 0), b"unrelated")
+                self.assertEqual(f.a.cancel(op, f.owner, lambda: True)["state"], "cancelled")
+                self.assertFalse(f.path(op, "ready").exists())
+                self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 1)
+                self.assertEqual(os.pread(fired[0], 9, 0), b"unrelated")
+        finally:
+            for fd in sentinels:
+                try:
+                    original_close(fd)
+                except OSError:
+                    pass
 
     def test_body_keyword_call_serializes_guard(self) -> None:
         f = self.f

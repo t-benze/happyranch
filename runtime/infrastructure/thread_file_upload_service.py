@@ -522,9 +522,9 @@ class ThreadFileUploads:
                         released = True
                         break
             except (OSError, sqlite3.Error, UploadError):
-                op.retirement_pending = True
                 retirement_error = True
                 if not op.ready_committed:
+                    op.retirement_pending = True
                     op.uncertain = True
                     op.cancel.set()
                     # Unknown pre-Ready effects remain conservatively held.
@@ -712,19 +712,20 @@ class ThreadFileUploads:
             op.effect_pending = False
             op.ready_committed = True
             # Closing descriptors is bookkeeping, never evidence against the
-            # committed file. Keep every unclosed descriptor owned for retry.
+            # committed file. Descriptor numbers must never be retried.
             self._close_ready(op)
         return self._status(self._row(operation_id), capacity=True)
 
     @staticmethod
     def _close_ready(op: _Operation) -> None:
+        stage, op.staging = op.staging, None
         try:
-            if op.staging is not None:
-                op.staging.close()
-                op.staging = None
-            op.retirement_pending = False
+            if stage is not None:
+                stage.close()
         except OSError:
-            op.retirement_pending = True
+            # Ready and accounting are committed. A released-but-error close
+            # is no reason to hold the file or retry its descriptor number.
+            pass
 
     def _fail(self, op: _Operation, code: str) -> None:
         try:
@@ -843,14 +844,14 @@ class ThreadFileUploads:
                 op.check.discard()
                 op.check = None
             _SLOTS.release(self._key(op.operation_id))
-            if op.staging is not None:
+            stage, op.staging = op.staging, None
+            if stage is not None:
                 try:
-                    op.staging.close()
+                    stage.close()
                 except OSError:
+                    # Settlement can retry if its transaction failed; descriptor
+                    # retirement cannot. Any real leak remains counted held.
                     op.uncertain = True
-                    op.retirement_pending = True
-                else:
-                    op.staging = None
 
     def _retire(self, op: _Operation) -> None:
         # Persisted ID/owner/outcome tombstones are NEVER evicted or recycled.
@@ -871,7 +872,6 @@ class ThreadFileUploads:
         if row["state"] != "cancelling":
             return
         stage = op.staging
-        deferred = False
         try:
             if op.check is not None:
                 op.check.discard()
@@ -879,10 +879,10 @@ class ThreadFileUploads:
             _SLOTS.release(self._key(op.operation_id))
             if stage is None:
                 stage = StagingFile(self.capacity, op.operation_id)
+                op.staging = stage
                 if row["inode"] is not None:
                     stage.open_ready((row["device"], row["inode"], row["extent_bytes"],
                                       row["mtime_ns"], row["ctime_ns"]))
-                op.staging = stage
             if op.uncertain:
                 raise UploadError(UploadCode.HELD)
             if stage.fd is not None:
@@ -897,7 +897,6 @@ class ThreadFileUploads:
                     # read even if preceding bookkeeping consumed this budget,
                     # so a disk read slower than a tick still makes progress.
                     if advanced and deadline is not None and time.monotonic() >= deadline:
-                        deferred = True
                         return
                     block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
                     if not block:
@@ -919,9 +918,16 @@ class ThreadFileUploads:
                     stage.unlink()
                     stage.remove_empty_directory()
                 stage.sync_absence()
-                # Unlinked bytes remain allocated while this descriptor is
-                # open. Retire it BEFORE absence/release, in this actual worker.
+            # Retire BEFORE absence/release, in this actual worker. Detach
+            # first so error handling cannot close the same numbers again.
+            op.staging = None
+            try:
                 stage.close()
+            except OSError:
+                # A close error proves neither absence nor freed allocation.
+                # Retain counted uncertainty even when unlink already succeeded.
+                op.uncertain = True
+                raise
             if not stage.absent():
                 raise UploadError(UploadCode.HELD)
             with self._transaction() as conn:
@@ -939,11 +945,6 @@ class ThreadFileUploads:
             self._retire(op)
         except (OSError, sqlite3.Error, UploadError):
             self._hold(op)
-        finally:
-            if not deferred:
-                if stage is not None:
-                    stage.close()
-                op.staging = None
 
     @_closed
     def expire_due(self, *, max_operations: int = 100, max_seconds: float = 10.0) -> int:
@@ -980,20 +981,15 @@ class ThreadFileUploads:
                 visited += 1
                 if op.lock.acquire(blocking=False):
                     try:
-                        if op.ready_committed and not op.uncertain:
-                            self._close_ready(op)
-                        else:
-                            self._hold(op)
+                        self._hold(op)
                     finally:
                         op.lock.release()
-                if not op.ready_committed or op.uncertain:
-                    continue
+                continue
             row = self._row(op.operation_id)
             if (row["state"] in _TERMINAL or row["state"] == "held"
                     or (row["state"] != "cancelling" and not self._expired(row, op.body_received_at))):
                 continue
-            if not pending:
-                visited += 1
+            visited += 1
             with self._transaction() as conn:
                 current = self._read(conn, op.operation_id)
                 if (current["state"] in _TERMINAL | {"held"} or current["pinned_send_id"] is not None
