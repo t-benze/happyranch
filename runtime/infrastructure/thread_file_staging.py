@@ -162,13 +162,17 @@ class StagingFile:
             raise UploadError(UploadCode.HELD)
         digest = hashlib.sha256()
         offset = 0
+        next_checkpoint = 0
         while True:
-            checkpoint()
+            if offset >= next_checkpoint:
+                checkpoint()
+                next_checkpoint = offset + 2 * 1024 * 1024
             block = os.pread(self.fd, 64 * 1024, offset)
             if not block:
                 break
             offset += len(block)
             digest.update(block)
+        checkpoint()
         self.verify()
         return offset, digest.hexdigest()
 

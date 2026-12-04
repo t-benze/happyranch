@@ -458,10 +458,15 @@ class ServiceChecks(unittest.TestCase):
             elif damage == "hardlink":
                 os.link(path, path.with_name("other-link"))
             else:
-                original = StagingFile.digest
+                original = os.pread
+                inserted = False
 
-                def insert(stage: StagingFile, checkpoint: Any) -> Any:
-                    result = original(stage, checkpoint)
+                def insert(fd: int, size: int, offset: int) -> bytes:
+                    nonlocal inserted
+                    result = original(fd, size, offset)
+                    if result or inserted:
+                        return result
+                    inserted = True
                     attachment = f.status(operation_id)["attachment_id"]
                     # Full standard table layout and real FK to a synthetic thread.
                     conn = f.a.db._conn
@@ -473,7 +478,7 @@ class ServiceChecks(unittest.TestCase):
                     conn.execute("PRAGMA foreign_keys=ON")
                     return result
 
-                with patch.object(StagingFile, "digest", insert):
+                with patch("runtime.infrastructure.thread_file_upload_service.os.pread", insert):
                     self.assertEqual(f.a.cancel(operation_id, f.owner, lambda: True)["state"], "held")
             if damage != "reference":
                 self.assertEqual(f.a.cancel(operation_id, f.owner, lambda: True)["state"], "held")
@@ -741,6 +746,162 @@ class ServiceChecks(unittest.TestCase):
         self.assertEqual(f.status(operation_id)["state"], "expired")
         self.health(operation_id)
 
+    def test_expiry_budget_resumes_cleanup(self) -> None:
+        f = self.f
+        for finish in ("tick", "cancel"):
+            with self.subTest(finish=finish):
+                ids = [f.ready(b"x" * (192 * 1024)) for _ in range(2)]
+                f.now += 86400
+                elapsed = [0.0]
+                reads: dict[int, list[int]] = {}
+                real_read = os.pread
+
+                def slow_read(fd: int, size: int, offset: int) -> bytes:
+                    reads.setdefault(os.fstat(fd).st_ino, []).append(offset)
+                    data = real_read(fd, size, offset)
+                    elapsed[0] += .02  # One disk read takes longer than a tick.
+                    return data
+
+                with (patch.object(service_module.time, "monotonic", lambda: elapsed[0]),
+                      patch("runtime.infrastructure.thread_file_staging.os.pread", slow_read)):
+                    self.assertEqual(f.a.expire_due(max_seconds=.01), 1)
+                    active = next(i for i in ids if f.status(i)["state"] != "ready")
+                    ids = [active] + [i for i in ids if i != active]
+                    self.assertEqual(f.status(ids[0])["state"], "cancelling")
+                    self.assertEqual(f.path(ids[0], "ready").stat().st_size, 192 * 1024)
+                    self.assertEqual(f.a.capacity._row(f.a.db._conn, ids[0])["released"], 0)
+                    self.assertIn(f.a._key(ids[0]), service_module._SLOTS.live)
+                    if finish == "cancel":
+                        self.assertEqual(f.a.cancel(ids[0], f.owner, lambda: True)["state"], "expired")
+                    for _ in range(12):
+                        f.a.expire_due(max_seconds=.01)
+                        if all(f.status(i)["state"] == "expired" for i in ids):
+                            break
+                for operation_id in ids:
+                    self.assertEqual(f.status(operation_id)["state"], "expired")
+                    self.assertFalse(f.path(operation_id, "ready").exists())
+                    self.assertEqual(f.a.capacity._row(f.a.db._conn, operation_id)["released"], 1)
+                    self.assertNotIn(f.a._key(operation_id), service_module._SLOTS.live)
+                self.assertTrue(reads)
+                for offsets in reads.values():
+                    self.assertEqual(offsets, [0, 65536, 131072, 196608], "hash restarted each tick")
+                f.refresh(f.a)
+
+    def test_cancel_at_worker_unlock_drains(self) -> None:
+        f = self.f
+        for trigger in ("cancel", "expire"):
+            with self.subTest(trigger=trigger):
+                operation_id = f.begin()
+                at_unlock, release, attempted = threading.Event(), threading.Event(), threading.Event()
+                worker_id: list[int] = []
+
+                class UnlockGate:
+                    def __init__(self) -> None:
+                        self.lock = threading.Lock()
+                        self.once = True
+
+                    def acquire(self, blocking: bool = True) -> bool:
+                        if worker_id and threading.get_ident() != worker_id[0]:
+                            attempted.set()
+                        return self.lock.acquire(blocking=blocking)
+
+                    def release(self) -> None:
+                        if self.once and threading.get_ident() == worker_id[0]:
+                            self.once = False
+                            at_unlock.set()
+                            if not release.wait(3):
+                                raise AssertionError("unlock gate not released")
+                        self.lock.release()
+
+                f.a._ops[operation_id].lock = UnlockGate()
+
+                def worker() -> None:
+                    worker_id.append(threading.get_ident())
+                    with f.a.admit_body(operation_id, f.owner, lambda: True, phase="checking"):
+                        pass
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                    future = executor.submit(worker)
+                    try:
+                        self.assertTrue(at_unlock.wait(3))
+                        if trigger == "cancel":
+                            stop = executor.submit(f.a.cancel, operation_id, f.owner, lambda: True)
+                        else:
+                            f.now += 120
+                            stop = executor.submit(f.a.expire_due)
+                        # Old code commits cancellation and loses the lock race.
+                        # Fixed code serializes the final check/unlock with COMMIT.
+                        attempted.wait(.1)
+                    finally:
+                        release.set()
+                    future.result(timeout=3)
+                    stop.result(timeout=3)
+                self.assertEqual(f.status(operation_id)["state"],
+                                 "cancelled" if trigger == "cancel" else "expired")
+                self.assertEqual(f.a.capacity._row(f.a.db._conn, operation_id)["released"], 1)
+                f.refresh(f.a)
+
+    def test_expiry_preserves_first_outcome(self) -> None:
+        f = self.f
+        for outcome in ("cancelled", "failed"):
+            with self.subTest(outcome=outcome):
+                operation_id = f.begin()
+                f.chunk(operation_id, 0, b"x")
+                with f.a.admit_body(operation_id, f.owner, lambda: True, phase="checking") as body:
+                    if outcome == "cancelled":
+                        f.a.cancel(operation_id, f.owner, lambda: True)
+                    else:
+                        self.error(UploadCode.CHUNK_CONFLICT, f.a.check_chunk, body, 0, b"y")
+                    before = f.status(operation_id)["error"]
+                    f.now += 120
+                    self.assertEqual(f.a.expire_due(), 1)
+                    self.assertEqual(f.status(operation_id)["error"], before)
+                self.assertEqual(f.status(operation_id)["state"], outcome)
+                self.assertEqual(f.status(operation_id)["error"], before)
+                f.refresh(f.a)
+
+    def test_finalize_uses_custody_and_chunk_checkpoints(self) -> None:
+        f = self.f
+        data = b"x" * (2 * CHUNK_BYTES + 5)
+        operation_id = f.begin(data)
+        for index, offset in enumerate(range(0, len(data), CHUNK_BYTES)):
+            f.chunk(operation_id, index, data[offset:offset + CHUNK_BYTES])
+        f.checked(operation_id, data)
+        for index, offset in enumerate(range(0, len(data), CHUNK_BYTES)):
+            f.chunk(operation_id, index, data[offset:offset + CHUNK_BYTES], phase="storing")
+        real_read = os.pread
+        calls, reads, ticks = [0], [0], []
+
+        def authority() -> bool:
+            if reads[0]:
+                calls[0] += 1
+            return True
+
+        def slow_read(fd: int, size: int, offset: int) -> bytes:
+            self.assertLessEqual(size, 64 * 1024)
+            reads[0] += 1
+            f.now += 4
+            if reads[0] == 1:
+                f.now += 120
+                ticks.append(f.a.expire_due())
+            return real_read(fd, size, offset)
+
+        with patch("runtime.infrastructure.thread_file_staging.os.pread", slow_read):
+            status = f.a.finalize(operation_id, f.owner, authority)
+        self.assertEqual(status["state"], "ready")
+        self.assertEqual(ticks, [0])
+        self.assertEqual(f.path(operation_id, "ready").read_bytes(), data)
+        self.assertLessEqual(calls[0], 10, "authority/SQLite checkpoint on every 64 KiB")
+        # A complete body awaiting finalize still has the client deadline.
+        f.refresh(f.a)
+        abandoned = f.begin()
+        f.chunk(abandoned, 0, b"x")
+        f.checked(abandoned, b"x")
+        f.chunk(abandoned, 0, b"x", phase="storing")
+        f.now += 120
+        f.a.expire_due()
+        self.assertEqual(f.status(abandoned)["state"], "expired")
+
     def test_all_body_limits_and_descriptor_retirement(self) -> None:
         f = self.f
         services = (f.a, f.b, f.service("gamma"))
@@ -846,7 +1007,9 @@ def file_qualification(size: int) -> None:
         for index, offset in enumerate(range(0, size, CHUNK_BYTES)):
             data = block if size - offset >= CHUNK_BYTES else block[:size - offset]
             f.chunk(operation_id, index, data, phase="storing")
+        finalize_start = time.monotonic()
         s = f.a.finalize(operation_id, f.owner, lambda: True)
+        finalize_seconds = time.monotonic() - finalize_start
         path = f.path(operation_id, "ready")
         assert s["state"] == "ready" and path.stat().st_size == size
         independent = hashlib.sha256()
@@ -860,7 +1023,8 @@ def file_qualification(size: int) -> None:
         tracemalloc.stop()
         assert traced_peak <= 8 * 1024 * 1024, traced_peak
         print(json.dumps(dict(size=size, sha256=s["sha256"], ready=True,
-                              traced_peak_bytes=traced_peak, elapsed=time.monotonic() - start,
+                              traced_peak_bytes=traced_peak, finalize_seconds=finalize_seconds,
+                              elapsed=time.monotonic() - start,
                               maxrss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)), flush=True)
         if size == MAX_FILE_BYTES:
             over = f.begin(size=None)

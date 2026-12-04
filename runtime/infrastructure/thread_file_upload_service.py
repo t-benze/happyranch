@@ -150,6 +150,8 @@ class _Operation:
     staging: StagingFile | None = None
     written_hash: Any = field(default_factory=hashlib.sha256)
     written_bytes: int = 0
+    cleanup_hash: Any = field(default_factory=hashlib.sha256)
+    cleanup_bytes: int = 0
     terminal_target: str = "cancelled"
     uncertain: bool = False
 
@@ -254,21 +256,22 @@ class ThreadFileUploads:
         return op
 
     def _deadline(self, row: dict[str, Any]) -> float:
-        if row["state"] in ("ready", "bound"):
+        if row["state"] in ("finalizing", "ready", "bound"):
             return row["expires_at"]
         return min(row["expires_at"], row["last_byte_at"] + INACTIVITY_SECONDS)
 
     def _checkpoint(self, op: _Operation, revalidate: Revalidate) -> None:
         self._live(op.owner, revalidate)
-        if op.cancel.is_set():
-            raise _Draining()
-        row = self._row(op.operation_id)
-        if row["state"] in _TERMINAL or row["state"] == "held":
-            raise UploadError(UploadCode.HELD if row["state"] == "held" else UploadCode.EXPIRED)
-        if self.clock() >= self._deadline(row):
-            op.terminal_target = "expired"
-            op.cancel.set()
-            raise _Draining()
+        with self.db._lock:
+            row = self._read(self.db._conn, op.operation_id)
+            if op.cancel.is_set() or row["cancel_requested"]:
+                raise _Draining()
+            if row["state"] in _TERMINAL or row["state"] == "held":
+                raise UploadError(UploadCode.HELD if row["state"] == "held" else UploadCode.EXPIRED)
+            if self.clock() >= self._deadline(row):
+                op.terminal_target = "expired"
+                op.cancel.set()
+                raise _Draining()
 
     def _update(self, conn: sqlite3.Connection, op: _Operation, values: dict[str, Any],
                 revalidate: Revalidate | None = None) -> None:
@@ -462,17 +465,31 @@ class ThreadFileUploads:
         finally:
             # We are the worker and all byte/hash/fsync work has returned. No
             # canceller ever closes this descriptor or releases these slots.
+            released = False
             try:
-                row = self._row(op.operation_id)
-                if op.uncertain:
-                    self._hold(op)
-                elif op.cancel.is_set() or row["cancel_requested"]:
-                    self._cleanup(op)
-                elif row["state"] not in _TERMINAL:
-                    with self._transaction() as conn:
-                        self._update(conn, op, {"writer_id": None})
+                while True:
+                    row = self._row(op.operation_id)
+                    if op.uncertain:
+                        self._hold(op)
+                    elif op.cancel.is_set() or row["cancel_requested"]:
+                        self._cleanup(op)
+                    elif row["state"] not in _TERMINAL:
+                        with self._transaction() as conn:
+                            self._update(conn, op, {"writer_id": None})
+                    # Serialize the last cancel check AND unlock with the
+                    # canceller's COMMIT. Either we drain it here, or its later
+                    # nonblocking acquire succeeds. No slow work under this lock.
+                    with self.db._lock:
+                        row = self._read(self.db._conn, op.operation_id)
+                        if (row["state"] not in _TERMINAL | {"held"}
+                                and (op.cancel.is_set() or row["cancel_requested"])):
+                            continue
+                        op.lock.release()
+                        released = True
+                        break
             finally:
-                op.lock.release()
+                if not released:
+                    op.lock.release()
 
     @contextmanager
     def admit_body(self, operation_id: str, owner: UploadOwner, revalidate: Revalidate,
@@ -615,9 +632,9 @@ class ThreadFileUploads:
             stage = op.staging
             if stage is None:
                 raise UploadError(UploadCode.HELD)
-            self.capacity.check_write(operation_id, self.configuration)
             with self._transaction() as conn:
                 self._update(conn, op, {"state": "finalizing"}, revalidate)
+            self.capacity.check_write(operation_id, self.configuration)
             size, digest = stage.digest(lambda: self._checkpoint(op, revalidate))
             if size != row["size_bytes"] or digest != row["sha256"]:
                 raise UploadError(UploadCode.SOURCE_CHANGED)
@@ -633,18 +650,19 @@ class ThreadFileUploads:
         return self._status(self._row(operation_id), capacity=True)
 
     def _fail(self, op: _Operation, code: str) -> None:
-        if op.cancel.is_set():
-            return
-        op.terminal_target = "failed"
-        op.cancel.set()
         try:
             with self._transaction() as conn:
+                if op.cancel.is_set() or self._read(conn, op.operation_id)["cancel_requested"]:
+                    return
+                op.terminal_target = "failed"
+                op.cancel.set()
                 self._update(conn, op, {"state": "cancelling", "cancel_requested": 1,
                                         "cleanup_state": "pending", "error_code": code})
         except (OSError, sqlite3.Error, UploadError):
             # Durable reservation/create intent still count uncertainty. Cleanup
             # below cannot release without a successful final writer transaction.
-            pass
+            op.uncertain = True
+            op.cancel.set()
 
     @_closed
     def cancel(self, operation_id: str, owner: UploadOwner, revalidate: Revalidate) -> dict[str, Any]:
@@ -721,6 +739,7 @@ class ThreadFileUploads:
     def _cleanup(self, op: _Operation, *, deadline: float | None = None) -> None:
         """Called only by the actual drained worker or with its lock acquired."""
         stage = op.staging
+        deferred = False
         try:
             row = self._row(op.operation_id)
             if row["state"] in _TERMINAL:
@@ -734,6 +753,7 @@ class ThreadFileUploads:
                 if row["inode"] is not None:
                     stage.open_ready((row["device"], row["inode"], row["extent_bytes"],
                                       row["mtime_ns"], row["ctime_ns"]))
+                op.staging = stage
             if op.uncertain:
                 raise UploadError(UploadCode.HELD)
             if stage.fd is not None:
@@ -741,11 +761,23 @@ class ThreadFileUploads:
                 # this process still has the descriptor: A3 reconciles it.
                 if row["inode"] is None:
                     raise UploadError(UploadCode.HELD)
-                def budget() -> None:
-                    if deadline is not None and time.monotonic() >= deadline:
-                        raise UploadError(UploadCode.HELD)
-
-                size, digest = stage.digest(budget)
+                stage.verify()
+                advanced = False
+                while True:
+                    # Retain hash progress and custody across ticks. Permit one
+                    # read even if preceding bookkeeping consumed this budget,
+                    # so a disk read slower than a tick still makes progress.
+                    if advanced and deadline is not None and time.monotonic() >= deadline:
+                        deferred = True
+                        return
+                    block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
+                    if not block:
+                        break
+                    op.cleanup_hash.update(block)
+                    op.cleanup_bytes += len(block)
+                    advanced = True
+                stage.verify()
+                size, digest = op.cleanup_bytes, op.cleanup_hash.hexdigest()
                 expected = row["sha256"] if row["state"] == "ready" else op.written_hash.hexdigest()
                 expected_size = row["size_bytes"] if row["state"] == "ready" else op.written_bytes
                 if size != expected_size or digest != expected:
@@ -779,9 +811,10 @@ class ThreadFileUploads:
         except (OSError, sqlite3.Error, UploadError):
             self._hold(op)
         finally:
-            if stage is not None:
-                stage.close()
-            op.staging = None
+            if not deferred:
+                if stage is not None:
+                    stage.close()
+                op.staging = None
 
     @_closed
     def expire_due(self, *, max_operations: int = 100, max_seconds: float = 10.0) -> int:
@@ -799,7 +832,8 @@ class ThreadFileUploads:
             ids = [r[0] for r in self.db._conn.execute(
                 "SELECT operation_id FROM thread_file_operations_v1 WHERE operation_id IN (" + placeholders + ") AND state NOT IN "
                 "('failed','cancelled','expired','bound','held') AND "
-                "(expires_at<=? OR (state!='ready' AND last_byte_at<=?)) ORDER BY expires_at LIMIT ?",
+                "(state='cancelling' OR expires_at<=? OR "
+                "(state NOT IN ('finalizing','ready') AND last_byte_at<=?)) ORDER BY expires_at LIMIT ?",
                 (*local_ids, self.clock(), self.clock() - INACTIVITY_SECONDS, max_operations))]
         with self._map_lock:
             operations = tuple(self._ops[i] for i in ids if i in self._ops)
@@ -810,16 +844,20 @@ class ThreadFileUploads:
             if not op.local:
                 continue
             row = self._row(op.operation_id)
-            if row["state"] in _TERMINAL or row["state"] == "held" or self.clock() < self._deadline(row):
+            if (row["state"] in _TERMINAL or row["state"] == "held"
+                    or (row["state"] != "cancelling" and self.clock() < self._deadline(row))):
                 continue
             visited += 1
             with self._transaction() as conn:
                 current = self._read(conn, op.operation_id)
-                if current["state"] in _TERMINAL or current["pinned_send_id"] is not None:
+                if (current["state"] in _TERMINAL | {"held"} or current["pinned_send_id"] is not None
+                        or (current["state"] != "cancelling" and self.clock() < self._deadline(current))):
                     continue
-                self._update(conn, op, {"state": "cancelling", "cancel_requested": 1,
-                                        "cleanup_state": "pending", "error_code": str(UploadCode.EXPIRED)})
-                op.terminal_target = "expired"
+                if not current["cancel_requested"]:
+                    if not op.cancel.is_set():
+                        op.terminal_target = "expired"
+                    self._update(conn, op, {"state": "cancelling", "cancel_requested": 1,
+                                            "cleanup_state": "pending", "error_code": str(UploadCode.EXPIRED)})
                 op.cancel.set()
             if op.lock.acquire(blocking=False):
                 try:
