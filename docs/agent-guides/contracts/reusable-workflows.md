@@ -24,6 +24,14 @@ and the existing CLI error display. No exception text, exception class name or
 authority code is emitted. This diagnostic changes no catch, rollback, control
 publication or containment permission. Code-only clients remain compatible.
 
+On positively recognized owner-indexed F+Coding schema2/ownership2 storage,
+pure engine-2 cancellation and its original-owner tail use the same targeted
+selection as J. Other layouts and retained owners keep the complete reader.
+Periodic terminal-source settlement can close a Held run without clearing the
+source's unknown native owner or rebuilding a lost proof. Exhausted retained
+completion-audit recognition preserves its typed `call_budget_exhausted` cause;
+it cannot become an ordinary non-match, even if a failed reservation left credit.
+
 Result-owned control HTTP409 responses also add the same safe fields while
 preserving their existing code and status. The terminal-source fence,
 cancellation tail, original proof settlement and sweep report the same closed

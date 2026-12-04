@@ -142,9 +142,13 @@ def select_original(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
     Compatibility is selected from layout/ownership, never a caught refusal.
     The capture owner must also retain an earlier compatibility-path choice.
     """
+    # Exact canonical recognition precedes selection. F+Coding has the same
+    # native/sequential and Coding relations; its view omits draft intents.
+    # Other owner kinds still select the complete reader below.
     layout = read_sequential_layout(conn, deadline=budget.deadline)
     if not (layout.sequential and layout.schema_version == 2 and layout.ownership == 2
-            and layout.document == 'J' and layout.coding):
+            and layout.document in ('F', 'J') and layout.coding
+            and (layout.document == 'J' or layout.owner_indexed)):
         return None
     reader = CancelRead(conn, org_slug, budget)
     reader.full(task_id)
@@ -182,7 +186,8 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
     """
     layout = read_sequential_layout(conn, deadline=budget.deadline)
     if not (layout.sequential and layout.schema_version == 2 and layout.ownership == 2
-            and layout.document == 'J' and layout.coding):
+            and layout.document in ('F', 'J') and layout.coding
+            and (layout.document == 'J' or layout.owner_indexed)):
         return None
 
     reader = CancelRead(conn, org_slug, budget)
