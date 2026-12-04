@@ -45,6 +45,11 @@ file-sized client buffer; late seeks, shared pins, authority refusals, source
 replacement, stalled/disconnected/revoked readers, fifth-request admission,
 64 KiB reads/ASGI frames, transport queues and 100 ms Linux RSS/PSS samples are
 observed. Checksum preparation is separate from cached range-delivery reads.
+The range fixture observes real checksum update/finalization thread affinity
+and cancellation waiting for an active checksum worker before descriptor close.
+The HTTP fixture records uncached GET and cached HEAD first-response times,
+and requires a small thread-detail request to finish while the uncached 1 GB
+checksum is still in progress.
 The finite driver stops its own listener and removes its materialized fixtures
 in `finally`/temporary-directory cleanup. It is outside retired Python/Web
 suites, skipped general integration and Product E2E. It does not certify upload,

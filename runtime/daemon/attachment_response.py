@@ -83,23 +83,30 @@ async def attachment_response(
             await anyio.to_thread.run_sync(authority)
             await anyio.to_thread.run_sync(source.verify)
 
-        digest = source.cached_digest()
+        digest = await anyio.to_thread.run_sync(source.cached_digest)
         if digest is None:
-            hasher = hashlib.sha256()
+            hasher = await anyio.to_thread.run_sync(hashlib.sha256)
+
+            def read_and_hash(size: int) -> int:
+                chunk = source.read(size)
+                hasher.update(chunk)
+                return len(chunk)
+
             count, checked, last_check = 0, 0, time.monotonic()
             while count < source.size:
-                chunk = await anyio.to_thread.run_sync(source.read, min(READ_BLOCK_BYTES, source.size - count))
-                if not chunk:
+                # Default non-abandoning worker cancellation keeps ownership
+                # here until this bounded read AND checksum update have ended.
+                length = await anyio.to_thread.run_sync(read_and_hash, min(READ_BLOCK_BYTES, source.size - count))
+                if not length:
                     raise AttachmentSourceChanged("incomplete attachment")
-                hasher.update(chunk)
-                count += len(chunk)
-                checked += len(chunk)
+                count += length
+                checked += length
                 if checked >= _CHECK_BYTES or time.monotonic() - last_check >= _CHECK_SECONDS:
                     await checkpoint()
                     if await request.is_disconnected():
                         raise AttachmentSourceChanged("attachment reader disconnected")
                     checked, last_check = 0, time.monotonic()
-            digest = hasher.hexdigest()
+            digest = await anyio.to_thread.run_sync(hasher.hexdigest)
             await anyio.to_thread.run_sync(source.remember_digest, digest)
         await checkpoint()
         etag = f'"sha256-{digest}"'

@@ -153,8 +153,41 @@ async def check_downloads(root: Path) -> int:
 
 async def check_ranges(root: Path) -> int:
     """Shipping private router and held file; literal independent source slices."""
+    import threading
     from unittest.mock import patch
+    import anyio
+    from runtime.daemon import attachment_response as responses
     from runtime.daemon import paths as daemon_paths
+    from runtime.infrastructure.attachment_reader import AttachmentReader
+    loop_thread = threading.get_ident()
+    hash_work = {"updates": 0, "finals": 0, "on_loop": 0, "max_block": 0}
+    real_sha256 = hashlib.sha256
+    hash_gate: threading.Event | None = None
+    hash_entered, hash_finished, closed = threading.Event(), threading.Event(), threading.Event()
+
+    class ObservedSHA256:
+        # Observe the real checksum, without replacing its byte/hash behavior.
+        def __init__(self) -> None:
+            self.actual = real_sha256()
+
+        def update(self, chunk: bytes) -> None:
+            hash_work["updates"] += 1
+            hash_work["on_loop"] += threading.get_ident() == loop_thread
+            hash_work["max_block"] = max(hash_work["max_block"], len(chunk))
+            if hash_gate is not None:
+                hash_entered.set()
+                try:
+                    require(hash_gate.wait(5), "fixture releases bounded hash worker")
+                    self.actual.update(chunk)
+                finally:
+                    hash_finished.set()
+            else:
+                self.actual.update(chunk)
+
+        def hexdigest(self) -> str:
+            hash_work["finals"] += 1
+            hash_work["on_loop"] += threading.get_ident() == loop_thread
+            return self.actual.hexdigest()
     db = Metadata()
     db.record.display_name = "synthetic.bin"
     org = SimpleNamespace(root=root, db=db)
@@ -166,7 +199,8 @@ async def check_ranges(root: Path) -> int:
     # disk-backed token. No auth override is used by these new cases.
     home = root / "home"
     home.mkdir()
-    with patch.dict("os.environ", {"HAPPYRANCH_DAEMON_HOME": str(home)}):
+    with patch.dict("os.environ", {"HAPPYRANCH_DAEMON_HOME": str(home)}), patch.object(
+            responses, "hashlib", SimpleNamespace(sha256=ObservedSHA256)):
         daemon_paths.token_file().write_text("synthetic-reader-token")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic",
                                      headers={"Authorization": "Bearer synthetic-reader-token"}) as client:
@@ -214,6 +248,47 @@ async def check_ranges(root: Path) -> int:
                 denied = await client.request(method, url, headers={"Authorization": "Bearer wrong", "Range": "bytes=0-0"})
                 require(denied.status_code == 401 and "etag" not in denied.headers
                         and "content-range" not in denied.headers, f"bearer/{method}")
+            require(hash_work["updates"] > 0 and hash_work["finals"] == 4, "observed uncached checksum work")
+            require(hash_work["max_block"] <= 65536, "bounded checksum blocks")
+            require(hash_work["on_loop"] == 0, f"checksum update/finalization ran on event loop: {hash_work}")
+            print(f"PASS ranges/checksum-off-loop {hash_work}")
+
+            # Cancel at the real request boundary while a checksum worker owns
+            # its block. Closing the source before that worker ends is unsafe.
+            store.put("THR-fixture", "att-cancelled", b"cancellation")
+            db.record.size_bytes = len(b"cancellation")
+            hash_gate = threading.Event()
+            cancel_scope = None
+            close = AttachmentReader.close
+            closed_while_hashing = False
+
+            def observed_close(reader: AttachmentReader) -> None:
+                nonlocal closed_while_hashing
+                closed_while_hashing = not hash_finished.is_set()
+                close(reader)
+                closed.set()
+
+            async def cancelled_request() -> None:
+                nonlocal cancel_scope
+                with anyio.CancelScope() as cancel_scope:
+                    await client.get(url.replace("att-range?", "att-cancelled?"))
+
+            with patch.object(AttachmentReader, "close", observed_close):
+                async with anyio.create_task_group() as group:
+                    group.start_soon(cancelled_request)
+                    try:
+                        with anyio.fail_after(5):
+                            while not hash_entered.is_set():
+                                await anyio.sleep(.001)
+                        cancel_scope.cancel()
+                        await anyio.sleep(.01)
+                        require(not closed.is_set(), "cancel must wait for checksum worker before source close")
+                    finally:
+                        hash_gate.set()
+            require(hash_finished.is_set() and closed.is_set() and not closed_while_hashing,
+                    "cancelled checksum finishes before descriptor closes")
+            hash_gate = None
+            print("PASS ranges/cancelled-checksum-worker-before-close")
     return 0
 
 
@@ -278,6 +353,7 @@ async def check_live_reader() -> int:
     """
     import base64
     import json
+    import threading
     import time
     from contextlib import ExitStack
     from unittest.mock import patch
@@ -332,11 +408,20 @@ async def check_live_reader() -> int:
             private_rows_before = [tuple(row) for row in db.execute("SELECT * FROM thread_scoped_attachments")]
 
             stats = {"read_max": 0, "body_max": 0, "body_bytes": 0, "reads": 0, "network_queue_max": 0}
+            loop = asyncio.get_running_loop()
+            loop_thread = threading.get_ident()
+            hash_started, hash_headers = asyncio.Event(), asyncio.Event()
+            large_hash_bytes = 0
             reading = AttachmentReader.read
             def observed_read(reader, size):
+                nonlocal large_hash_bytes
+                require(threading.get_ident() != loop_thread, "attachment read stays off loop")
                 result = reading(reader, size)
                 stats["read_max"] = max(stats["read_max"], len(result))
                 stats["reads"] += 1
+                if reader.size == 1_000_000_000 and not hash_headers.is_set():
+                    large_hash_bytes += len(result)
+                    loop.call_soon_threadsafe(hash_started.set)
                 return result
             actual_app = asgi_client._transport.app
             async def observed_app(scope, receive, send):
@@ -394,9 +479,23 @@ async def check_live_reader() -> int:
                     await asyncio.sleep(.1)
             sampling = asyncio.create_task(sample())
             clients = []
+            unrelated = None
             try:
                 with patch.object(AttachmentReader, "read", observed_read):
                     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers=HEADERS, timeout=30) as client:
+                        async def unrelated_request() -> None:
+                            await asyncio.wait_for(hash_started.wait(), 30)
+                            before, started = large_hash_bytes, time.monotonic()
+                            response = await client.get(f"{PREFIX}/threads/{tid}")
+                            elapsed = time.monotonic() - started
+                            require(response.status_code == 200 and response.json()["thread_id"] == tid,
+                                    "unrelated small request answered")
+                            require(0 < before <= large_hash_bytes < 1_000_000_000 and not hash_headers.is_set(),
+                                    "small request completed during uncached 1 GB hash")
+                            print("PASS P1-h concurrent small request", json.dumps(dict(seconds=elapsed,
+                                hash_bytes_before=before, hash_bytes_after=large_hash_bytes)), flush=True)
+
+                        unrelated = asyncio.create_task(unrelated_request())
                         # Grow only the fixture size; client and server own bounded
                         # blocks throughout. Hash the actual received representation.
                         for size, manifest in manifests.items():
@@ -405,7 +504,12 @@ async def check_live_reader() -> int:
                             destination = Path(scratch) / f"download-{size}.bin"
                             with destination.open("xb", buffering=0) as saved:
                                 destination.chmod(0o600)
+                                started = time.monotonic()
                                 async with client.stream("GET", url(size)) as response:
+                                    uncached_first_response_seconds = time.monotonic() - started
+                                    if size == 1_000_000_000:
+                                        hash_headers.set()
+                                        await unrelated
                                     require(response.status_code == 200, f"full HTTP/{size}")
                                     require(response.headers["content-length"] == str(size), "HTTP length")
                                     async for block in response.aiter_raw(65536):
@@ -424,7 +528,9 @@ async def check_live_reader() -> int:
                                     "owned saved file independently matches original fixture")
                             etag = '"sha256-' + manifest["sha256"] + '"'
                             require(response.headers["etag"] == etag, "independent large representation ETag")
+                            started = time.monotonic()
                             head = await client.head(url(size), headers={"Range": "bytes=invalid"})
+                            cached_first_response_seconds = time.monotonic() - started
                             require(head.status_code == 200 and head.content == b""
                                     and head.headers["content-length"] == str(size) and head.headers["etag"] == etag,
                                     "large HEAD ignores Range without file body")
@@ -441,6 +547,8 @@ async def check_live_reader() -> int:
                                         and selected.headers['content-range'] == f"bytes {first}-{last}/{size}",
                                         f"large exact source slice/{size}/{value}")
                             print("P1-a/h", json.dumps(dict(size=size, bytes=received, sha256=hasher.hexdigest(),
+                                uncached_first_response_seconds=uncached_first_response_seconds,
+                                cached_first_response_seconds=cached_first_response_seconds,
                                 memory_samples=samples[start_sample:] or [memory()])), flush=True)
                         require([tuple(row) for row in db.execute("SELECT * FROM shared_artifacts")] == shared_before
                                 and list((org.root / "artifacts").rglob("*")) == shared_files_before
@@ -702,6 +810,9 @@ async def check_live_reader() -> int:
                         require(not sampling.done(), "memory/transport sampling stayed active")
                         print("P1-h final", json.dumps(stats), flush=True)
             finally:
+                if unrelated is not None:
+                    unrelated.cancel()
+                    await asyncio.gather(unrelated, return_exceptions=True)
                 for writer in clients:
                     writer.close()
                 sampling.cancel()

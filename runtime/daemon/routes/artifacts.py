@@ -147,7 +147,7 @@ async def get_artifact(slug: str,name: str,org: OrgDep,request: Request,generati
     from runtime.daemon.content_disposition import attachment_content_disposition
     from runtime.infrastructure.attachment_reader import AttachmentReader
 
-    service = artifact_service(org)
+    service = await asyncio.to_thread(artifact_service, org)
     pinned = {}
     def open_source():
         stream, metadata = service.open_download(name, generation)

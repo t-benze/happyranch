@@ -3422,7 +3422,7 @@ async def get_thread_attachment(
             raise HTTPException(404, detail={"code": "attachment_not_found"})
         return current
 
-    row = authorize()
+    row = await asyncio.to_thread(authorize)
 
     def revalidate() -> None:
         current = authorize()
