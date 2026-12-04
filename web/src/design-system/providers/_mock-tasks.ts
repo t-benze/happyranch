@@ -173,8 +173,6 @@ export const mockTasksApi: TasksApi = {
       (!params?.status || task.status === params.status) &&
       (!params?.assigned_agent || task.assigned_agent === params.assigned_agent)), next_cursor: null }),
   useTasksListStreams: (filters) => staticTaskListStreams(ROOT_FIXTURES, filters),
-  // Prototypes have no export endpoint; the dialog shows its failure state.
-  useTaskRootsExport: () => async () => { throw new Error('task_roots_export_unavailable'); },
   useTask: (taskId) =>
     ok(FIXTURES.find((t) => t.task_id === taskId) ?? FIXTURES[0]),
   useTaskRecall: () => ({ ...ok(RECALL_TREE), isFetching: false, refetch: async () => undefined }),

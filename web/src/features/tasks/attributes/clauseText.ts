@@ -1,4 +1,4 @@
-/** Localized one-line text of an applied `attr_*` occurrence (chips, export summary). */
+/** Localized one-line text of an applied `attr_*` occurrence (chips). */
 import type { AttributeDefinition } from '@/lib/api/types';
 import type { AttributeFilter } from '@/lib/api/types';
 import type { MessageKey, MessageParams } from '@/lib/i18n';

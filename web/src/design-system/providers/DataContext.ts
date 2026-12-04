@@ -22,7 +22,6 @@ import { createContext, useContext } from 'react';
 import type * as Sequential from '@/lib/api/workflowSequential';
 import type * as TaskAttributeTypes from '@/lib/api/taskAttributeTypes';
 import type { AttributeFilter } from '@/lib/api/taskRootsFilters';
-import type { TaskRootsExportParams, TaskRootsExportResult } from '@/lib/api/taskRootsExport';
 import type {
   WorkflowSetupStatus,
   HealthResponse,
@@ -295,8 +294,6 @@ export interface TasksApi {
     /** THR-390 PR8: repeatable `attr_*` occurrences sent by every ordinary owner (never attention). */
     attributes?: readonly AttributeFilter[];
   }) => TaskListStreams;
-  /** THR-390 PR8: one bounded GET /tasks/roots/export page for the active org (never cached). */
-  useTaskRootsExport: () => (params: TaskRootsExportParams, signal?: AbortSignal) => Promise<TaskRootsExportResult>;
   useTask: (taskId: string | undefined) => QueryLike<TaskRecord>;
   useTaskRecall: (taskId: string | undefined) => QueryLike<TaskRecallNode> & {
     isFetching: boolean;

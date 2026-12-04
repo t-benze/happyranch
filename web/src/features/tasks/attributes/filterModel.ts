@@ -5,7 +5,7 @@
  * - `status` repeats (absent = all), `agent` is the assigned agent's permanent ID.
  * - `attr_*` occurrences are kept as the exact decoded strings and in URL order,
  *   so a hand-edited link is sent unchanged; only Apply writes canonical order.
- * - The export row limit and any cursor are never part of this URL.
+ * - Page cursors are never part of this URL.
  * Pure functions only: no React, no network.
  */
 import { TASK_LIST_STATUSES } from '@/hooks/tasks';
@@ -81,13 +81,6 @@ export function serializeListFilters(model: ListFilterModel): URLSearchParams {
 
 export function hasAnyFilter(model: ListFilterModel): boolean {
   return model.statuses.length > 0 || !!model.agent || model.attributes.length > 0;
-}
-
-/** Export maps one scalar `status`: all statuses (no param) or exactly one; 2–6 cannot export (NQ1). */
-export function exportStatus(model: ListFilterModel): { ok: true; status?: string } | { ok: false } {
-  if (model.statuses.length === 0) return { ok: true };
-  if (model.statuses.length === 1) return { ok: true, status: model.statuses[0] };
-  return { ok: false };
 }
 
 // ---------------------------------------------------------------------------

@@ -6445,8 +6445,10 @@ with the same bearer/org authority as roots and `Cache-Control: no-store`.
 The [list/export contract](../specs/2026-11-25-custom-task-attributes-list-export.md)
 defines response schemas, stable refusal reasons and L01–S01 cases. Focused
 checks extend `uv run --frozen python -B -m unittest scripts.test_task_attributes -v`.
-PR6/PR8 own the deferred handwritten TypeScript filter/value/export mirrors
-and browser UI; PR5 changes no `web/` files.
+PR6/PR8 own the handwritten TypeScript filter/value mirrors and browser filter
+UI; PR5 changes no `web/` files. The web Tasks page has no export control: the
+Founder had it removed (THR-404), with its TypeScript client. Export is
+available through the CLI and HTTP route above, which are unchanged.
 
 ## Optional task attributes in the CLI (THR-390 PR3)
 
