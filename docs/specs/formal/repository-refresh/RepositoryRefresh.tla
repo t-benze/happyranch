@@ -6,18 +6,20 @@ VARIABLES clock, stage, stallAt, stall, quiescent, obligation, intentAt,
 vars == <<clock, stage, stallAt, stall, quiescent, obligation, intentAt,
           endRecorded, launch>>
 
-\* Quarter-second units: 30s total, 18s new-work cutoff, 20s running cutoff.
-Hard == 120
-StartCut == IF UseReserve THEN 72 ELSE Hard
-RunCut == IF UseReserve THEN 80 ELSE Hard
+\* .05-second units: 30s total, 18s new-work cutoff, 20s running cutoff.
+Hard == 600
+StartCut == IF UseReserve THEN 360 ELSE Hard
+RunCut == IF UseReserve THEN 400 ELSE Hard
 Max(a, b) == IF a > b THEN a ELSE b
 \* intent, attempted, final validator/start, native stop/reap, consumed,
-\* finished, worker_returned, outer_closed, closed, launch. Records cost .5s,
+\* finished, worker_returned, outer_closed, closed, launch. Records cost .4s,
 \* launch .25s, and native TERM/KILL plus exit capture 2.25s. One stall is
-\* 0, the guaranteed 5s bound, 6s, 10s or 11s; longer stalls may refuse.
+\* either the in-process lock or SQLite writer lock. The guaranteed <=5s
+\* stall includes an extra .5s SQLite admission margin (5.5s cap). The five
+\* tail records and launch fit the remaining 2.25s. Longer stalls may refuse.
 Init ==
-    /\ clock \in {0, 71, 72}
-    /\ stage = 0 /\ stallAt \in 0..9 /\ stall \in {0, StallBound, 24, 40, 44}
+    /\ clock \in {0, 359, 360}
+    /\ stage = 0 /\ stallAt \in 0..9 /\ stall \in {0, StallBound, 120, 200, 220}
     /\ quiescent \in BOOLEAN /\ obligation = FALSE /\ intentAt = -1
     /\ endRecorded = FALSE /\ launch = FALSE
 
@@ -28,8 +30,8 @@ Skip ==
 
 Step ==
     /\ stage < 10 /\ (stage # 0 \/ clock < StartCut)
-    /\ LET cost == (IF stage = 3 THEN Max(0, RunCut - clock) + 9 ELSE IF stage = 9 THEN 1 ELSE 2)
-                   + (IF stage = stallAt THEN stall ELSE 0)
+    /\ LET cost == (IF stage = 3 THEN Max(0, RunCut - clock) + 45 ELSE IF stage = 9 THEN 5 ELSE 8)
+                   + (IF stage = stallAt THEN stall + (IF stall > 0 /\ stall <= StallBound THEN 10 ELSE 0) ELSE 0)
            fits == clock + cost <= Hard /\ (stage # 2 \/ clock < Hard)
                    /\ (stage # 9 \/ endRecorded)
        IN /\ clock' = IF clock + cost > Hard THEN Hard ELSE clock + cost
@@ -46,6 +48,6 @@ OriginalBudget == clock <= Hard
 NoFreshAfterCutoff == intentAt = -1 \/ intentAt < StartCut
 OnlyProvenLaunch == launch => (~obligation \/ (endRecorded /\ quiescent))
 ShortStallCloses == (stage = 10 /\ stall <= StallBound /\ quiescent) => launch
-LongEndStallRefuses == (stage = 10 /\ stallAt = 5 /\ stall >= 40 /\ obligation) => ~launch
+LongEndStallRefuses == (stage = 10 /\ stallAt = 5 /\ stall >= 200 /\ obligation) => ~launch
 Terminates == <> (stage = 10)
 =============================================================================

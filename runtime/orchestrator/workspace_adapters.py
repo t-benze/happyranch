@@ -1910,7 +1910,8 @@ class PersistentWorkspaceSetup:
 # One budget for the complete batch, not a fresh allowance per probe/repo.
 _REPO_REFRESH_SECONDS = 30.0
 # Stop new work at 18s and running children at 20s: the remaining 10s pay
-# for <=2.25s kill/exit capture, one <=5s DB stall and 2.75s of records.
+# for <=2.25s kill/exit capture, one <=5s DB stall (either lock), up to .5s
+# SQLite admission margin and 2.25s of remaining records.
 _REPO_REFRESH_RESERVE_SECONDS = 12.0
 _REPO_REFRESH_FINISH_SECONDS = 10.0
 
@@ -2328,28 +2329,40 @@ def _repo_preparation_writer(owner: Any, evidence: Any, *,
     with _repo_preparation_gates(owner, evidence) as root_id:
         if not evidence.active() and not evidence.finishing:
             raise TimeoutError("repository_preparation_control_deadline")
-        with db._memory_collection_read_budget(publication=True):
-            if db._conn.in_transaction:
-                raise RuntimeError("repository_preparation_sql_owner")
+        if db._conn.in_transaction:
+            raise RuntimeError("repository_preparation_sql_owner")
+        old_timeout = db._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        try:
+            # Wait BEFORE starting the shared 100ms/3s read scope. Other
+            # connections (skill usage/integrity audit) do not take db._lock.
+            # SQLite polls in up to 100ms steps; 5.5s admits one <=5s hold
+            # without keeping this daemon's DB lock for the entire tail.
+            timeout = min(5500, max(0, int((evidence.deadline-time.monotonic())*1000)))
+            db._conn.execute(f"PRAGMA busy_timeout={timeout}")
             db._conn.execute("BEGIN IMMEDIATE")
             try:
-                if root_id is not None:
-                    # Same root/row validation as the native Pause writer,
-                    # without another unbounded registry lookup or binding lock.
-                    if owner.store.root_uncommitted(owner.task.id)["id"] != root_id:
-                        raise RuntimeError("repository_preparation_root_changed")
-                    owner.store.row_uncommitted(root_id)
-                else:
-                    owner.admission.revalidate_uncommitted(owner)
-                yield
-                db._conn.commit()
+                with db._memory_collection_read_budget(publication=True):
+                    if not evidence.active() and not evidence.finishing:
+                        raise TimeoutError("repository_preparation_control_deadline")
+                    if root_id is not None:
+                        # Same root/row validation as the native Pause writer,
+                        # without another unbounded registry lookup or binding lock.
+                        if owner.store.root_uncommitted(owner.task.id)["id"] != root_id:
+                            raise RuntimeError("repository_preparation_root_changed")
+                        owner.store.row_uncommitted(root_id)
+                    else:
+                        owner.admission.revalidate_uncommitted(owner)
+                    yield
+                    db._conn.commit()
+                    # No deadline/readback/reacquisition follows successful COMMIT.
+                    # Even a later restoration error cannot erase these facts.
+                    if committed is not None:
+                        committed()
             except BaseException:
                 db._conn.rollback()
                 raise
-            # No deadline/readback/reacquisition follows successful COMMIT.
-            # Even a later context restoration error cannot erase these facts.
-            if committed is not None:
-                committed()
+        finally:
+            db._conn.execute(f"PRAGMA busy_timeout={int(old_timeout)}")
 
 
 @contextmanager

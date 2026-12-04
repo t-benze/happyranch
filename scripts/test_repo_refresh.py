@@ -120,10 +120,15 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
         await self.cases(('before_intent', 'intent', 'attempted', 'before_start', 'started',
                          'running', 'late_reap', 'early_eof', 'capture_error',
                          'consumed', 'finished', 'worker_returned', 'outer_closed', 'closed',
-                         'after_fetch', 'after_merge', 'before_submodule'))
+                         'after_fetch', 'after_merge', 'before_submodule',
+                         'sqlite_opened', 'sqlite_intent', 'sqlite_attempted', 'sqlite_started',
+                         'sqlite_consumed', 'sqlite_finished', 'sqlite_worker_returned',
+                         'sqlite_outer_closed', 'sqlite_closed', 'sqlite_five_seconds'))
 
     async def test_exhausted_reserve_and_unproven_end_still_refuse(self) -> None:
-        await self.cases(('long_lock', 'unproven', 'hard_deadline'), refused=True)
+        await self.cases(('long_lock', 'unproven', 'hard_deadline',
+                         'sqlite_long_lock', 'sqlite_cancel', 'sqlite_expired',
+                         'sqlite_deadline', 'sqlite_scope_error'), refused=True)
 
     async def cases(self, cases: tuple[str, ...], *, refused: bool = False) -> None:
         selected = os.environ.get('HAPPYRANCH_TEST_REPO_DEADLINE_CASE')
@@ -164,12 +169,62 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                     clock, fired, launches, reaps, stops = [0.0], [], [], [], []
                     kill_charged = False
                     lock = DeadlineLock(org.db._lock, clock)
+                    sqlite_case = boundary.startswith('sqlite_')
+                    sqlite_phase = boundary.removeprefix('sqlite_')
+                    if sqlite_phase in {'five_seconds', 'long_lock'}:
+                        sqlite_phase = 'finished'
+                    elif sqlite_phase in {'cancel', 'expired', 'deadline', 'scope_error'}:
+                        sqlite_phase = 'intent'
+                    sqlite_holder = None
+                    sqlite_release = threading.Event()
+                    sqlite_waits, restored, transactions, sql, scope_errors = [], [], [], [], []
+                    previous_timeout = org.db._conn.execute('PRAGMA busy_timeout').fetchone()[0]
+                    self.assertEqual(org.db._conn.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
+                    org.db._conn.set_trace_callback(sql.append)
                     emit = adapters._RepoPreparationEvidence.emit
                     revalidate = adapters._RepoPreparationEvidence.revalidate
                     close = adapters._repo_close_preparation
+                    record = adapters._repo_native_record
                     child = adapters._repo_refresh_child
                     read = os.read
                     descriptors = set()
+
+                    def sqlite_fault(evidence: Any, phase: str) -> None:
+                        nonlocal sqlite_holder
+                        if not sqlite_case or phase != sqlite_phase or fired:
+                            return
+                        fired.append(boundary)
+                        clock[0] = (18.1 if phase in {'opened', 'intent', 'attempted'} else 20.0)
+                        if phase in {'finished', 'worker_returned', 'outer_closed', 'closed'}:
+                            charge_kill()
+                        if boundary == 'sqlite_deadline':
+                            clock[0] = 29.95
+                        connection = sqlite3.connect(str(org.db.db_path), check_same_thread=False)
+                        connection.execute('BEGIN IMMEDIATE')
+                        started = time.monotonic()
+                        duration = (5.0 if boundary == 'sqlite_five_seconds' else
+                                    6.0 if boundary == 'sqlite_long_lock' else .3)
+
+                        def release() -> None:
+                            try:
+                                if boundary == 'sqlite_cancel':
+                                    sqlite_release.wait(.1)
+                                    evidence.cancel_requested.set()
+                                sqlite_release.wait(max(0.0, duration - (time.monotonic() - started)))
+                                elapsed = time.monotonic() - started
+                                clock[0] += elapsed
+                                if boundary == 'sqlite_expired':
+                                    clock[0] = 30.1
+                                sqlite_waits.append(elapsed)
+                                connection.rollback()
+                            finally:
+                                connection.close()
+                        sqlite_holder = threading.Thread(target=release)
+                        sqlite_holder.start()
+
+                    def check_restored() -> None:
+                        restored.append(org.db._conn.execute('PRAGMA busy_timeout').fetchone()[0])
+                        transactions.append(org.db._conn.in_transaction)
 
                     def charge_kill() -> None:
                         nonlocal kill_charged
@@ -213,7 +268,8 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                         if phase == 'finished' and facts.get('command') in {'fetch', 'merge'}:
                             fault('after_' + facts['command'])
                         # Reach closing records with an incomplete first identity.
-                        if phase == 'finished' and boundary in {'worker_returned', 'outer_closed', 'closed'}:
+                        if phase == 'finished' and (boundary in {'worker_returned', 'outer_closed', 'closed'}
+                                or sqlite_case and sqlite_phase in {'worker_returned', 'outer_closed', 'closed'}):
                             clock[0] = 18.1
                         return result
 
@@ -221,9 +277,22 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                         revalidate(evidence)
                         fault('before_intent')
 
+                    def observed_record(invocation: Any, evidence: Any, body: dict) -> int:
+                        sqlite_fault(evidence, body['phase'])
+                        try:
+                            return record(invocation, evidence, body)
+                        finally:
+                            if sqlite_case and fired and body['phase'] == sqlite_phase:
+                                check_restored()
+
                     def observed_close(*args: Any) -> bool:
+                        sqlite_fault(args[1], 'closed')
                         fault('closed')
-                        return close(*args)
+                        try:
+                            return close(*args)
+                        finally:
+                            if sqlite_case and fired and sqlite_phase == 'closed':
+                                check_restored()
 
                     def observed_child(repo: Path, arguments: list[str], **kwargs: Any) -> Any:
                         if arguments[0] == 'submodule':
@@ -268,8 +337,8 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                             if adapters._repo_preparation.get().cancellation.cancelled:
                                 stops.append(clock[0])
                             receipt = super().finish(*args, **kwargs)
-                            if fired and boundary in {'started', 'running', 'late_reap', 'early_eof',
-                                                      'capture_error', 'consumed'}:
+                            if fired and (sqlite_case or boundary in {'started', 'running', 'late_reap', 'early_eof',
+                                                      'capture_error', 'consumed'}):
                                 charge_kill()
                             if boundary == 'unproven':
                                 fault('unproven')
@@ -277,6 +346,15 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                             return receipt
 
                     supervisor = build_default_host_supervisor(backend=Backend())
+                    read_budget = org.db._memory_collection_read_budget
+                    @contextmanager
+                    def observed_budget(**kwargs: Any) -> Iterator[None]:
+                        if (boundary == 'sqlite_scope_error' and fired and not scope_errors
+                                and org.db._conn.in_transaction):
+                            scope_errors.append(True)
+                            raise RuntimeError('synthetic read-budget entry failure')
+                        with read_budget(**kwargs):
+                            yield
                     result, error = None, None
                     try:
                         with patch.object(org.db, '_lock', lock), patch.object(adapters, 'time',
@@ -284,7 +362,9 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                                 adapters._RepoPreparationEvidence, 'emit', observed_emit), patch.object(
                                 adapters._RepoPreparationEvidence, 'revalidate', observed_revalidate), patch.object(
                                 adapters, '_repo_close_preparation', observed_close), patch.object(
+                                adapters, '_repo_native_record', observed_record), patch.object(
                                 adapters, '_repo_refresh_child', observed_child), patch.object(
+                                org.db, '_memory_collection_read_budget', observed_budget), patch.object(
                                 os, 'read', observed_read):
                             try:
                                 result = adapters.refresh_workspace_repos(workspace, preparation=owner,
@@ -293,9 +373,37 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                                 error = type(exc).__name__
                     finally:
                         lock.close()
+                        sqlite_release.set()
+                        if sqlite_holder is not None:
+                            sqlite_holder.join(2)
+                            self.assertFalse(sqlite_holder.is_alive())
+                        org.db._conn.set_trace_callback(None)
                     history = org.db.repository_preparation_history_uncommitted('TASK-deadline')
                     phases = Counter(row['event']['phase'] for row in history)
                     self.assertEqual(fired, [boundary], (boundary, error, phases))
+                    if sqlite_case:
+                        self.assertEqual(restored, [previous_timeout], sql)
+                        self.assertEqual(transactions, [False], sql)
+                        self.assertEqual(len(sqlite_waits), 1)
+                        if boundary != 'sqlite_deadline':
+                            self.assertGreaterEqual(sqlite_waits[0], .25)
+                        if boundary == 'sqlite_cancel':
+                            self.assertIsNotNone(error)
+                            self.assertEqual(phases['intent'], 0, 'cancel while waiting must stop fresh admission')
+                            self.assertEqual(launches, [])
+                        if boundary == 'sqlite_expired':
+                            self.assertEqual(phases['intent'], 0, 'expiry while waiting must stop fresh admission')
+                        if boundary == 'sqlite_deadline':
+                            waits = [int(statement.split('=')[1]) for statement in sql
+                                     if statement.startswith('PRAGMA busy_timeout=')]
+                            self.assertTrue(any(0 <= value <= 50 for value in waits), waits)
+                            self.assertEqual(phases['intent'], 0)
+                        if boundary == 'sqlite_scope_error':
+                            self.assertEqual(scope_errors, [True])
+                            self.assertEqual(phases['intent'], 0)
+                        if boundary == 'sqlite_long_lock':
+                            self.assertEqual(phases['finished'], 0)
+                            self.assertIn('PRAGMA busy_timeout=5500', sql)
                     if boundary == 'late_reap':
                         self.assertEqual(len(reaps), 1)
                         self.assertGreaterEqual(reaps[0], 0.05, 'stopped child needs its late consuming wait')
@@ -313,7 +421,9 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                         self.assertLess(clock[0], 30.0, boundary)
                         if boundary not in {'before_intent', 'intent', 'attempted', 'before_start'}:
                             self.assertTrue(kill_charged, boundary)
-                            self.assertGreaterEqual(clock[0], 27.25, boundary)
+                            self.assertGreaterEqual(clock[0], 20.35 if sqlite_case else 27.25, boundary)
+                            if boundary == 'sqlite_five_seconds':
+                                self.assertGreaterEqual(clock[0], 27.25)
                         if boundary in {'running', 'late_reap', 'early_eof', 'capture_error'}:
                             self.assertTrue(stops, boundary)
                             self.assertLessEqual(max(stops), 20.0)

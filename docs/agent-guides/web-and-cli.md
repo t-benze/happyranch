@@ -1803,7 +1803,8 @@ lookup is admission only, not a remote-state lock. All observations/pulls share
 one 30-second batch deadline. New-work admission (including discovery/lease waits)
 ends at 18 seconds; running Git is stopped at 20 seconds. The remaining ten
 seconds cover up to 2.25 seconds of kill/exit capture, ONE database stall of up to
-five seconds at any command or closing step, and 2.75 seconds for other records.
+five seconds at any command or closing step (the in-process lock or SQLite writer
+lock), up to .5 seconds of SQLite admission margin, and 2.25 seconds for other records.
 Within that allowance, original end/closure records complete and launch proceeds
 with incomplete repositories false/stale. A stall of ten seconds or more at a
 command end, or any unproven end, still refuses. One stall between five and ten

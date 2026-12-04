@@ -836,7 +836,8 @@ and new Git commands stop at 18 seconds, before intent/attempted records. A chil
 already admitted is stopped at 20 seconds, retaining ten seconds for the existing
 TERM/KILL, consuming wait and original records. Those ten seconds pay for up to
 2.25 seconds of kill/exit capture, ONE database stall of up to five seconds at any
-command or closing-record step, and 2.75 seconds for the remaining records. With
+command or closing-record step (the in-process lock or SQLite writer lock),
+up to .5 seconds of SQLite admission margin, and 2.25 seconds for remaining records. With
 that single stall and worst legal kill time, original end and closure records
 complete, launch proceeds, and incomplete repositories remain false/stale.
 A stall of ten seconds or more at command end, or any genuinely unproven end,
