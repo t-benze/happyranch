@@ -624,7 +624,7 @@ class AttachmentTests(unittest.TestCase):
     def test_post_swap_errors_never_claim_saved_or_delete_foreign_files(self):
         self.data = b"verified attachment"
         root = Path(self.scratch.name)
-        for event in ("directorySync", "finalReplacement", "displacedReplacement"):
+        for event in ("directorySync", "finalReplacement", "displacedReplacement", "finalEdit", "finalTruncate"):
             with self.subTest(event=event), tempfile.TemporaryDirectory(dir=root) as case:
                 self.destination = str(Path(case) / "saved.bin")
                 destination = Path(self.destination)
@@ -644,6 +644,8 @@ class AttachmentTests(unittest.TestCase):
                     if stat.S_ISDIR(os.fstat(fd).st_mode) and destination.read_bytes() == self.data:
                         if event == "directorySync":
                             raise OSError(errno.EIO, "injected directory fsync")
+                        if event in ("finalEdit", "finalTruncate"):
+                            destination.write_bytes(b"edited" if event == "finalEdit" else b"")
                         if event == "finalReplacement":
                             replacement = Path(case) / "replacement"
                             replacement.write_bytes(b"new final file")
@@ -653,9 +655,80 @@ class AttachmentTests(unittest.TestCase):
                     result = self.run_save(consent=consent)
                 self.assertNotEqual(result["result"], "saved")
                 self.assertEqual(result["code"], "cleanupUncertain" if event == "displacedReplacement" else "saveUncertain")
-                self.assertEqual(destination.read_bytes(), b"new final file" if event == "finalReplacement" else self.data)
+                expected = {"finalReplacement": b"new final file", "finalEdit": b"edited", "finalTruncate": b""}
+                self.assertEqual(destination.read_bytes(), expected.get(event, self.data))
                 if event == "displacedReplacement":
                     self.assertIn(b"new user edit", [p.read_bytes() for p in Path(case).iterdir()])
+
+    def test_completed_file_edits_survive_publication_rollback_and_cleanup(self):
+        self.data = b"verified attachment"
+        for event in ("beforeSwap", "afterSwap", "displacedCleanup", "rollback", "rollbackCleanup", "fileSync",
+                      "betweenChecks", "freeBetweenChecks"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory(dir=self.scratch.name) as case:
+                destination = Path(case) / "saved.bin"
+                self.destination = str(destination)
+                destination.write_bytes(b"consented")
+                consent = attachments.destination_identity(self.destination)
+                rename, fsync, ours = attachments.rename_entry, os.fsync, attachments.OwnedPartial.ours
+                if event == "freeBetweenChecks":
+                    destination.unlink()
+                    consent = None
+                swaps, edited = 0, False
+                def edit(path):
+                    nonlocal edited
+                    edited = True
+                    path.write_bytes(b"someone edited our completed inode")
+                def move(directory, source, target, flags):
+                    nonlocal swaps
+                    if target == "saved.bin" and flags == 2:
+                        swaps += 1
+                        if swaps == 1 and event in ("rollback", "rollbackCleanup"):
+                            destination.write_bytes(b"new unconsented destination")
+                        if swaps == 2 and event == "rollback":
+                            edit(destination)
+                    if swaps == 1 and flags == 1 and event == "displacedCleanup":
+                        edit(destination)
+                    if swaps == 2 and flags == 1 and event == "rollbackCleanup":
+                        edit(Path(case) / source)
+                    result = rename(directory, source, target, flags)
+                    if swaps == 1 and target == "saved.bin" and flags == 2 and event == "afterSwap":
+                        edit(destination)
+                    return result
+                def sync(fd):
+                    if stat.S_ISREG(os.fstat(fd).st_mode) and event in ("beforeSwap", "fileSync") and not edited:
+                        partial = next(Path(case).glob(".happyranch-save-*.part"))
+                        edit(partial)
+                        if event == "fileSync":
+                            raise OSError(errno.EIO, "injected fsync failure after edit")
+                    return fsync(fd)
+                def check(partial, name):
+                    if name == "saved.bin" and event in ("betweenChecks", "freeBetweenChecks") and not edited:
+                        edit(destination)
+                    return ours(partial, name)
+                with patch.object(attachments, "rename_entry", move), patch.object(attachments.os, "fsync", sync), \
+                        patch.object(attachments.OwnedPartial, "ours", check):
+                    result = self.run_save(consent=consent)
+                self.assertTrue(edited)
+                self.assertEqual(result["code"], "saveUncertain")
+                entries = [p.read_bytes() for p in Path(case).iterdir()]
+                self.assertIn(b"someone edited our completed inode", entries)
+                if event in ("betweenChecks", "freeBetweenChecks"):
+                    self.assertEqual(destination.read_bytes(), b"someone edited our completed inode", "leave detected final edits in place")
+                if event in ("afterSwap", "displacedCleanup", "betweenChecks"):
+                    self.assertIn(b"consented", entries, "keep both files when final edit precedes disposal")
+                if event in ("rollback", "rollbackCleanup"):
+                    self.assertIn(b"new unconsented destination", entries)
+
+    def test_save_follows_symlinked_chosen_folder(self):
+        root = Path(self.scratch.name)
+        chosen = root / "Downloads"
+        actual = root / "actual-folder"
+        actual.mkdir()
+        chosen.symlink_to(actual, target_is_directory=True)
+        self.destination = str(chosen / "saved.bin")
+        result = self.run_save()
+        self.assertEqual(result["result"], "saved")
+        self.assertEqual((actual / "saved.bin").read_bytes(), self.data)
 
     def _reader_pins_target_before_first_slice_and_between_slices(self):
         for remote in (False, True):

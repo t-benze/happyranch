@@ -288,14 +288,35 @@ def file_identity(info: os.stat_result) -> tuple:
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns
 
 
-def destination_identity(path: str) -> tuple | None:
+def destination_identity(path: str, *, directory: int | None = None) -> tuple | None:
     try:
-        info = os.lstat(path)
+        info = os.stat(path, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(info.st_mode):
         raise AttachmentError("destinationChanged")
     return file_identity(info)
+
+
+class DestinationSnapshot:
+    """Worker-owned folder handle; no file is created until consent is settled."""
+
+    def __init__(self, destination: str) -> None:
+        path = Path(destination)
+        if not path.is_absolute() or path.name in ("", ".", ".."):
+            raise AttachmentError("invalidRequest")
+        # Follow the chosen folder once, including a linked Downloads folder.
+        # Never resolve the final name; retain this folder across moves/renames.
+        self.directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        self.name = path.name
+        try:
+            self.consent = destination_identity(self.name, directory=self.directory)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        os.close(self.directory)
 
 
 def rename_entry(directory: int, source: str, destination: str, flags: int) -> None:
@@ -313,27 +334,30 @@ def rename_entry(directory: int, source: str, destination: str, flags: int) -> N
 class OwnedPartial:
     """Move first, verify at the moved name, and preserve uncertain entries."""
 
-    def __init__(self, destination: str, consent: tuple | None) -> None:
+    def __init__(self, destination: str, consent: tuple | None, *, snapshot: DestinationSnapshot | None = None) -> None:
         path = Path(destination)
         if not path.is_absolute() or path.name in ("", ".", ".."):
             raise AttachmentError("invalidRequest")
-        directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        directory = (os.dup(snapshot.directory) if snapshot is not None else
+                     os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC))
+        self.fd = None
         try:
-            for part in path.parent.parts[1:]:
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
-                os.close(directory)
-                directory = child
-            self.directory, self.name, self.consent = directory, path.name, consent
+            self.directory, self.name, self.consent = directory, snapshot.name if snapshot is not None else path.name, consent
             self.partial = self.fresh()
             self.fd = os.open(self.partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                               0o600, dir_fd=directory)
             info = os.fstat(self.fd)
             self.identity = info.st_dev, info.st_ino
+            self.completed = None
             self.published = False
             self.pending = True
             self.preserve = False
         except BaseException:
-            os.close(directory)
+            try:
+                if self.fd is not None:
+                    os.close(self.fd)
+            finally:
+                os.close(directory)
             raise
 
     @staticmethod
@@ -345,7 +369,13 @@ class OwnedPartial:
 
     def ours(self, name: str) -> bool:
         info = self.info(name)
-        return (info.st_dev, info.st_ino) == self.identity and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        actual = file_identity(info) if self.completed is not None else (info.st_dev, info.st_ino)
+        return actual == (self.completed or self.identity) and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+    def edited(self, name: str) -> bool:
+        info = self.info(name)
+        return (self.completed is not None and (info.st_dev, info.st_ino) == self.identity
+                and (file_identity(info) != self.completed or info.st_nlink != 1))
 
     def dispose(self, name: str, identity: tuple) -> None:
         quarantine = self.fresh()
@@ -353,6 +383,11 @@ class OwnedPartial:
             rename_entry(self.directory, name, quarantine, 1)
         except FileNotFoundError:
             return
+        if self.published and name == self.partial and not self.ours(self.name):
+            # Do not discard the displaced file after a competing final edit.
+            # The atomic move already happened; retain both surviving entries.
+            self.preserve = True
+            raise AttachmentError("saveUncertain")
         info = self.info(quarantine)
         actual = (info.st_dev, info.st_ino) if len(identity) == 2 else file_identity(info)
         if actual != identity or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -409,23 +444,38 @@ class OwnedPartial:
 
     def publish(self) -> None:
         try:
+            if self.edited(self.partial):
+                self.preserve = True
+                raise AttachmentError("saveUncertain")
+        except FileNotFoundError:
+            raise AttachmentError("destinationChanged") from None
+        try:
             rename_entry(self.directory, self.partial, self.name, 1 if self.consent is None else 2)
         except (FileExistsError, FileNotFoundError):
             raise AttachmentError("destinationChanged") from None
         self.pending = False
         self.published = True  # A mutation happened; failures now need disk reconciliation.
         try:
+            if self.edited(self.name):
+                self.preserve = True
+                raise AttachmentError("saveUncertain")
             final_ours = self.ours(self.name)
             displaced = file_identity(self.info(self.partial)) if self.consent is not None else None
             if final_ours and displaced == self.consent:
                 if displaced is not None:
+                    if not self.ours(self.name):
+                        self.preserve = True
+                        raise AttachmentError("saveUncertain")
                     self.dispose(self.partial, displaced)
                 os.fsync(self.directory)
                 # Disposal/fsync may have stalled while another writer changed
-                # the final entry. Saved always requires a final inode check.
+                # the final entry. Saved requires the completed state as well.
                 if not self.ours(self.name):
                     raise AttachmentError("saveUncertain")
                 return
+            if self.edited(self.name):
+                self.preserve = True
+                raise AttachmentError("saveUncertain")
             if self.consent is None:
                 # A foreign source was moved to the previously free name.
                 # Return it without replacing anything subsequently created.
@@ -451,22 +501,29 @@ class OwnedPartial:
     def close(self) -> None:
         try:
             if self.pending and not self.preserve:
-                self.dispose(self.partial, self.identity)
+                try:
+                    self.dispose(self.partial, self.completed or self.identity)
+                except AttachmentError:
+                    if self.completed is not None:
+                        raise AttachmentError("saveUncertain") from None
+                    raise
                 os.fsync(self.directory)
         finally:
-            os.close(self.fd)
-            os.close(self.directory)
+            try:
+                os.close(self.fd)
+            finally:
+                os.close(self.directory)
 
 
 def save(reader: RangeReader, destination: str, consent: tuple | None, *, empty: bool,
-         progress: object) -> dict:
+         progress: object, snapshot: DestinationSnapshot | None = None) -> dict:
     """Worker entry point. One validated slice is written before the next GET."""
     partial = None
     count = 0
     digest = hashlib.sha256()
     try:
         reader.check()
-        partial = OwnedPartial(destination, consent)
+        partial = OwnedPartial(destination, consent, snapshot=snapshot)
         partial.probe()
         while reader.total is None or count < reader.total:
             data = reader.read_empty() if empty else reader.read(count)
@@ -481,10 +538,19 @@ def save(reader: RangeReader, destination: str, consent: tuple | None, *, empty:
                 view = view[written:]
             del view, data
             progress(count, reader.total)
-        if (count != reader.total or os.fstat(partial.fd).st_size != count
+        completed = file_identity(os.fstat(partial.fd))
+        if (count != reader.total or completed[3] != count
                 or reader.etag != '"sha256-' + digest.hexdigest() + '"'):
             raise AttachmentError("sourceChanged")
+        # Freeze ownership once writes/count/hash are complete, including on a
+        # failing fsync. An editor's later bytes may never be cleaned as ours.
+        partial.completed = completed
         os.fsync(partial.fd)
+        synced = file_identity(os.fstat(partial.fd))
+        if synced != completed:
+            partial.preserve = True
+            raise AttachmentError("saveUncertain")
+        partial.completed = synced
         reader.begin_publish()
         partial.publish()
         result = {"result": "saved", "code": None, "bytes": count, "total": reader.total}
@@ -502,7 +568,8 @@ def save(reader: RangeReader, destination: str, consent: tuple | None, *, empty:
         if partial is not None:
             try:
                 partial.close()
-            except (OSError, AttachmentError):
+            except (OSError, AttachmentError) as error:
                 if result.get("code") not in {"filesystemUnsupported", "saveUncertain"}:
-                    result = {"result": "failed", "code": "cleanupUncertain", "bytes": count, "total": reader.total}
+                    result = {"result": "failed", "code": "saveUncertain" if str(error) == "saveUncertain" else "cleanupUncertain",
+                              "bytes": count, "total": reader.total}
     return result

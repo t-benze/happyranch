@@ -24,6 +24,7 @@ class SaveBridge:
         self.active = None
         self.dialog = None
         self.worker = None
+        self.question = None
         self.subscribed = False
         self.seen: set[str] = set()
 
@@ -90,12 +91,21 @@ class SaveBridge:
         reader = _transfer.RangeReader(target, path, current=current, owner_lock=app.target_lock)
         self.seen.add(args["requestId"])
         operation = self.active = {"id": args["requestId"], "reader": reader, "settled": False,
-                                   "progress": None, "scheduled": False, "ownership": ownership}
+                                   "progress": None, "scheduled": False, "ownership": ownership,
+                                   "decision": threading.Event(), "accepted": False, "state": "chooser"}
 
         def finish(result: dict) -> bool:
             if operation["settled"]:
                 return False
             operation["settled"] = True
+            operation["decision"].set()
+            if self.active is operation:
+                if self.question is not None:
+                    self.question.destroy()
+                    self.question = None
+                if self.dialog is not None:
+                    self.dialog.destroy()
+                    self.dialog = None
             if self.active is operation:
                 self.active = None
             # Progress is target-bound. A terminal cancellation may settle the
@@ -127,29 +137,133 @@ class SaveBridge:
             transient_for=app.view.get_toplevel(), action=app.Gtk.FileChooserAction.SAVE)
         dialog.add_buttons("取消" if zh else "Cancel", app.Gtk.ResponseType.CANCEL,
                            "保存" if zh else "Save", app.Gtk.ResponseType.ACCEPT)
-        dialog.set_do_overwrite_confirmation(True)
+        dialog.set_do_overwrite_confirmation(False)
         dialog.set_current_name(_transfer.safe_name(args["name"]))
         dialog.set_modal(True)
 
-        def selected(_dialog: object, response: int) -> None:
-            destination = dialog.get_filename() if response == app.Gtk.ResponseType.ACCEPT else None
+        def cancelled() -> None:
+            reason = reader.reason if reader.stop.is_set() else "cancelled"
+            finish({"result": "cancelled" if reason == "cancelled" else "failed",
+                    "code": reason, "bytes": 0, "total": None})
+
+        def ready(snapshot: object) -> bool:
+            # Handles belong exclusively to the worker, even if this callback
+            # arrives after cancellation and a later Save has already started.
+            if operation["settled"]:
+                operation["decision"].set()
+                return False
+            if not current() or reader.stop.is_set():
+                cancelled()
+                return False
+            if snapshot.consent is None:
+                accept()
+                return False
+            operation["state"] = "question"
+            question = self.question = app.Gtk.MessageDialog(transient_for=dialog,
+                modal=True, message_type=app.Gtk.MessageType.QUESTION,
+                buttons=app.Gtk.ButtonsType.NONE,
+                text="替换此文件？" if zh else "Replace this file?")
+            # The name is plain text, never GTK markup.
+            question.format_secondary_text(snapshot.name)
+            question.add_buttons("保留现有文件" if zh else "Keep existing file", app.Gtk.ResponseType.CANCEL,
+                                 "替换" if zh else "Replace", app.Gtk.ResponseType.ACCEPT)
+            question.set_default_response(app.Gtk.ResponseType.CANCEL)
+
+            def answered(_question: object, response: int) -> None:
+                if operation["settled"]:
+                    return
+                self.question = None
+                question.destroy()
+                if not current() or reader.stop.is_set():
+                    cancelled()
+                elif response == app.Gtk.ResponseType.ACCEPT:
+                    accept()
+                else:
+                    # Wake this snapshot worker to close its folder, then let
+                    # the chooser take a fresh snapshot on the next selection.
+                    operation["decision"].set()
+            question.connect("response", answered)
+            question.show_all()
+            return False
+
+        def accept() -> None:
+            operation["state"] = "transfer"
+            operation["accepted"] = True
             self.dialog = None
             dialog.destroy()
-            if not current() or destination is None or reader.stop.is_set():
-                reason = reader.reason if reader.stop.is_set() else "cancelled"
-                finish({"result": "cancelled" if reason == "cancelled" else "failed",
-                        "code": reason, "bytes": 0, "total": None})
+            operation["decision"].set()
+
+        def resume_chooser() -> bool:
+            if not operation["settled"]:
+                if not current() or reader.stop.is_set():
+                    cancelled()
+                else:
+                    operation["state"] = "chooser"
+                    dialog.set_sensitive(True)
+            return False
+
+        def selected(_dialog: object, response: int) -> None:
+            if operation["settled"]:
                 return
+            if response != app.Gtk.ResponseType.ACCEPT:
+                reader.cancel()
+                cancelled()
+                return
+            if operation["state"] != "chooser":
+                return
+            destination = dialog.get_filename()
+            if not current() or destination is None or reader.stop.is_set():
+                cancelled()
+                return
+            operation["state"] = "snapshot"
+            dialog.set_sensitive(False)
+            # Each attempt has a distinct event: a late declined/cancelled
+            # worker cannot inherit the answer to a later selection.
+            decision = operation["decision"] = threading.Event()
+            operation["accepted"] = False
+
             def work() -> None:
+                snapshot = None
+                result = None
                 try:
-                    consent = _transfer.destination_identity(destination)
-                    result = _transfer.save(reader, destination, consent, empty=args["sizeBytes"] == 0, progress=progress)
-                except (OSError, _transfer.AttachmentError):
+                    reader.check()
+                    snapshot = _transfer.DestinationSnapshot(destination)
+                    reader.check()
+                    if operation["settled"]:
+                        return
+                    app.GLib.idle_add(ready, snapshot)
+                    decision.wait()
+                    reader.check()
+                    if operation["settled"] or not operation["accepted"]:
+                        return
+                    result = _transfer.save(reader, destination, snapshot.consent,
+                        empty=args["sizeBytes"] == 0, progress=progress, snapshot=snapshot)
+                except _transfer.AttachmentError as error:
+                    result = {"result": "cancelled" if str(error) == "cancelled" else "failed",
+                              "code": str(error), "bytes": 0, "total": None}
+                except OSError:
                     result = {"result": "failed", "code": "destinationChanged", "bytes": 0, "total": None}
-                app.GLib.idle_add(finish, result)
-            # Process shutdown must let the interrupted worker remove its owned
-            # partial. It is never abandoned as a daemon thread.
+                except Exception:
+                    result = {"result": "failed", "code": "saveFailed", "bytes": 0, "total": None}
+                finally:
+                    if snapshot is not None:
+                        try:
+                            snapshot.close()
+                        except OSError:
+                            result = {"result": "failed", "code": "saveUncertain" if result is not None
+                                      and result["result"] == "saved" else "saveFailed",
+                                      "bytes": result["bytes"] if result is not None else 0,
+                                      "total": result["total"] if result is not None else None}
+                    if result is not None:
+                        app.GLib.idle_add(finish, result)
+                    elif not operation["settled"]:
+                        app.GLib.idle_add(resume_chooser)
+            # A cancelled snapshot never owns admission for a later Save.
+            # The worker retains/ultimately closes any late folder handle.
             self.worker = threading.Thread(target=work, name="attachment-save", daemon=False)
-            self.worker.start()
+            try:
+                self.worker.start()
+            except RuntimeError:
+                finish({"result": "failed", "code": "saveFailed", "bytes": 0, "total": None})
         dialog.connect("response", selected)
         dialog.show_all()

@@ -9,32 +9,38 @@ media interface are in [Linux attachment bridge v1](../specs/linux-attachment-br
 Both `attachment_transfer.py` and `attachment_save.py` are copied into the payload and included
 in the relaunch asset fingerprint. No dependency or general body/response limit changes.
 
-Save streams validated slices into an exclusive 0600 random `.happyranch-save-*.part` sibling.
-Before any GET it probes NOREPLACE and EXCHANGE on its own files; unsupported operations return
-`filesystemUnsupported`, with no overwrite fallback. Empty probe names can remain when the
-filesystem cannot safely move them for cleanup. After count/hash/file fsync, publication to
-an absent name uses NOREPLACE and verifies the final descriptor inode. Consented overwrite
-uses EXCHANGE, verifies both final and displaced entries, then disposes of the displaced file.
-Consent compares device/inode/type-mode/size/mtime (rename changes ctime). A mismatch swaps back;
-a second change during rollback preserves every entry and returns `saveUncertain`.
+Save first opens the chooser-selected folder on a worker and snapshots the final name
+relative to that open folder. GTK's built-in overwrite prompt is disabled. A free snapshot
+continues without consent; a regular file requires our native English/Chinese replacement
+question, using its literal name and defaulting to Keep existing file. Declining returns to
+the chooser for a fresh snapshot. A later replacement/edit is never adopted as consent;
+folders, links and devices at the final name are refused. No attachment GET, partial or
+probe file precedes settled consent. A symlinked chosen folder works: follow it once, keep
+that same open folder through publication, and follow it if renamed/moved rather than
+reopening its former path. Exact accepted concurrency limits are in the bridge document.
 
-Partial/probe/displaced cleanup moves first to a fresh 128-bit random name with NOREPLACE,
-verifies identity, then unlinks. Foreign entries are restored only without replacement, or
-kept under that random name with `cleanupUncertain`. Linux lacks unlink-by-descriptor; the
-accepted remaining window is a same-user replacement of the fresh unguessable name between
-verification and unlink. Directory fsync failure remains `saveUncertain`; Saved requires a
-final inode check after sync. No uncertain/completed Save retries automatically.
+Save then streams validated slices into an exclusive 0600 random `.happyranch-save-*.part`
+sibling and probes NOREPLACE/EXCHANGE before GET. Unsupported operations return
+`filesystemUnsupported` without fallback; empty probe names may remain when safe cleanup
+moves are unsupported. After count/hash/file fsync, every ownership check uses the completed
+descriptor's device/inode/type-mode/size/mtime, including rollback and cleanup. Downloading
+partials retain inode ownership while our writes change size/mtime. Completed-state edits
+return `saveUncertain`, survive and are never labelled Saved or deleted. Edits detected before
+displaced disposal keep both entries; rollback-time edits survive even under a random name.
+An absent destination uses NOREPLACE; an existing destination uses EXCHANGE and two-sided
+snapshot verification, with checked rollback on mismatch. Cleanup moves to a fresh random
+name, verifies, then unlinks. Saved requires full completed identity after publication and
+again after the directory fsync. Uncertain outcomes do not retry automatically.
 
-Chooser consent lstat is the worker's first filesystem operation. No filesystem/network work
-holds target_lock or another lock GTK synchronously takes. Cancel and publication compete in
-one short locked state transition: cancel first prevents publication; publishing first lets
-the worker finish its disk outcome despite later cancel/target switch/close. App close never
-joins the worker on GTK; its non-daemon lifetime allows finish/cleanup after the window closes.
-Viewer close/unsubscribe preserves Save. Before publishing, explicit cancel, target switch,
-local service replacement, document retirement and app close stop it. Local interruption
-retires local Saves and open choosers before resetting the epoch/port; remote Saves are
-unaffected. The reader also pins epoch/endpoint/session so a missed callback cannot replay
-later slices. Navigation and app close drop obsolete callbacks.
+The chooser stays open but inactive during snapshot/question. Cancel, target switch, local
+service replacement, document retirement and app close end these states; late snapshot
+results close their folder handles and cannot prevent a later Save. No filesystem/network
+work holds target_lock or another lock GTK synchronously takes. Cancel/publication compete
+in one short locked state transition: cancel first prevents publication; publishing first
+lets the worker finish the disk outcome despite later cancellation. GTK never joins workers.
+Viewer close/unsubscribe preserves Save. Local interruption retires local Saves before
+resetting epoch/port; remote Saves are unaffected. The reader pins epoch/endpoint/session
+so missed callbacks cannot replay later slices. Navigation and close drop obsolete callbacks.
 
 The busy policy allows at most four attempts, with one-second waits and no held read
 slot/stream between attempts. Admission/bootstrap, connect, send, headers, body and backoff
@@ -58,12 +64,14 @@ Focused checks use the existing direct desktop venues, not retired pytest:
 GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_app_events.py EventTests.test_attachment_save_gate_and_closed_arguments -v
 # Only on a private display/runtime directory owned by the task:
 GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_client_gtk.py GTKTests.test_native_attachment_save_dialog_bridge_and_retirement -v
+GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_client_gtk.py GTKTests.test_native_attachment_snapshot_question_consent_and_retirement -v
 ```
 
 The socket fixture covers local/remote controlled upstreams, bounded range validation and
-Save cleanup; ENOSPC is honestly injected at os.write. The GTK case drives the shipping Main
-bridge and real Save chooser in English/Chinese, native cancel and target retirement. Set
-`HAPPYRANCH_SAVE_OUTPUT` to an existing task output directory for chooser screenshots. These
+Save cleanup; ENOSPC is honestly injected at os.write. The GTK cases drive the shipping Main
+bridge, real Save chooser and replacement question in English/Chinese, including snapshot/
+question retirement, late workers and renewed consent. Set `HAPPYRANCH_SAVE_OUTPUT` to an
+existing task output directory for chooser and replacement-question screenshots. These
 fixtures alone do not prove a 1 GB real-daemon/connector memory plateau or installed acceptance.
 Run required static checks with `scripts/local_ci.sh all` on the committed head via a durable
 job; report actual results separately. Root combined-head QA still owns T15/T20/T22/T25.

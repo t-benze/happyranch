@@ -64,25 +64,54 @@ retired progress. Navigation and close discard old-document callbacks; the exist
 bridge rejection reports retirement, never successful Save. A non-daemon native worker must
 finish publication or owned partial cleanup during process shutdown; the GTK window never joins it.
 
-The chooser callback starts a worker; its first filesystem operation captures the destination
-consent snapshot. All filesystem and network work runs outside target_lock and other locks
-GTK synchronously acquires. After validated writes/hash/file fsync, `begin_publish()` checks
-ownership/cancel and enters publishing under target_lock, then releases it before any rename
-or directory fsync. If cancellation wins that state transition, no publication occurs. If
-publishing wins, later cancel/target switch/document/app close leaves the disk outcome to the
-worker; document/app retirement can still suppress obsolete callbacks.
+GTK's built-in overwrite confirmation is disabled. ACCEPT leaves the chooser open and
+inactive while a worker opens the chosen folder once and snapshots the final name relative
+to that handle, without following the final entry. A free name needs no consent; a regular
+file requires our English/Chinese native replacement question, with the literal filename as
+plain text and Keep existing file as the default. Only that earlier snapshot is consented.
+Declining closes the snapshot and returns to the chooser; another selection takes a fresh
+snapshot. Directories, links and devices at the final name are refused. No attachment GET,
+partial or capability-probe file exists before the consent decision is settled.
 
-For an initially free name, NOREPLACE moves the partial, then the final inode must match the
-open descriptor. A foreign moved source is returned only by NOREPLACE, never deleted. For a
-consented existing file, EXCHANGE preserves the displaced entry; final descriptor identity and
-displaced device/inode/type-mode/size/mtime must both match before disposal. ctime is excluded
-because rename changes it; in-place edits after consent still fail the size/mtime comparison.
-Mismatch exchanges back and verifies both sides. Cleanup/disposal first moves an entry to a
-fresh 128-bit random name with NOREPLACE, verifies identity there, then unlinks; mismatch uses
-NOREPLACE to return it or leaves it preserved if the old name is occupied.
-Linux has no unlink-by-descriptor: a same-user process can replace the fresh unguessable name
-between its verification and unlink. This remaining window is accepted; no broader protection
-is claimed. Saved is returned only after directory fsync and a final descriptor-inode check.
+The chosen folder may itself be reached through a symlink (for example linked Downloads).
+It is followed once at snapshot admission, then the same open folder is used through final
+publication, including when that folder is renamed or moved. Save follows that folder; it
+does not reopen the former path or write into a replacement directory at that path.
+
+Cancel/target replacement/local service replacement/document retirement/app close ends the
+chooser, snapshot and question states. A slow snapshot does not block GTK or a later Save
+after cancellation. Its late result is ignored and its handle closed by its original worker;
+GTK never closes folder handles, waits for workers or performs filesystem/network work.
+All filesystem/network work runs outside target_lock and other locks GTK synchronously
+acquires. After validated writes/hash/file fsync, `begin_publish()` checks ownership/cancel
+and enters publishing under target_lock, then releases it before any rename or directory
+fsync. If cancellation wins, no publication occurs. If publishing wins, later cancellation
+leaves the disk outcome to the worker; retirement can still suppress obsolete callbacks.
+
+After the last write/count/hash check and file fsync, ownership is the descriptor's completed
+state: device, inode, type/mode, size and mtime. The pre-sync completed state is also retained
+on a failing sync, so cleanup never adopts an edit during fsync. Every later publication,
+rollback and cleanup check uses that full identity. While downloading, cleanup may still
+use inode ownership because our own writes change size/mtime. ctime is excluded because
+rename changes it. For a free snapshot, NOREPLACE preserves any later arrival and returns
+`destinationChanged`. For a consented file, EXCHANGE preserves the displaced entry; final
+completed identity and displaced snapshot must both match before disposal. Mismatch swaps
+back and verifies both sides. A changed completed inode is someone else's edit:
+`saveUncertain`, never Saved or deleted. Leave it in place when detected before rollback;
+if edited during rollback, preserve it at whichever name now holds it. An edit detected
+before displaced disposal keeps both files, possibly under a fresh random name.
+
+Cleanup/disposal moves an entry to a fresh 128-bit random name with NOREPLACE, verifies
+identity there, then unlinks; mismatch returns it only with NOREPLACE or preserves it if
+the original name is occupied. Saved requires the full completed identity immediately
+after publication and as the final check after directory fsync. A sync/error/ambiguous
+rollback never certifies Saved; remaining entries are preserved.
+
+Accepted limits: a same-user process replacing or editing an entry under one of our fresh
+random names between its check and unlink; an edit deliberately restoring the same size
+and mtime; a program continuing to write through an open descriptor to the old consented
+file after replacement; and any change after the final check. No mechanism for these limits
+is implemented and no stronger protection is claimed.
 
 ## Reusable reader for P2-B and parity for P3
 
