@@ -430,7 +430,8 @@ held, even with a process-local descriptor. A post-write authority/accounting
 refusal fails the operation instead of allowing a replay to append those bytes
 again. Exact acknowledged store replay still performs no write. Retirement
 errors use the closed error protocol and preserve an original call error.
-Cancellation before worker admission yields a closed operation_expired error.
+A read failure after terminal cleanup COMMIT cannot undo that terminal/release
+receipt or leave a permanent pending hold retry against it. Cancellation before worker admission yields a closed operation_expired error.
 Finalize reads the held descriptor in 64 KiB blocks,
 checks authority/cancellation/custody at least every 2 MiB and at EOF, verifies
 whole length/hash, syncs file/directories, uses an exclusive atomic rename,

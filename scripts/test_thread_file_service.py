@@ -492,6 +492,32 @@ class ServiceChecks(unittest.TestCase):
                 self.assertEqual(f.a.expire_due(), 1)
                 self.assertEqual(f.status(op)["state"], "held")
 
+    def test_retirement_read_failure_after_terminal_commit_preserves_receipt(self) -> None:
+        f = self.f
+        op = f.begin()
+        original = f.a._read
+        once = [True]
+
+        def fail_after_terminal(conn: Any, operation_id: str) -> Any:
+            row = original(conn, operation_id)
+            if operation_id == op and row["state"] == "cancelled" and once[0]:
+                once[0] = False
+                raise sqlite3.OperationalError("synthetic read failure after terminal COMMIT")
+            return row
+
+        with ExitStack() as patches:
+            with self.assertRaises(UploadError) as caught:
+                with f.a.admit_body(op, f.owner, lambda: True, phase="checking"):
+                    f.a.cancel(op, f.owner, lambda: True)
+                    patches.enter_context(patch.object(f.a, "_read", fail_after_terminal))
+            self.assertEqual(caught.exception.code, UploadCode.HELD)
+        self.assertFalse(once[0], "terminal-commit read failure was not reached")
+        self.assertEqual(f.status(op)["state"], "cancelled")
+        self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 1)
+        self.assertNotIn(f.a._key(op), service_module._SLOTS.live)
+        self.assertFalse(f.a._ops[op].retirement_pending)
+        self.assertEqual(f.a.expire_due(), 0)
+
     def test_begin_unknown_commit_and_read_failure_stays_counted(self) -> None:
         f = self.f
         for committed in (False, True):

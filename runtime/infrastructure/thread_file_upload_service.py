@@ -750,6 +750,7 @@ class ThreadFileUploads:
     def _hold(self, op: _Operation) -> None:
         op.retirement_pending = True
         absent_begin = False
+        terminal = False
         try:
             with self._transaction() as conn:
                 if op.begin_uncertain:
@@ -763,11 +764,17 @@ class ThreadFileUploads:
                             raise UploadError(UploadCode.HELD) from None
                         absent_begin = True
                 if not absent_begin:
+                    terminal = self._read(conn, op.operation_id)["state"] in _TERMINAL
+                if not absent_begin and not terminal:
                     self._update(conn, op, {"state": "held", "cleanup_state": "held",
                                             "writer_id": None, "error_code": str(UploadCode.HELD)})
                     self.capacity.release_in(conn, op.operation_id, proof=None)
             op.retirement_pending = False
             op.begin_uncertain = False
+            if terminal:
+                # A later retirement read failure cannot undo an atomic
+                # terminal/release receipt or schedule it for holding forever.
+                _SLOTS.release(self._key(op.operation_id), terminal=True)
             if absent_begin:
                 # Begin never created a file. Both atomic rows are proven absent
                 # in the fenced writer interval, so no custody remains to count.
