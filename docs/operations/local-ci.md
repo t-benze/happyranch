@@ -5888,3 +5888,15 @@ scripts.test_task_attributes.DecisionCreationTests.test_current_chain_child_nati
 and `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-run=chain-ids`.
 The latter checks real chain/batch equality, pointer damage, query-only carrier
 scaling and unchanged-main rollback when PR2_OLD_READER_ROOT names its exact archive.
+
+
+PR2 pending shape includes `workflow_seq_live_children`, the partial native
+`tasks(parent_task_id,created_at)` index excluding all four terminal states.
+Fresh initialization and the explicit offline pending migration alone create
+it. Existing org startup never adds it. Exact complete, selected and retained
+layout readers include its DDL; missing/changed/extra shapes refuse. Native
+canonical reference projections include its required columns without changing
+org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
+classic generic reopen; migration equality, byte preservation and rollback
+keepers cover this same complete target. There is no supported intermediate
+pending shape before this unshipped index addition.

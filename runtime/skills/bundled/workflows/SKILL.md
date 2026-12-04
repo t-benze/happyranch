@@ -337,3 +337,15 @@ Pre-version chains lacking the key retain main's historical query and its
 history cost until rewritten or completed. Every classic-layout chain uses
 that query. The previous version ignores the new key and drops it on its
 next chain write; a subsequent new reader therefore uses the legacy fallback.
+
+
+PR2 pending shape includes `workflow_seq_live_children`, the partial native
+`tasks(parent_task_id,created_at)` index excluding all four terminal states.
+Fresh initialization and the explicit offline pending migration alone create
+it. Existing org startup never adds it. Exact complete, selected and retained
+layout readers include its DDL; missing/changed/extra shapes refuse. Native
+canonical reference projections include its required columns without changing
+org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
+classic generic reopen; migration equality, byte preservation and rollback
+keepers cover this same complete target. There is no supported intermediate
+pending shape before this unshipped index addition.

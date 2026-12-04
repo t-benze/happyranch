@@ -6,8 +6,13 @@ script use private synthetic copies only. Startup never calls the script.
 
 The marker stays `2`. The classic and pending layouts are distinguished by their
 complete exact shapes. This migration adds the key-only WITHOUT ROWID pending
-table, two triggers and seven indexes; no existing table definition or row is
-changed. It does not change replay, engine-1/retained behavior, settings, roles,
+table, two triggers and eight indexes; no existing table definition or row is
+changed. The eighth index, `workflow_seq_live_children`, is a partial native
+`tasks(parent_task_id,created_at)` index excluding completed, failed, cancelled
+and superseded tasks. It belongs only to this complete pending shape and this
+offline migration; generic Database/startup never adds it to an existing org.
+Live workflow carriers can be stepped over, finished native tasks cannot.
+There is no shipped intermediate pending shape to recognize. It does not change replay, engine-1/retained behavior, settings, roles,
 admission, run caps or budgets.
 
 1. Prepare a verified backup using the SQLite backup/checkpoint steps in the

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Check or explicitly migrate a cooperatively stopped org's pending layout.
 
+The complete target includes its partial native live-child index; generic
+startup never installs it on an existing organization.
+
 No daemon caller or startup upgrade. Exit 0 verified, 1 refused, 2 usage.
 """
 from __future__ import annotations

@@ -508,6 +508,36 @@ def _pending_growth(ns: dict[str, Any]) -> None:
     assert all(len(set(values)) == 1 for values in totals.values()), totals
 
 
+def _live_child_index(ns: dict[str, Any], f: Any) -> None:
+    expected = "CREATE INDEX workflow_seq_live_children ON tasks(parent_task_id,created_at) WHERE status NOT IN ('completed','failed','cancelled','superseded')"
+    stored = f.conn.execute("SELECT sql FROM sqlite_schema WHERE name='workflow_seq_live_children'").fetchone()
+    assert stored is not None and ' '.join(stored[0].split()) == expected, 'live-child index missing or changed'
+    f.db.insert_task(ns['TaskRecord'](id='ordinary-live', parent_task_id=f.source.id,
+        assigned_agent='s3_developer', team='engineering', brief='Live ordinary query input'))
+    sql = ("SELECT id FROM tasks INDEXED BY workflow_seq_live_children WHERE parent_task_id=? "
+        "AND status NOT IN ('completed','failed','cancelled','superseded') AND NOT EXISTS "
+        "(SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id) ORDER BY created_at LIMIT 257")
+    costs, previous = [], 0
+    for size in (1, 40, 1000, 10000):
+        with f.db.workflow_schema_transaction():
+            for index in range(previous, size):
+                f.db._insert_task_row_uncommitted(ns['TaskRecord'](id='terminal-query-%05d' % index,
+                    parent_task_id=f.source.id, status='completed', brief='Query-only native history'))
+        previous = size
+        costs.append(_probe(f.conn, 'live_children', sql, (f.source.id,), size=size, expected=[('ordinary-live',)]))
+        assert costs[-1][1] == costs[0][1] and abs(costs[-1][0] - costs[0][0]) <= 8, costs
+    # An old org's generic constructor never adds this workflow-owned index.
+    with _fixture(ns, pending=False) as old:
+        before = tuple(old.conn.iterdump())
+        old.db.close()
+        reopened = Database(old.db.db_path)
+        try:
+            assert reopened._conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_live_children'").fetchone() is None
+            assert tuple(reopened._conn.iterdump()) == before
+        finally:
+            reopened.close()
+
+
 def run_layout_cases(ns: dict[str, Any], selected: str) -> None:
     if selected == 'migration':
         from scripts.workflow_pending_migration_cases import run_migration_cases
@@ -537,7 +567,9 @@ def run_layout_cases(ns: dict[str, Any], selected: str) -> None:
         assert outcomes[0] == outcomes[1], 'healthy old/new business answers diverged'
     else:
         with _fixture(ns) as f:
-            if selected == 'triggers':
+            if selected == 'live-index':
+                _live_child_index(ns, f)
+            elif selected == 'triggers':
                 _triggers(ns, f)
             elif selected == 'rollback':
                 _rollback(ns, f)
