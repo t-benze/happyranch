@@ -124,6 +124,11 @@ carrier repeat keeps unchanged main's409 and exact storage. Source questions
 and the history allowance use their separate selectors below. Run the
 complete final selector union and local CI through the durable jobs contract.
 
+`--pr2-layout=plans` also inspects SQLite's actual event INSERT program: the
+deferred run-to-last-event foreign key must use its new-layout index and must
+not scan earlier runs. The complete real-writer notification selector below
+checks the operations at scale; the plan alone is not that acceptance result.
+
 The same venue supports `--pr2-run=allowance-interrupt`: it interrupts the real
 candidate event INSERT through the existing SQL and deadline guards and checks
 that the original exception, whole rollback and later fitting acceptance survive.

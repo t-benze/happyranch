@@ -324,6 +324,27 @@ def _corruption(ns: dict[str, Any], f: Any) -> None:
 
 
 def _plans(ns: dict[str, Any], f: Any) -> None:
+    # SQLite resolves a run's deferred last_event_id FK when its parent event
+    # arrives. Observe the actual INSERT program, not a substitute SELECT.
+    event_sql = ("INSERT INTO workflow_seq_events "
+        "(id,run_id,engine_version,sequence,operation_key,kind,prior_digest,event_bytes,event_digest) "
+        "VALUES (?,?,2,1,?,'admitted',?,?,?)")
+    program = [tuple(row) for row in f.conn.execute('EXPLAIN ' + event_sql,
+        ('plan-event', f.ids.run_id, 'plan-operation', '0' * 64, b'{}', '0' * 64))]
+    roots = {row[0]: row[1] for row in f.conn.execute(
+        'SELECT rootpage,name FROM sqlite_schema WHERE rootpage>0')}
+    cursors = {}
+    opened, scans = set(), []
+    for row in program:
+        if row[1] in ('OpenRead', 'OpenWrite'):
+            cursors[row[2]] = roots.get(row[3])
+            opened.add(cursors[row[2]])
+        elif row[1] == 'Rewind' and cursors.get(row[2]) == 'workflow_seq_runs':
+            scans.append(row)
+    assert not scans, ('event INSERT scans earlier runs for deferred FK', scans)
+    assert 'workflow_seq_runs_last_event' in opened, ('event INSERT missing deferred-FK index', opened)
+    print('PR2_EVENT_INSERT_PLAN ' + json.dumps(dict(index='workflow_seq_runs_last_event',
+        run_table_scans=scans, program=program)), flush=True)
     from scripts.workflow_run_baseline import _finish
     _finish(ns, f)
     run_id = f.ids.run_id

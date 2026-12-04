@@ -404,3 +404,6 @@ owner. The three-genuine-receipt rendering hold is unchanged. Saved pristine
 holds replay through the same native-absence check and can cancel immediately.
 API/OpenAPI GenericHoldView, CLI's machine cause, Web type and bilingual banner
 all carry the same cause.
+
+The pending-only last-event index bounds SQLite's implicit reverse foreign-key
+lookup during event insertion; the FK and all row validation stay unchanged.

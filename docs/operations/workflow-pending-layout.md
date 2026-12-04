@@ -6,7 +6,7 @@ script use private synthetic copies only. Startup never calls the script.
 
 The marker stays `2`. The classic and pending layouts are distinguished by their
 complete exact shapes. This migration adds the key-only WITHOUT ROWID pending
-table, two triggers and nine indexes; no existing table definition or row is
+table, two triggers and ten indexes; no existing table definition or row is
 changed. The eighth index, `workflow_seq_live_children`, is a partial native
 `tasks(parent_task_id,created_at)` index excluding completed, failed, cancelled
 and superseded tasks. It belongs only to this complete pending shape and this
@@ -16,6 +16,9 @@ The ninth index, `workflow_seq_source_session_results` on native
 `task_results(task_id,agent,session_id)`, preserves the exact current-session
 result predicate without scanning prior source sessions. It follows the same
 fresh-only/offline-only installation and rollback rules.
+The tenth index, `workflow_seq_runs_last_event` on `workflow_seq_runs(last_event_id)`,
+keeps SQLite from scanning finished runs when an event INSERT resolves the run's
+deferred foreign key. The foreign key and its validation remain unchanged.
 There is no intermediate pending shape to recognize. Migration preserves every
 existing row, engine-1/retained behavior, settings, roles, run cap and budget.
 After explicit migration, an engine-2-only org with no retained operational rows
