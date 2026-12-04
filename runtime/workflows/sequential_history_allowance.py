@@ -47,16 +47,18 @@ def cancel_room(data: dict) -> Room:
 def hold_room(data: dict) -> Room:
     """One event, its inbox notification and closure reference, at pinned caps.
 
-    48 KiB event / 16 KiB inbox / 16 KiB closure: conservatively cover 128,
-    64 and 48 raw/decoded/reconstructed copies respectively (including event
-    and notification re-derivation), plus 64 KiB fixed row/container overhead.
+    48 KiB event / 16 KiB inbox / 16 KiB closure: the event has three
+    acquisition/materialization copies, two 24-copy decodes (run replay and
+    wake derivation), and one canonical reconstruction copy: 52 total.
+    Inbox and closure keep 64 and 48 copies,
+    plus 64 KiB fixed row/container overhead.
     Closure reference is already inside the event, counted again deliberately.
     Identity copies follow the existing cancel derivation. Work covers the
     fixed hold/notification token walks, native keyed checks and reconstruction;
     32 rows and 65536 SQL steps cover the one event, inbox/pending and closure
     lookups. This room is separate from the existing org reservation.
     """
-    return Room(128 * 49152 + 64 * 16384 + 48 * 16384 + 65536
+    return Room((3 + 2 * 24 + 1) * 49152 + 64 * 16384 + 48 * 16384 + 65536
         + 128 * identity_bytes(data), 4096, 32, 65536)
 
 

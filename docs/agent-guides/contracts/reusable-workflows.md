@@ -3753,9 +3753,11 @@ The org-wide cancellation sum is unchanged and remains PR3 work.
 
 The unchanged cancel room is 16 MiB + 128 identity copies, 4097 work (including
 the reservation step), 32 rows and 65536 SQL steps. Separate hold room is
-128 × 48 KiB event + 64 × 16 KiB inbox + 48 × 16 KiB closure + 64 KiB containers
+52 × 48 KiB event + 64 × 16 KiB inbox + 48 × 16 KiB closure + 64 KiB containers
 + 128 identity copies; 4096 work, 32 rows, 65536 SQL steps. It is never added
-to the org-wide sum. The narrower native 16 MiB/32768-work ledger also leaves
+to the org-wide sum. The event term covers three acquisition/materialization
+copies, two 24-copy decode passes (replay and wake derivation), and one canonical
+reconstruction copy. The narrower native 16 MiB/32768-work ledger also leaves
 room for a 128-character key and 512-character cancel reason, measured by the
 unchanged discriminator, plus only still-future native rows. Each new row adds
 its acquisition and metadata steps and page traversal; an already-arrived

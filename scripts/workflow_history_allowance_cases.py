@@ -15,6 +15,8 @@ from runtime.workflows.sequential_history import _ReadBudget
 def _meter(mebibytes: int) -> Iterator[None]:
     # Only the fresh per-run allowance meter is smaller. Today's caller meters
     # and org-wide H stay unchanged, including batch admission of three.
+    # 21 MiB puts these small histories below growth's hold + cancel room after
+    # the hold event's two actual decode passes replaced the initial estimate.
     class SmallerMeter(_ReadBudget):
         @property
         def remaining_bytes(self) -> int:
@@ -90,7 +92,7 @@ def _start(ns: dict[str, Any]) -> None:
             with f.org.workflow_authority.admission_writer(captures[0].authority) as conn:
                 admit_batch_uncommitted(conn, f.db, org_slug='scratch', source=actor, decision=f.decision,
                     captures=captures, authority=f.org.workflow_authority, remaining=(f.remaining, f.remaining))
-        with _meter(25):
+        with _meter(21):
             _refused(start, 'history_allowance_exhausted')
         assert tuple(f.conn.iterdump()) == before
     print('PASS allowance Start: per-run fitting three, exhausted batch atomic')
@@ -113,7 +115,7 @@ def _acceptance(ns: dict[str, Any]) -> None:
         owners = dict(getattr(f.db, '_task_pause_store', None)._live) if getattr(f.db, '_task_pause_store', None) else {}
         queue = tuple(f.queue._queue._queue)
         outbox = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_outbox ORDER BY id'))
-        with _meter(25):
+        with _meter(21):
             assert _accept(ns, f, check_rollback_cache=True) is None
             run = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)
             assert run['state'] == 'held' and run['event_count'] == 2 and run['visit_count'] == 1
@@ -146,7 +148,7 @@ def _controls(ns: dict[str, Any]) -> None:
     from runtime.infrastructure.db.tasks import RetryClaim
     with ns['s5fixture'](admitted=False, recoveries=2) as f:
         _prepare_result(ns, f)
-        with _meter(25):
+        with _meter(21):
             assert _accept(ns, f) is None
         for action in ('retry', 'rebrief', 'reassign'):
             command = ns['s4command'](f, action)
@@ -159,7 +161,7 @@ def _controls(ns: dict[str, Any]) -> None:
             f.conn.commit()
             f.actor = RetryClaim.from_task(f.db.get_task(f.source.id), result_row_id=result)
             before = tuple(f.conn.iterdump())
-            with _meter(25):
+            with _meter(21):
                 _refused(lambda: ns['s4apply'](f, command), 'history_allowance_exhausted')
             assert tuple(f.conn.iterdump()) == before
         with _meter(25):
@@ -655,7 +657,7 @@ def _pristine(ns: dict[str, Any]) -> None:
             audits = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM audit_log ORDER BY id'))
             results = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM task_results ORDER BY id'))
             proofs = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id'))
-            with _meter(25), patch.object(f.org.orchestrator, '_build_session_id', side_effect=AssertionError('SID invented')), \
+            with _meter(21), patch.object(f.org.orchestrator, '_build_session_id', side_effect=AssertionError('SID invented')), \
                     patch.object(f.dispatcher, '_render_node_instruction', side_effect=AssertionError('render before allowance')), \
                     patch('runtime.orchestrator.task_pause.TaskInvocation', side_effect=AssertionError('invocation invented')):
                 owner = f.dispatcher.queue_started(f.ids.visit_task_id)
@@ -772,7 +774,7 @@ def _race(ns: dict[str, Any]) -> None:
                 except SequentialRefusal as error:
                     assert error.code == 'sequential_queue_unavailable'
                     return 'lost_queue'
-            with _meter(25), patch.object(f.dispatcher, 'queue_admission_allowed', simultaneous), \
+            with _meter(21), patch.object(f.dispatcher, 'queue_admission_allowed', simultaneous), \
                     patch.object(f.org.orchestrator, '_build_session_id', side_effect=AssertionError('race prepared losing visit')):
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     futures = [pool.submit(worker) for _ in range(2)]
@@ -799,7 +801,7 @@ def _states(ns: dict[str, Any]) -> None:
         with ns['s5fixture'](admitted=False, recoveries=2) as f:
             if state == 'held':
                 _prepare_result(ns, f, count=2)
-                with _meter(25):
+                with _meter(21):
                     assert _accept(ns, f) is None
             else:
                 _batch(ns, f, 'allowance-cancelling', count=2)
