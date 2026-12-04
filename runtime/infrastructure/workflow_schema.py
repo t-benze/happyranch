@@ -872,6 +872,7 @@ def _canonical_sequential_layout(layout: str, *, coding_extension: bool,
                 raise ValueError('workflow_schema_layout_mismatch')
             # Reference-only native projection needed by the layout-owned index.
             expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
+            expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
             _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
         return _layout(expected)
 

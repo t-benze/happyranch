@@ -8,10 +8,10 @@ from runtime.infrastructure.db.tasks import RetryClaim, Committed
 from runtime.models import TaskRecord, ChainLeg
 from runtime.orchestrator.chain import ChainState
 from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
-from runtime.workflows.sequential_source_questions import chain_join_ids
 
 
 def _chain_ids(ns: dict[str, Any]) -> None:
+    from runtime.workflows.sequential_source_questions import chain_join_ids
     from scripts.workflow_run_baseline import _batch, _finish
     from scripts.workflow_run_write_cases import _refused
     with ns['s5fixture'](admitted=False, recoveries=2) as f:
@@ -132,3 +132,205 @@ db.close()
                         _insert(conn, 'workflow_seq_events', dict(template_event, id=key, run_id=key,
                             sequence=1, operation_key=key, kind='held', source_visit_id=None, source_result_id=None))
                     assert conn.execute('PRAGMA foreign_key_check').fetchone() is None
+
+
+def _source_questions(ns: dict[str, Any]) -> None:
+    from scripts.workflow_run_baseline import _batch, _finish, _measure
+    from runtime.orchestrator.workflow_continuation import observation
+    from runtime.workflows.sequential_initiator import observe_dependencies
+    from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
+    from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
+    from types import SimpleNamespace
+    results = []
+    dimensions = {'finished_consumed_sessions': (1, 2, 40), 'terminal_siblings': (1, 40, 10000),
+        'source_payload_bytes': (0, 100000, 1000000), 'prior_sessions': (1, 40, 10000)}
+    for dimension, sizes in dimensions.items():
+        with ns['s5fixture'](admitted=False, recoveries=2) as f:
+            f.conn.execute('INSERT INTO task_results(id,task_id,agent,session_id,status,created_at) VALUES (1000000,?,?,?,?,?)',
+                (f.source.id, f.source.assigned_agent, 'question-anchor', 'completed', '2026-12-03T00:00:00+00:00'))
+            f.conn.commit()
+            previous, seeded = 0, False
+            for size in sizes:
+                histories = size - previous if dimension == 'finished_consumed_sessions' else int(not seeded)
+                for count in range(histories):
+                    _batch(ns, f, 'questions-%05d' % (previous + count))
+                    _finish(ns, f)
+                    sid = 'questions-consume-%05d' % (previous + count)
+                    ns['s5newsession'](f, sid)
+                    assert len(ns['s5page'](f, sid, write=True)['notifications']) == 1
+                    ns['s5consume'](f, sid, dict(action='workflow_wait'), lambda: dict(wait=True))
+                seeded = True
+                if dimension == 'source_payload_bytes':
+                    f.conn.execute('UPDATE tasks SET brief=?,note=?,final_output_dir=? WHERE id=?',
+                        ('B' * size, 'N' * size, 'P' * size, f.source.id))
+                    f.conn.commit()
+                elif dimension == 'terminal_siblings':
+                    with f.db.workflow_schema_transaction():
+                        for index in range(previous, size):
+                            f.db._insert_task_row_uncommitted(TaskRecord(id='question-terminal-%05d' % index,
+                                parent_task_id=f.source.id, status='completed', brief='Private terminal history'))
+                elif dimension == 'prior_sessions':
+                    with f.db.workflow_schema_transaction():
+                        for index in range(previous, size):
+                            f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,output_summary,created_at) VALUES (?,?,?,?,?,?)',
+                                (f.source.id, f.source.assigned_agent, 'old-session-%05d' % index,
+                                    'completed', 'private prior payload', '2026-12-03T00:00:00+00:00'))
+                ns['s5newsession'](f, 'questions-current-empty')
+                def observe() -> None:
+                    state = observation(f.db, f.source.id)
+                    assert state is not None and not state['unfinished_runs'] and not state['pending'], state
+                    assert state['runs'] == [], 'finished history leaked into source view'
+                def member() -> None:
+                    with f.db.coherent_read_view() as conn:
+                        state = observe_dependencies(conn, f.db, f.source.id, addressed_run_ids=(f.ids.run_id,))
+                    assert state['run_ids'] == [f.ids.run_id] and not state['unfinished_runs'], state
+                def prompt() -> None:
+                    text = f.db._workflow_continuation.prompt_context(SimpleNamespace(id=f.source.id))
+                    assert '"runs": []' in text or '"runs":[]' in text, text
+                for operation, call in (('source_empty_done', observe), ('addressed_finished_member', member),
+                        ('source_empty_prompt', prompt), ('cancellation_tail_discovery', lambda: drain_source_cancellations(f.org, f.source.id))):
+                    from unittest.mock import patch
+                    # Existing reopen fixture gives each independent call the
+                    # same fresh VM tick phase; no budget/counter is changed.
+                    with ns['s5reopen'](f) as fresh, patch.object(f.db, '_conn', fresh):
+                        measured = _measure(dimension, size, operation, call)
+                    assert measured['status'] == 'returned', measured
+                    results.append(measured)
+                f.db.update_task(f.source.id, status='failed')
+                with ns['s5reopen'](f) as fresh, patch.object(f.db, '_conn', fresh):
+                    measured = _measure(dimension, size, 'terminal_source_outer_questions',
+                        lambda: assert_fenced(fence_terminal_source(f.org, f.source.id)))
+                assert measured['status'] == 'returned', measured
+                results.append(measured)
+                f.db.update_task(f.source.id, status='in_progress')
+                previous = size
+    for dimension in dimensions:
+        for operation in {row['operation'] for row in results}:
+            rows = [row for row in results if (row['dimension'], row['operation']) == (dimension, operation)]
+            for field in ('consumed', 'traversed', 'accepted_rows'):
+                assert len({row['totals'][field] for row in rows}) == 1, (dimension, operation, field, [r['totals'] for r in rows])
+            ticks = [row['totals']['sql_steps'] for row in rows]
+            assert max(ticks) - min(ticks) <= 2000, (dimension, operation, ticks)
+    print('PASS flat source questions across real consumed history, terminal siblings, sessions and source payloads', flush=True)
+
+
+def assert_fenced(value: bool) -> None:
+    assert value is True, value
+
+
+def _source_damage(ns: dict[str, Any]) -> None:
+    from scripts.workflow_run_baseline import _batch, _finish
+    from scripts.workflow_run_write_cases import _damage, _refused
+    from runtime.workflows.sequential_initiator import observe_dependencies
+    from runtime.orchestrator.workflow_continuation import observation
+    import sqlite3
+    with ns['s5fixture'](admitted=False, recoveries=2) as f:
+        finished = _batch(ns, f, 'question-finished')
+        _finish(ns, f)
+        ns['s5newsession'](f, 'question-finished-page')
+        page = ns['s5page'](f, 'question-finished-page', write=True)
+        state = observation(f.db, f.source.id)
+        assert {row['run_id'] for row in page['notifications']} <= {row['run_id'] for row in state['runs']}
+        prompt = f.db._workflow_continuation.prompt_context(f.db.get_task(f.source.id))
+        assert finished.run_id in prompt
+        ns['s5consume'](f, 'question-finished-page', dict(action='workflow_wait'), lambda: dict(wait=True))
+        with sqlite3.connect(':memory:') as saved:
+            f.conn.backup(saved)
+            f.conn.execute('PRAGMA foreign_keys=OFF')
+            try:
+                _damage(f.conn, 'workflow_seq_consumed_notifications',
+                    "UPDATE workflow_seq_consumed_notifications SET session_id='wrong-session' WHERE initiator_task_id=?",
+                    (f.source.id,))
+            finally:
+                f.conn.execute('PRAGMA foreign_keys=ON')
+            _refused(lambda: observation(f.db, f.source.id), 'workflow_seq_foreign_key_invalid')
+            saved.backup(f.conn)
+        live = _batch(ns, f, 'question-live')
+        ns['s5newsession'](f, 'question-live-empty')
+        def read() -> None:
+            state = observation(f.db, f.source.id)
+            assert state['unfinished_runs'] == [live.run_id]
+        read()
+        with sqlite3.connect(':memory:') as saved:
+            f.conn.backup(saved)
+            for mutation in ('DELETE FROM workflow_seq_source_memberships WHERE run_id=?',
+                    "UPDATE workflow_seq_source_memberships SET start_operation_key='wrong-key' WHERE run_id=?"):
+                f.conn.execute('PRAGMA foreign_keys=OFF')
+                try:
+                    _damage(f.conn, 'workflow_seq_source_memberships', mutation, (live.run_id,))
+                finally:
+                    f.conn.execute('PRAGMA foreign_keys=ON')
+                assert f.conn.execute('PRAGMA foreign_keys').fetchone()[0] == 1
+                before = tuple(f.conn.iterdump())
+                _refused(read, 'workflow_seq_generic_source_conflict' if mutation.startswith('DELETE') else 'workflow_seq_foreign_key_invalid')
+                assert tuple(f.conn.iterdump()) == before
+                saved.backup(f.conn)
+            _damage(f.conn, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                ('0' * 64, finished.run_id))
+            # Clause c: consumed finished history no longer vetoes this source
+            # question; unfinished membership damage above still refuses.
+            read()
+            with f.db.coherent_read_view() as conn:
+                addressed = observe_dependencies(conn, f.db, f.source.id, addressed_run_ids=(finished.run_id,))
+                assert finished.run_id in addressed['run_ids']
+            saved.backup(f.conn)
+    print('PASS source membership damage, finished-member address and page run-name custody', flush=True)
+
+
+def _payload_cancel(ns: dict[str, Any]) -> None:
+    from scripts.workflow_run_baseline import _batch, _measure
+    from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+    import sqlite3, time
+    records = []
+    with ns['s5fixture'](admitted=False, recoveries=2) as f:
+        _batch(ns, f, 'payload-cancel')
+        ns['s5release'](f)
+        with sqlite3.connect(':memory:') as saved:
+            f.conn.backup(saved)
+            for size in (0, 100000, 1000000):
+                saved.backup(f.conn)
+                f.conn.execute('UPDATE tasks SET note=?,brief=?,final_output_dir=? WHERE id=?',
+                    ('N' * size, 'B' * size, 'P' * size, f.source.id))
+                f.conn.commit()
+                capture = f.org.workflow_authority.capture_admission()
+                def cancel() -> None:
+                    with f.org.workflow_authority.admission_writer(capture) as conn:
+                        native_cancel_fence_uncommitted(conn, f.db, org_slug='scratch', run_id=f.ids.run_id,
+                            compiled=f.compiled, authority=f.org.workflow_authority, capture=capture,
+                            origin='founder_cancel', deadline=time.monotonic() + 5)
+                record = _measure('source_payload_bytes', size, 'native_cancel_fence', cancel)
+                assert record['status'] == 'returned', record
+                assert ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['terminal_outcome'] == 'cancelled'
+                records.append(record)
+        for field in ('consumed', 'traversed', 'accepted_rows'):
+            assert len({row['totals'][field] for row in records}) == 1, (field, records)
+    print('PASS native cancel fence ignores growing source note/brief/payload columns', flush=True)
+
+
+def _unit_costs(ns: dict[str, Any]) -> None:
+    from scripts.workflow_run_baseline import _batch, _measure
+    from runtime.workflows.sequential_initiator import hold_and_wake_uncommitted
+    from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+    import time
+    with ns['s5fixture'](admitted=False, recoveries=2) as f:
+        _batch(ns, f, 'unit-cost')
+        ns['s5release'](f)
+        ns['s4closed'](f, f.ids.visit_id)
+        run = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)
+        capture = f.org.workflow_authority.capture_admission()
+        def hold() -> None:
+            with f.org.workflow_authority.admission_writer(capture) as conn:
+                hold_and_wake_uncommitted(conn, f.db, org_slug='scratch', run_id=f.ids.run_id,
+                    visit_id=f.ids.visit_id, expected_cas=run['cas'], compiled=f.compiled,
+                    authority=f.org.workflow_authority, capture=capture)
+        record = _measure('stage2c_unit_empty_journal', 1, 'one_hold', hold)
+        assert record['status'] == 'returned' and ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['state'] == 'held'
+        capture = f.org.workflow_authority.capture_admission()
+        def cancel() -> None:
+            with f.org.workflow_authority.admission_writer(capture) as conn:
+                native_cancel_fence_uncommitted(conn, f.db, org_slug='scratch', run_id=f.ids.run_id,
+                    compiled=f.compiled, authority=f.org.workflow_authority, capture=capture,
+                    origin='founder_cancel', deadline=time.monotonic() + 5)
+        record = _measure('stage2c_unit_empty_journal', 1, 'one_held_cancel', cancel)
+        assert record['status'] == 'returned' and ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['terminal_outcome'] == 'cancelled'
+    print('MEASURED one hold and one held cancel; every independent ledger retained separately', flush=True)

@@ -196,7 +196,8 @@ def _ordinary_source(conn: sqlite3.Connection, org: Any, task_id: str,
         budget.step()
         _check(key not in seen and len(seen) < 20)
         seen.add(key)
-        rows = _engine_rows(conn, 'tasks', budget, 'id=?', (key,))
+        from runtime.workflows.sequential_source_questions import source_rows
+        rows = source_rows(conn, key, budget, brief=source is None)
         _check(len(rows) == 1)
         row = rows[0]
         _check(selected_owner(conn, key, org.slug) == ('legacy', None, None)
@@ -774,9 +775,10 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
         narrow = use_run_read_set(conn, 'workflow_seq_pending' in metadata, budget)
         owner = selected_owner(conn, source.task_id, org_slug, targeted=narrow)
         _check(owner in (('legacy', None, None), ('seq_source_wait_set', wait_id, None)), 'workflow_seq_batch_source_conflict')
-        source_rows = _engine_rows(conn, 'tasks', budget, 'id=?', (source.task_id,))
-        _check(len(source_rows) == 1 and db._retry_claim_matches(source), 'workflow_seq_batch_source_conflict')
-        task = source_rows[0]
+        from runtime.workflows.sequential_source_questions import source_rows
+        sources = source_rows(conn, source.task_id, budget) if narrow else _engine_rows(conn, 'tasks', budget, 'id=?', (source.task_id,))
+        _check(len(sources) == 1 and db._retry_claim_matches(source), 'workflow_seq_batch_source_conflict')
+        task = sources[0]
         _check(task['status'] == 'in_progress' and task['task_type'] == 'task' and task['cancelled_at'] is None
             and task['completed_at'] is None
             and task['blocked_on_job_ids'] is None, 'workflow_seq_batch_source_conflict')

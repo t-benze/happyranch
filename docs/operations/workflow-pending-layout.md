@@ -6,12 +6,16 @@ script use private synthetic copies only. Startup never calls the script.
 
 The marker stays `2`. The classic and pending layouts are distinguished by their
 complete exact shapes. This migration adds the key-only WITHOUT ROWID pending
-table, two triggers and eight indexes; no existing table definition or row is
+table, two triggers and nine indexes; no existing table definition or row is
 changed. The eighth index, `workflow_seq_live_children`, is a partial native
 `tasks(parent_task_id,created_at)` index excluding completed, failed, cancelled
 and superseded tasks. It belongs only to this complete pending shape and this
 offline migration; generic Database/startup never adds it to an existing org.
 Live workflow carriers can be stepped over, finished native tasks cannot.
+The ninth index, `workflow_seq_source_session_results` on native
+`task_results(task_id,agent,session_id)`, preserves the exact current-session
+result predicate without scanning prior source sessions. It follows the same
+fresh-only/offline-only installation and rollback rules.
 There is no shipped intermediate pending shape to recognize. It does not change replay, engine-1/retained behavior, settings, roles,
 admission, run caps or budgets.
 

@@ -134,7 +134,7 @@ def _journal(conn: sqlite3.Connection, org_slug: str, task: dict, budget: _ReadB
         budget.step()
         require(root['id'] not in seen and len(seen) < 1024, 'history_conflict')
         seen.add(root['id'])
-        parents = _engine_rows(conn, 'tasks', budget, 'id=?', (root['parent_task_id'],))
+        parents = _engine_rows(conn, 'tasks', budget, 'id=?', (root['parent_task_id'],), columns=('id', 'parent_task_id'))
         require(len(parents) == 1, 'history_conflict')
         root = parents[0]
     from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal

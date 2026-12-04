@@ -406,7 +406,7 @@ def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org
             authority=authority, capture=capture, budget=budget)
         _require(run['engine_version'] == 2 and origin in ('founder_cancel', 'source_terminal') and type(native_pending) is bool,
                  'native_cancel_origin_invalid')
-        source = _engine_rows(conn, 'tasks', budget, 'id=?', (run['source_task_id'],))
+        source = _engine_rows(conn, 'tasks', budget, 'id=?', (run['source_task_id'],), columns=('status',))
         _require(len(source) == 1 and (origin != 'source_terminal' or
             source[0]['status'] in ('failed', 'cancelled', 'superseded')), 'native_cancel_source_conflict')
         if run['state'] == 'finished' or run['progress'] == 'cancelling':

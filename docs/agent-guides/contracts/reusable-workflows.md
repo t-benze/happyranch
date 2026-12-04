@@ -138,8 +138,8 @@ page and consumed set by exact keys, across runs. They have no cancellation
 reservation. Pending keys are checked against inbox and consumption before
 delivery; disagreement emits a source-specific workflow_pending_integrity log
 event and refuses that delivery. Source-outer publication validates only the
-current original result batch. Source questions still have their previous
-reads. Eligible SQL-meter scopes share native journal data by root and exact
+current original result batch. Eligible source questions now use unfinished
+members, addressed members and the bounded pending/delivered notification page. Eligible SQL-meter scopes share native journal data by root and exact
 stored text on one connection and open transaction. Closure, ancestry, current
 native identity, receipts and owner checks still execute at each reference.
 The native control-row SQL writer invalidates all positive and negative copies
@@ -150,8 +150,8 @@ complete/retained readers keep their original accounting. Shared acquisition
 preserves type/length gates for every native control cell. A large journal can
 still refuse a cancel whole, with proofs and all rows preserved; only original
 clean closure can make that retry fit, and unknown entries may prevent it forever.
-Flat source questions, per-run history allowance and cap removal remain
-separate stages. No budget or reservation
+Flat source questions are delivered on the eligible pending layout; the
+per-run history allowance and cap removal remain separate stages. No budget or reservation
 constant changes; run-owned writers retain the org-wide reservation until PR3.
 The explicit [offline operator migration](../../operations/workflow-pending-layout.md)
 checks without writing by default. Apply creates only the literal suffix and
@@ -3669,3 +3669,33 @@ org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
 classic generic reopen; migration equality, byte preservation and rollback
 keepers cover this same complete target. There is no supported intermediate
 pending shape before this unshipped index addition.
+
+
+PR2 flat source questions (D14–D16) apply only after exact pending-layout
+recognition and the unchanged engine-1/retained discriminator. Source identity
+uses fixed native columns. Unfinished runs retain strict own-run replay and
+membership by key; any explicitly named control/wait run is matched by key,
+including finished members, with the existing answer. Pending keys and the
+current immutable delivered page retain their order, 32-row page size and
+cursor. Each page notification is checked against its inbox and consumption
+rows and memberships; damage refuses, never means no outstanding work. The
+current-result receipt retains its exact page/consumed-set proof.
+
+Clause(c), explicitly changed text: consumed finished source runs are no longer
+replayed or listed by readiness, prompt, done/control/wait. They belong to the
+audit. The prompt still names every run whose notification it delivers, even
+if that run has finished; it lists unfinished runs too. Historical source
+session receipts outside the addressed page/result are no longer a source
+question's veto (clause(b)); current-page/current-result custody remains strict.
+Classic, engine-1 and retained paths keep complete source validation.
+
+`workflow_seq_source_session_results` on native
+`task_results(task_id,agent,session_id)` preserves the exact current-session
+result predicate at flat cost. Like the live-child index it is created only
+by fresh pending-layout initialization or the explicit offline migration,
+with no generic startup installation, column/key change or intermediate
+shipped shape. Cancellation-tail discovery uses unfinished-run keys, the
+terminal-source outer fence uses unfinished runs and live native carriers,
+and the native cancellation source-status proof projects only its used cell.
+Native decision claims still compare all existing claim fields; legacy @1
+fingerprint/ownership checks retain the brief/note values they actually use.

@@ -715,7 +715,16 @@ def _source_forty(ns: dict[str, Any]) -> None:
 
 
 def run_write_cases(ns: dict[str, Any], selected: str) -> None:
-    if selected == 'chain-ids':
+    if selected == 'unit-costs':
+        from scripts.workflow_source_question_cases import _unit_costs
+        _unit_costs(ns)
+    elif selected == 'source-payload-cancel':
+        from scripts.workflow_source_question_cases import _payload_cancel
+        _payload_cancel(ns)
+    elif selected in ('source-questions', 'source-damage'):
+        from scripts.workflow_source_question_cases import _source_questions, _source_damage
+        (_source_questions if selected == 'source-questions' else _source_damage)(ns)
+    elif selected == 'chain-ids':
         from scripts.workflow_source_question_cases import _chain_ids
         _chain_ids(ns)
     elif selected.startswith('journal-'):

@@ -40,7 +40,8 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                 if not layout.sequential or layout.schema_version != 2:
                     return
                 runs = _engine_rows(conn, 'workflow_seq_runs', budget,
-                    "source_task_id=? AND engine_version=2 AND state='running' AND progress='cancelling'", (source_task_id,))
+                    "source_task_id=? AND state IN ('running','held') AND engine_version=2 "
+                    "AND state='running' AND progress='cancelling'", (source_task_id,), columns=('id',))
         for observed in runs:
             capture = (capture_admission(org.workflow_authority) if settlement else
                 org.workflow_authority.capture_admission())

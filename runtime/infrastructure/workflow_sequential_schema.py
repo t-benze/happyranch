@@ -382,7 +382,7 @@ SEQUENTIAL_PENDING_OBJECTS = frozenset((
     'workflow_seq_pending_consumption_insert', 'workflow_seq_unfinished_org',
     'workflow_seq_unfinished_source', 'workflow_seq_evidence_run',
     'workflow_seq_outputs_run', 'workflow_seq_outbox_run', 'workflow_seq_inbox_run',
-    'workflow_seq_retained_owners', 'workflow_seq_live_children',
+    'workflow_seq_retained_owners', 'workflow_seq_live_children', 'workflow_seq_source_session_results',
 ))
 
 CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL = """\
@@ -410,6 +410,7 @@ CREATE INDEX workflow_seq_outbox_run ON workflow_seq_outbox(run_id);
 CREATE INDEX workflow_seq_inbox_run ON workflow_seq_inbox(run_id);
 CREATE INDEX workflow_seq_retained_owners ON workflow_task_ownership(kind,task_id) WHERE version=1 AND kind!='legacy';
 CREATE INDEX workflow_seq_live_children ON tasks(parent_task_id,created_at) WHERE status NOT IN ('completed','failed','cancelled','superseded');
+CREATE INDEX workflow_seq_source_session_results ON task_results(task_id,agent,session_id);
 """
 
 

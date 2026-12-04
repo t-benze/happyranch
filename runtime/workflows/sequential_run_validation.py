@@ -109,6 +109,7 @@ def _selected_layout(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str,
             if pending:
                 # Reference-only native projection needed by the layout-owned index.
                 expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
+                expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
                 _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
             reference = _selected_structure(expected, budget)[0]
             budget.work(sum(len(part) for part in actual) + sum(len(part) for part in reference))

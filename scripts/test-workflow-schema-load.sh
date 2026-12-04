@@ -173,7 +173,7 @@ pr2_layout_case = None
 pr2_run_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-run='):
     pr2_run_case = sys.argv[1].split('=', 1)[1]
-    assert pr2_run_case in ('damage', 'damage-core', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids')
+    assert pr2_run_case in ('damage', 'damage-core', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids', 'source-questions', 'source-damage', 'source-payload-cancel', 'unit-costs')
     if pr2_run_case == 'choice':
         s7a_case = 'read_set_choice'
     else:
@@ -10674,7 +10674,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 damage(f, 'workflow_seq_consumption_receipts',
                                     'UPDATE workflow_seq_consumption_receipts SET receipt_digest=?', ('0'*64,))
                             before = s5snap(f)
-                            refused_damage = defect in ('sibling_event', 'receipt') and (pr2_classic or stage == 'dependencies')
+                            refused_damage = (defect in ('sibling_event', 'receipt') and pr2_classic) or (
+                                defect == 'sibling_event' and stage == 'dependencies')
                             try:
                                 if stage == 'dependencies':
                                     with s5reopen(f) as conn:

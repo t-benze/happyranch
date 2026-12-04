@@ -5900,3 +5900,48 @@ org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
 classic generic reopen; migration equality, byte preservation and rollback
 keepers cover this same complete target. There is no supported intermediate
 pending shape before this unshipped index addition.
+
+
+PR2 flat source questions (D14–D16) apply only after exact pending-layout
+recognition and the unchanged engine-1/retained discriminator. Source identity
+uses fixed native columns. Unfinished runs retain strict own-run replay and
+membership by key; any explicitly named control/wait run is matched by key,
+including finished members, with the existing answer. Pending keys and the
+current immutable delivered page retain their order, 32-row page size and
+cursor. Each page notification is checked against its inbox and consumption
+rows and memberships; damage refuses, never means no outstanding work. The
+current-result receipt retains its exact page/consumed-set proof.
+
+Clause(c), explicitly changed text: consumed finished source runs are no longer
+replayed or listed by readiness, prompt, done/control/wait. They belong to the
+audit. The prompt still names every run whose notification it delivers, even
+if that run has finished; it lists unfinished runs too. Historical source
+session receipts outside the addressed page/result are no longer a source
+question's veto (clause(b)); current-page/current-result custody remains strict.
+Classic, engine-1 and retained paths keep complete source validation.
+
+`workflow_seq_source_session_results` on native
+`task_results(task_id,agent,session_id)` preserves the exact current-session
+result predicate at flat cost. Like the live-child index it is created only
+by fresh pending-layout initialization or the explicit offline migration,
+with no generic startup installation, column/key change or intermediate
+shipped shape. Cancellation-tail discovery uses unfinished-run keys, the
+terminal-source outer fence uses unfinished runs and live native carriers,
+and the native cancellation source-status proof projects only its used cell.
+Native decision claims still compare all existing claim fields; legacy @1
+fingerprint/ownership checks retain the brief/note values they actually use.
+
+The same private schema venue adds `--pr2-run=source-questions`,
+`--pr2-run=source-damage`, `--pr2-run=source-payload-cancel` and
+`--pr2-run=unit-costs` on Python3.14. Source-question vectors retain all nested
+meters. Real writers build1/2/40 finished-consumed sessions; private native
+inputs vary terminal siblings and prior sessions1/40/10000, and three source
+text columns0/100000/1000000 bytes each. The existing read-only reopen fixture
+makes each operation's prepared-VM tick phase independent of its setup. No
+meter, counter or limit changes. Bytes/work/rows are exact across sizes and
+SQL tolerance stays2000 charged steps. Bulk native rows are valid native query
+inputs; they do not claim full org replay. `unit-costs` measures one hold and
+one held-run native cancel separately on an empty shared journal; every ledger
+is retained separately for2C, never collapsed into an allowance. This adds no
+CI trigger or live host execution. Broader acceptance1/1a,9/10/D11 and inventory
+closure remain outstanding until their final evidence is delivered.
