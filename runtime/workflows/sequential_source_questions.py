@@ -39,6 +39,12 @@ def source_rows(conn: sqlite3.Connection, task_id: str, budget: _ReadBudget, *, 
         columns=(*SOURCE_COLUMNS, 'brief') if brief else SOURCE_COLUMNS)
 
 
+RUN_COLUMNS = ('id', 'org_slug', 'engine_version', 'definition_id', 'settings_id',
+    'source_task_id', 'source_principal', 'source_session_id', 'source_result_id',
+    'start_operation_key', 'carrier_task_id', 'state', 'progress', 'cas',
+    'held_event_id', 'terminal_outcome', 'active_visit_id', 'active_visit_selected', 'last_event_id')
+
+
 def member_runs(conn: sqlite3.Connection, source: str, wait_id: str,
                 run_ids: tuple[str, ...], budget: _ReadBudget) -> list[dict]:
     """Authenticate each addressed membership, including a finished member.
@@ -53,7 +59,7 @@ def member_runs(conn: sqlite3.Connection, source: str, wait_id: str,
     _require(len(waits) == 1 and waits[0]['source_task_id'] == source, 'initiator_wait_set_conflict')
     selected = []
     for key in dict.fromkeys(run_ids):
-        rows = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (key,))
+        rows = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (key,), columns=RUN_COLUMNS)
         if not rows or rows[0]['source_task_id'] != source:
             continue
         run = rows[0]
@@ -71,7 +77,7 @@ def member_runs(conn: sqlite3.Connection, source: str, wait_id: str,
 
 def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
                  wait_id: str, budget: _ReadBudget, metadata: dict) -> tuple[list[dict], bool]:
-    """Unfinished + current page members only; finished history belongs to audit."""
+    """Fixed unfinished headers + page custody; run replay belongs to its writer."""
     from runtime.workflows.sequential_engine import _engine_rows
     from runtime.workflows.sequential_run_validation import _read_selected
     from runtime.workflows.sequential_source_history import pending_key, validate_session
@@ -80,17 +86,10 @@ def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
         (wait_id, wait_id))
     _require(bool(members), 'initiator_membership_missing')
     unfinished = _engine_rows(conn, 'workflow_seq_runs', budget,
-        "source_task_id=? AND state IN ('running','held')", (source,))
+        "source_task_id=? AND state IN ('running','held')", (source,), columns=RUN_COLUMNS)
     pending = _read_selected(conn, metadata, 'workflow_seq_pending', budget,
         'initiator_task_id=? AND notification_id IN (SELECT notification_id FROM workflow_seq_pending '
         'WHERE initiator_task_id=? ORDER BY notification_id LIMIT 32)', (source, source))
-    # Only finished replay moves to audit. Every unfinished member keeps its
-    # strict own-run replay, through the already delivered common read set.
-    from runtime.workflows.sequential_control import validate_control_write
-    wait = _engine_rows(conn, 'workflow_seq_source_wait_sets', budget, 'id=?', (wait_id,))[0]
-    for run in unfinished:
-        validate_control_write(conn, org_slug=wait['org_slug'], deadline=budget.deadline,
-            run_ids=frozenset((run['id'],)), reserve_cancellation=False)
     ids = [run['id'] for run in unfinished]
     keys = [row['notification_id'] for row in pending]
     if session:

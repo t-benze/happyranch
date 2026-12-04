@@ -694,10 +694,10 @@ legacy run. Removed providers no longer appear as required runtime files.
 Appendix inventory is a design disposition, not authorization to edit every listed file in one unit. Closed unit sets control implementation. Original receipts remain in task output; no logs or DB images are committed in the documentation PR.
 
 
-PR2 flat source questions (D14–D16) apply only after exact pending-layout
+PR2 flat source questions (D14–D17) apply only after exact pending-layout
 recognition and the unchanged engine-1/retained discriminator. Source identity
-uses fixed native columns. Unfinished runs retain strict own-run replay and
-membership by key; any explicitly named control/wait run is matched by key,
+uses fixed native columns. Unfinished runs use fixed-column headers and
+membership by key, without acquiring Start/snapshot payloads or replaying their events; any explicitly named control/wait run is matched by key,
 including finished members, with the existing answer. Pending keys and the
 current immutable delivered page retain their order, 32-row page size and
 cursor. Each page notification is checked against its inbox and consumption
@@ -722,3 +722,5 @@ terminal-source outer fence uses unfinished runs and live native carriers,
 and the native cancellation source-status proof projects only its used cell.
 Native decision claims still compare all existing claim fields; legacy @1
 fingerprint/ownership checks retain the brief/note values they actually use.
+
+D17 clause(c): unfinished event damage belongs to the run writer and PR3 audit, not source questions. Controls replay the addressed run before mutation. Source-outer publication validates its keyed original proof and membership; source identity, wait set and notification custody remain strict. The prompt names one small row per unfinished run; PR3 owns paging that list.

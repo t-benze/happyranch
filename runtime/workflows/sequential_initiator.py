@@ -272,9 +272,18 @@ def _validate_write(conn: sqlite3.Connection, org_slug: str, budget: _ReadBudget
     """Validate an eligible original publication batch or the complete fallback."""
     from runtime.workflows.sequential_control import validate_control_write
     if batch_runs is not None:
-        for run_id in batch_runs:
-            validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
-                run_ids=frozenset((run_id,)), reserve_cancellation=False)
+        from runtime.workflows.sequential_source_questions import member_runs
+        waits = _rows(conn, 'workflow_seq_source_wait_sets', budget, 'source_task_id=?', (source_id,))
+        _require(len(waits) == 1, 'initiator_wait_set_conflict')
+        runs = member_runs(conn, source_id, waits[0]['id'], batch_runs, budget)
+        _require({run['id'] for run in runs} == set(batch_runs), 'initiator_membership_conflict')
+        from runtime.workflows.sequential_dispatch import _evidence_id
+        for run in runs:
+            proofs = _rows(conn, 'workflow_seq_evidence', budget, 'id=?',
+                (_evidence_id(run['id'], None, 'outer'),))
+            _require(len(proofs) == 1, 'initiator_source_outer_conflict')
+            # Source publication owns its original proof, never visit history.
+            validate_source_outer(conn, run, proofs, budget, targeted=True)
         return
     validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline, reserve_cancellation=True,
         run_ids=None if source_id is None else frozenset(),

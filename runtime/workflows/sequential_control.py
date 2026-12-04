@@ -218,6 +218,8 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
                 run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
             return _hashed(row['receipt_bytes'], row['receipt_digest'])
         _require(db._retry_claim_matches(actor), 'control_actor_conflict')
+        validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
+            run_ids=frozenset((run['id'],)))
         data = _rows(conn, run, budget)
         if run['held_event_id'] is not None:
             held = next(row for row in data['workflow_seq_events'] if row['id'] == run['held_event_id'])

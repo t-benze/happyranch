@@ -79,7 +79,9 @@ def validate_session(conn: sqlite3.Connection, metadata: dict, org_slug: str,
         _require(len(rows) == 1, 'initiator_delivery_conflict')
         row = rows[0]
         data['workflow_seq_inbox'].append(row)
-        run = read('workflow_seq_runs', 'id=?', (row['run_id'],))
+        from runtime.workflows.sequential_source_questions import RUN_COLUMNS
+        from runtime.workflows.sequential_engine import _engine_rows
+        run = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (row['run_id'],), columns=RUN_COLUMNS)
         event = read('workflow_seq_events', 'id=?', (row['event_id'],))
         member = read('workflow_seq_source_memberships', 'run_id=?', (row['run_id'],))
         _require(len(run) == len(event) == len(member) == 1

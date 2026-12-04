@@ -5902,10 +5902,10 @@ keepers cover this same complete target. There is no supported intermediate
 pending shape before this unshipped index addition.
 
 
-PR2 flat source questions (D14–D16) apply only after exact pending-layout
+PR2 flat source questions (D14–D17) apply only after exact pending-layout
 recognition and the unchanged engine-1/retained discriminator. Source identity
-uses fixed native columns. Unfinished runs retain strict own-run replay and
-membership by key; any explicitly named control/wait run is matched by key,
+uses fixed native columns. Unfinished runs use fixed-column headers and
+membership by key, without replaying events or acquiring Start/snapshot payloads; any explicitly named control/wait run is matched by key,
 including finished members, with the existing answer. Pending keys and the
 current immutable delivered page retain their order, 32-row page size and
 cursor. Each page notification is checked against its inbox and consumption
@@ -5969,3 +5969,12 @@ and10000-step aggregate SQL tolerance; the declared ancestor-walk exception
 remains linear. Unfinished-org scaling at the admitted sizes is a separate
 acceptance1 requirement; the D11 boundary cases alone do not establish it for
 all six operations.
+
+D17 clause(c): damaged unfinished-run events no longer veto readiness, prompt,
+done, control/wait observation or original source-outer publication. The run's
+own next write still replays it and refuses; the control writer does so before
+mutation. Source identity, wait set, membership and page custody still refuse
+damage. The prompt names each unfinished run as one small row; cost is linear
+in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
+PR3 audit. Delivery/consumption/receipt already validate exact page keys;
+source-outer publication now validates only its original proof and membership.

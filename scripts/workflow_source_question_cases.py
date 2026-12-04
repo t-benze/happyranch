@@ -253,6 +253,22 @@ def _source_damage(ns: dict[str, Any]) -> None:
         read()
         with sqlite3.connect(':memory:') as saved:
             f.conn.backup(saved)
+            _damage(f.conn, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
+                ('0' * 64, live.run_id))
+            # D17 clause c: unfinished events are the run writer's dependency.
+            read()
+            command = ns['s4command'](f, 'cancel')
+            f.conn.execute('UPDATE tasks SET block_kind=NULL WHERE id=?', (f.source.id,))
+            result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) VALUES (?,?,?,?,?,?)',
+                (f.source.id, f.source.assigned_agent, 'question-live-empty', 'completed',
+                 ns['s4bytes'](dict(action='workflow_control', workflow=command)).decode(), '2026-12-04T00:00:00+00:00')).lastrowid
+            f.conn.commit()
+            f.actor = RetryClaim.from_task(f.db.get_task(f.source.id), result_row_id=result)
+            before = tuple(f.conn.iterdump())
+            _refused(lambda: ns['s4apply'](f, command),
+                'workflow_seq_digest_invalid')
+            assert tuple(f.conn.iterdump()) == before, 'damaged addressed control wrote rows'
+            saved.backup(f.conn)
             for mutation in ('DELETE FROM workflow_seq_source_memberships WHERE run_id=?',
                     "UPDATE workflow_seq_source_memberships SET start_operation_key='wrong-key' WHERE run_id=?"):
                 f.conn.execute('PRAGMA foreign_keys=OFF')
@@ -262,7 +278,7 @@ def _source_damage(ns: dict[str, Any]) -> None:
                     f.conn.execute('PRAGMA foreign_keys=ON')
                 assert f.conn.execute('PRAGMA foreign_keys').fetchone()[0] == 1
                 before = tuple(f.conn.iterdump())
-                _refused(read, 'workflow_seq_generic_source_conflict' if mutation.startswith('DELETE') else 'workflow_seq_foreign_key_invalid')
+                _refused(read, 'workflow_seq_initiator_membership_conflict')
                 assert tuple(f.conn.iterdump()) == before
                 saved.backup(f.conn)
             _damage(f.conn, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
@@ -334,3 +350,53 @@ def _unit_costs(ns: dict[str, Any]) -> None:
         record = _measure('stage2c_unit_empty_journal', 1, 'one_held_cancel', cancel)
         assert record['status'] == 'returned' and ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['terminal_outcome'] == 'cancelled'
     print('MEASURED one hold and one held cancel; every independent ledger retained separately', flush=True)
+
+
+def _unfinished_questions(ns: dict[str, Any]) -> None:
+    from scripts.workflow_run_baseline import _batch, _finish, _measure
+    from runtime.orchestrator.workflow_continuation import observation
+    from unittest.mock import patch
+    import sqlite3
+    records = []
+    with ns['s5fixture'](admitted=False, recoveries=2) as f:
+        f.conn.execute('INSERT INTO task_results(id,task_id,agent,session_id,status,created_at) VALUES (1000000,?,?,?,?,?)',
+            (f.source.id, f.source.assigned_agent, 'd17-anchor', 'completed', '2026-12-04T00:00:00+00:00'))
+        f.conn.commit()
+        remaining = f.remaining
+        previous = 0
+        for finished in (1, 2, 40):
+            for index in range(previous, finished):
+                _batch(ns, f, 'd17-done-%05d' % index)
+                _finish(ns, f)
+                sid = 'd17-consume-%05d' % index
+                ns['s5newsession'](f, sid)
+                assert len(ns['s5page'](f, sid, write=True)['notifications']) == 1
+                ns['s5consume'](f, sid, dict(action='workflow_wait'), lambda: dict(wait=True))
+            with sqlite3.connect(':memory:') as saved:
+                f.conn.backup(saved)
+                for width in (1, 2, 3):
+                    saved.backup(f.conn)
+                    f.remaining = tuple(remaining for _ in range(width))
+                    _batch(ns, f, 'd17-live-00000', count=width)
+                    ns['s5newsession'](f, 'd17-current')
+                    def read() -> None:
+                        state = observation(f.db, f.source.id)
+                        assert len(state['unfinished_runs']) == width and not state['pending'], state
+                    def prompt() -> None:
+                        text = f.db._workflow_continuation.prompt_context(f.db.get_task(f.source.id))
+                        assert all(ids.run_id in text for ids in f.batch_ids), text
+                    for operation, call in (('done', read), ('prompt', prompt)):
+                        with ns['s5reopen'](f) as fresh, patch.object(f.db, '_conn', fresh):
+                            record = _measure('d17-finished', finished, operation + '-live-' + str(width), call)
+                        assert record['status'] == 'returned', record
+                        records.append(record)
+                saved.backup(f.conn)
+            f.remaining = remaining
+            previous = finished
+    for operation in {row['operation'] for row in records}:
+        rows = [row for row in records if row['operation'] == operation]
+        for counter in ('consumed', 'traversed', 'accepted_rows'):
+            assert len({row['totals'][counter] for row in rows}) == 1, (operation, counter, rows)
+        ticks = [row['totals']['sql_steps'] for row in rows]
+        assert max(ticks) - min(ticks) <= 2000, (operation, ticks)
+    print('PASS D17 1/2/3 unfinished and 1/2/40 finished-consumed; prompt names every unfinished run')

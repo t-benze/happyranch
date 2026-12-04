@@ -834,6 +834,9 @@ def run_write_cases(ns: dict[str, Any], selected: str) -> None:
     elif selected == 'source-payload-cancel':
         from scripts.workflow_source_question_cases import _payload_cancel
         _payload_cancel(ns)
+    elif selected == 'source-unfinished':
+        from scripts.workflow_source_question_cases import _unfinished_questions
+        _unfinished_questions(ns)
     elif selected in ('source-questions', 'source-damage'):
         from scripts.workflow_source_question_cases import _source_questions, _source_damage
         (_source_questions if selected == 'source-questions' else _source_damage)(ns)
