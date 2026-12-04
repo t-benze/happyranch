@@ -274,8 +274,9 @@ an unrelated replacement without losing bytes. This service never unlinks.
 name, then release the exact old allocation before publishing a new allocation
 that reuses its inode. Materialization refuses duplicate device/inode across
 unreleased usage IDs, including an already-unlinked old allocation. A scan
-finishing between unlink and release must not merge a new occupant against the
-old receipt; ambiguous identity returns `usage_unavailable`. Settle the old
+finishing between unlink and release counts the larger of the new occupant and
+the old receipt, plus every outstanding reservation; it can overcount until the
+old usage is released, never undercount. Settle the old
 usage, publish the new cumulative receipt, then explicitly restart inventory as
 needed. Uncertainty keeps the old reservation/hold; it never licenses reuse.
 
