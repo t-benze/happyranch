@@ -3598,8 +3598,9 @@ Traps:
 - Three resume callers must stay symmetric: job terminal hook, immediate block branch check, and startup recovery.
 - Predicate is all-terminal, not any-terminal.
 - `metadata` is a function parameter, not shared state.
-- Shutdown leaves the task and session parked. Branch 3 and the lifespan scan
-  converge through `enqueue_if_absent`; the resume header renders status plus
+- Shutdown leaves the task and session parked. Branch 3 and the 30-second retry
+  use `enqueue_if_absent`; the lifespan scan uses the ordinary enqueue, and the
+  task claim admits only one. The resume header renders status plus
   available reason/exit details without changing audit `job_outcomes` values.
 
 ## PR CI Wait / Guarded Merge
@@ -5116,3 +5117,12 @@ task-attribute read/save/history, with current server authority and editability,
 atomic audited saves, conflict readback and no-store success/error responses.
 Creation wiring, CLI, filter/export and UI remain later slices.
 No effort/complexity definitions or defaults are configured by PR1/PR2.
+
+### Automatic retained-job settlement
+
+Startup and a 30-second native loop share Stop's terminal owner and unchanged
+positive proofs, with a sweep-only occupied/unreadable same-boot leader veto.
+Bounded, quiet persisted-waiter rediscovery survives lost notifications; held
+roots wait for Resume and ended owners never revive. Unknown outcomes name
+on-disk results in the resumed prompt. Producer/Pause evidence stays intact.
+See the [bounds, proof sources and shutdown contract](contracts/jobs-and-cleanup.md#automatic-retained-job-settlement).
