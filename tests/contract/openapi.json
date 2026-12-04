@@ -1371,7 +1371,10 @@
         ],
         "responses": [
           "200",
-          "422"
+          "206",
+          "416",
+          "422",
+          "429"
         ]
       }
     },
@@ -4726,6 +4729,41 @@
     },
     "/api/v1/orgs/{slug}/threads/{thread_id}/attachments/{attachment_id}": {
       "GET": {
+        "params": [
+          [
+            "agent",
+            "query"
+          ],
+          [
+            "attachment_id",
+            "path"
+          ],
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "invocation_token",
+            "query"
+          ],
+          [
+            "slug",
+            "path"
+          ],
+          [
+            "thread_id",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "206",
+          "416",
+          "422",
+          "429"
+        ]
+      },
+      "HEAD": {
         "params": [
           [
             "agent",

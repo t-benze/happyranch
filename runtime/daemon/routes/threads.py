@@ -3342,58 +3342,100 @@ async def list_thread_attachments(
     }
 
 
-@router.get("/threads/{thread_id}/attachments/{attachment_id}")
+def _attachment_read_actor(request: Request, thread_id: str, agent: str | None,
+                           invocation_token: str | None) -> tuple[str | None, str | None]:
+    """Optional bounded header carrier for the existing founder/invocation authority.
+
+    Keep old CLI query proofs. Upload task proofs confer no new read authority.
+    """
+    import base64
+    import re
+    raw = request.headers.getlist("x-happyranch-file-proof")
+    if not raw:
+        return agent, invocation_token
+    try:
+        if len(raw) != 1 or len(raw[0]) > 5462 or not re.fullmatch(r"[A-Za-z0-9_-]+", raw[0]):
+            raise ValueError
+        def closed(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError
+                result[key] = value
+            return result
+        decoded = base64.b64decode(raw[0] + "=" * (-len(raw[0]) % 4), altchars=b"-_", validate=True)
+        if len(decoded) > 4096:
+            raise ValueError
+        control = _json.loads(decoded.decode("utf-8"), object_pairs_hook=closed)
+        if (not isinstance(control, dict) or set(control) != {"version", "proof"}
+                or type(control["version"]) is not int or control["version"] != 1):
+            raise ValueError
+        proof = control["proof"]
+        if proof == {"kind": "founder"}:
+            actor, token = "founder", None
+        elif (isinstance(proof, dict) and set(proof) == {"kind", "agent_id", "thread_id", "invocation_token"}
+              and proof["kind"] == "invocation" and proof["thread_id"] == thread_id
+              and all(isinstance(proof[key], str) and proof[key] for key in proof)):
+            actor, token = proof["agent_id"], proof["invocation_token"]
+            if actor == "founder":
+                raise ValueError
+        else:
+            raise ValueError
+        if (agent is not None and agent != actor) or (invocation_token is not None and invocation_token != token):
+            raise ValueError
+        return actor, token
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise HTTPException(401, detail={"code": "invocation_token_invalid"}) from None
+
+
+@router.head("/threads/{thread_id}/attachments/{attachment_id}")
+@router.get("/threads/{thread_id}/attachments/{attachment_id}", responses={
+    206: {"description": "Single byte range"}, 416: {"description": "Bodyless invalid/unsatisfiable range"},
+    429: {"description": "Four attachment streams already owned; Retry-After: 1"},
+})
 async def get_thread_attachment(
     slug: str, thread_id: str, attachment_id: str, org: OrgDep, request: Request,
     agent: str | None = Query(None),
     invocation_token: str | None = Query(None),
 ):
-    t = org.db.get_thread(thread_id)
-    if t is None:
-        raise HTTPException(status_code=404, detail={"code": "not_found"})
-    # Agent-facing access must carry proof. No-agent requests are rejected
-    # so a caller cannot bypass by omitting params. Founder bearer path
-    # (agent='founder') remains unrestricted.
-    if not agent:
-        raise HTTPException(
-            status_code=401, detail={"code": "agent_required"},
-        )
-    if agent != "founder":
-        if not invocation_token:
-            raise HTTPException(
-                status_code=401,
-                detail={"code": "invocation_token_required"},
+    from runtime.daemon.attachment_response import attachment_response
+
+    agent, invocation_token = _attachment_read_actor(request, thread_id, agent, invocation_token)
+
+    def authorize():
+        if org.db.get_thread(thread_id) is None:
+            raise HTTPException(404, detail={"code": "not_found"})
+        if not agent:
+            raise HTTPException(401, detail={"code": "agent_required"})
+        if agent != "founder":
+            if not invocation_token:
+                raise HTTPException(401, detail={"code": "invocation_token_required"})
+            _validate_invocation_token(
+                org, token=invocation_token, expected_agent=agent, expected_thread_id=thread_id,
+                require_purposes=[ThreadInvocationPurpose.REPLY, ThreadInvocationPurpose.BOOTSTRAP,
+                                  ThreadInvocationPurpose.TASK_FOLLOWUP],
             )
-        _validate_invocation_token(
-            org, token=invocation_token,
-            expected_agent=agent, expected_thread_id=thread_id,
-            require_purposes=[
-                ThreadInvocationPurpose.REPLY,
-                ThreadInvocationPurpose.BOOTSTRAP,
-                ThreadInvocationPurpose.TASK_FOLLOWUP,
-            ],
-        )
-        if not org.db.is_thread_participant(thread_id, agent):
-            raise HTTPException(status_code=403, detail={"code": "not_participant"})
-    row = org.db.get_thread_scoped_attachment(thread_id, attachment_id)
-    if row is None:
-        raise HTTPException(
-            status_code=404, detail={"code": "attachment_not_found"}
-        )
-    try:
-        content = _attachment_store(org).read(thread_id, attachment_id)
-    except KeyError:
-        raise HTTPException(
-            status_code=404, detail={"code": "attachment_not_found"}
-        )
-    media_type = row.content_type or "application/octet-stream"
-    return Response(
-        content=content,
-        media_type=media_type,
-        headers={
-            "Content-Disposition": attachment_content_disposition(row.display_name)
-        },
-    )
+            if not org.db.is_thread_participant(thread_id, agent):
+                raise HTTPException(403, detail={"code": "not_participant"})
+        current = org.db.get_thread_scoped_attachment(thread_id, attachment_id)
+        if current is None:
+            raise HTTPException(404, detail={"code": "attachment_not_found"})
+        return current
+
+    row = authorize()
+
+    def revalidate() -> None:
+        current = authorize()
+        if (current.size_bytes, current.display_name, current.content_type) != (
+                row.size_bytes, row.display_name, row.content_type):
+            raise HTTPException(404, detail={"code": "attachment_not_found"})
+
+    def open_source():
+        return _attachment_store(org).open_reader(thread_id, attachment_id, size=row.size_bytes), {}
+
+    return await attachment_response(request, open_source, revalidate,
+        media_type=row.content_type or "application/octet-stream",
+        headers={"Content-Disposition": attachment_content_disposition(row.display_name)})
 
 
 @router.post("/threads/{thread_id}/attachments")

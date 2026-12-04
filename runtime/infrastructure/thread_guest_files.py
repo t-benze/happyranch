@@ -10,7 +10,7 @@ import shutil
 import stat
 from typing import BinaryIO, Iterator
 
-from runtime.infrastructure.thread_scoped_attachment_store import MAX_THREAD_ATTACHMENT_BYTES
+MAX_GUEST_ATTACHMENT_BYTES = 10 * 1024 * 1024  # Frozen; ordinary private limits cannot widen guests.
 
 # Unmeasured starting allowances from THR-362 sections 6/8.2.
 MAX_UNATTACHED_FILES = 10
@@ -83,11 +83,11 @@ class ThreadGuestFiles:
         source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         with os.fdopen(source, "rb") as stream:
             before = os.fstat(stream.fileno())
-            if not _regular(before) or before.st_size > MAX_THREAD_ATTACHMENT_BYTES:
+            if not _regular(before) or before.st_size > MAX_GUEST_ATTACHMENT_BYTES:
                 raise ValueError("a regular file of at most 10 MiB is required")
-            content = stream.read(MAX_THREAD_ATTACHMENT_BYTES + 1)
+            content = stream.read(MAX_GUEST_ATTACHMENT_BYTES + 1)
             after = os.fstat(stream.fileno())
-            if (len(content) != before.st_size or len(content) > MAX_THREAD_ATTACHMENT_BYTES
+            if (len(content) != before.st_size or len(content) > MAX_GUEST_ATTACHMENT_BYTES
                     or (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
                     != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
                 raise ValueError("out file changed while uploading")
@@ -104,7 +104,7 @@ class ThreadGuestFiles:
     def receive(self, stream: BinaryIO, size: int, display_name: str) -> str:
         if not display_name or display_name in (".", "..") or "/" in display_name or "\\" in display_name or any(ord(c) < 32 for c in display_name):
             raise ValueError("invalid attachment display name")
-        if size < 0 or size > MAX_THREAD_ATTACHMENT_BYTES:
+        if size < 0 or size > MAX_GUEST_ATTACHMENT_BYTES:
             raise ValueError("download exceeds 10 MiB")
         with self.directory("in") as fd:
             copies = []
