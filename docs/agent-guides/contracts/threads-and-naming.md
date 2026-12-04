@@ -1,5 +1,58 @@
 # Threads, routing and naming contracts
 
+## Attachment reader floor (THR-413 P1)
+
+Private attachment GET and HEAD share the existing bearer-protected URL
+`/api/v1/orgs/{slug}/threads/{thread_id}/attachments/{attachment_id}`. Founder
+uses the existing `agent=founder` selection; agents retain their exact pending
+reply/bootstrap/task-followup invocation and participation checks. Existing query
+proofs still work. New readers may carry unpadded base64url UTF-8 JSON (at most
+4,096 decoded bytes) in `X-HappyRanch-File-Proof`: the closed
+`{version:1,proof:{kind:"invocation",agent_id,thread_id,invocation_token}}` or
+`{version:1,proof:{kind:"founder"}}`. Conflicting query/header actors refuse;
+upload task proofs grant no additional fetch authority. Bearer remains required.
+
+Readers open a held no-follow regular single-link descriptor and stream original
+bytes in at most 64 KiB blocks, awaiting ASGI backpressure. GET supplies exact
+Content-Length, original Content-Type, safe Content-Disposition, strong
+`"sha256-<hex>"` ETag, `Accept-Ranges: bytes`, `Cache-Control: private, no-store`
+and nosniff. One inclusive `bytes=start-end`, `start-` or `-suffix` range returns
+206 with clamped end and exact Content-Range/length. Invalid, multiple, empty,
+unsatisfiable, over-256-byte or signed-64-bit-overflow ranges return bodyless
+416 with `bytes */size`; suffix zero refuses. A weak/mismatched If-Range ignores
+Range and returns bounded-streaming 200. HEAD ignores Range and returns the
+no-Range representation headers without a body. No date validator is promised.
+
+Every request checks existing authority and source before headers. Long reads
+repeat bearer, invocation/participation and source checks every 2 MiB or five
+seconds, whichever comes first; an independent timer also covers stalled sends.
+Access/source loss after headers closes the response without appending JSON.
+Four preparation/delivery slots are shared daemon-wide, including shared-file
+GET. A fifth authorized request gets 429 `attachment_stream_busy`,
+`Retry-After: 1`, before opening or buffering another file. Disconnect/revocation
+closes its descriptor and releases its slot. There is no producer/body queue;
+64 KiB reads plus the supported Uvicorn bounded transport stay within the 8 MiB
+application-buffer budget per stream (32 MiB at four). OS socket/page caches and
+interpreter overhead are measured separately from application buffers.
+
+Legacy private files are SHA-256 hashed in bounded blocks on their held
+descriptor without metadata changes. A process-local 256-entry LRU retains only
+logical source, device/inode/size/mtime_ns/ctime_ns and digest. Unchanged seeks
+reuse that digest and seek directly. A recorded identity mismatch refuses;
+eviction/restart discards that evidence and requires a fresh bounded hash and
+metadata-size check. No lasting historical inode/digest guarantee is invented.
+Shared GET uses the same response/range primitive while retaining the existing
+generation, lifecycle, stored-digest and denial checks; no alternate source or
+generation is selected. Its logical cache identity includes the generation, so
+a legitimate new generation does not inherit the old source's identity.
+Small callers keep the separately frozen 10 MiB
+`read_small` (`read` compatibility alias). Guest files have their own frozen
+10 MiB constant; 10-file/50 MiB outgoing and 100 MiB incoming limits remain.
+
+This is only a reader floor: uploads/send, all writer caps, remote policy,
+capacity and feature enablement are unchanged. Reads do not depend on a large
+upload switch or admission availability. See the [approved design](../../specs/2026-12-04-large-thread-attachments.md#streaming-reads-and-every-existing-reader).
+
 ## Participant removal
 
 Founder removal from an open thread checks membership under `db_lock`, using

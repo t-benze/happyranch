@@ -3390,12 +3390,14 @@ Thread-scoped and task attachment downloads use
 The fallback replaces non-ASCII, double quotes, backslashes and ASCII controls
 (including DEL) with underscores; safe extension characters remain. The extended
 value uses `urllib.parse.quote(name, safe="")` with UTF-8. Storage, media types,
-thread buffered/task streaming responses, access/error behavior and upload
-validation remain unchanged. Unicode and quotes are valid display-name characters;
+task streaming responses and upload validation retain their existing behavior;
+private thread reads now use the [P1 streaming reader](contracts/threads-and-naming.md#attachment-reader-floor-thr-413-p1),
+with HEAD/ranges and repeated authority/identity checks. Unicode and quotes are valid display-name characters;
 CR/LF and backslashes are rejected by both name validators. Helper safety for
 otherwise inadmissible names does not grant upload admission or MIME support.
 Focused synthetic checks: `uv run python scripts/verify_attachment_downloads.py`;
-these do not run in lint-only merge CI or start a live daemon.
+these do not run in lint-only merge CI. The explicit `--p1-live` selection uses
+the [disposable P1 HTTP fixture](../operations/local-ci.md#focused-attachment-readers-thr-413-p1).
 
 ### Thread attachment viewer (THR-413 Phase 1)
 
