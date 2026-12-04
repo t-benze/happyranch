@@ -2146,7 +2146,7 @@ asyncio.run(main())
                 try:
                     with patch('runtime.daemon.job_settlement._retained_job_death_proof', side_effect=collect), \
                             patch.object(org.event_bus, 'publish', wraps=org.event_bus.publish) as hints, \
-                            patch('runtime.daemon.jobs_runner.fire_resume_check_for_job', wraps=jobs.fire_resume_check_for_job) as wakes:
+                            patch.object(jobs, 'fire_resume_check_for_job', wraps=jobs.fire_resume_check_for_job) as wakes:
                         # At this existing transaction seam an earlier route
                         # classification has already admitted unknown liveness.
                         # The real finalizer wins before writer acquisition.
