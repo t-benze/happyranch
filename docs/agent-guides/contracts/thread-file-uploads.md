@@ -152,14 +152,14 @@ while holding a DB writer/lock. `reserve`, `release` and inventory checkpoints
 own short transactions. Reservation COMMIT precedes **any file creation/write**.
 Never hold the fence or a DB writer during transfer, inventory traversal,
 hashing or fsync. `check_write` takes the same fence for its statvfs/inode probe.
-Every private writer must invoke it before writing and at finalize; A2 calls it
+Every configured private writer must invoke it before writing and at finalize; A2 calls it
 before every chunk, after draining any previous writer. It reopens the private
 root without following links and verifies its epoch-bound device/inode even with a cached epoch. It is a capacity check, not a staging identity or
 secret-admission grant.
 Other host writers can still consume space; A2 owns ENOSPC/short-write/fsync
 handling and must retain uncertain bytes/accounting and never return Ready.
 
-P5 acquires `capacity.fenced()`, then `db._lock`, starts its own transaction,
+Configured P5 acquires `capacity.fenced()`, then `db._lock`, starts its own transaction,
 publishes message/attachment rows and invokes `materialize(conn, ...)`, then
 commits or rolls back before releasing those locks. Materialize neither starts,
 commits nor rolls back that transaction, including when it refuses. The caller
@@ -191,7 +191,9 @@ storage availability. They still perform today's writes and checks.
 
 **P5 unenforced order:** reserve, retain `result.custody`, perform the existing
 write and publication (or drain/finish rollback), then `custody.close()` in a
-finally block. Never close while a worker can still write; cancellation must
+finally block. For `enforced=False`, use the existing write/publication path;
+do not call configured `check_write`, `materialize` or `release` (no reservation
+row was created). Never close while a worker can still write; cancellation must
 first join/drain that worker. This path does no DB work and never waits for the
 filesystem fence or inventory. It takes a nonblocking shared kernel lock on the
 persistent per-org `.thread-file-writers.lock`, appends/fsyncs one content-free
