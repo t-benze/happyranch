@@ -161,6 +161,48 @@ separately drives genuine private TaskInvocation admission, callback and origina
 close for three later source sessions through the established fake backend.
 Neither venue launches a provider, daemon or real systemd operation.
 
+## Focused attachment readers (THR-413 P1)
+
+```bash
+uv run --frozen python scripts/verify_attachment_downloads.py
+uv run --frozen python scripts/verify_attachment_downloads.py --p1-live
+```
+
+The existing standalone attachment venue covers filename formatting and private
+GET/HEAD/Range/If-Range and bearer denials. `--p1-live` additionally creates a
+fresh synthetic org/home and ephemeral loopback port under task `TMPDIR`, seeds
+ordinary private metadata through `insert_thread_scoped_attachment` while no
+listener is running, and exclusively writes 0600 regular single-link fixtures
+in 0700 attachment directories. Sizes are 1 byte, 10 MiB, 100 MB and exactly
+1,000,000,000 actually written bytes; a separate bounded full read records each
+SHA-256. No sparse-file or successful-large-upload claim follows.
+
+It serves the real app/auth/routes/database through Uvicorn with lifespan off,
+using only the synthetic bearer/participants/invocations. No provider, queue,
+live registry or live daemon is started. Actual HTTP bytes are hashed without a
+file-sized client buffer; late seeks, shared pins, authority refusals, source
+replacement, stalled/disconnected/revoked readers, fifth-request admission,
+64 KiB reads/ASGI frames, transport queues and 100 ms Linux RSS/PSS samples are
+observed. Checksum preparation is separate from cached range-delivery reads.
+The range fixture observes real checksum update/finalization thread affinity
+and cancellation ownership across preparation reads, pending opens, verification
+(including the watch timer), cache lookup/publication, seek and delivery reads.
+AnyIO cancellation, direct asyncio task cancellation and a second cancellation
+while handling the first preserve worker-before-close ordering, exactly one
+close and exactly four returned slots. A thread-safe lease claims inside each
+worker and retires the descriptor/slot only after the request and all workers
+end; request-task completion also covers an abandoned response handoff. Queued
+work cancelled before it starts cannot retain a claim. No draining await is
+needed during cancellation cleanup.
+The HTTP fixture records uncached GET and cached HEAD first-response times,
+and requires a small thread-detail request to finish while the uncached 1 GB
+checksum is still in progress.
+The finite driver stops its own listener and removes its materialized fixtures
+in `finally`/temporary-directory cleanup. It is outside retired Python/Web
+suites, skipped general integration and Product E2E. It does not certify upload,
+send, browser/native playback, remote transport or the later mixed-load budget.
+Use the durable jobs boundary if the selected verification may exceed a minute.
+
 ## Focused OpenCode v2 transport
 
 ```bash

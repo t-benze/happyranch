@@ -9,6 +9,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from runtime.infrastructure.attachment_reader import AttachmentReader, SMALL_READ_BYTES
+
 
 MAX_THREAD_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB hard cap
 
@@ -51,13 +53,29 @@ class ThreadScopedAttachmentStore:
             raise
         return target.stat().st_size
 
-    def read(self, thread_id: str, attachment_id: str) -> bytes:
-        path = self.path_for(thread_id, attachment_id)
-        if not path.exists() or path.is_dir():
-            raise KeyError(
-                f"attachment {attachment_id} not found in thread {thread_id}"
-            )
-        return path.read_bytes()
+    def open_reader(self, thread_id: str, attachment_id: str, *, size: int) -> AttachmentReader:
+        return AttachmentReader.open(self._root, (thread_id, "attachments", attachment_id), size=size)
+
+    def read_small(self, thread_id: str, attachment_id: str) -> bytes:
+        """Compatibility read with its own frozen cap, independent of writer limits."""
+        from runtime.infrastructure.attachment_reader import source_directory, file_identity
+        parts = (thread_id, "attachments", attachment_id)
+        try:
+            with source_directory(self._root, parts) as directory:
+                fd = os.open(attachment_id, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, "rb") as stream:
+                before = file_identity(os.fstat(stream.fileno()))
+                if before[2] > SMALL_READ_BYTES:
+                    raise ValueError("small attachment read exceeds 10 MiB")
+                content = stream.read(SMALL_READ_BYTES + 1)
+                if len(content) != before[2] or file_identity(os.fstat(stream.fileno())) != before:
+                    raise ValueError("small attachment source changed")
+                return content
+        except OSError:
+            raise KeyError("attachment not found") from None
+
+    # Existing genuine small callers retain the bounded compatibility API.
+    read = read_small
 
     def delete(self, thread_id: str, attachment_id: str) -> None:
         path = self.path_for(thread_id, attachment_id)

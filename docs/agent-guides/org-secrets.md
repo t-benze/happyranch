@@ -350,7 +350,13 @@ workflow base64 document carriers are decoded at their native admission boundary
 that schema-defined content is checked without changing canonical bytes/digests.
 Multipart uploads stage at most five 10MiB files in RAM before any disk spool,
 attachment allocation or shared-artifact lookup. Attachment bytes are checked
-regardless of MIME. Retained titles and authored metadata copied into a new
+regardless of MIME. An authorized download of already
+accepted private or shared bytes does not rescan secrets, acquire upload
+admission, rewrite historical metadata or infer expiry/deletion from a later
+secret match. The [attachment reader floor](contracts/threads-and-naming.md#attachment-reader-floor-thr-413-p1)
+streams those reads with bounded identity checks; referencing bytes in a new
+send still requires the existing current-snapshot admission and small-file caps.
+Retained titles and authored metadata copied into a new
 memory/KB index or adapter audit are checked before the compound write.
 Dream completion and memory imports check the retained index and every intermediate
 reflection index, including topic headings and inline compaction, before creating a founder thread or

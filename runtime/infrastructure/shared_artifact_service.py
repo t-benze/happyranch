@@ -134,14 +134,14 @@ class SharedArtifactService:
         before = path.lstat()
         if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
             raise SharedArtifactError(503, 'artifact_usage_unavailable', reason='non_regular_or_alias')
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         digest = hashlib.sha256()
         try:
             opened = os.fstat(fd)
             if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
                 raise SharedArtifactError(503, 'artifact_usage_unavailable', reason='identity_changed')
             with os.fdopen(fd, 'rb', closefd=False) as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                for chunk in iter(lambda: stream.read(64 * 1024), b''):
                     if time.monotonic() >= deadline:
                         raise SharedArtifactError(503,'artifact_usage_unavailable',reason='identity_scan_incomplete')
                     digest.update(chunk)
@@ -642,7 +642,7 @@ class SharedArtifactService:
             with self.db.shared_artifact_transaction() as conn:
                 row = self.lookup(name,generation,conn=conn)
                 expected = row['_filesystem_identity']
-                fd = os.open(self.store.path_for(name),os.O_RDONLY | os.O_NOFOLLOW)
+                fd = os.open(self.store.path_for(name),os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 try:
                     opened = os.fstat(fd)
                     if (opened.st_dev,opened.st_ino,opened.st_size,opened.st_mtime_ns) != (expected['device'],expected['inode'],expected['size_bytes'],expected['mtime_ns']):

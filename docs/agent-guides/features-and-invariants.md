@@ -911,14 +911,35 @@ No init/force/remote/rebase workaround or completion after failed merge.
 True requires all required children and final exact original-branch/HEAD oracle
 AFTER completion: behind ends U; equal stays L=U; local-ahead preserves EXACT L;
 divergence refuses FF. Exit0/any descendant of U alone cannot establish freshness.
-Any incomplete possible mutating attempt retains uncertainty, including failed
-completion after HEAD advances and later no-start/cancel/probe failure. Equal
+Any unclosed possible mutating attempt retains uncertainty, including failed
+completion after HEAD advances and later no-start/cancel/probe failure. A proven
+partial refresh remains false even when its original preparation closes. Equal
 HEAD/branch/porcelain or a settled child never proves no effects. Checkout/config/
 transport stability is cooperative, not a lock; last-window/ABA and transactional
 correspondence of remote observations remain limitations, with no rollback.
-All probes/prechecks/children/final checks and siblings share ONE original30-second
-batch deadline including scan and executor-queue delay; exhausted/unattempted
-siblings stay false. Read-only control output is privately bounded4096B and must
+All probes/prechecks/children/final checks and siblings share ONE original 30-second
+batch deadline including scan and executor-queue delay. Discovery, lease waiting
+and new Git commands stop at 18 seconds, before intent/attempted records. A child
+already admitted is stopped at 20 seconds, retaining ten seconds for the existing
+TERM/KILL, consuming wait and original records. Those ten seconds pay for up to
+2.25 seconds of kill/exit capture, ONE database stall of up to five seconds at any
+command or closing-record step (the in-process lock or SQLite writer lock),
+up to .5 seconds of SQLite admission margin, and 2.25 seconds for remaining records. With
+that single stall and worst legal kill time, original end and closure records
+complete, launch proceeds, and incomplete repositories remain false/stale.
+A stall of ten seconds or more at command end, or any genuinely unproven end,
+still refuses launch. One stall between five and ten seconds, or several stalls,
+may close only with complete original proof; otherwise launch is refused.
+This bound assumes the other record steps fit their stated allowance; it is not
+an OS scheduling guarantee. Final prelaunch validation,
+retained lease validation and evidence lock waits keep the original 30-second
+deadline, so crossing the new-work cutoff after attempted does not veto that
+original launch. Pause, cancel and shutdown checks are unchanged. A proven stop
+closes preparation and permits launch with incomplete repositories false/stale;
+this includes stopping after fetch/merge or before required submodule work.
+Missing end proof or storage stalls exhausting the original deadline still refuse;
+no absent-unit inference, proof reconstruction or automatic relaunch is added.
+Read-only control output is privately bounded4096B and must
 be complete/validated, with lazy object fetching disabled. Child stdout is
 discarded; each mutating child's private stderr retains
 at most4096 bytes plus bounded read scratch, draining/discarding excess while the
@@ -3369,12 +3390,14 @@ Thread-scoped and task attachment downloads use
 The fallback replaces non-ASCII, double quotes, backslashes and ASCII controls
 (including DEL) with underscores; safe extension characters remain. The extended
 value uses `urllib.parse.quote(name, safe="")` with UTF-8. Storage, media types,
-thread buffered/task streaming responses, access/error behavior and upload
-validation remain unchanged. Unicode and quotes are valid display-name characters;
+task streaming responses and upload validation retain their existing behavior;
+private thread reads now use the [P1 streaming reader](contracts/threads-and-naming.md#attachment-reader-floor-thr-413-p1),
+with HEAD/ranges and repeated authority/identity checks. Unicode and quotes are valid display-name characters;
 CR/LF and backslashes are rejected by both name validators. Helper safety for
 otherwise inadmissible names does not grant upload admission or MIME support.
 Focused synthetic checks: `uv run python scripts/verify_attachment_downloads.py`;
-these do not run in lint-only merge CI or start a live daemon.
+these do not run in lint-only merge CI. The explicit `--p1-live` selection uses
+the [disposable P1 HTTP fixture](../operations/local-ci.md#focused-attachment-readers-thr-413-p1).
 
 ### Thread attachment viewer (THR-413 Phase 1)
 

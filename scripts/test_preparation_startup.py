@@ -96,7 +96,7 @@ def seed(org: Any, scratch: Path, *, linked: bool = False) -> tuple[TaskInvocati
     try:
         with patch.object(adapters._RepoPreparationEvidence, 'emit', emit):
             adapters._repo_refresh_batch(workspace, owner, supervisor,
-                time.monotonic()+10, threading.Event(), work)
+                time.monotonic()+adapters._REPO_REFRESH_SECONDS, threading.Event(), work)
     finally:
         for record in work:
             record['lease'].__exit__(None, None, None)
