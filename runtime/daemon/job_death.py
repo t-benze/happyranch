@@ -1,4 +1,4 @@
-"""Non-signalling, fail-closed Linux proof for retained job Stop only."""
+"""Non-signalling, fail-closed Linux proof for shared retained-job settlement."""
 from __future__ import annotations
 
 import json

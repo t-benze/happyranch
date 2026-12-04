@@ -466,8 +466,9 @@ class JobsMixin:
         """Return retained running IDs with unknown liveness; write nothing.
 
         Restart, elapsed time, missing PID/maps and absent native layout do not
-        establish death of a separate process session or its descendants. There
-        is no automatic orphan settlement; explicit Stop may separately prove death.
+        establish death of a separate process session or its descendants. The daemon
+        separately schedules bounded native settlement using the shared Stop owner
+        and unchanged positive death proofs. This inventory remains read-only.
         ``preserve_uncommitted`` remains the native history/hold protection.
         """
         rows = self._conn.execute("SELECT id FROM jobs WHERE status='running'").fetchall()

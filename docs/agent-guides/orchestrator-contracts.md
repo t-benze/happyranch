@@ -4570,8 +4570,9 @@ Graceful shutdown uses the same blocked-job recovery ownership without adding
 a resume mechanism: lifespan teardown stops `TaskQueue` first, so terminal job
 hooks are refused while in-flight jobs are classified and persisted as
 `failed/daemon_shutdown`. The parked task retains its session and Branch 3
-publishes the restart wake; the lifespan blocked-job scan loses to the pending
-item. Resume prompt rendering reads nullable reason/exit detail from the job
+publishes the restart wake when none is pending. The lifespan blocked-job scan
+uses the ordinary enqueue and may add a duplicate hint; the task claim admits
+only one. Resume prompt rendering reads nullable reason/exit detail from the job
 row while preserving the audit payload's existing status-string map.
 
 Branch 1 (in_progress + block_kind IS NULL — a live subprocess killed by the restart):
