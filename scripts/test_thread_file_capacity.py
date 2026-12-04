@@ -1,7 +1,7 @@
 """Standalone A1 real-ledger capacity checks, disposable orgs only.
 
 Run: uv run --frozen python scripts/test_thread_file_capacity.py -v
-No live daemon, retired test suite, or upload lifecycle is exercised.
+No live daemon, retired test suite, or operation service is exercised.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import multiprocessing
 import os
 import signal
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -62,6 +63,7 @@ class CapacityChecks(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="capacity-a1-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.probe_count = 0
         self.capacities = []
         for name in ("alpha", "beta"):
             org = self.root / "orgs" / name
@@ -265,11 +267,9 @@ class CapacityChecks(unittest.TestCase):
         self.error(UploadCode.CONFLICT, self.a.materialize, self.a.db._conn, "tx", allocation)
         self.publish("tx", path)
         self.assertEqual((self.scan(self.a, restart=True).used_bytes, self.a.inventory().reserved_bytes), (5, 95))
-        # Unreceipted growth is indistinguishable from inode reuse. Refuse
-        # instead of discounting another allocation against this reservation.
+        # Count the observed extent and retain the old outstanding allowance.
         path.write_bytes(b"seven!!")
-        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.inventory, restart=True)
-        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.inventory)
+        self.assert_census(95)
         self.publish("tx", path)
         result = self.scan(self.a, restart=True)
         self.assertEqual((result.used_bytes, result.reserved_bytes), (7, 93))
@@ -426,11 +426,7 @@ class CapacityChecks(unittest.TestCase):
 
     def test_reviewer_reused_inode_release(self) -> None:
         path, proof = self.reused_inode()
-        # Completing here may conservatively refuse the ambiguous allocation.
-        try:
-            self.scan_once_to_completion()
-        except UploadError as error:
-            self.assertEqual(error.code, UploadCode.USAGE_UNAVAILABLE)
+        self.assert_census(0)
         self.a.release("old", proof=proof)
         try:
             after = self.a.usage(configuration())
@@ -440,11 +436,6 @@ class CapacityChecks(unittest.TestCase):
         self.assertEqual(path.stat().st_size, 100)
         self.assertGreaterEqual(after.used_bytes, 100,
                                 "release removed another file after inode reuse")
-
-    def scan_once_to_completion(self) -> Any:
-        # Small tree: bounded attempts, allowing a deliberate unsafe-epoch refusal.
-        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.inventory, restart=True)
-        return self.a.inventory()
 
     def test_release_observed_allocation(self) -> None:
         path = self.a.org_root / "threads" / "observed"
@@ -473,16 +464,243 @@ class CapacityChecks(unittest.TestCase):
 
     def test_reused_inode_before_release(self) -> None:
         path, proof = self.reused_inode(reserve_next=True)
-        # Admission cannot discount the new occupant against old usage.
-        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.inventory, restart=True)
-        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.inventory)
-        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.reserve, "new", 100,
-                   configuration(), protocol=False)
+        # Unknown new inode retains its FULL allowance beside observed bytes.
+        self.assert_census(100)
+        replay = self.a.reserve("new", 100, configuration(), protocol=False)
+        self.assertEqual((replay.used_bytes, replay.reserved_bytes), (100, 100))
         # Registering an inode under another active usage also refuses.
         self.error(UploadCode.CONFLICT, self.publish, "new", path, complete=True)
         self.a.release("old", proof=proof)
         self.publish("new", path, complete=True)
         self.assertEqual(self.scan(self.a, restart=True).used_bytes, 100)
+
+    def physical_bytes(self) -> int:
+        """Independent filesystem oracle: one logical extent per physical inode."""
+        files = {}
+        for directory, _, names in os.walk(self.a.org_root / "threads", followlinks=False):
+            for name in names:
+                info = (Path(directory) / name).lstat()
+                self.assertTrue(stat.S_ISREG(info.st_mode))
+                files[(info.st_dev, info.st_ino)] = info.st_size
+        return sum(files.values())
+
+    def assert_census(self, reserved: int, *, exact: bool = True) -> Any:
+        result = self.scan(self.a, restart=True)
+        physical = self.physical_bytes()
+        self.assertGreaterEqual(result.used_bytes, physical)
+        if exact:
+            self.assertEqual(result.used_bytes, physical)
+        self.assertEqual(result.reserved_bytes, reserved)
+        cached = self.a.usage(configuration())
+        self.assertEqual((cached.used_bytes, cached.reserved_bytes),
+                         (result.used_bytes, reserved))
+        # A second admission must work even before another writer's inode receipt.
+        self.probe_count += 1
+        probe = f"census-probe:{self.probe_count}"
+        admitted = self.a.reserve(probe, 1, configuration(), protocol=False)
+        self.assertEqual(admitted.used_bytes, result.used_bytes)
+        self.assertEqual(admitted.reserved_bytes, reserved + 1)
+        self.a.release(probe, proof=self.absent(probe))
+        return result
+
+    def test_publication_rename_and_compensation(self) -> None:
+        path = self.a.org_root / "threads" / ".upload-staging" / "operation" / "ready"
+        self.a.reserve("ready", 100, configuration(), protocol=False)
+        path.parent.mkdir(parents=True)
+        path.touch()
+        self.publish("ready", path)
+        self.a.check_write("ready", configuration())
+        path.write_bytes(b"x" * 40)
+        self.publish("ready", path)
+        self.publish("ready", path, complete=True)
+        self.assert_census(0)
+        target = self.a.org_root / "threads" / "THR-synthetic" / "attachments" / "attachment"
+        target.parent.mkdir(parents=True)
+        inode = path.stat().st_ino
+        for source, destination in ((path, target), (target, path)):
+            source.rename(destination)
+            self.assertEqual(destination.stat().st_ino, inode)
+            self.assert_census(0)
+            self.a.check_write("ready", configuration())
+        # Same extent replay after chmod/fsync needs no signature replacement.
+        path.chmod(0o600)
+        with path.open("rb") as stream:
+            os.fsync(stream.fileno())
+        self.publish("ready", path, complete=True)
+        self.assert_census(0)
+
+    def test_scan_between_running_receipts(self) -> None:
+        path = self.a.org_root / "threads" / "running"
+        self.a.reserve("running", 100, configuration(), protocol=False)
+        path.touch()
+        self.publish("running", path)
+        path.write_bytes(b"first")
+        self.publish("running", path)
+        with path.open("ab") as stream:
+            stream.write(b"mid")
+        self.assert_census(95)  # size 8 will never appear in a receipt
+        self.a.check_write("running", configuration())
+        with path.open("ab") as stream:
+            stream.write(b"++")
+        self.publish("running", path)
+        current = self.a.usage(configuration())
+        self.assertEqual((current.used_bytes, current.reserved_bytes), (10, 90))
+        self.a.check_write("running", configuration())
+        self.assert_census(90)
+        self.publish("running", path, complete=True)
+        self.assert_census(0)
+
+    def test_upload_capacity_lifecycle(self) -> None:
+        self.check_upload_lifecycle("bound")
+
+    def test_cancel_capacity_lifecycle(self) -> None:
+        self.check_upload_lifecycle("cancel")
+
+    def test_held_capacity_lifecycle(self) -> None:
+        self.check_upload_lifecycle("held")
+
+    def check_upload_lifecycle(self, outcome: str) -> None:
+        threads = self.a.org_root / "threads"
+        path = threads / ".upload-staging" / outcome / "part"
+        self.a.reserve(outcome, 100, configuration(), protocol=False)
+        self.assert_census(100)
+        path.parent.mkdir(parents=True)
+        path.touch(mode=0o600)
+        self.assert_census(100)
+        self.publish(outcome, path)
+        self.assert_census(100)
+        count = 0
+        for chunk in (b"abc", b"defgh", b"ijklmnopq"):
+            self.a.check_write(outcome, configuration())
+            with path.open("ab") as stream:
+                stream.write(chunk)
+            self.assert_census(100 - count)
+            count += len(chunk)
+            self.publish(outcome, path)
+            self.assert_census(100 - count)
+        path.chmod(0o600)
+        self.assert_census(100 - count)
+        with path.open("rb") as stream:
+            os.fsync(stream.fileno())
+        self.assert_census(100 - count)
+        if outcome == "bound":
+            self.a.check_write(outcome, configuration())
+            self.publish(outcome, path, complete=True)
+            self.assert_census(0)
+            ready = path.with_name("ready")
+            bound = threads / "THR-synthetic" / "attachments" / outcome
+            bound.parent.mkdir(parents=True, exist_ok=True)
+            for source, destination in ((path, ready), (ready, bound),
+                                        (bound, ready), (ready, bound)):
+                source.rename(destination)
+                self.assert_census(0)
+            path = bound
+        elif outcome == "held":
+            self.a.release(outcome, proof=None)
+            self.assert_census(100 - count)
+            self.error(UploadCode.HELD, self.a.check_write, outcome, configuration())
+        proof = self.absent(outcome)  # synthetic drained/no-reference owner
+        path.unlink()
+        # Until release, absent receipt bytes may conservatively remain.
+        self.assert_census(0 if outcome == "bound" else 100 - count, exact=False)
+        self.a.release(outcome, proof=proof)
+        self.assert_census(0)
+
+    def test_rename_during_inventory(self) -> None:
+        threads = self.a.org_root / "threads"
+        for direction in ("unvisited-to-visited", "visited-to-unvisited"):
+            with self.subTest(direction=direction):
+                a, b = threads / "a", threads / "b"
+                a.mkdir(exist_ok=True)
+                b.mkdir(exist_ok=True)
+                source, target = ((b / "file", a / "file") if direction == "unvisited-to-visited"
+                                  else (a / "file", b / "file"))
+                source.write_bytes(b"x" * 40)
+                # Root, then a; reverse case also observes a/file before moving.
+                steps = 2 if direction == "unvisited-to-visited" else 3
+                for index in range(steps):
+                    self.error(UploadCode.USAGE_UNAVAILABLE, self.a.inventory,
+                               restart=index == 0, batch_entries=1)
+                source.rename(target)
+                for _ in range(32):
+                    try:
+                        result = self.a.inventory(batch_entries=1)
+                    except UploadError as error:
+                        self.assertEqual(error.code, UploadCode.USAGE_UNAVAILABLE)
+                        if json.loads(self.row("@inventory")["cursor_json"])["phase"] == "invalid":
+                            break
+                    else:
+                        self.assertEqual(result.used_bytes, self.physical_bytes())
+                        break
+                else:
+                    self.fail("scan neither completed nor invalidated")
+                self.assert_census(0)
+                target.unlink()
+                self.assert_census(0)
+
+    def test_reused_inode_orderings(self) -> None:
+        for writer in ("configured", "unconfigured", "historical"):
+            for old_state in ("partial", "complete", "held"):
+                for scanned in ("before-unlink", "after-unlink", "after-reuse", "after-release"):
+                    for size in (10, 100):
+                        with self.subTest(writer=writer, old_state=old_state, scanned=scanned, size=size):
+                            case = CapacityChecks("test_limit_and_warning")
+                            case.setUp()
+                            try:
+                                case.check_reuse_ordering(writer, old_state, scanned, size)
+                            finally:
+                                case.doCleanups()
+
+    def check_reuse_ordering(self, writer: str, old_state: str, scanned: str, size: int) -> None:
+        path = self.a.org_root / "threads" / "old"
+        self.a.reserve("old", 100, configuration(), protocol=False)
+        path.write_bytes(b"o" * 40)
+        self.publish("old", path, complete=old_state == "complete")
+        if old_state == "held":
+            self.a.release("old", proof=None)
+        old_reserved = 0 if old_state == "complete" else 60
+        new_reserved = 100 if writer == "configured" else 0
+        if new_reserved:
+            self.a.reserve("new", 100, configuration(), protocol=False)
+        proof, inode = self.absent("old"), path.stat().st_ino
+        if scanned == "before-unlink":
+            self.assert_census(old_reserved + new_reserved)
+        path.unlink()
+        if scanned == "after-unlink":
+            self.assert_census(old_reserved + new_reserved, exact=False)
+        legacy = (self.a.reserve("new", 100, UploadConfiguration(), protocol=False)
+                  if writer == "unconfigured" else None)
+        replacement = path.with_name("replacement")
+        try:
+            for _ in range(512):
+                replacement.write_bytes(b"n" * size)
+                if replacement.stat().st_ino == inode:
+                    break
+                replacement.unlink()
+            else:
+                self.fail("VENUE_NO_REUSE: ordering proof unavailable after 512 allocations")
+        finally:
+            if legacy is not None:
+                self.finish_legacy(legacy)
+        if scanned == "after-reuse":
+            counted = self.assert_census(old_reserved + new_reserved, exact=size >= 40)
+            self.assertEqual(counted.used_bytes, max(40, size))
+        if new_reserved:
+            # Neither partial nor terminal/held old allocations can share custody.
+            self.error(UploadCode.CONFLICT, self.publish, "new", replacement, complete=True)
+        self.a.release("old", proof=proof)
+        if scanned == "after-reuse":
+            try:
+                current = self.a.usage(configuration())
+            except UploadError as error:
+                self.assertEqual(error.code, UploadCode.USAGE_UNAVAILABLE)
+            else:
+                self.assertGreaterEqual(current.used_bytes, self.physical_bytes())
+        if scanned == "after-release":
+            self.assert_census(new_reserved)
+        if new_reserved:
+            self.publish("new", replacement, complete=True)
+        self.assert_census(0)
 
     def test_legacy_custody_crash(self) -> None:
         ctx = multiprocessing.get_context("spawn")

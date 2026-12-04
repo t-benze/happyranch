@@ -125,8 +125,7 @@ capacity.check_write(usage_id: str, configuration: UploadConfiguration) -> None
 capacity.usage(configuration: UploadConfiguration) -> CapacityResult
 capacity.inventory(*, restart: bool = False, batch_entries: int = 256) -> CapacityResult
 FileAllocation.from_stat(info: os.stat_result) -> FileAllocation
-FileAllocation(device: int, inode: int, size_bytes: int, allocated_bytes: int,
-               signature: tuple[int, ...] | None = None)
+FileAllocation(device: int, inode: int, size_bytes: int, allocated_bytes: int)
 AbsenceProof(usage_id: str, device: int | None, inode: int | None,
              materialized_bytes: int, all_paths_absent: bool,
              no_writer: bool, no_references: bool)
@@ -173,6 +172,23 @@ cannot discount more blocks than actually allocated. Duplicate identity across
 active usage IDs refuses. A prior exact receipt is a no-op even after later
 receipts; a changed receipt at the same cumulative count/completion flag refuses.
 A caller rollback leaves the preexisting durable reservation counted.
+
+**A2 configured order:** reserve/COMMIT, create, zero-byte fstat receipt, then
+check_write before each chunk, completed cumulative fstat receipt after each
+write, check_write at finalize, final write/hash/fsync and complete=True receipt.
+Staging-to-Ready, Ready-to-bound and compensating same-filesystem renames need
+**no capacity call or replacement receipt**, including a crash before the next
+metadata COMMIT. Chmod and fsync likewise need no capacity receipt. A2/P5 still
+own staging identity, custody, reference and publication transaction checks;
+capacity grants none of those. P5 configured publication uses the caller-owned
+fenced transaction above; it may replay the same final extent receipt, without
+reopening a completed allocation. Further append is allowed only while active,
+within the reservation, with the same check_write/cumulative-receipt order.
+For cancel, failed cleanup or deletion: drain the writer, prove no references,
+unlink every owned name, then release the exact usage with AbsenceProof; uncertain
+proof holds all remaining counters. After any collision-induced invalidation,
+restart inventory before new admission. Settle an old inode owner before
+publishing a new allocation on reused numbers.
 
 Reserve keys are opaque permanent writer IDs (not filenames/credentials), at
 most 200 characters, excluding `@` and `scan:` prefixes. For protocol Begin, A2
@@ -290,15 +306,21 @@ changed, exhausted or concurrent-writer-invalidated epochs require explicit
 advance a generation and fail the scan's final CAS. The walk never moves,
 deletes or migrates bytes. Metadata checkpoints alone use short DB transactions.
 
-Inventory/receipt identities form a union only when the full observed stat
-signature (device/inode/mode/link count/size/mtime_ns/ctime_ns) matches one of
-that allocation's recorded cumulative receipts, not device/inode alone.
-`FileAllocation.from_stat` carries that signature; hand-built receipts without
-it cannot prove a union. Unreceipted growth is ambiguous with inode reuse and
-refuses accounting until a cumulative receipt is published and a fresh scan
-can complete. No outstanding reservation is discounted on that ambiguity.
-A fresh epoch with an active reservation
-whose inode is still unknown refuses rather than guessing an association.
+Inventory and unreleased receipts count one maximum logical extent per
+device/inode: `max(observed, materialized, held)`. Outstanding reservation bytes
+are added **separately** and are never discounted by an observation, including
+one from a reused inode. Only one physical file can occupy those numbers at a
+time; a second unreleased reservation cannot materialize that inode. An old
+absent allocation may overcount a smaller new occupant until proven release.
+Release never deletes observations and invalidates colliding epochs. Therefore
+rename, compensating rename, chmod, fsync and a scan between cumulative receipts
+do not require matching receipt signatures or block later admission. Before the
+create receipt, inventory counts any observed file independently and retains
+the full unknown-inode reservation; temporary overcount is safe, and the zero
+receipt associates the inode. Scan-time full stat/path verification, generation
+checks, root binding and writer custody remain required; a rename **during** a
+scan may invalidate it, after which a fresh scan counts once. This does not make
+an unsafe or incomplete inventory usable.
 Additional conservative bounds: 16 MiB serialized pending cursor, 1,000 runtime
 org entries per filesystem probe and 1,000 cumulative materialization receipts
 per usage ID. Exhaustion refuses; there is no silent zero/fallback. Integer

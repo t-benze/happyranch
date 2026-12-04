@@ -405,10 +405,16 @@ A1 epochs bind to the observed `threads/` device/inode and revalidate that
 identity at reserve (including replay), usage, check_write, scan resume and
 completion. Directory mtime/link count are not bindings; normal additions do
 not replace the root. Other manual changes within the same tree between scans
-are outside this repair. Inventory merges an allocation only on an exact full
-stat signature present in that usage's materialization receipts; inode numbers
-alone can be reused. Unreceipted growth/ambiguous reuse refuses rather than
-discounting an unrelated file. Release zeros only its own reservation; an
+are outside this repair. Inventory and unreleased allocations use the maximum
+observed/materialized/held extent per device/inode, adding outstanding reserved
+bytes separately. One physical file occupies an inode at a time; reuse may
+conservatively retain old bytes but never discounts a new observation or intent.
+Before the create receipt, observed bytes and the full unknown-inode reservation
+are counted separately. Receipt signatures are not required: same-filesystem
+Ready/bind/compensating renames, chmod and fsync need no capacity call, and scans
+between cumulative receipts remain usable. Scan-time path/stat and generation
+checks still invalidate a changed traversal; restart then counts once.
+Release zeros only its own reservation; an
 observation sharing its inode invalidates the epoch for a fresh scan instead of
 being deleted. A2 drains the writer and references, unlinks every owned name,
 releases the old allocation, then publishes a replacement allocation; an

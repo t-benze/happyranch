@@ -179,14 +179,12 @@ class FileAllocation:
     inode: int
     size_bytes: int
     allocated_bytes: int
-    signature: tuple[int, ...] | None = None
 
     @classmethod
     def from_stat(cls, info: os.stat_result) -> FileAllocation:
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise UploadError(UploadCode.USAGE_UNAVAILABLE)
-        return cls(info.st_dev, info.st_ino, info.st_size, info.st_blocks * 512,
-                   tuple(_signature(info)))
+        return cls(info.st_dev, info.st_ino, info.st_size, info.st_blocks * 512)
 
 
 @dataclass(frozen=True)
@@ -366,33 +364,26 @@ class ThreadFileCapacity:
         if not inventory["complete"]:
             raise UploadError(UploadCode.USAGE_UNAVAILABLE)
         self._validate_epoch(json.loads(inventory["cursor_json"]), writers)
-        # Inventory and receipts describe the SAME physical object, never two
-        # copies. Ambiguous observations never discount outstanding intent.
+        # At most one physical file occupies a device/inode. Receipts may refer
+        # to an older occupant, so retain the larger extent. Outstanding intent
+        # is ALWAYS added separately, never discounted by this union. Release
+        # preserves observations and invalidates any colliding epoch.
         epoch = inventory["epoch"]
-        objects = {(device, inode): (size, json.loads(identity)["signature"])
-                   for device, inode, size, identity in conn.execute(
-            "SELECT device,inode,materialized_bytes,identity_json FROM thread_file_usage_v1 "
+        objects = {(device, inode): size for device, inode, size in conn.execute(
+            "SELECT device,inode,materialized_bytes FROM thread_file_usage_v1 "
             "WHERE kind='object' AND epoch=?", (epoch,))}
         unknown = reserved = 0
-        for device, inode, materialized, held, outstanding, history_raw in conn.execute(
-                "SELECT device,inode,materialized_bytes,held_bytes,reserved_bytes,materializations_json "
+        for device, inode, materialized, held, outstanding in conn.execute(
+                "SELECT device,inode,materialized_bytes,held_bytes,reserved_bytes "
                 "FROM thread_file_usage_v1 WHERE kind='reservation' AND released=0"):
             used = max(materialized, held)
+            reserved += outstanding
             if device is None or inode is None:
                 unknown += used
-                reserved += outstanding
             else:
                 key = (device, inode)
-                observed, signature = objects.get(key, (0, None))
-                if signature is not None:
-                    # Inode numbers are reusable. Only an exact stat observation
-                    # also present in this allocation's receipts proves a union.
-                    histories = json.loads(history_raw).values()
-                    if not any(json.loads(raw)[0].get("signature") == signature for raw in histories):
-                        raise UploadError(UploadCode.USAGE_UNAVAILABLE)
-                reserved += outstanding
-                objects[key] = (max(observed, used), signature)
-        return unknown + sum(size for size, _ in objects.values()), reserved
+                objects[key] = max(objects.get(key, 0), used)
+        return unknown + sum(objects.values()), reserved
 
     def _disk(self, conn: sqlite3.Connection, floor: int, incoming: int = 0,
               incoming_inodes: int = 0) -> None:
@@ -531,11 +522,6 @@ class ThreadFileCapacity:
             raise UploadError(UploadCode.INVALID_REQUEST)
         for value in (allocation.device, allocation.inode, allocation.size_bytes, allocation.allocated_bytes):
             _integer(value)
-        if allocation.signature is not None:
-            if (len(allocation.signature) != 7
-                    or list(allocation.signature[:2]) != [allocation.device, allocation.inode]
-                    or allocation.signature[4] != allocation.size_bytes):
-                raise UploadError(UploadCode.INVALID_REQUEST)
         row = self._row(conn, usage_id)
         receipt = _json([asdict(allocation), complete])
         history = json.loads(row["materializations_json"])
@@ -747,15 +733,8 @@ class ThreadFileCapacity:
             conn.execute("UPDATE thread_file_usage_v1 SET cursor_json=?,complete=? WHERE usage_id='@inventory'",
                          (_json(state), int(state["phase"] == "complete")))
             if state["phase"] == "complete":
-                # An unreceipted writer inode cannot be distinguished from an old
-                # file: do not publish a potentially double-counted epoch.
-                unknown = conn.execute("SELECT 1 FROM thread_file_usage_v1 WHERE kind='reservation' "
-                                       "AND released=0 AND inode IS NULL LIMIT 1").fetchone()
-                if unknown:
-                    conn.execute("UPDATE thread_file_usage_v1 SET complete=0 WHERE usage_id='@inventory'")
-                    state["phase"] = "invalid"
-                    conn.execute("UPDATE thread_file_usage_v1 SET cursor_json=? WHERE usage_id='@inventory'", (_json(state),))
-                else:
-                    used, reserved = self._idle_totals(conn, writers)
-                    return CapacityResult(True, used_bytes=used, reserved_bytes=reserved)
+                # Unknown writer inodes keep their full outstanding allowance;
+                # any observed extent is counted independently until receipt.
+                used, reserved = self._idle_totals(conn, writers)
+                return CapacityResult(True, used_bytes=used, reserved_bytes=reserved)
         raise UploadError(UploadCode.USAGE_UNAVAILABLE)
