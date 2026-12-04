@@ -369,5 +369,21 @@ native-ledger exhaustion returns `call_budget_exhausted` with the database and
 proofs unchanged. This is an existing native limit. Its 32,768-step / 16 MiB
 ledger is cumulative over the start batch and this run's earlier controls,
 reasons and supplements. A short reason alone does not guarantee room after
-that history has grown. The per-run allowance and pristine hold remain unshipped;
-all existing meter/reservation constants and the run limit stay unchanged.
+that history has grown on the compatibility path. Eligible pending-layout
+growth now leaves covered-cancel room in both the main and native ledgers.
+The pristine queue hold is the next stage; all existing meter/reservation
+constants and the run limit stay unchanged.
+
+
+PR2 allowance uses the same cancellation selection as every run writer and
+cancel, excluding attributed shared-journal bytes, work, rows and SQL. Running
+reserves hold plus cancel, Held reserves cancel. Start refuses the batch whole;
+Held controls refuse without append and shorter text may fit. Acceptance uses
+a savepoint for its exact candidate, discards candidate state and journal copies,
+and writes Held plus wake only on allowance arithmetic. Proof ingress, cancel,
+source delivery and consumption are never allowance-gated. The unchanged native
+discriminator's cumulative ledger reserves the covered cancel command and only
+future callback/control rows. Code-owned selected-layout reference acquisition
+uses a separate finite ledger on the same deadline for new layouts only; actual
+schema, comparison and native ABI checks retain the caller's meter and old-layout
+charging is byte-identical. No schema comparison is cached.

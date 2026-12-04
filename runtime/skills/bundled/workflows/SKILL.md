@@ -225,8 +225,9 @@ The parser limit remains 16,384 characters. A longer reason works when it fits;
 `call_budget_exhausted` refuses it whole, changes nothing and keeps every proof.
 The native check has one cumulative 32,768-step / 16 MiB ledger for the run's
 start batch and earlier controls, including reasons and supplements. Earlier
-growth and the other documented refusal causes can still refuse a short cancel;
-the per-run allowance is not yet delivered. Do not change a limit or proof.
+growth is bounded by the eligible per-run allowance. Shared journals, deadlines,
+invalid history and authority may still refuse a short cancel whole. Do not
+change a limit or proof.
 
 Cancel fences future work; it does not undo edits or external effects. A queued,
 never-launched step may close immediately. A launched cancellation remains
@@ -309,8 +310,8 @@ positive and negative copies before every mutation. Every reference still
 checks its own current native identity, ancestry, receipts and closure; callers
 without an elected meter keep independent reads. Large journals can refuse a
 cancel whole and unknown entries may keep it refused; original proofs survive.
-Flat source questions are delivered on the eligible pending layout. History
-allowance and cap removal remain separate work. No live migration, deployment
+Flat source questions and the per-run history allowance are delivered on the
+eligible pending layout. Cap removal remains PR3 work. No live migration, deployment
 or restart authority follows from this source delivery.
 
 Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.
@@ -406,3 +407,12 @@ wait set, membership and page custody still refuse damage. The prompt names each
 in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
 PR3 audit. Delivery/consumption/receipt already validate exact page keys;
 source-outer publication now validates only its original proof and membership.
+
+
+A start or Held retry/rebrief/reassign that would leave too little history room
+is refused whole with `history_allowance_exhausted`. No run is finished by that
+refusal; shorter recovery text may fit. At acceptance the same arithmetic holds
+the run and wakes its initiator in one transaction, keeping the original native
+callback. Proof recording, cancellation and source notification receipt or
+consumption never check this allowance. Keep the run Held or cancel it when no
+fitting continuation remains. Compatibility layouts retain their prior behavior.

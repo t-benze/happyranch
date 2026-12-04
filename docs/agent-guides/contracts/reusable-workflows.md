@@ -31,9 +31,9 @@ existing native read ledger has room; exhaustion refuses the whole cancel with
 `call_budget_exhausted`, changes nothing and preserves every proof. The native
 32,768-step / 16 MiB ledger is cumulative over the original start batch and
 this run's earlier result-owned controls, reasons and supplements. This is an
-existing limit, not a new parser restriction. The per-run allowance is not yet
-delivered, so a short reason alone is no guarantee against earlier growth or
-the other documented refusal causes.
+existing limit, not a new parser restriction. The eligible per-run allowance
+leaves covered-cancel room against run-owned growth. The shared journal, clock,
+invalid history and authority can still refuse a cancel whole.
 
 On positively recognized owner-indexed F+Coding schema2/ownership2 storage,
 pure engine-2 cancellation and its original-owner tail use the same targeted
@@ -174,8 +174,8 @@ complete/retained readers keep their original accounting. Shared acquisition
 preserves type/length gates for every native control cell. A large journal can
 still refuse a cancel whole, with proofs and all rows preserved; only original
 clean closure can make that retry fit, and unknown entries may prevent it forever.
-Flat source questions are delivered on the eligible pending layout; the
-per-run history allowance and cap removal remain separate stages. No budget or reservation
+Flat source questions and the per-run history allowance are delivered on the
+eligible pending layout. Cap removal remains PR3. No budget or reservation
 constant changes; run-owned writers retain the org-wide reservation until PR3.
 The explicit [offline operator migration](../../operations/workflow-pending-layout.md)
 checks without writing by default. Apply creates only the literal suffix and
@@ -3732,3 +3732,38 @@ wait set, membership and page custody still refuse damage. The prompt names each
 in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
 PR3 audit. Delivery/consumption/receipt already validate exact page keys;
 source-outer publication now validates only its original proof and membership.
+
+
+### PR2 per-run history allowance
+
+Only new-layout engine-2 run-owned growth checks its authenticated cancellation
+read set against a fresh finite meter. Start checks each run separately and
+refuses a failing batch whole. Acceptance tries the exact proposed transition
+under a savepoint; only `history_allowance_exhausted` rolls it back and writes
+one Held event and source wake instead. Abandoned outputs, counters, tasks,
+outbox rows and journal copies do not survive. Other refusals keep their
+existing rollback and cause. Held retry/rebrief/reassign refuse whole with
+that cause and may succeed with shorter text; the run is not finished.
+
+Running growth leaves room for one hold and one covered cancel; a hold leaves
+cancel room. Proof ingress and cancel never check the allowance. Source delivery,
+consumption and receipts are outside it. Shared root-journal charges are excluded
+from all four own-history counters, with their existing refusal behavior kept.
+The org-wide cancellation sum is unchanged and remains PR3 work.
+
+The unchanged cancel room is 16 MiB + 128 identity copies, 4097 work (including
+the reservation step), 32 rows and 65536 SQL steps. Separate hold room is
+128 × 48 KiB event + 64 × 16 KiB inbox + 48 × 16 KiB closure + 64 KiB containers
++ 128 identity copies; 4096 work, 32 rows, 65536 SQL steps. It is never added
+to the org-wide sum. The narrower native 16 MiB/32768-work ledger also leaves
+room for a 128-character key and 512-character cancel reason, measured by the
+unchanged discriminator, plus only still-future native rows. Each new row adds
+its acquisition and metadata steps and page traversal; an already-arrived
+callback is not reserved again. Six JSON bytes per reason character cover
+escaped storage. All existing constants, parser and run limits stay unchanged.
+
+On the new layout, selected-layout validation builds its code-owned in-memory
+reference under a separate ordinary finite meter with the caller's deadline.
+Actual org schema, exact comparison and native contract remain caller-charged;
+comparison runs every call, with no cache. This provides about 5 MB more usable
+caller room. Old-layout selected validation keeps its original charging exactly.

@@ -102,7 +102,10 @@ def _selected_layout(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str,
     pending = bool({row[1] for row in actual[0]} & SEQUENTIAL_PENDING_OBJECTS)
     expected = sqlite3.connect(':memory:')
     try:
-        with _sql_budget(expected, budget):
+        # Only the code-owned reference gets a separate finite ledger.
+        # Org schema, comparison and native contract stay on the caller.
+        reference_budget = _ReadBudget(deadline=budget.deadline) if pending else budget
+        with _sql_budget(expected, reference_budget):
             _execute_ddl(expected, sequential_ddl(schema_version))
             expected.execute(sequential_ownership_ddl(schema_version))
             expected.execute(sequential_binding_view_ddl(document, coding_extension=coding, schema_version=schema_version))
@@ -111,7 +114,7 @@ def _selected_layout(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str,
                 expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
                 expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
                 _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
-            reference = _selected_structure(expected, budget)[0]
+            reference = _selected_structure(expected, reference_budget)[0]
             budget.work(sum(len(part) for part in actual) + sum(len(part) for part in reference))
             _require(actual == reference, 'selected_layout_mismatch')
     finally:

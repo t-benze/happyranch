@@ -173,7 +173,7 @@ pr2_layout_case = None
 pr2_run_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-run='):
     pr2_run_case = sys.argv[1].split('=', 1)[1]
-    assert pr2_run_case in ('damage', 'damage-core', 'control-damage', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids', 'source-unfinished', 'source-questions', 'source-damage', 'source-payload-cancel', 'unit-costs', 'admission-shared-batch', 'admission-distinct-batch', 'admission-shared-successive', 'admission-distinct-successive')
+    assert pr2_run_case in ('damage', 'damage-core', 'control-damage', 'allowance-covered-boundary', 'allowance-layout', 'allowance-start-stop', 'allowance-start-boundary', 'allowance-native', 'allowance-native-limit', 'allowance-room', 'allowance-start', 'allowance-accept', 'allowance-controls', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids', 'source-unfinished', 'source-questions', 'source-damage', 'source-payload-cancel', 'unit-costs', 'admission-shared-batch', 'admission-distinct-batch', 'admission-shared-successive', 'admission-distinct-successive')
     if pr2_run_case == 'choice':
         s7a_case = 'read_set_choice'
     else:
@@ -2215,7 +2215,7 @@ if sys.argv[1:] in ([], ['--assignments']):
             terminal_conditions=dict(done=dict(output='final_output')))
 
     @contextmanager
-    def s3_fixture(*, defaults=None, definition=None, slug='scratch', packaged=False, released=False, layout='J'):
+    def s3_fixture(*, defaults=None, definition=None, slug='scratch', packaged=False, released=False, layout='J', maximum_identities=False):
         with tempfile.TemporaryDirectory(prefix='s3-assignment-') as scratch:
             home = Path(scratch).resolve()
             runtime = RuntimeDir.init(home / 'runtime')
@@ -2223,13 +2223,20 @@ if sys.argv[1:] in ([], ['--assignments']):
             _seed_skeleton(root, from_example=None)
             (root / 'org/config.yaml').write_text('reviewer_agents: []\n')
             (root / 'org/teams.yaml').write_text('teams:\n  engineering:\n    manager: s3_manager\n    workers: [s3_author, s3_alt, s3_review]\n  other:\n    manager: s3_other_manager\n    workers: [s3_other]\n')
+            aliases = {name: name.ljust(64, 'x') for name in ('s3_manager', 's3_author', 's3_alt', 's3_review', 's3_other_manager', 's3_other')} if maximum_identities else {}
+            if aliases:
+                teams = root / 'org/teams.yaml'
+                text = teams.read_text()
+                import re
+                text = re.sub(r's3_(?:other_manager|manager|author|review|other|alt)\b', lambda match: aliases[match[0]], text)
+                teams.write_text(text)
             agents = {}
             for name in ('s3_manager', 's3_author', 's3_alt', 's3_review', 's3_other_manager', 's3_other'):
-                agents[name] = AgentDef(name=name, team='other' if name.startswith('s3_other') else 'engineering',
+                agents[name] = AgentDef(name=aliases.get(name, name), team='other' if name.startswith('s3_other') else 'engineering',
                     role='manager' if name.endswith('manager') else 'worker', executor='codex', model='target-model',
                     reasoning_effort='high', allow_rules=(), repos={}, enrolled_by=None, enrolled_at_task=None,
                     enrolled_at=None, system_prompt='Private no-launch assignment proof')
-                (root / 'org/agents' / (name + '.md')).write_text(render_agent_text(agents[name]))
+                (root / 'org/agents' / (agents[name].name + '.md')).write_text(render_agent_text(agents[name]))
             with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
                 if layout in ('F', 'F-unindexed'):
                     from scripts.workflow_terminal_source_cases import initialize_f_coding
@@ -2245,8 +2252,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                     org._profile_coordinator = org.workflow_authority._profile_coordinator = coordinator
                     coordinator.reconcile_startup()
                     db, conn = org.db, org.db._conn
-                    source = TaskRecord(id='s3-source', assigned_agent='s3_manager', team='engineering',
-                        task_type='task', status='in_progress', current_session_id='s3-source-session',
+                    source = TaskRecord(id='s3-source'.ljust(128, 'x') if maximum_identities else 's3-source', assigned_agent=aliases.get('s3_manager', 's3_manager'), team='engineering',
+                        task_type='task', status='in_progress', current_session_id='s3-source-session'.ljust(128, 'x') if maximum_identities else 's3-source-session',
                         brief='Private source', model_override='initiator-model', reasoning_effort_override='low', override_source='manager')
                     db.insert_task(source)
                     if released:
@@ -2277,6 +2284,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                     command = dict(format='workflow-sequential-start@2', operation_key='s3-start', definition=pin.model_dump(mode='json'),
                         settings=dict(generation=1, snapshot_digest=assignment_digest(saved)), request='Private assignment goal', inputs=[],
                         role_overrides=s3_role_inputs(dict(compiled.definition.roles)), step_overrides=[], lower_limits=compiled.definition.limits.model_dump(mode='json', exclude_unset=True))
+                    for role in command['role_overrides']:
+                        role['principal'] = aliases.get(role['principal'], role['principal'])
                     setting = dict(conn.execute("SELECT * FROM workflow_seq_settings WHERE id='s3-settings'").fetchone())
                     claim = RetryClaim.from_task(source, result_row_id=result)
                     def admit(value, *, task_suffix=''):
@@ -2549,6 +2558,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     def s4closed(f, visit_id, *, summary=None, terminal='timeout', positive=True, native_status=None, classification=None, preserve_session=False, callback_status='completed'):
         visit = s4row(f, 'workflow_seq_visits', visit_id)
         sid = visit['session_id'] if preserve_session else 'private-session-' + str(visit['ordinal'])
+        if getattr(f, 'maximum_identities', False):
+            sid = sid.ljust(128, 'x')
         f.conn.execute("UPDATE workflow_seq_visits SET session_id=?,state='running' WHERE id=?", (sid, visit_id))
         f.conn.execute("UPDATE tasks SET current_session_id=?,status=?,completed_at=? WHERE id=?",
             (sid, native_status or ('completed' if summary is not None else 'failed'), '2026-11-19T00:00:00+00:00', visit['task_id']))
@@ -4232,7 +4243,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             action='continue_same_root', confidence=0.5, uncertainty_codes=[])
 
     @contextmanager
-    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J'):
+    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False):
         definition = s3_definition()
         if recoveries:
             definition['limits']['max_recoveries'] = recoveries
@@ -4242,8 +4253,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         definition['nodes'][0]['outcomes']['reject'] = dict(action='fail', code='declared_failure')
         definition['nodes'][0]['outcomes']['pause'] = dict(action='hold', owner='initiator', remedy='no_automatic_retry')
         definition['terminal_conditions']['early'] = dict(output='develop_output')
-        with s3_fixture(definition=definition, packaged=packaged, layout=layout) as f:
-            parent = TaskRecord(id='s5-parent', assigned_agent='s3_manager', team='engineering',
+        with s3_fixture(definition=definition, packaged=packaged, layout=layout, maximum_identities=maximum_identities) as f:
+            f.maximum_identities = maximum_identities
+            parent = TaskRecord(id='s5-parent'.ljust(128, 'x') if maximum_identities else 's5-parent', assigned_agent=f.source.assigned_agent, team='engineering',
                 task_type='task', status='in_progress', block_kind='delegated', brief='Wider goal')
             f.db.insert_task(parent)
             f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', (parent.id, f.source.id))

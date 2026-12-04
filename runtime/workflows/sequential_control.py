@@ -401,9 +401,21 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
         run_ids=run_ids, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
         run_write=bool(run_ids))
     if reserve_cancellation:
+        from runtime.workflows.sequential_history_allowance import fresh_capacity, own_counters, require_room
+        own = own_counters(selected.budget)
+        capacity = fresh_capacity()
         headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
             metadata=selected.metadata, budget=selected.budget)
         _reserve_generic_cancellation(headroom, selected.budget)
+        # Keep org H unchanged; only allowance arithmetic can choose Held.
+        if selected.run_owned and len(run_ids) == 1:
+            require_room(selected.data, own, capacity, native=getattr(selected.budget, '_native_usage', None))
+        elif selected.run_owned:
+            for key in run_ids:
+                single = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
+                    run_ids=frozenset((key,)), run_write=True)
+                require_room(single.data, own_counters(single.budget), fresh_capacity(),
+                    native=getattr(single.budget, '_native_usage', None))
 
 
 def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str,

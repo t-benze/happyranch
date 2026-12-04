@@ -157,7 +157,7 @@ def _control(ns: dict[str, Any], f: Any, action: str) -> None:
             '2026-12-03T00:00:00+00:00')).lastrowid
     f.conn.commit()
     f.actor = RetryClaim.from_task(f.db.get_task(f.source.id), result_row_id=result)
-    ns['s4apply'](f, command, task_id='damage-retry-' + f.ids.run_id)
+    ns['s4apply'](f, command, task_id='damage-retry-' + f.ids.run_id + '-' + str(command['expected_cas']))
 
 
 def _refuse_member_cancel(ns: dict[str, Any], f: Any, index: int) -> None:
@@ -915,7 +915,10 @@ def _source_forty(ns: dict[str, Any]) -> None:
 
 
 def run_write_cases(ns: dict[str, Any], selected: str) -> None:
-    if selected.startswith('admission-'):
+    if selected.startswith('allowance-'):
+        from scripts.workflow_history_allowance_cases import run_allowance_cases
+        run_allowance_cases(ns, selected)
+    elif selected.startswith('admission-'):
         _admission_bounds(ns, selected)
     elif selected == 'control-damage':
         _control_damage(ns)

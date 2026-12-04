@@ -159,6 +159,8 @@ def _batch(ns: dict[str, Any], f: Any, tag: str, *, count: int = 1) -> Any:
     from runtime.workflows.sequential_start import prepare_generic_batch, admit_batch_uncommitted
     from runtime.infrastructure.db.tasks import RetryClaim
     sid = 'baseline-source-session-' + tag
+    if getattr(f, 'maximum_identities', False):
+        sid = sid.ljust(128, 'x')
     ns['s5newsession'](f, sid)
     # Match S5's reachable later-session admission fixture: the native session
     # owns a fresh decision and is no longer blocked on the preceding decision.

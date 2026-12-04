@@ -333,10 +333,13 @@ def generic_closed_visit(conn: sqlite3.Connection, *, run: dict, visit: dict, bu
 
 def generic_hold_cause(conn: sqlite3.Connection, *, run: dict, visit: dict, compiled: object,
                        budget: _ReadBudget, unavailable: bool = False, launch_refused: bool = False,
-                       saved_cause: str | None = None) -> tuple[str, dict]:
+                       saved_cause: str | None = None, allowance_exhausted: bool = False) -> tuple[str, dict]:
     from runtime.platform.session_backend import TerminalReason
     from runtime.workflows.sequential_definition import SequentialContractError, parse_generic_callback
     proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget)
+    if allowance_exhausted or saved_cause == 'history_allowance_exhausted':
+        _require(not unavailable and not launch_refused and proof['kind'] == 'settled', 'hold_allowance_unsettled')
+        return 'history_allowance_exhausted', proof
     if launch_refused:
         from runtime.workflows.sequential_launch_refusals import refusal_proof
         _require(not unavailable and proof['kind'] == 'never_launched', 'launch_refusal_owner_conflict')
@@ -404,7 +407,8 @@ def _specific_generic_hold_cause(conn: sqlite3.Connection, *, run: dict, visit: 
 
 def hold_generic_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str, run_id: str,
                               visit_id: str, expected_cas: int, compiled: object,
-                              authority: object, capture: object, unavailable: bool = False, launch_refused: bool = False) -> str:
+                              authority: object, capture: object, unavailable: bool = False, launch_refused: bool = False,
+                              allowance_exhausted: bool = False) -> str:
     """Persist Held without a synthetic result or successor. Consumer is unmounted."""
     from runtime.workflows.authority import generic_assignment_authority
     from runtime.workflows.sequential_assignments import recheck_launch_assignment, selection_agent
@@ -435,7 +439,8 @@ def hold_generic_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: 
             _require(not eligible or target['status'] != 'active' or not target['executor']
                 or recheck_launch_assignment(value, selection_agent(target)) is not None, 'assignee_available')
         cause, proof = generic_hold_cause(conn, run=run, visit=visit, compiled=compiled,
-                                         budget=budget, unavailable=unavailable, launch_refused=launch_refused)
+                                         budget=budget, unavailable=unavailable, launch_refused=launch_refused,
+                                         allowance_exhausted=allowance_exhausted)
         event_id = _append_event(conn, run, kind='held', operation_key='hold-' + visit_id,
             payload=dict(visit_id=visit_id, node=visit['node_id'], cause=cause, closure=proof), budget=budget,
             resulting_state='held',

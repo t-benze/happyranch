@@ -1441,6 +1441,32 @@ class SequentialDispatcher:
 
     @command_scope()
     def _accept_generic_uncommitted(self, conn: sqlite3.Connection, *, run_id: str, visit_id: str, capture: Any) -> str | None:
+        """Only the allowance arithmetic may replace a proposed advance by Held."""
+        from runtime.workflows.sequential_history_allowance import HistoryAllowanceExhausted
+        from runtime.infrastructure.task_pause_journal import invalidate_journal
+        from runtime.workflows.sequential_initiator import hold_and_wake_uncommitted
+        conn.execute('SAVEPOINT workflow_history_growth')
+        try:
+            result = self._accept_generic_candidate(conn, run_id=run_id, visit_id=visit_id, capture=capture)
+        except HistoryAllowanceExhausted:
+            conn.execute('ROLLBACK TO workflow_history_growth')
+            invalidate_journal(conn)
+            # All candidate rows and local callback caches are discarded. There
+            # were no queue/publication/owner effects in the uncommitted branch.
+            task = conn.execute('SELECT task_id FROM workflow_seq_visits WHERE id=?', (visit_id,)).fetchone()
+            run, visit, compiled = self._entry(conn, task[0])
+            hold_and_wake_uncommitted(conn, self.org.db, org_slug=self.org.slug,
+                run_id=run_id, visit_id=visit_id, expected_cas=run['cas'], compiled=compiled,
+                authority=self.org.workflow_authority, capture=capture, allowance_exhausted=True)
+            conn.execute('RELEASE workflow_history_growth')
+            return None
+        except BaseException:
+            conn.execute('RELEASE workflow_history_growth')
+            raise
+        conn.execute('RELEASE workflow_history_growth')
+        return result
+
+    def _accept_generic_candidate(self, conn: sqlite3.Connection, *, run_id: str, visit_id: str, capture: Any) -> str | None:
         """Native closure -> bounded generic composition -> one persisted result transition."""
         from runtime.workflows.sequential_business_hold import generic_closed_visit
         from runtime.workflows.sequential_initiator import hold_and_wake_uncommitted as hold_generic_uncommitted

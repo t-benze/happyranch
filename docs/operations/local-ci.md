@@ -6001,3 +6001,16 @@ exhausts the unchanged complete-reader allowance. Membership damage and native
 row drift roll back; a point stop refuses a live foreign child. Replay preserves
 the original unknown journal and proofs. Completion-audit exhaustion retains its
 causal meter for both complete and absence-reader callers.
+
+
+PR2 Stage2C uses focused `--pr2-run=allowance-layout`, `allowance-start`,
+`allowance-start-boundary`, `allowance-start-stop`, `allowance-accept`,
+`allowance-controls`, `allowance-native`, `allowance-native-limit` and
+`allowance-room` selectors in the existing private synthetic schema venue,
+with WORKFLOW_SCHEMA_PYTHON=3.14. The layout case takes PR2_OLD_READER_ROOT
+pointing at an unchanged main archive to compare classic charging. It proves
+missing/wrong/extra layout refusal and genuine finite reference exhaustion.
+The small-meter cases change only test-side fresh allowance capacity, leaving
+caller meters, native constants and the org-wide reservation unchanged.
+Boundary, native exhaustion and maximum callback/identity room cases use real
+product constants. Full schema, retired units and Product E2E are excluded.

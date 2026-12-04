@@ -178,6 +178,7 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
     results = {value for rows in data.values() for row in rows for key, value in row.items()
                if key.endswith('result_id') and value is not None}
     generic_runs = {row['id'] for row in data['workflow_seq_runs'] if row.get('engine_version', 1) == 2}
+    terminal_visits = set()
     for row in data['workflow_seq_evidence']:
         budget.step()
         if row['run_id'] not in generic_runs or row['kind'] not in ('terminal', 'outer'):
@@ -186,6 +187,8 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
         # callbacks can be trusted before any scalar result_id is populated.
         # Source-outer IDs are also retained (and already match the run column).
         proof = _decode(_hashed(row['evidence_bytes'], row['evidence_digest']), budget)
+        if row['kind'] == 'terminal':
+            terminal_visits.add(row['visit_id'])
         for reference in (proof, proof.get('callback')):
             if reference is not None and reference.get('result_id') is not None:
                 results.add(reference['result_id'])
@@ -215,6 +218,11 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
         budget.consumed += legacy.consumed - opening[0]
         budget.accepted_rows += legacy.accepted_rows - opening[1]
         budget.traversed += legacy.traversed - opening[2]
+    # Observe the narrower ledger without changing or replenishing it. PR2's
+    # allowance leaves covered-cancel room in this cumulative native read too.
+    pending_callback = any(visit['state'] in ('queued', 'running') and visit['id'] not in terminal_visits
+        for visit in data['workflow_seq_visits'])
+    budget._native_usage = (legacy.consumed, legacy.traversed, legacy.accepted_rows, len(selected), pending_callback)
     # Apply C's original cumulative ceilings after charging retained work.
     from runtime.workflows.coding_authority_history import _CALL_ROW_LIMIT
     from runtime.workflows._read_exhaustion import check
@@ -343,6 +351,7 @@ class ScopedSequentialHistory:
     data: dict[str, list[dict]]
     metadata: dict
     budget: _ReadBudget
+    run_owned: bool = False
 
 
 def _roots(values: frozenset[str], budget: _ReadBudget) -> frozenset[str]:
@@ -428,7 +437,7 @@ def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
     budget.check()
     history = SequentialHistory(layout, 'storage readable', tuple(sorted(definitions)),
                                 tuple(sorted(row['id'] for row in data['workflow_seq_runs'])))
-    return ScopedSequentialHistory(history, data, metadata, budget)
+    return ScopedSequentialHistory(history, data, metadata, budget, narrow)
 
 
 def read_cancellation_headroom(conn: sqlite3.Connection, *, expected_org_slug: str,

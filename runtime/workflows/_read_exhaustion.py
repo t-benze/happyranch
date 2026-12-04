@@ -57,6 +57,7 @@ def journal_charge(allowance: object) -> Iterator[None]:
     """Attribute existing charges without changing or granting any allowance."""
     nested = bool(getattr(allowance, '_journal_charge', False))
     start = getattr(allowance, 'consumed', 0)
+    counters = {key: getattr(allowance, key, 0) for key in ('traversed', 'accepted_rows', 'sql_steps')}
     if not nested:
         allowance._journal_charge = True
         allowance._journal_start = start
@@ -65,4 +66,7 @@ def journal_charge(allowance: object) -> Iterator[None]:
     finally:
         if not nested:
             allowance._journal_bytes = getattr(allowance, '_journal_bytes', 0) + max(0, allowance.consumed - start)
+            for key, before in counters.items():
+                attr = '_journal_' + key
+                setattr(allowance, attr, getattr(allowance, attr, 0) + max(0, getattr(allowance, key, 0) - before))
             allowance._journal_charge = False
