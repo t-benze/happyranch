@@ -250,6 +250,6 @@ class StagingFile:
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None
-        for fd in reversed(self.dirs):
-            os.close(fd)
-        self.dirs.clear()
+        while self.dirs:
+            os.close(self.dirs[-1])
+            self.dirs.pop()

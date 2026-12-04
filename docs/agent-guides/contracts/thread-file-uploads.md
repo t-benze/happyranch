@@ -415,6 +415,29 @@ regardless of durable phase or deadline, or for explicit cancel once storage
 works again. A committed held receipt remains counted for A3 reconciliation;
 a tick does not infer deletion authority from restored storage.
 
+Every worker admits its phase from a fresh row **under the operation lock**,
+before writing writer_id or any other field. Pre-lock reads can only refuse or
+return an already stored replay. A delayed `checked` that now sees storing,
+finalizing, Ready or bound compares the original byte count and whole hash:
+identical input replays the stored Status, changed input conflicts. A delayed
+finalize that now sees Ready or bound returns the same attachment ID. Both paths
+repeat the same owner and live authority checks as ordinary replay. Any other
+unexpected phase returns a closed refusal. Replay and wrong-phase admission do
+not enter failure/hold/retirement handling or touch the row or file. Begin owns
+its initialization lock before its in-memory operation becomes visible, so a
+competing identical Begin gets busy or a committed replay, never a transient
+missing-row receipt.
+
+Body failure handling and the active arrival timestamp belong only to the live
+admission that owns that operation. Using an admission after its context ends
+returns invalid_order without changing a later worker, even during its physical
+write. Positional and keyword body calls take the same admission guard. A cancel
+read or authority lookup failure before cancellation effects begin changes
+nothing. Cancel/expiry admission still reads the current row inside its short
+fenced transaction and does not wait for scanning/writing/hashing. Once drained,
+cleanup rereads under the operation lock and proceeds only from cancelling;
+another caller's held or terminal settlement never supplies deletion authority.
+
 Begin performs settings, size, usage/floor and storage-type checks before pinned
 metadata matching, then atomically commits the content-free owner and reservation.
 `checked` commits the clean manifest and create intent, then creates generated
@@ -425,7 +448,8 @@ capacity admission leaves the preceding phase retryable, including an incomplete
 inventory or an inventory invalidated by cancelling another upload. After a
 create intent, physical write or finalizing COMMIT, every refusal settles through
 failure cleanup or a counted held receipt; it cannot leave an idle unusable
-storing/finalizing operation. An uncommitted inode receipt remains uncertain and
+storing/finalizing operation. This rule ends at a known successful Ready COMMIT.
+An uncommitted inode receipt remains uncertain and
 held, even with a process-local descriptor. A post-write authority/accounting
 refusal fails the operation instead of allowing a replay to append those bytes
 again. Exact acknowledged store replay still performs no write. Retirement
@@ -436,7 +460,17 @@ Finalize reads the held descriptor in 64 KiB blocks,
 checks authority/cancellation/custody at least every 2 MiB and at EOF, verifies
 whole length/hash, syncs file/directories, uses an exclusive atomic rename,
 syncs directories and commits Ready plus completed accounting. Ready replay does
-not touch the file. No standard attachment row is created.
+not touch the file. After that transaction is known committed, caller mistakes,
+late duplicates, authority refusal and descriptor/retirement bookkeeping errors
+cannot move Ready to failed or held. Only explicit cancellation, custody expiry
+or real file-identity uncertainty may retire that custody. The Ready transaction
+already clears writer_id; retirement never writes it again. A failed descriptor
+close retains the exact remaining descriptors in the operation and a pending
+bookkeeping retry for the next tick, while the Ready file and accounting stay
+unchanged. Successful partial closes are removed from that descriptor list.
+An uncertain Ready COMMIT still follows the conservative held path; a local
+successful-commit marker is never inferred from a failed transaction. No
+standard attachment row is created.
 
 Run bounded `refresh_usage` slices in background workers before first Begin;
 continue incomplete epochs with restart=False. Explicitly restart after unsafe
@@ -523,4 +557,8 @@ The actually written 1 GB/1-byte subprocess qualification is the same script wit
 OpenAPI snapshot checks remain required. No new CI trigger or retired suite.
 The TLA+ state vocabulary and ordering still match: clean → create intent → inode
 receipt → verified write → fsync/rename → Ready, cancelling drains before deletion,
-and uncertainty holds. A3 recovery/Pin/Bind remain abstract model actions.
+and uncertainty holds. Phase guards/replays and descriptor bookkeeping stutter
+in that abstraction; no state or effect order changed in the overlap repair.
+The model does not represent two competing callers or stale pre-lock snapshots,
+so its safety result is not a proof of those interleavings. A3 recovery/Pin/Bind
+remain abstract model actions.

@@ -20,7 +20,7 @@ import threading
 import time
 import tracemalloc
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -158,6 +158,448 @@ class ServiceChecks(unittest.TestCase):
         with self.assertRaises(UploadError) as caught:
             call(*args, **kwargs)
         self.assertEqual(caught.exception.code, code)
+
+    def overlap_before_worker(self, late: Any, first: Any, *, before_body: bool = False) -> Any:
+        """Pause one real public call after its early read, before its lock."""
+        entered, resume = threading.Event(), threading.Event()
+        thread: list[int] = []
+        original = self.f.a._worker
+        original_row = self.f.a._row
+        reads = [0]
+
+        def read_gate(*args: Any, **kwargs: Any) -> Any:
+            row = original_row(*args, **kwargs)
+            if thread and threading.get_ident() == thread[0]:
+                reads[0] += 1
+                if reads[0] == 2:
+                    entered.set()
+                    if not resume.wait(5):
+                        raise AssertionError("body phase-read gate not released")
+            return row
+
+        @contextmanager
+        def gate(*args: Any, **kwargs: Any) -> Any:
+            if thread and threading.get_ident() == thread[0]:
+                entered.set()
+                if not resume.wait(5):
+                    raise AssertionError("pre-lock gate not released")
+            with original(*args, **kwargs) as row:
+                yield row
+
+        def delayed() -> Any:
+            thread.append(threading.get_ident())
+            try:
+                return late()
+            except UploadError as error:
+                return error.code
+
+        with (patch.object(self.f.a, "_row" if before_body else "_worker", read_gate if before_body else gate),
+              concurrent.futures.ThreadPoolExecutor(1) as pool):
+            future = pool.submit(delayed)
+            try:
+                self.assertTrue(entered.wait(5))
+                first()
+            finally:
+                resume.set()
+            return future.result(timeout=5)
+
+    def test_overlapping_finalize_replays_ready(self) -> None:
+        f = self.f
+        for size in (1, CHUNK_BYTES):
+            with self.subTest(size=size):
+                f.refresh(f.a)
+                data = b"x" * size
+                op = f.begin(data)
+                f.chunk(op, 0, data)
+                f.checked(op, data)
+                f.chunk(op, 0, data, phase="storing")
+                final = lambda: f.a.finalize(op, f.owner, lambda: True)
+                first: list[Any] = []
+                snapshot: list[Any] = []
+
+                def complete() -> None:
+                    first.append(final())
+                    snapshot.append((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)))
+
+                second = self.overlap_before_worker(final, complete)
+                self.assertIsInstance(second, dict)
+                self.assertEqual(second["attachment_id"], first[0]["attachment_id"])
+                self.assertEqual(second["state"], "ready")
+                self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), snapshot[0])
+                self.assertEqual(f.path(op, "ready").read_bytes(), data)
+                f.a.cancel(op, f.owner, lambda: True)
+
+    def test_overlapping_checked_replays_or_conflicts(self) -> None:
+        f = self.f
+        for mismatch in (None, "count", "hash"):
+            with self.subTest(mismatch=mismatch):
+                f.refresh(f.a)
+                op = f.begin()
+                f.chunk(op, 0, b"x")
+                snapshot: list[Any] = []
+
+                def complete() -> None:
+                    f.checked(op, b"x")
+                    snapshot.append((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)))
+
+                result = self.overlap_before_worker(
+                    lambda: f.a.checked(op, f.owner, lambda: True,
+                        byte_count=2 if mismatch == "count" else 1,
+                        sha256="0" * 64 if mismatch == "hash" else hashlib.sha256(b"x").hexdigest()), complete)
+                if mismatch:
+                    self.assertEqual(result, UploadCode.CONFLICT)
+                else:
+                    self.assertIsInstance(result, dict)
+                    self.assertEqual(result["state"], "storing")
+                self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), snapshot[0])
+                self.assertEqual(f.path(op).read_bytes(), b"")
+                f.a.cancel(op, f.owner, lambda: True)
+
+    def test_late_body_admission_cannot_enter_new_phase(self) -> None:
+        f = self.f
+        for phase, target in (("checking", "storing"), ("checking", "finalizing"),
+                              ("checking", "ready"), ("storing", "ready")):
+            with self.subTest(phase=phase, target=target):
+                f.refresh(f.a)
+                op = f.begin()
+                f.chunk(op, 0, b"x")
+                if phase == "storing":
+                    f.checked(op, b"x")
+                    f.chunk(op, 0, b"x", phase="storing")
+                snapshot: list[Any] = []
+
+                def advance() -> None:
+                    if phase == "checking":
+                        f.checked(op, b"x")
+                    if target in ("finalizing", "ready"):
+                        if phase == "checking":
+                            f.chunk(op, 0, b"x", phase="storing")
+                        if target == "finalizing":
+                            # Same durable phase boundary used by the real finalizer;
+                            # no descriptor or byte effects are invented here.
+                            with f.a._transaction() as conn:
+                                f.a._update(conn, f.a._ops[op], {"state": "finalizing"})
+                        else:
+                            f.a.finalize(op, f.owner, lambda: True)
+                    snapshot.append((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)))
+
+                def admit() -> Any:
+                    with f.a.admit_body(op, f.owner, lambda: True, phase=phase):
+                        return "WRONGLY_ADMITTED"
+
+                result = self.overlap_before_worker(admit, advance, before_body=True)
+                self.assertEqual(result, UploadCode.INVALID_ORDER)
+                self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), snapshot[0])
+                self.assertEqual(f.path(op, "ready" if target == "ready" else "part").read_bytes(),
+                                 b"" if target == "storing" else b"x")
+                f.a.cancel(op, f.owner, lambda: True)
+
+    def test_ready_bookkeeping_faults_preserve_file(self) -> None:
+        f = self.f
+        for fault in ("close", "directory_close", "retirement_write", "retirement_read"):
+            with self.subTest(fault=fault):
+                f.refresh(f.a)
+                op = f.begin()
+                f.chunk(op, 0, b"x")
+                f.checked(op, b"x")
+                f.chunk(op, 0, b"x", phase="storing")
+                local = f.a._ops[op]
+                stage = local.staging
+                original_update, original_row = f.a._update, f.a._row
+                original_close = os.close
+                closed: list[int] = []
+                ready = [False]
+
+                def close(fd: int) -> None:
+                    if ready[0] and fd in stage.dirs:
+                        if closed:
+                            raise OSError(errno.EIO, "synthetic partial directory close")
+                        closed.append(fd)
+                    original_close(fd)
+
+                def update(conn: Any, operation: Any, values: Any, *args: Any, **kwargs: Any) -> None:
+                    if ready[0] and values == {"writer_id": None}:
+                        raise sqlite3.OperationalError("synthetic redundant write failure")
+                    original_update(conn, operation, values, *args, **kwargs)
+                    if values.get("state") == "ready":
+                        ready[0] = True
+
+                def row(operation_id: str) -> Any:
+                    if ready[0]:
+                        raise sqlite3.OperationalError("synthetic post-Ready read failure")
+                    return original_row(operation_id)
+
+                with ExitStack() as patches:
+                    patches.enter_context(patch.object(f.a, "_update", update))
+                    if fault == "close":
+                        patches.enter_context(patch.object(stage, "close", side_effect=OSError(errno.EIO, "synthetic")))
+                    if fault == "directory_close":
+                        patches.enter_context(patch.object(service_module.os, "close", close))
+                    if fault == "retirement_read":
+                        patches.enter_context(patch.object(f.a, "_row", row))
+                    try:
+                        f.a.finalize(op, f.owner, lambda: True)
+                    except UploadError as error:
+                        self.assertEqual(error.code, UploadCode.HELD)
+                self.assertEqual(f.status(op)["state"], "ready")
+                self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
+                self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 0)
+                if fault == "close":
+                    self.assertIs(local.staging, stage)
+                    self.assertIsNotNone(stage.fd)
+                    self.assertEqual(os.fstat(stage.fd).st_size, 1)
+                    f.a.expire_due()
+                    self.assertIsNone(stage.fd)
+                    self.assertIsNone(local.staging)
+                if fault == "directory_close":
+                    self.assertTrue(closed)
+                    self.assertIs(local.staging, stage)
+                    self.assertNotIn(closed[0], stage.dirs)
+                    for fd in stage.dirs:
+                        os.fstat(fd)
+                    f.a.expire_due()
+                    self.assertEqual(stage.dirs, [])
+                    self.assertIsNone(local.staging)
+                self.assertEqual(f.status(op)["state"], "ready")
+                self.assertEqual(f.refresh(f.a).used_bytes, 1)
+                f.a.cancel(op, f.owner, lambda: True)
+
+    def test_late_replay_revalidates_authority_without_mutation(self) -> None:
+        f = self.f
+        for method in ("checked", "finalize"):
+            with self.subTest(method=method):
+                f.refresh(f.a)
+                op = f.begin()
+                f.chunk(op, 0, b"x")
+                if method == "finalize":
+                    f.checked(op, b"x")
+                    f.chunk(op, 0, b"x", phase="storing")
+                live = [True]
+                snapshot: list[Any] = []
+
+                def call(authority: Any) -> Any:
+                    if method == "checked":
+                        return f.a.checked(op, f.owner, authority, byte_count=1,
+                                           sha256=hashlib.sha256(b"x").hexdigest())
+                    return f.a.finalize(op, f.owner, authority)
+
+                def complete() -> None:
+                    call(lambda: True)
+                    live[0] = False
+                    snapshot.append((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)))
+
+                self.assertEqual(self.overlap_before_worker(lambda: call(lambda: live[0]), complete),
+                                 UploadCode.PROOF_INVALID)
+                self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), snapshot[0])
+                self.assertEqual(f.path(op, "ready" if method == "finalize" else "part").read_bytes(),
+                                 b"x" if method == "finalize" else b"")
+                f.a.cancel(op, f.owner, lambda: True)
+
+    def test_ready_close_retry_does_not_starve_expiry(self) -> None:
+        f = self.f
+        op = f.begin()
+        f.chunk(op, 0, b"x")
+        f.checked(op, b"x")
+        f.chunk(op, 0, b"x", phase="storing")
+        stage = f.a._ops[op].staging
+        with patch.object(stage, "close", side_effect=OSError(errno.EIO, "synthetic persistent close")):
+            f.a.finalize(op, f.owner, lambda: True)
+            self.assertEqual(f.status(op)["state"], "ready")
+            self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
+            f.now += 86400
+            # Expiry has real cleanup authority even while descriptor-only
+            # retirement keeps failing. An unclosed/unlinked inode stays held.
+            self.error(UploadCode.HELD, f.a.expire_due)
+        self.assertEqual(f.status(op)["state"], "held")
+        self.assertFalse(f.path(op, "ready").exists())
+        self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 0)
+        self.assertIs(f.a._ops[op].staging, stage)
+        self.assertEqual(os.fstat(stage.fd).st_size, 1)
+        stage.close()
+
+    def test_body_keyword_call_serializes_guard(self) -> None:
+        f = self.f
+        op = f.begin()
+        f.chunk(op, 0, b"x")
+        f.checked(op, b"x")
+        entered, resume = threading.Event(), threading.Event()
+        original = os.write
+
+        def write(*args: Any) -> int:
+            entered.set()
+            if not resume.wait(5):
+                raise AssertionError("keyword worker not released")
+            return original(*args)
+
+        with f.a.admit_body(op, f.owner, lambda: True, phase="storing") as body:
+            with patch.object(service_module.os, "write", write), concurrent.futures.ThreadPoolExecutor(1) as pool:
+                future = pool.submit(f.a.store_chunk, body=body, index=0, data=b"x")
+                try:
+                    self.assertTrue(entered.wait(5))
+                    before = (f.a._row(op), f.a.capacity._row(f.a.db._conn, op))
+                    self.error(UploadCode.BUSY, f.a.store_chunk, body, 0, b"x")
+                    self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), before)
+                finally:
+                    resume.set()
+                self.assertEqual(future.result(timeout=5)["state"], "storing")
+        self.assertEqual(f.path(op).read_bytes(), b"x")
+        self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["materialized_bytes"], 1)
+
+    def test_held_supersedes_pending_cleanup(self) -> None:
+        f = self.f
+        for trigger in ("cancel", "tick"):
+            with self.subTest(trigger=trigger):
+                f.refresh(f.a)
+                op = f.ready()
+                local = f.a._ops[op]
+                original = f.a._cleanup
+                snapshot: list[Any] = []
+
+                def held_before_cleanup(operation: Any, **kwargs: Any) -> None:
+                    # This caller has acquired the operation lock after its
+                    # cancelling COMMIT; another drainer already settled held.
+                    f.a._hold(operation)
+                    snapshot.append((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)))
+                    original(operation, **kwargs)
+
+                with patch.object(f.a, "_cleanup", held_before_cleanup):
+                    if trigger == "cancel":
+                        f.a.cancel(op, f.owner, lambda: True)
+                    else:
+                        f.now += 86400
+                        f.a.expire_due()
+                self.assertEqual(f.status(op)["state"], "held")
+                self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), snapshot[0])
+                self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
+                self.assertIn(f.a._key(op), service_module._SLOTS.live)
+                self.assertFalse(local.lock.locked())
+
+    def test_stale_body_cannot_fail_live_worker(self) -> None:
+        f = self.f
+        for phase in ("checking", "storing"):
+            with self.subTest(phase=phase):
+                f.refresh(f.a)
+                op = f.begin()
+                if phase == "storing":
+                    f.chunk(op, 0, b"x")
+                    f.checked(op, b"x")
+                with f.a.admit_body(op, f.owner, lambda: True, phase=phase) as stale:
+                    pass
+                entered, resume = threading.Event(), threading.Event()
+                seam = f.a._ops[op].check if phase == "checking" else service_module.os
+                name = "add" if phase == "checking" else "write"
+                original = getattr(seam, name)
+
+                def paused(*args: Any) -> Any:
+                    entered.set()
+                    if not resume.wait(5):
+                        raise AssertionError("live body gate not released")
+                    return original(*args)
+
+                call = f.a.check_chunk if phase == "checking" else f.a.store_chunk
+                with patch.object(seam, name, paused), concurrent.futures.ThreadPoolExecutor(1) as pool:
+                    future = pool.submit(f.chunk, op, 0, b"x", phase=phase)
+                    try:
+                        self.assertTrue(entered.wait(5))
+                        local = f.a._ops[op]
+                        snapshot = (f.a._row(op), f.a.capacity._row(f.a.db._conn, op), local.body_received_at)
+                        # Pass-1 also has a pending physical-equivalent scan
+                        # effect; use the actual flag only for pass-2's write.
+                        self.error(UploadCode.INVALID_ORDER, call, stale, 0, b"x")
+                        self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op), local.body_received_at), snapshot)
+                    finally:
+                        resume.set()
+                    self.assertEqual(future.result(timeout=5)["state"], phase)
+                self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 0)
+                if phase == "storing":
+                    self.assertEqual(f.path(op).read_bytes(), b"x")
+                f.a.cancel(op, f.owner, lambda: True)
+
+    def test_cancel_unverified_read_error_changes_nothing(self) -> None:
+        f = self.f
+        op = f.ready()
+        local = f.a._ops[op]
+        before = (f.a._row(op), f.a.capacity._row(f.a.db._conn, op))
+        wrong = f.owner.model_copy(update={"actor_id": "other-synthetic-agent"})
+        with patch.object(f.a, "_row", side_effect=sqlite3.OperationalError("synthetic first read")):
+            self.error(UploadCode.HELD, f.a.cancel, op, wrong, lambda: True)
+        self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), before)
+        checks = [0]
+
+        def authority() -> bool:
+            checks[0] += 1
+            if checks[0] == 2:
+                raise sqlite3.OperationalError("synthetic authority lookup unavailable")
+            return True
+
+        self.error(UploadCode.HELD, f.a.cancel, op, f.owner, authority)
+        self.assertEqual(checks[0], 2)
+        self.assertEqual((f.a._row(op), f.a.capacity._row(f.a.db._conn, op)), before)
+        self.assertFalse(local.uncertain)
+        self.assertFalse(local.cancel.is_set())
+        self.assertEqual(f.path(op, "ready").read_bytes(), b"x")
+
+    def test_begin_publication_cannot_replay_missing_row(self) -> None:
+        f = self.f
+        op = str(uuid4())
+        entered, resume, duplicate_read = threading.Event(), threading.Event(), threading.Event()
+        creator_thread: list[int] = []
+        real_operation, real_row = service_module._Operation, f.a._row
+
+        class FirstAcquireGate:
+            def __init__(self) -> None:
+                self.lock = threading.Lock()
+
+            def acquire(self, blocking: bool = True) -> bool:
+                if threading.get_ident() == creator_thread[0]:
+                    entered.set()
+                    if not resume.wait(5):
+                        raise AssertionError("begin gate not released")
+                return self.lock.acquire(blocking=blocking)
+
+            def release(self) -> None:
+                self.lock.release()
+
+        def operation(*args: Any, **kwargs: Any) -> Any:
+            value = real_operation(*args, **kwargs)
+            value.lock = FirstAcquireGate()
+            return value
+
+        def row(operation_id: str) -> Any:
+            try:
+                return real_row(operation_id)
+            finally:
+                if creator_thread and threading.get_ident() != creator_thread[0]:
+                    duplicate_read.set()
+
+        def begin(creator: bool = False) -> Any:
+            if creator:
+                creator_thread.append(threading.get_ident())
+            try:
+                return f.begin(operation_id=op)
+            except UploadError as error:
+                return error.code
+
+        with (patch.object(service_module, "_Operation", operation), patch.object(f.a, "_row", row),
+              concurrent.futures.ThreadPoolExecutor(2) as pool):
+            first = pool.submit(begin, True)
+            try:
+                self.assertTrue(entered.wait(5))
+                second = pool.submit(begin)
+                self.assertTrue(duplicate_read.wait(5))
+                if op in f.a._ops:  # Broken publication permits the duplicate to finish first.
+                    result = second.result(timeout=5)
+                    resume.set()
+                else:
+                    resume.set()
+                    result = second.result(timeout=5)
+                self.assertIn(result, (op, UploadCode.BUSY))
+            finally:
+                resume.set()
+            self.assertEqual(first.result(timeout=5), op)
+        self.assertEqual(f.status(op)["state"], "checking")
+        self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["reserved_bytes"], 1)
+        self.assertFalse(f.path(op).exists())
 
     def census(self) -> tuple[Any, ...]:
         f = self.f
