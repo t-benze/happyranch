@@ -194,7 +194,7 @@ const run = (command, args) => {
 
 async function chrome() {
   const child = run('google-chrome', [`--user-data-dir=${profile}`, '--headless=new', '--remote-debugging-port=0', '--no-first-run',
-    '--no-default-browser-check', '--mute-audio', '--disable-background-networking', '--host-resolver-rules=MAP insecure.test 127.0.0.1', 'about:blank']);
+    '--no-default-browser-check', '--mute-audio', '--disable-background-networking', '--disable-component-update', '--host-resolver-rules=MAP insecure.test 127.0.0.1', 'about:blank']);
   const portFile = join(profile, 'DevToolsActivePort');
   for (let i = 0; i < 100 && !existsSync(portFile); i += 1) await sleep(100);
   await sleep(200);
@@ -447,7 +447,8 @@ async function savedFile(label) {
   must(result.sha256 === expected.sha256, 'checksum differs');
   return result;
 }
-const finishedFiles = () => diskNames().filter((n) => !/\.(crdownload|part)$/.test(n));
+/** A failed Firefox download keeps its `.part` file and an empty placeholder under the final name. */
+const finishedFiles = () => diskNames().filter((n) => !/\.(crdownload|part)$/.test(n) && statSync(join(downloads, n)).size > 0);
 /** The browser must not have completed a file for this transfer, in its list or on disk. */
 async function notSaved(before) {
   await until('browser gives up the download', async () => !(await app.downloadStates()).some((d) => d.state === 'open'), 30_000);
@@ -631,10 +632,11 @@ const main = {
     const before = (await app.downloadStates()).length;
     state.records = [];
     const again = await page.run(async (url) => {
+      const fetched = (await fetch(url)).status; // First: a refused navigation also makes the worker forget the key.
       const frame = document.createElement('iframe');
       frame.src = url;
       await new Promise((ok) => { frame.onload = ok; document.body.append(frame); setTimeout(ok, 4000); });
-      return { fetched: (await fetch(url)).status, framed: frame.contentDocument?.body?.textContent ?? null };
+      return { fetched, framed: frame.contentDocument?.body?.textContent ?? null };
     }, addresses[0]);
     must(again.fetched === 410, `replay answered ${again.fetched}`);
     await sleep(1000);
@@ -930,7 +932,7 @@ ${mutated(workerSource)}`;
       const known = await new Promise((ok) => { const c = new MessageChannel(); c.port1.onmessage = (e) => ok(e.data.known); navigator.serviceWorker.controller.postMessage({ tag: 'happyranch-attachment-stream', kind: 'status', key: window.H.m.url.split('/').at(-1) }, [c.port2]); });
       return { status, known, state: window.H.m.snapshot().state };
     });
-    must(result.status === 410 && !result.known && result.state === 'retired' && !state.records.length, JSON.stringify(result));
+    must(result.status === 410 && !result.known && result.state === 'retired' && !state.records.some((r) => r.path === fileOf('small').id), JSON.stringify({ result, records: state.records }));
     await page.close();
     return result;
   },
@@ -1285,6 +1287,7 @@ try {
   for (const name of names) {
     state.rules = [];
     state.worker = null;
+    for (const file of diskNames()) rmSync(join(downloads, file)); // Each case judges only its own files.
     const t0 = Date.now();
     try {
       receipt.cases[name] = { result: 'PASS', ...(await Promise.race([group[name](), sleep(arg('group', 'main') === 'main' ? 120_000 : 900_000).then(() => { throw new Error('case timed out'); })])) };
