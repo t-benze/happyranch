@@ -1,0 +1,116 @@
+# Linux native attachment Save bridge v1 (P2-A)
+
+This is the implemented Linux Save interface beside the [Main bridge contract](2026-11-17-web-native-bridge.md).
+The [large attachment contract](2026-12-04-large-thread-attachments.md) owns the wire protocol.
+P2-A has no web caller or player. `AppScheme(..., attachment_save=True)` is an explicit native
+capability gate, default false; the shipping launcher does not enable it. Only an enabled shell
+adds `attachment_save_version: 1` to its existing v2 status. Disabled calls return the existing
+`unsupportedCommand` error without opening a dialog, allocating a file or dialing a target.
+
+Calls use the existing `happyranchConnection.call(command, JSON-string)` facade and named-world
+admission. No additional handler, public origin, frame permission or resource scheme is added.
+Duplicate JSON keys, extra/missing fields, wrong types and unsupported versions are refused.
+
+| Command / event | Exact v1 JSON shape |
+| --- | --- |
+| `attachment.save` | `{version:1, requestId, targetGeneration, path, name, sizeBytes}` |
+| `attachment.cancelSave` | `{version:1, requestId}`; resolves `{version:1}` after requesting cancellation |
+| `attachment.saveProgress` subscription | `{version:1, requestId, bytes, total}`; confirmed bytes written, coalesced to one queued native update |
+| `attachment.save` terminal promise | `{version:1, requestId, result:"saved"|"cancelled"|"failed", code:null|string, bytes, total:null|integer}` |
+
+`requestId` is a lower-case UUID, unique per admitted document; at most one Save is active and
+256 IDs are remembered until retirement. `targetGeneration` must equal the existing native
+status generation. `path` is the exact relative private thread attachment path, with no query,
+origin, fragment or escapes: `/api/v1/orgs/{slug}/threads/{thread_id}/attachments/{attachment_id}`.
+Components use ASCII letters, digits, `_` or `-`. The native founder shell appends its existing
+`agent=founder` selection and injects local bearer or remote device authority itself.
+`name` is a 1–200 character suggestion, never a path; separators/control characters are replaced,
+leading/trailing dots removed and the UTF-8 suggestion bounded to 200 bytes. Only the GTK chooser
+selects a destination. `sizeBytes` is an integer 0–1,000,000,000; zero selects the explicit empty
+GET, otherwise the first validated 206 supplies the authoritative size. No server metadata
+chooses a filesystem path. No bytes, credential, remote address or filesystem path crosses JS.
+
+The start promise stays pending through the dialog and transfer, then resolves exactly once.
+Cancel's reply acknowledges the request, not completed cleanup; wait for the start's terminal
+result. Validation/admission failures use the existing bridge rejection envelope with closed
+`invalidRequest`, `unsupportedCommand`, `busy` or `stateChanged` codes. Progress can be
+unsubscribed without stopping a Save. No separate terminal event races the start promise.
+
+Terminal codes are closed: `cancelled`, `targetChanged`, `documentChanged`, `appClosed`,
+`ownerChanged`, `busy`, `connectionUnsuitable`, `authenticationRequired`, `accessDenied`,
+`notFound`, `rangeNotSatisfiable`, `invalidRequest`, `invalidResponse`, `sourceChanged`,
+`incompleteBody`, `connectionLost`, `destinationChanged`, `diskFull`, `saveFailed`,
+`saveUncertain`, `cleanupUncertain`; successful Save alone has null code. `busy` means four
+attempts or 15 seconds exhausted; `connectionUnsuitable` means the connector's fixed 502 and
+must not loop. A post-rename directory-sync failure is `saveUncertain`: bytes may be visible,
+but durability was not confirmed, and the destination is never deleted as cleanup.
+
+## Ownership and ending a Save
+
+Closing a viewer, unsubscribing progress or cancelling a candidate target does not stop Save.
+Explicit Save cancel, a committed target replacement (including disconnect/local service
+replacement), document navigation/reload/integrity retirement, web-process termination,
+document load failure, or app/view close ends it. Access/source/network/disk/validation failure
+also ends it. Target replacement never changes the reader's captured target or replays it.
+The same still-admitted Main document receives its one terminal target-change result, with no
+retired progress. Navigation and close discard old-document callbacks; the existing pagehide
+bridge rejection reports retirement, never successful Save. A non-daemon native worker must
+finish owned partial cleanup during process shutdown.
+
+## Reusable reader for P2-B and parity for P3
+
+`attachment_transfer.RangeReader(target, path, current=predicate, owner_lock=target_lock)`
+provides `read(offset, size=2097152) -> bytearray`, `read_empty()`, `cancel(reason)`, `check()`,
+and the validated `total` / `etag` properties. Offsets are random; size is 1–2,097,152.
+One call per reader may run at a time. Four read slots are shared process-wide, including
+across reconstructed modules/views. Returned slices are not cached: consumers must release a
+slice before requesting the next and must include their own queues/copies in the 8 MiB budget.
+The reader itself holds one <=2 MiB bytearray and bounded <=64 KiB network pieces; Save adds
+only memoryviews/hash state. Player queues remain P2-B's responsibility.
+
+Every GET authenticates through the selected target. The first complete 206 fixes total and
+the exact strong SHA-256 ETag; later requests send If-Range. Require exact start/clamped end,
+total, Content-Length and actual bytes, identity encoding and EOF. Reject weak/missing ETag,
+200 for a nonempty read, changed identity, short/extra bodies and unsupported framing. No HEAD.
+Known-empty files use a separate authenticated 200/zero/strong-ETag GET; 416 is not retried or
+reinterpreted as empty. Header waits allow 120 seconds for the initial whole-file hash; cancel
+and owner retirement interrupt headers/body at a 20 ms watcher interval. Each response/slot
+closes before the next request or retry.
+
+The remote attachment parser accepts repeated identical `Connection: close` fields emitted
+by the current connector. Conflicting Connection fields, duplicate Content-Length/framing or
+representation headers (ETag, Content-Range, Content-Encoding) remain invalid. This exception
+applies only to exact private attachment GETs; ordinary response parsing is unchanged.
+
+Only exact 429 `attachment_stream_busy` with Retry-After 1 and 503 `attachment_reads_busy`
+retry, one second apart, at most four attempts. Retry headers/backoff share a 15-second
+deadline from the original read. The initial request retains its separate 120-second
+first-hash allowance; a busy answer arriving after the retry deadline returns busy immediately.
+401/403/404/416 and 502 `attachment_response_too_large` do not retry. Native slot exhaustion
+returns busy immediately. General remote response cap remains 128 MiB and SSE is unchanged;
+large Save consists of many independent <=2 MiB responses.
+
+P3 should copy these response/identity/empty/error rules, target/document ownership, sequential
+validated writes, ownership-proven partial cleanup, native chooser consent, count/hash checks,
+file/directory fsync and atomic publication. macOS must use its native filesystem/transport
+APIs and separately enforce the byte bound on its AsyncThrowingStream queues.
+
+## Proposed media shape — P2-B will finalize
+
+No following call is implemented or admitted in P2-A. Proposed registration takes v1 exact
+source path, target/document context and expected ETag and returns an opaque native handle.
+Proposed retire/play/pause/seek take that handle; seek adds a nonnegative time and sequence.
+Proposed state includes handle, sequence, paused/playing/buffering/ended/error, time/duration
+and a closed unsupported/busy/access/source/connection category. P2-B must finalize the types,
+paused-seek ordering, GStreamer appsrc controls/rendering and capability advertisement; it must
+feed that player through the reader above with one slice in flight per registration.
+
+## Header contract gap
+
+The approved wire tables name `X-HappyRanch-File-Proof` and `If-Range`, and put operation UUIDs
+in paths. They name no idempotency header despite the shell paragraph mentioning one. P2-A
+does not invent it. P4/P5/root must identify an exact additional header and owning routes if
+one is intended. Proof passes on GET private attachment/capabilities and PUT check/store only;
+If-Range passes on GET private attachment only. Connection-nominated fields remain stripped.
+Selected-target/request-ID admission, native authority and CSP stay unchanged. Connector
+upload routes are still owned by P4/P5; transport passthrough does not admit them remotely.

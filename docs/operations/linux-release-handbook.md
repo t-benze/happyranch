@@ -1,5 +1,57 @@
 # Linux release handbook
 
+## Gated native attachment Save (P2-A)
+
+The Linux transport supplies a reusable <=2 MiB range reader and GTK Save helper; the launcher
+keeps `attachment_save` disabled and no web caller or media player ships in this slice.
+The exact commands, progress/terminal results, closed errors, reader API and proposed later
+media interface are in [Linux attachment bridge v1](../specs/linux-attachment-bridge-v1.md).
+Both `attachment_transfer.py` and `attachment_save.py` are copied into the payload and included
+in the relaunch asset fingerprint. No dependency or general body/response limit changes.
+
+Save streams one validated slice at a time into an exclusive 0600 `.happyranch-save-*.part`
+beside the native chooser's destination. It checks total and SHA-256, fsyncs, atomically renames,
+then fsyncs the directory. Existing destinations require GTK overwrite confirmation and must
+still match the consent snapshot at publication; absent destinations use Linux renameat2
+NOREPLACE. Cleanup checks the created inode through the held directory descriptor, removes
+only that partial, and never deletes a destination. A directory-sync failure after rename is
+reported as uncertain, not Saved. No automatic retry of a completed/uncertain Save occurs.
+
+Viewer close/unsubscribe preserves Save. Explicit cancel, committed target switch/disconnect,
+local target replacement, document navigation/reload/integrity retirement, web-process/load
+failure, app/view close, or transport/access/source/disk failure ends it. Native shutdown
+interrupts a non-daemon worker so owned partial cleanup can finish. Target changes never
+continue or replay a Save on another target. Navigation drops retired-document callbacks.
+
+The busy policy allows at most four attempts, with one-second waits and no held read
+slot/stream between attempts. Retries share a 15-second deadline measured from the original
+read; only the initial request has the separate 120-second first-hash allowance. An initial
+busy response arriving after that retry deadline returns busy immediately. Connector 502 `attachment_response_too_large` is a distinct
+unsuitable-connection result; do not loop. 401/403/404/416 never retry. Empty list entries use
+an authenticated zero-byte 200/ETag GET, with no HEAD or 416 retry. The first nonempty 206
+establishes total/strong ETag; later requests carry If-Range. The first-hash header wait is
+120 seconds and cancellation interrupts it; ordinary requests retain their existing waits.
+Remote attachment GETs normalize the connector's repeated identical `Connection: close`;
+conflicting close/framing and duplicate representation headers are refused. Ordinary routes
+keep their existing parser and 128 MiB response cap.
+
+Focused checks use the existing direct desktop venues, not retired pytest:
+
+```sh
+/usr/bin/python3 -B packaging/linux/desktop/test_app_scheme.py AttachmentTests -v
+GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_app_events.py EventTests.test_attachment_save_gate_and_closed_arguments -v
+# Only on a private display/runtime directory owned by the task:
+GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_client_gtk.py GTKTests.test_native_attachment_save_dialog_bridge_and_retirement -v
+```
+
+The socket fixture covers local/remote controlled upstreams, bounded range validation and
+Save cleanup; ENOSPC is honestly injected at os.write. The GTK case drives the shipping Main
+bridge and real Save chooser in English/Chinese, native cancel and target retirement. Set
+`HAPPYRANCH_SAVE_OUTPUT` to an existing task output directory for chooser screenshots. These
+fixtures alone do not prove a 1 GB real-daemon/connector memory plateau or installed acceptance.
+Run required static checks with `scripts/local_ci.sh all` on the committed head via a durable
+job; report actual results separately. Root combined-head QA still owns T15/T20/T22/T25.
+
 ## Main app scheme and Connection dialog (S7-L1)
 
 Linux Main always loads the installed `web/dist` at `happyranch-app://app/`

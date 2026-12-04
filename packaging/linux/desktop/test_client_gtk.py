@@ -299,6 +299,136 @@ class GTKTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(predicate(), "GTK/WebKit result did not arrive")
 
+    def test_native_attachment_save_dialog_bridge_and_retirement(self):
+        from app_scheme_webkit import AppScheme, LocalDaemon, ORIGIN
+        from test_app_scheme import AttachmentTests
+        peer = AttachmentTests()
+        peer.setUp()
+        self.addCleanup(peer.doCleanups)
+        with tempfile.TemporaryDirectory(prefix="hr-native-save-") as directory:
+            root = Path(directory)
+            bundle = root / "bundle"
+            bundle.mkdir()
+            (bundle / "index.html").write_text("<!doctype html><title>Save fixture</title><p>Native Save</p>")
+            for language in ("en", "zh-CN"):
+                scheme = AppScheme(bundle, peer.server.server_port, root / language, attachment_save=True)
+                scheme.locale = {"current": language, "persisted": False}
+                window = Gtk.ApplicationWindow(application=self.app)
+                window.add(scheme.view)
+                window.show_all()
+                try:
+                    def evaluate(source):
+                        values = []
+                        def done(view, result, _data):
+                            values.append(json.loads(view.call_async_javascript_function_finish(result).to_json(0)))
+                        scheme.view.call_async_javascript_function(source, -1, None, None, None, None, done, None)
+                        self.pump(lambda: bool(values))
+                        return values[0]
+                    scheme.view.load_uri(ORIGIN + "/")
+                    self.pump(lambda: scheme.bridge_token is not None)
+                    def start(number):
+                        evaluate("window.results=[];window.progress=[];window.offProgress=happyranchConnection.on('attachment.saveProgress',raw=>progress.push(JSON.parse(raw)));"
+                            "const state=JSON.parse(await happyranchConnection.call('app.status','{}'));"
+                            "happyranchConnection.call('attachment.save',JSON.stringify({version:1,requestId:'00000000-0000-0000-0000-" + f"{number:012d}" + "',"
+                            "targetGeneration:state.generation,path:'/api/v1/orgs/test/threads/THR-1/attachments/file',"
+                            "name:'../文\\\\file.bin',sizeBytes:" + str(len(peer.data)) + "})).then(raw=>results.push(JSON.parse(raw)));return null;")
+                        self.pump(lambda: scheme.attachment_saves.dialog is not None)
+                        dialog = scheme.attachment_saves.dialog
+                        self.assertEqual(dialog.get_title(), "保存附件" if language == "zh-CN" else "Save attachment")
+                        self.assertTrue(dialog.get_do_overwrite_confirmation())
+                        self.assertNotIn("/", dialog.get_current_name())
+                        return dialog
+                    dialog = start(1)
+                    output = os.environ.get("HAPPYRANCH_SAVE_OUTPUT")
+                    if output:
+                        display = dialog.get_window()
+                        image = Gdk.pixbuf_get_from_window(display, 0, 0, dialog.get_allocated_width(), dialog.get_allocated_height())
+                        image.savev(str(Path(output) / ("save-dialog-" + language + ".png")), "png", [], [])
+                    destination = root / (language + ".bin")
+                    dialog.set_current_folder(str(destination.parent))
+                    dialog.set_current_name(destination.name)
+                    self.pump(lambda: dialog.get_filename() == str(destination))
+                    dialog.response(Gtk.ResponseType.ACCEPT)
+                    self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].result;"), "saved")
+                    self.assertEqual(destination.read_bytes(), peer.data)
+                    self.assertGreater(evaluate("return progress.length;"), 0)
+                    raw = evaluate("return JSON.stringify(results)+JSON.stringify(progress);")
+                    for private in (str(root), "synthetic-attachment-bearer", "127.0.0.1"):
+                        self.assertNotIn(private, raw)
+                    evaluate("offProgress();return null;")
+                    # Dialog cancellation has one terminal result and no file.
+                    dialog = start(2)
+                    dialog.response(Gtk.ResponseType.CANCEL)
+                    self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].result;"), "cancelled")
+                    evaluate("offProgress();return null;")
+                    # Real bridge cancellation while the upstream holds headers.
+                    peer.mode = "stall"
+                    peer.arrived.clear()
+                    dialog = start(3)
+                    cancelled = root / (language + "-cancelled.bin")
+                    dialog.set_current_folder(str(cancelled.parent))
+                    dialog.set_current_name(cancelled.name)
+                    self.pump(lambda: dialog.get_filename() == str(cancelled))
+                    dialog.response(Gtk.ResponseType.ACCEPT)
+                    self.pump(peer.arrived.is_set)
+                    evaluate("await happyranchConnection.call('attachment.cancelSave','{\"version\":1,\"requestId\":\"00000000-0000-0000-0000-000000000003\"}');return null;")
+                    self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].result;"), "cancelled")
+                    self.assertFalse(cancelled.exists())
+                    self.assertEqual(list(root.glob(".happyranch-save-*.part")), [])
+                    evaluate("offProgress();return null;")
+                    # A committed target switch ends this exact operation and
+                    # settles it without replaying its request on the new target.
+                    peer.arrived.clear()
+                    dialog = start(4)
+                    switched = root / (language + "-switched.bin")
+                    dialog.set_current_folder(str(switched.parent))
+                    dialog.set_current_name(switched.name)
+                    self.pump(lambda: dialog.get_filename() == str(switched))
+                    dialog.response(Gtk.ResponseType.ACCEPT)
+                    self.pump(peer.arrived.is_set)
+                    scheme.select_target(None, owner_saves=())
+                    self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].code;"), "targetChanged")
+                    self.assertFalse(switched.exists())
+                    self.assertEqual(list(root.glob(".happyranch-save-*.part")), [])
+                    scheme.select_target(LocalDaemon(peer.server.server_port), owner_saves=())
+                    peer.arrived.clear()
+                    dialog = start(5)
+                    navigated = root / (language + "-navigated.bin")
+                    dialog.set_current_folder(str(navigated.parent))
+                    dialog.set_current_name(navigated.name)
+                    self.pump(lambda: dialog.get_filename() == str(navigated))
+                    dialog.response(Gtk.ResponseType.ACCEPT)
+                    self.pump(peer.arrived.is_set)
+                    scheme.view.load_uri(ORIGIN + "/next")
+                    self.pump(lambda: not scheme.attachment_saves.worker.is_alive())
+                    self.pump(lambda: scheme.bridge_token is not None)
+                    self.pump(lambda: scheme.attachment_saves.active is None)
+                    self.assertFalse(navigated.exists())
+                    self.assertEqual(list(root.glob(".happyranch-save-*.part")), [])
+                    peer.arrived.clear()
+                    dialog = start(6)
+                    closed = root / (language + "-closed.bin")
+                    dialog.set_current_folder(str(closed.parent))
+                    dialog.set_current_name(closed.name)
+                    self.pump(lambda: dialog.get_filename() == str(closed))
+                    dialog.response(Gtk.ResponseType.ACCEPT)
+                    self.pump(peer.arrived.is_set)
+                    window.destroy()
+                    self.pump(lambda: not scheme.attachment_saves.worker.is_alive())
+                    self.assertFalse(closed.exists())
+                    self.assertEqual(list(root.glob(".happyranch-save-*.part")), [])
+                    peer.mode = "normal"
+                finally:
+                    scheme.close()
+                    if scheme.attachment_saves.worker:
+                        scheme.attachment_saves.worker.join(1)
+                        self.assertFalse(scheme.attachment_saves.worker.is_alive())
+                    window.destroy()
+
     def test_main_bridge_status_event_and_frame_navigation_refusal(self) -> None:
         from app_scheme_webkit import AppScheme, ORIGIN
         import app_scheme_webkit as main_owner

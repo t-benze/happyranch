@@ -43,6 +43,33 @@ class EventTests(unittest.TestCase):
                                 get_context=lambda: None)
         self.app.bridge_message(self.app.controller, value, self.reply)
 
+    def test_attachment_save_gate_and_closed_arguments(self):
+        replies = []
+        self.reply.return_value = replies.append
+        def call(command, data):
+            item = {"token": self.app.bridge_token, "command": command, "data": data}
+            value = SimpleNamespace(is_string=lambda: True, to_string=lambda: json.dumps(item), get_context=lambda: None)
+            self.app.bridge_message(self.app.controller, value, self.reply)
+        call("attachment.save", "{}")
+        self.assertEqual(json.loads(self.errors[-1])["code"], "unsupportedCommand")
+        self.assertNotIn("attachment_save_version", self.app.status())
+        self.app.attachment_save_enabled = True
+        self.assertEqual(self.app.status()["attachment_save_version"], 1)
+        args = {"version": 1, "requestId": "00000000-0000-0000-0000-000000000001", "path": "/invalid",
+                "name": "file", "sizeBytes": 1, "targetGeneration": self.app.generation}
+        for data in ("{}", "[]", '{"version":1,"version":1}', json.dumps(args),
+                     json.dumps({**args, "version": True}), json.dumps({**args, "extra": "private"})):
+            call("attachment.save", data)
+            self.assertEqual(json.loads(self.errors[-1])["code"], "invalidRequest")
+        self.assertEqual(replies, [])
+        self.assertIsNone(self.app.attachment_saves.active)
+        call("attachment.cancelSave", json.dumps({"version": 1, "requestId": args["requestId"]}))
+        self.assertEqual(json.loads(replies[-1]), {"version": 1})
+        self.subscribe("attachment.saveProgress")
+        self.assertTrue(self.app.attachment_saves.subscribed)
+        self.app.invalidate_document()
+        self.assertFalse(self.app.attachment_saves.subscribed)
+
     def test_relaunch_is_closed_and_only_requests_existing_lifecycle(self):
         calls, replies = [], []
         self.app.relaunch = lambda: calls.append("relaunch")

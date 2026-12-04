@@ -72,9 +72,10 @@ def route(uri: str) -> tuple[str, str]:
         raise SchemeError(400, "invalid_path") from None
 
 
-def request_headers(headers: dict[str, str]) -> dict[str, str]:
+def request_headers(headers: dict[str, str], method: str = "", target: str = "") -> dict[str, str]:
     connection = {s.strip().lower() for s in headers.get("connection", "").split(",")}
-    kept = {k: v for k, v in headers.items() if k.lower() in REQUEST_HEADERS
+    allowed = REQUEST_HEADERS | _runtime.attachment_headers(method, target)
+    kept = {k: v for k, v in headers.items() if k.lower() in allowed
             and k.lower() not in connection}
     if any("\r" in v or "\n" in v for v in kept.values()):
         raise SchemeError(400, "invalid_headers")
@@ -404,7 +405,7 @@ class LocalDaemon(_Target):
             self._bearer = token
 
     def send(self, connection: http.client.HTTPConnection, method: str, target: str,
-             headers: dict[str, str], body: bytes) -> http.client.HTTPResponse:
+             headers: dict[str, str], body: bytes, *, header_timeout: float = 10) -> http.client.HTTPResponse:
         with self._state:
             epoch, bearer = self._epoch, self._bearer
         self._admitted()
@@ -417,7 +418,9 @@ class LocalDaemon(_Target):
             raise SchemeError(413, "body_too_large")
         if bearer is None:
             raise SchemeError(503, "target_unreachable")
-        kept = request_headers({k.lower(): v for k, v in headers.items()})
+        kept = request_headers({k.lower(): v for k, v in headers.items()}, method, checked_target)
+        if "if-range" in _runtime.attachment_headers(method, checked_target):
+            connection.timeout = min(120, max(10, header_timeout))
         kept.update({"Authorization": "Bearer " + bearer,
                      "Connection": "close", "Accept-Encoding": "identity"})
         connection.request(method, checked_target, body=body, headers=kept)
@@ -478,7 +481,7 @@ class RemoteDaemon(_Target):
         return call
 
     def send(self, connection: object, method: str, target: str,
-             headers: dict[str, str], body: bytes) -> object:
+             headers: dict[str, str], body: bytes, *, header_timeout: float = 10) -> object:
         self._admitted()
         path, checked = route(ORIGIN + target)
         if not path.startswith("/api/v1/") or method not in METHODS:
@@ -488,7 +491,7 @@ class RemoteDaemon(_Target):
         if len(body) > MAX_BODY:
             raise SchemeError(413, "body_too_large")
         # The scheme owns pre/post-forward classification via its send fence.
-        response = connection.send(method, checked, headers, body)
+        response = connection.send(method, checked, headers, body, header_timeout=header_timeout)
         if 300 <= response.status < 400 and response.status != 304:
             response.close()
             raise SchemeError(502, "upstream_redirect")
