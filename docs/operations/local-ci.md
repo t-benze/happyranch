@@ -5943,5 +5943,29 @@ SQL tolerance stays2000 charged steps. Bulk native rows are valid native query
 inputs; they do not claim full org replay. `unit-costs` measures one hold and
 one held-run native cancel separately on an empty shared journal; every ledger
 is retained separately for2C, never collapsed into an allowance. This adds no
-CI trigger or live host execution. Broader acceptance1/1a,9/10/D11 and inventory
+CI trigger or live host execution. Broader acceptance1/1a,9/10 and inventory
 closure remain outstanding until their final evidence is delivered.
+
+D11 admission-bound evidence uses the same venue with
+`--pr2-run=admission-shared-batch`, `--pr2-run=admission-distinct-batch`,
+`--pr2-run=admission-shared-successive` and
+`--pr2-run=admission-distinct-successive`. Each starts from an empty source,
+enumerates widths1..8 using real Start@2 admission, and asserts main's maximum
+of3 for these inputs. Successive cases retain genuinely Held unfinished runs
+across source sessions. Every admitted member is independently cancelled from
+the identical pre-cancel database snapshot; siblings stay unchanged and each
+cancel adds one inbox row. Refused admission changes no row. Distinct cases
+reuse the mixed-pin fixture's exact synthetic definition/settings rows; product
+budgets and the reservation are unchanged. Meter records include every nested
+ledger, so their sum is an operation cost, never a2C allowance. These cases
+cover the D11 maxima; full acceptance1/1a,7b(1),9/10 and the complete D12
+operation table still need their own evidence.
+
+The `flat` and `flat-source` cases also measure and assert hold→retry,
+initiator done-check and source settlement, alongside start, advance and
+single-run cancel. All nested/reset meter increments remain included. The
+seven existing baseline dimensions retain their exact byte/work/row checks
+and10000-step aggregate SQL tolerance; the declared ancestor-walk exception
+remains linear. Unfinished-org scaling at the admitted sizes is a separate
+acceptance1 requirement; the D11 boundary cases alone do not establish it for
+all six operations.

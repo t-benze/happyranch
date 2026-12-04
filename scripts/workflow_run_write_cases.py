@@ -81,8 +81,17 @@ def _flat_cases(ns: dict[str, Any], *, source_only: bool) -> None:
                         'flat-id-width-anchor', 'completed', '2026-12-03T00:00:00+00:00'))
                 f.conn.commit()
                 if dimension == 'settings_generations':
-                    _batch(ns, f, 'target')
+                    _batch(ns, f, 'target-00000')
                 _seed(ns, f, dimension, size)
+                if dimension == 'earlier_source_batches' and size:
+                    # Keep the pending page fixed while finished history grows.
+                    # The expanded done-check otherwise measures more actual
+                    # obligations, which legitimately costs more than an empty page.
+                    sid = 'flat-historical-consume'
+                    ns['s5newsession'](f, sid)
+                    page = ns['s5page'](f, sid, write=True)
+                    assert len(page['notifications']) == size
+                    ns['s5consume'](f, sid, dict(action='workflow_wait'), lambda: dict(wait=True))
                 if dimension == 'settings_generations':
                     # A measured fresh Start must pin the latest generation.
                     # Give it the same Save receipt shape at every size: the
@@ -97,12 +106,15 @@ def _flat_cases(ns: dict[str, Any], *, source_only: bool) -> None:
                     asyncio.run(settings_operation(f.org, key='measurement-pin', command=command,
                         revalidate=lambda: None, kind=command.format))
                 if dimension != 'settings_generations':
-                    _batch(ns, f, 'target')
+                    # Match the seed's history-NNNN tag width: source queries
+                    # may prove a first membership whose owned key is returned.
+                    _batch(ns, f, 'target-00000')
                 with sqlite3.connect(':memory:') as saved:
                     f.conn.backup(saved)
                     original = f.ids, f.source, f.actor, f.batch_ids, f.decision
                     for operation, prepare, call in _operations(ns, f):
-                        if operation not in ('start', 'advance', 'single_run_cancel'):
+                        if operation not in ('start', 'advance', 'hold_then_retry', 'single_run_cancel',
+                                'initiator_done_check', 'source_settlement'):
                             continue
                         if f.conn.in_transaction:
                             f.conn.rollback()
@@ -118,7 +130,8 @@ def _flat_cases(ns: dict[str, Any], *, source_only: bool) -> None:
         if dimension == 'lineage_depth':
             # The real native ancestor walk is deliberately linear in depth.
             continue
-        for operation in ('start', 'advance', 'single_run_cancel'):
+        for operation in ('start', 'advance', 'hold_then_retry', 'single_run_cancel',
+                'initiator_done_check', 'source_settlement'):
             selected = [row for row in results if row['dimension'] == dimension and row['operation'] == operation]
             assert len(selected) == 3
             for counter in ('consumed', 'traversed', 'accepted_rows'):
@@ -426,44 +439,56 @@ def _choice_cases(ns: dict[str, Any]) -> None:
         print('PASS PR2 read choice failed question propagates; no cached conclusion', flush=True)
 
 
-def _mixed_pins(ns: dict[str, Any], *, lifecycle: bool = False, width: int = 2, measure: bool = False) -> None:
-    """A healthy original batch may contain two different registered pins."""
+def _pin_commands(ns: dict[str, Any], f: Any, width: int, *, distinct: bool = True) -> tuple[list[dict], Any]:
+    """Reuse the existing mixed-pin fixture's exact definition/settings rows."""
     from copy import deepcopy
     from runtime.workflows.sequential_definition import compile_generic_definition
+    import json
+    definition = json.loads(f.conn.execute('SELECT definition_bytes FROM workflow_seq_definitions WHERE identity=?',
+        (f.compiled.pin.identity,)).fetchone()[0])
+    commands = [deepcopy(f.command)]
+    commands[0]['operation_key'] = 'mixed-first'
+    compiled = f.compiled
+    for index in range(1, width):
+        if not distinct:
+            command = deepcopy(f.command)
+            command['operation_key'] = 'mixed-shared-' + str(index)
+            commands.append(command)
+            continue
+        suffix = '' if index == 1 else '-' + str(index)
+        definition['identity'] = 'release/synthetic/second-workflow' + suffix
+        raw = ns['assignment_bytes'](definition)
+        digest = ns['assignment_digest']
+        compiled = compile_generic_definition(raw, source_digest=digest(raw))
+        pin = compiled.pin
+        saved = ns['assignment_bytes'](dict(format='workflow-sequential-settings-storage@2',
+            definition=pin.model_dump(mode='json'), bindings=[],
+            limits=definition['limits'], admission='Allowed'))
+        request = ns['assignment_bytes'](dict(format='workflow-sequential-settings-operation-storage@1',
+            operation_key='mixed-save' + suffix, principal='founder', settings_id='mixed-settings' + suffix, expected_generation=0,
+            snapshot_digest=digest(saved)))
+        receipt = ns['assignment_bytes'](dict(format='workflow-sequential-settings-receipt-storage@1',
+            operation_id='mixed-operation' + suffix, settings_id='mixed-settings' + suffix, generation=1, snapshot_digest=digest(saved)))
+        f.conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
+            ('mixed-definition' + suffix, pin.identity, pin.version, raw, pin.definition_digest, pin.source_digest,
+             pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
+        f.conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
+            ('mixed-settings' + suffix, 'scratch', 'mixed-definition' + suffix, pin.identity, 1, saved, digest(saved)))
+        f.conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
+            ('mixed-operation' + suffix, 'scratch', 'founder', 'mixed-save' + suffix, request, digest(request),
+             'mixed-settings' + suffix, receipt, digest(receipt)))
+        command = deepcopy(f.command)
+        command.update(operation_key='mixed-second' + suffix, definition=pin.model_dump(mode='json'),
+            settings=dict(generation=1, snapshot_digest=digest(saved)))
+        commands.append(command)
+    return commands, compiled
+
+
+def _mixed_pins(ns: dict[str, Any], *, lifecycle: bool = False, width: int = 2, measure: bool = False) -> None:
+    """A healthy original batch may contain two different registered pins."""
     from runtime.workflows.sequential_start import prepare_generic_batch, admit_batch_uncommitted
     with ns['s5fixture'](admitted=False, recoveries=2) as f:
-        import json
-        definition = json.loads(f.conn.execute('SELECT definition_bytes FROM workflow_seq_definitions WHERE identity=?',
-            (f.compiled.pin.identity,)).fetchone()[0])
-        commands = [deepcopy(f.command)]
-        commands[0]['operation_key'] = 'mixed-first'
-        for index in range(1, width):
-            suffix = '' if index == 1 else '-' + str(index)
-            definition['identity'] = 'release/synthetic/second-workflow' + suffix
-            raw = ns['assignment_bytes'](definition)
-            digest = ns['assignment_digest']
-            compiled = compile_generic_definition(raw, source_digest=digest(raw))
-            pin = compiled.pin
-            saved = ns['assignment_bytes'](dict(format='workflow-sequential-settings-storage@2',
-                definition=pin.model_dump(mode='json'), bindings=[],
-                limits=definition['limits'], admission='Allowed'))
-            request = ns['assignment_bytes'](dict(format='workflow-sequential-settings-operation-storage@1',
-                operation_key='mixed-save' + suffix, principal='founder', settings_id='mixed-settings' + suffix, expected_generation=0,
-                snapshot_digest=digest(saved)))
-            receipt = ns['assignment_bytes'](dict(format='workflow-sequential-settings-receipt-storage@1',
-                operation_id='mixed-operation' + suffix, settings_id='mixed-settings' + suffix, generation=1, snapshot_digest=digest(saved)))
-            f.conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
-                ('mixed-definition' + suffix, pin.identity, pin.version, raw, pin.definition_digest, pin.source_digest,
-                 pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
-            f.conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
-                ('mixed-settings' + suffix, 'scratch', 'mixed-definition' + suffix, pin.identity, 1, saved, digest(saved)))
-            f.conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
-                ('mixed-operation' + suffix, 'scratch', 'founder', 'mixed-save' + suffix, request, digest(request),
-                 'mixed-settings' + suffix, receipt, digest(receipt)))
-            command = deepcopy(f.command)
-            command.update(operation_key='mixed-second' + suffix, definition=pin.model_dump(mode='json'),
-                settings=dict(generation=1, snapshot_digest=digest(saved)))
-            commands.append(command)
+        commands, compiled = _pin_commands(ns, f, width)
         f.decision = ns['s4bytes'](dict(action='workflow_start', workflows=commands))
         f.conn.execute('UPDATE task_results SET decision_json=? WHERE id=?',
             (f.decision.decode(), f.actor.result_row_id))
@@ -572,6 +597,92 @@ def _mixed_pins(ns: dict[str, Any], *, lifecycle: bool = False, width: int = 2, 
                     cancel(f.ids.run_id)
                     assert ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['terminal_outcome'] == 'cancelled'
                     print('PASS PR2 other batch pin isolated clause c', table, flush=True)
+
+
+def _admission_bounds(ns: dict[str, Any], mode: str) -> None:
+    """D11: enumerate admitted widths; cancel each member from the same state."""
+    from runtime.infrastructure.db.tasks import RetryClaim
+    from runtime.workflows.sequential_definition import compile_generic_definition
+    from runtime.workflows.sequential_start import prepare_generic_batch, admit_batch_uncommitted
+    from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+    from scripts.workflow_run_baseline import _measure
+
+    distinct = 'distinct' in mode
+    successive = mode.endswith('successive')
+    admitted_widths = []
+    for width in range(1, 9):
+        with ns['s5fixture'](admitted=False, recoveries=2) as f:
+            commands, _ = _pin_commands(ns, f, width, distinct=distinct)
+            f.conn.commit()
+            admitted = []
+            refused = False
+            groups = [[command] for command in commands] if successive else [commands]
+            for ordinal, group in enumerate(groups):
+                sid = 'bounds-source-%02d' % ordinal
+                ns['s5newsession'](f, sid)
+                f.conn.execute('UPDATE tasks SET block_kind=NULL WHERE id=?', (f.source.id,))
+                f.source = f.db.get_task(f.source.id)
+                decision = ns['s4bytes'](dict(action='workflow_start', workflows=group))
+                result_id = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,confidence_score,created_at) '
+                    'VALUES (?,?,?,?,?,?,?)', (f.source.id, f.source.assigned_agent, sid, 'completed',
+                        decision.decode(), 80, '2026-12-03T00:00:00+00:00')).lastrowid
+                f.conn.commit()
+                actor = RetryClaim.from_task(f.source, result_row_id=result_id)
+                before = tuple(f.conn.iterdump())
+                created = []
+                def start() -> None:
+                    captures = prepare_generic_batch(f.org, decision=decision, source=actor)
+                    with f.org.workflow_authority.admission_writer(captures[0].authority) as conn:
+                        created.extend(admit_batch_uncommitted(conn, f.db, org_slug='scratch', source=actor,
+                            decision=decision, captures=captures, authority=f.org.workflow_authority,
+                            remaining=tuple(f.remaining for _ in group)))
+                measured = _measure(mode, width, 'start-%d' % ordinal, start)
+                if measured['status'] != 'returned':
+                    assert measured['status'] == 'refused' and measured['code'] == 'workflow_seq_read_bytes_exhausted', measured
+                    assert not created and tuple(f.conn.iterdump()) == before, 'refused width leaked allocations'
+                    refused = True
+                    break
+                assert len(created) == len(group)
+                admitted.extend(created)
+                if successive:
+                    f.ids, f.batch_ids = created[0], tuple(created)
+                    definition = f.conn.execute('SELECT definition_bytes,source_digest FROM workflow_seq_definitions '
+                        'WHERE identity=? AND version=?', (group[0]['definition']['identity'], group[0]['definition']['version'])).fetchone()
+                    f.compiled = compile_generic_definition(definition[0], source_digest=definition[1])
+                    ns['s5release'](f)
+                    ns['s5hold'](f)
+            if refused:
+                print('PR2_ADMISSION_BOUND', mode, width, 'refused', 'unfinished=' + str(len(admitted)), flush=True)
+                continue
+            assert len(admitted) == width
+            assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state IN ('running','held')").fetchone()[0] == width
+            assert f.conn.execute('SELECT count(DISTINCT definition_id) FROM workflow_seq_runs').fetchone()[0] == (width if distinct else 1)
+            assert f.conn.execute('PRAGMA foreign_key_check').fetchone() is None
+            admitted_widths.append(width)
+            with sqlite3.connect(':memory:') as saved:
+                f.conn.backup(saved)
+                for ids in admitted:
+                    saved.backup(f.conn)
+                    others = {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id!=?', (ids.run_id,))}
+                    prior_inbox = f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?', (ids.run_id,)).fetchone()[0]
+                    definition = f.conn.execute('SELECT d.definition_bytes,d.source_digest FROM workflow_seq_runs r '
+                        'JOIN workflow_seq_definitions d ON d.id=r.definition_id WHERE r.id=?', (ids.run_id,)).fetchone()
+                    compiled = compile_generic_definition(definition[0], source_digest=definition[1])
+                    capture = f.org.workflow_authority.capture_admission()
+                    def cancel() -> None:
+                        with f.org.workflow_authority.admission_writer(capture) as conn:
+                            native_cancel_fence_uncommitted(conn, f.db, org_slug='scratch', run_id=ids.run_id,
+                                compiled=compiled, authority=f.org.workflow_authority, capture=capture,
+                                origin='founder_cancel', deadline=time.monotonic() + 5)
+                    measured = _measure(mode, width, 'cancel-' + str(admitted.index(ids)), cancel)
+                    assert measured['status'] == 'returned', measured
+                    run = ns['s4row'](f, 'workflow_seq_runs', ids.run_id)
+                    assert (run['state'], run['terminal_outcome']) == ('finished', 'cancelled'), run
+                    assert {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id!=?', (ids.run_id,))} == others
+                    assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?', (ids.run_id,)).fetchone()[0] == prior_inbox + 1
+            print('PR2_ADMISSION_BOUND', mode, width, 'admitted; every member cancelled independently', flush=True)
+    assert admitted_widths == [1, 2, 3], (mode, admitted_widths)
+    print('PASS D11', mode, 'maximum=3; widths4..8 refuse atomically; every admitted member cancels', flush=True)
 
 
 def _source_pages(ns: dict[str, Any]) -> None:
@@ -715,7 +826,9 @@ def _source_forty(ns: dict[str, Any]) -> None:
 
 
 def run_write_cases(ns: dict[str, Any], selected: str) -> None:
-    if selected == 'unit-costs':
+    if selected.startswith('admission-'):
+        _admission_bounds(ns, selected)
+    elif selected == 'unit-costs':
         from scripts.workflow_source_question_cases import _unit_costs
         _unit_costs(ns)
     elif selected == 'source-payload-cancel':
