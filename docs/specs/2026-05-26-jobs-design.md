@@ -398,7 +398,12 @@ the pending job and its canonical `/orgs/{slug}/jobs/{job_id}` action surface.
 It is a visibility note only: it does not mint an invocation or change job,
 task, or thread state. Missing or archived threads are a safe no-op.
 
-`reason` (a new column, see §6) is null for natural exits (`completed`, `failed` via non-zero exit), populated for forcible kills. The existing SR module uses `reason` for the `timeout` case only; this design adds `output_cap`, `founder_stop`, `agent_stop`, `task_ended`, `daemon_shutdown`, `daemon_crash`.
+`reason` (see §6) is null for natural exits. Runtime failure causes include
+`timeout`, `output_cap`, `founder_stop`, `agent_stop`, `task_ended`,
+`daemon_shutdown`, `spawn_failed` and `internal_error`. Positively proven
+retained-job settlement uses `orphaned_process_dead` or `prior_boot_process_dead`
+without sending a signal; `daemon_crash` belongs to the one-time legacy
+`script_requests` migration (§6.2).
 
 ### 5.1 Task-terminal kill (persistent jobs)
 
@@ -450,7 +455,12 @@ crash recovery and the rest of #1276 remain on hold.
 
 ### 5.3 Startup recovery
 
-For each org on daemon startup, scan for `status=running` rows (left over from a crash) and force-fail them with `kill_reason=daemon_crash`. Mirrors `recover_orphaned_running_scripts`.
+Startup keeps `status=running` jobs unless process-tree death is positively
+proven. Startup and the 30-second sweep settle proven-dead retained jobs through
+the same terminal owner as Stop; an unreachable subprocess alone is not proof.
+See [Automatic retained-job settlement](#automatic-retained-job-settlement) and
+the [jobs and cleanup contract](../agent-guides/contracts/jobs-and-cleanup.md#automatic-retained-job-settlement)
+for the proof and settlement rules.
 
 **Stale never-started pending observation (THR-195).** On the same daemon startup, the daemon runs a READ-ONLY observation for `status='pending' AND started_at IS NULL` rows older than a justified threshold (`STALE_PENDING_JOB_MAX_AGE`, 7 days — far beyond the synchronous auto-run dispatch window; the only legitimate long-lived `pending` class is a review-gated job awaiting founder action, and one past the threshold is exactly what the consumer should see). Findings are logged as a startup warning per org. This is **observation only — never an automatic reaper/retry/cancel mechanism**: no row is mutated, no task is resumed, no notification is sent. The scan is **registry-wide** (`RuntimeDir.iter_org_roots`), covering every current org root — including a DB-bearing org whose `OrgState.load` failed (`broken_orgs`), which the loaded-org set `state.orgs` omits. Observation opens **genuine read-only SQLite connections** (`scan_stale_pending_jobs_readonly`), never `Database(db_path)`: it cannot create a missing DB, cannot enable WAL, and cannot run schema migration guards (cleanly-closed stores are read via `immutable=1`; stores with live sidecars are read DIRECTLY via a genuine read-only WAL-aware connection (`mode=ro`) on the source itself). **The founder contract (TASK-5544) protects the durable source `happyranch.db` and `happyranch.db-wal` BYTES ONLY**: both remain **byte-identical** before/after every observation, while the SQLite WAL-index `happyranch.db-shm` may be **created, modified, or removed** by read-side WAL access as transient reader/lock/index behavior — explicitly permitted, and no `-shm` existence/hash/mtime identity is ever asserted. **No snapshot or temporary directory is ever created** — the temporary snapshot/copy machinery was retired in the fourth-round correction. **Startup-safe seam:** each org root is observed independently; a per-org observation failure (malformed file, legacy/pre-migration schema without a `jobs` table, a locked DB, or any other SQLite read error) is **logged with org/root/error context** and that org reports empty — it **cannot abort daemon startup and cannot suppress the other org roots**, and failures are never swallowed silently. An org seeded by `orgs init` (which materializes `org/teams.yaml` before any `happyranch.db`) has nothing to observe and is reported as empty without creating anything; an EXISTING pre-migration/legacy store is never migrated or altered (`.db` bytes and schema unchanged; `-wal` bytes unchanged; only the permitted `-shm` shared-memory surface may appear/change across scans), and a malformed/irrelevant store **fails closed at the leaf** (raises) without durable mutation — the all-org coordinator isolates that failure — so observation cannot durably mutate any org. Rationale: on the auto-run path the dispatch handoff is synchronous — a row still `pending` after the submit response has never been dispatched — and when the handoff fails validation (e.g. `409 cwd_missing` from a bad `cwd_hint`; see KB `job-cwd-hint-is-a-relative-path-not-a-note`) the submit route re-raises to the caller and the row stays `pending` forever, silently stranding the owning task's bookkeeping (THR-195 JOB-155/191/193/201, JOB-002/003/004).
 
@@ -484,7 +494,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- Status
     status              TEXT NOT NULL DEFAULT 'pending',   -- {pending, rejected, running, completed, failed}
     exit_code           INTEGER,
-    reason              TEXT,                              -- {timeout, output_cap, founder_stop, agent_stop, task_ended, daemon_shutdown, daemon_crash} or NULL
+    reason              TEXT,                              -- {timeout, output_cap, founder_stop, agent_stop, task_ended, daemon_shutdown, spawn_failed, internal_error, orphaned_process_dead, prior_boot_process_dead, daemon_crash (legacy migration only)} or NULL
     duration_ms         INTEGER,
 
     -- Output
@@ -550,8 +560,8 @@ ALTER TABLE jobs DROP COLUMN timeout_seconds;
 -- Any rows in 'running' at migration time are orphaned by definition: the daemon
 -- has exited (otherwise this migration wouldn't be running on startup). Force-fail
 -- them so the rest of the rewrite has only terminal-state rows to touch. The
--- startup-recovery scan in §5.3 would do the same thing for 'jobs' rows but never
--- sees these legacy rows because they're rewritten to JOB-* below before §5.3 runs.
+-- one-time legacy migration policy is separate from §5.3's proof-only
+-- settlement of retained 'jobs' rows.
 UPDATE jobs
    SET status = 'failed',
        reason = 'daemon_crash',
@@ -615,7 +625,7 @@ for f in SR-*.out SR-*.err SR-*.script; do
 done
 ```
 
-The migration is automatic — no `happyranch migrate-scripts-to-jobs` command is required because the rename is unambiguous and reversible at the schema level (we can write a backstop reverse-rename if needed, but expect not to). The migration handles `running` rows inline (force-failing them with `reason=daemon_crash` as shown above) rather than aborting and asking the founder to bounce the daemon, because the per-org startup-recovery scan in §5.3 only inspects the renamed `jobs` table — a legacy `script_requests` row in `running` would otherwise have no path to a terminal state and would block the upgrade indefinitely.
+The migration is automatic — no `happyranch migrate-scripts-to-jobs` command is required because the rename is unambiguous and reversible at the schema level (we can write a backstop reverse-rename if needed, but expect not to). The migration handles legacy `running` rows inline (force-failing them with `reason=daemon_crash` as shown above) rather than aborting and asking the founder to bounce the daemon. This one-time migration policy is separate from §5.3: current retained `jobs` rows stay running unless process-tree death is positively proven.
 
 ## 7. Routes
 
@@ -807,9 +817,9 @@ Rename of `scripts_runner.py` with three behavioral changes:
 2. **Output-size cap (current implementation).** Each `_pump_stream` writes a chunk to disk and increments its stream's byte counter. If `max_bytes` and `cap_event` are supplied, `byte_counter[0] >= max_bytes`, and the shared event is not already set, that pump sets the event and returns immediately, before processing that chunk into the head buffer or line events. The `run_job` cap watcher closes both read transports and sends SIGKILL to the process group; the runner records `failed` with `reason=output_cap`. This describes the detecting branch, not a strict file-size or total overshoot guarantee for both streams sharing the event.
 3. **Task-terminal kill API.** A new module-level function `terminate_jobs_for_task(task_id: str)` returns the in-flight JOB-NNN ids matching that task, sends SIGTERM to each (5 s grace), then SIGKILL. Called from the task-status update path (§11).
 
-The in-flight registry, `register_runner_task`, shutdown await pattern, and
-`recover_orphaned_running_scripts` (renamed
-`recover_orphaned_running_jobs`) carry over. `terminate_all_inflight` now
+The in-flight registry, `register_runner_task` and shutdown await pattern carry
+over. Startup recovery follows §5.3's shared proof-only settlement path.
+`terminate_all_inflight` now
 implements §5.2's explicit `failed/daemon_shutdown` classification and queue-
 first ordering rather than recording a signal death as a natural completion.
 
@@ -883,7 +893,7 @@ Integration tests (under `tests/integration/`, opt-in via `-m integration`):
 - **No daemon-side allow_rules validation.** Misclassified `review_required=false` submissions can run anything the daemon can run. Tradeoff acceptable for the one-person org context; revisitable when multi-tenant or multi-founder org variants are introduced.
 - **No output rotation or public cap override.** Current public submissions use a fixed 50 MiB (52428800-byte) default per stream. Cap detection follows §10; it is not a strict on-disk byte ceiling. Agents cannot currently request a lower cap through the submission form. For a chatty process, reduce output at its source or stop the job when no longer needed. Configurable per-job output caps remain unimplemented design intent.
 - **No job dependencies / queueing.** All `review_required=false` jobs auto-run in parallel. A future enhancement could add a per-agent or per-org concurrency cap if the founder observes resource problems.
-- **Task-terminal kill is best-effort SIGTERM → SIGKILL.** A subprocess that ignores both (extremely unlikely with the 5s grace) would survive — the daemon would log the failure but not block the task transition. The startup recovery scan catches such zombies on next restart by force-failing any `running` row whose subprocess is unreachable.
+- **Task-terminal kill is best-effort SIGTERM → SIGKILL.** A subprocess that ignores both (extremely unlikely with the 5s grace) would survive — the daemon would log the failure but not block the task transition. Startup and the 30-second sweep retain running rows unless process-tree death is positively proven; an unreachable subprocess alone is not proof. Proven-dead rows use Stop's shared terminal owner under [§5.3](#53-startup-recovery) and [Automatic retained-job settlement](#automatic-retained-job-settlement).
 - **No agent introspection of other agents' jobs.** Agent A cannot see or stop agent B's jobs even within the same org. Founder can see and stop everything. Adequate for v1; cross-agent coordination is the job of threads.
 
 ### Automatic retained-job settlement
