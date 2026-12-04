@@ -91,12 +91,12 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                     def scan(path: Path) -> list[str]:
                         names = detect(path)
                         if stage == 'scan':
-                            clock[0] = 20.0
+                            clock[0] = 18.0
                         return names
                     def identity(path: Path) -> dict:
                         value = repository(path)
                         if stage == 'identity':
-                            clock[0] = 20.0
+                            clock[0] = 18.0
                         return value
                     class Cancel(threading.Event):
                         def wait(self, timeout: float | None = None) -> bool:
@@ -114,11 +114,12 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                         results = adapters._repo_refresh_batch(workspace, object(), supervisor, 30.0, Cancel(), work)
                     self.assertEqual(results, {'sample': False})
                     self.assertEqual(work, [])
-                    self.assertAlmostEqual(clock[0], 20.0, places=6)
+                    self.assertAlmostEqual(clock[0], 18.0, places=6)
 
     async def test_command_boundaries_keep_original_closure_budget(self) -> None:
         await self.cases(('before_intent', 'intent', 'attempted', 'before_start', 'started',
-                         'running', 'consumed', 'finished', 'worker_returned', 'outer_closed', 'closed',
+                         'running', 'late_reap', 'early_eof', 'capture_error',
+                         'consumed', 'finished', 'worker_returned', 'outer_closed', 'closed',
                          'after_fetch', 'after_merge', 'before_submodule'))
 
     async def test_exhausted_reserve_and_unproven_end_still_refuse(self) -> None:
@@ -160,22 +161,45 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                     org.db._memory_collection_context = SimpleNamespace(db=org.db, memory_collection=observer)
                     owner = TaskInvocation(org.orchestrator, org.db.get_task('TASK-deadline'), 'worker', 'deadline-sid')
                     owner.prepare()
-                    clock, fired, launches = [0.0], [], []
+                    clock, fired, launches, reaps, stops = [0.0], [], [], [], []
+                    kill_charged = False
                     lock = DeadlineLock(org.db._lock, clock)
                     emit = adapters._RepoPreparationEvidence.emit
                     revalidate = adapters._RepoPreparationEvidence.revalidate
                     close = adapters._repo_close_preparation
                     child = adapters._repo_refresh_child
+                    read = os.read
+                    descriptors = set()
+
+                    def charge_kill() -> None:
+                        nonlocal kill_charged
+                        if not kill_charged:
+                            clock[0] += 2.25  # Full TERM/KILL plus Linux exit capture.
+                            if lock.holder is not None and not lock.release_holder.is_set():
+                                # Charge the entire DB wait in addition to cleanup.
+                                lock.until += 2.25
+                            kill_charged = True
 
                     def fault(at: str) -> None:
                         if at != boundary or fired:
                             return
                         fired.append(at)
-                        clock[0] = 30.1 if at == 'hard_deadline' else 22.1 if at in {
-                            'running', 'started', 'consumed', 'finished', 'long_lock',
-                            'worker_returned', 'outer_closed', 'closed'} else 20.1
-                        if at not in {'before_intent', 'running', 'unproven', 'hard_deadline'}:
-                            lock.hold(11.0 if at == 'long_lock' else 1.8)
+                        clock[0] = (30.1 if at == 'hard_deadline' else
+                            18.1 if at in {'before_intent', 'intent', 'attempted', 'before_start'} else
+                            30.0 - adapters._REPO_REFRESH_FINISH_SECONDS)
+                        if at in {'finished', 'long_lock', 'worker_returned', 'outer_closed', 'closed',
+                                  'after_fetch', 'after_merge', 'before_submodule'}:
+                            charge_kill()
+                        if at not in {'before_intent', 'unproven', 'hard_deadline'}:
+                            lock.hold(11.0 if at == 'long_lock' else 5.0)
+
+                    def observed_read(descriptor: int, size: int) -> bytes:
+                        if descriptor in descriptors and not fired and boundary in {'early_eof', 'capture_error'}:
+                            fault(boundary)
+                            if boundary == 'capture_error':
+                                raise OSError('synthetic capture failure')
+                            return b''
+                        return read(descriptor, size)
 
                     def observed_emit(evidence: Any, phase: str, **facts: Any) -> int:
                         if phase == 'finished':
@@ -190,7 +214,7 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                             fault('after_' + facts['command'])
                         # Reach closing records with an incomplete first identity.
                         if phase == 'finished' and boundary in {'worker_returned', 'outer_closed', 'closed'}:
-                            clock[0] = 20.1
+                            clock[0] = 18.1
                         return result
 
                     def observed_revalidate(evidence: Any) -> None:
@@ -216,17 +240,37 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                         def launch(self, pending: Any, spec: Any) -> Any:
                             running = super().launch(pending, spec)
                             launches.append(clock[0])
+                            descriptors.update(pipe.fileno() for pipe in
+                                (running.process.stdout, running.process.stderr) if pipe is not None)
+                            evidence = adapters._repo_preparation.get()
                             poll = running.process.poll
+                            wait = running.process.wait
+                            def observed_wait(timeout: float | None = None) -> Any:
+                                if boundary == 'late_reap' and kill_charged and not reaps:
+                                    # Native stop is proven; direct-child consumption is .05s late.
+                                    reaps.append(timeout)
+                                    if timeout is not None and timeout < 0.05:
+                                        raise subprocess.TimeoutExpired('synthetic late reap', timeout)
+                                    clock[0] += 0.05
+                                return wait(timeout=timeout)
                             def observed_poll() -> Any:
-                                if boundary == 'running' and not fired:
-                                    fault('running')
+                                if boundary in {'running', 'late_reap'} and not fired:
+                                    fault(boundary)
+                                    return None
+                                if boundary in {'early_eof', 'capture_error'} and not evidence.cancellation.cancelled:
                                     return None
                                 return poll()
                             running.process.poll = observed_poll
+                            running.process.wait = observed_wait
                             return running
 
                         def finish(self, *args: Any, **kwargs: Any) -> Any:
+                            if adapters._repo_preparation.get().cancellation.cancelled:
+                                stops.append(clock[0])
                             receipt = super().finish(*args, **kwargs)
+                            if fired and boundary in {'started', 'running', 'late_reap', 'early_eof',
+                                                      'capture_error', 'consumed'}:
+                                charge_kill()
                             if boundary == 'unproven':
                                 fault('unproven')
                                 return replace(receipt, quiescent=False, cleanup_status=CleanupStatus.INCOMPLETE)
@@ -240,7 +284,8 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                                 adapters._RepoPreparationEvidence, 'emit', observed_emit), patch.object(
                                 adapters._RepoPreparationEvidence, 'revalidate', observed_revalidate), patch.object(
                                 adapters, '_repo_close_preparation', observed_close), patch.object(
-                                adapters, '_repo_refresh_child', observed_child):
+                                adapters, '_repo_refresh_child', observed_child), patch.object(
+                                os, 'read', observed_read):
                             try:
                                 result = adapters.refresh_workspace_repos(workspace, preparation=owner,
                                     host_supervisor=supervisor, _deadline=30.0)
@@ -251,6 +296,9 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                     history = org.db.repository_preparation_history_uncommitted('TASK-deadline')
                     phases = Counter(row['event']['phase'] for row in history)
                     self.assertEqual(fired, [boundary], (boundary, error, phases))
+                    if boundary == 'late_reap':
+                        self.assertEqual(len(reaps), 1)
+                        self.assertGreaterEqual(reaps[0], 0.05, 'stopped child needs its late consuming wait')
                     if refused:
                         self.assertTrue(settle_refusal(owner, OSError('synthetic refusal'), prepared=True))
                         self.assertEqual(org.db.get_task('TASK-deadline').status, TaskStatus.FAILED)
@@ -262,6 +310,13 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
                             (boundary, phases))
                         self.assertEqual(phases['attempted'], phases['consumed'], (boundary, phases))
                         self.assertEqual(phases['consumed'], phases['finished'], (boundary, phases))
+                        self.assertLess(clock[0], 30.0, boundary)
+                        if boundary not in {'before_intent', 'intent', 'attempted', 'before_start'}:
+                            self.assertTrue(kill_charged, boundary)
+                            self.assertGreaterEqual(clock[0], 27.25, boundary)
+                        if boundary in {'running', 'late_reap', 'early_eof', 'capture_error'}:
+                            self.assertTrue(stops, boundary)
+                            self.assertLessEqual(max(stops), 20.0)
                         if boundary not in {'after_fetch', 'after_merge', 'before_submodule'}:
                             self.assertLessEqual(len(launches), 1, 'cutoff must stop the next child before its intent')
                         commands = [row['event']['command'] for row in history if row['event']['phase'] == 'attempted']

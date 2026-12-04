@@ -1058,10 +1058,15 @@ original preparation cannot close retains uncertainty, including recursive parti
 equal HEAD/branch/porcelain summaries never prove no effects. Read-only upstream
 lookup is admission only, not a remote-state lock. All observations/pulls share
 one 30-second batch deadline. New-work admission (including discovery/lease waits)
-ends at 20 seconds; running Git ends at 22 seconds, reserving the remainder for
-native cleanup and original proof/closure records. Final launch validation and
-record lock waits retain the original deadline. Proven closure permits launch
-with incomplete repositories false/stale; unproven ends still refuse. Thread/dream/
+ends at 18 seconds; running Git is stopped at 20 seconds. The remaining ten
+seconds cover up to 2.25 seconds of kill/exit capture, ONE database stall of up to
+five seconds at any command or closing step, and 2.75 seconds for other records.
+Within that allowance, original end/closure records complete and launch proceeds
+with incomplete repositories false/stale. A stall of ten seconds or more at a
+command end, or any unproven end, still refuses. One stall between five and ten
+seconds, or several stalls, may close only with complete original proof;
+otherwise launch refuses. Final validation and consuming waits use the original
+hard deadline after stop; no running command gains that extra time. Thread/dream/
 wake/Todo await off-loop refresh under the SAME native preparation-effects scope,
 joining its worker before cancellation propagates and settlement runs. Timeout
 never certifies process-tree quiescence; existing unknown owners remain sticky.

@@ -1909,10 +1909,10 @@ class PersistentWorkspaceSetup:
 
 # One budget for the complete batch, not a fresh allowance per probe/repo.
 _REPO_REFRESH_SECONDS = 30.0
-# Stop new work at 20s and running children at 22s: retain 8s for the
-# existing <=2s TERM/KILL tail and records (observed DB waits: 1.8s).
-_REPO_REFRESH_RESERVE_SECONDS = 10.0
-_REPO_REFRESH_FINISH_SECONDS = 8.0
+# Stop new work at 18s and running children at 20s: the remaining 10s pay
+# for <=2.25s kill/exit capture, one <=5s DB stall and 2.75s of records.
+_REPO_REFRESH_RESERVE_SECONDS = 12.0
+_REPO_REFRESH_FINISH_SECONDS = 10.0
 
 
 # Preparation state follows the original owner through the joined offload.
@@ -2108,7 +2108,7 @@ def _repo_preparation_source(owner: Any) -> str:
     identities = tuple((v, v.__code__) for v in functions)
     constants = (_REPO_REFRESH_SECONDS, _REPO_REFRESH_RESERVE_SECONDS, _REPO_REFRESH_FINISH_SECONDS,
         _REPO_PULL_CAPTURE_BYTES, _REPO_PULL_POLL_SECONDS)
-    if constants != (30.0, 10.0, 8.0, 4096, 0.05) or tuple(type(v) for v in constants) != (float, float, float, int, float):
+    if constants != (30.0, 12.0, 10.0, 4096, 0.05) or tuple(type(v) for v in constants) != (float, float, float, int, float):
         raise RuntimeError("repository_preparation_globals_changed")
     cache = getattr(owner, "_repository_source_cache", None)
     sources = {}
@@ -2766,7 +2766,9 @@ def _repo_refresh_child(
             try:
                 if process.poll() is None:
                     evidence.cancellation.cancel()
-                outcome.returncode = process.wait(timeout=max(0.0, command_deadline-time.monotonic()))
+                # Running work was stopped above; consuming that same child
+                # is finishing work and may use the original hard deadline.
+                outcome.returncode = process.wait(timeout=max(0.0, deadline-time.monotonic()))
                 outcome.settled = True
             except BaseException as exc:
                 outcome.fail(exc)

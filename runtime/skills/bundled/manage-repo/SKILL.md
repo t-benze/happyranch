@@ -90,9 +90,13 @@ While the leftover folder exists without `.git`, **update** and **remove** retur
 entry instead, **remove** also works after deleting that leftover folder, using
 the remove payload shown above and the same command form.
 
-Session spawn stops new refresh commands at 20 seconds and running Git at
-22 seconds, reserving cleanup/recording time inside the unchanged 30-second batch
-budget. If the prompt warns a repo is stale, fetch and read `origin/<branch>`
+Session spawn stops new refresh commands at 18 seconds and running Git at
+20 seconds, reserving cleanup/recording time inside the unchanged 30-second batch
+budget. One database stall of up to five seconds, together with the worst legal
+kill time, leaves time for original end/closure records and launch with incomplete
+repositories false/stale. A ten-second-or-longer command-end stall or an unproven
+end still refuses; intermediate or repeated stalls close only with complete proof.
+If the prompt warns a repo is stale, fetch and read `origin/<branch>`
 explicitly; never reset the primary checkout.
 
 ## Error handling

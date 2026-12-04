@@ -832,9 +832,18 @@ transport stability remains cooperative despite the participating-runtime lease;
 correspondence of remote observations remain limitations, with no rollback.
 All probes/prechecks/children/final checks and siblings share ONE original 30-second
 batch deadline including scan and executor-queue delay. Discovery, lease waiting
-and new Git commands stop at 20 seconds, before intent/attempted records. A child
-already admitted stops running at 22 seconds, retaining eight seconds for the
-existing TERM/KILL, consuming wait and original records. Final prelaunch validation,
+and new Git commands stop at 18 seconds, before intent/attempted records. A child
+already admitted is stopped at 20 seconds, retaining ten seconds for the existing
+TERM/KILL, consuming wait and original records. Those ten seconds pay for up to
+2.25 seconds of kill/exit capture, ONE database stall of up to five seconds at any
+command or closing-record step, and 2.75 seconds for the remaining records. With
+that single stall and worst legal kill time, original end and closure records
+complete, launch proceeds, and incomplete repositories remain false/stale.
+A stall of ten seconds or more at command end, or any genuinely unproven end,
+still refuses launch. One stall between five and ten seconds, or several stalls,
+may close only with complete original proof; otherwise launch is refused.
+This bound assumes the other record steps fit their stated allowance; it is not
+an OS scheduling guarantee. Final prelaunch validation,
 retained lease validation and evidence lock waits keep the original 30-second
 deadline, so crossing the new-work cutoff after attempted does not veto that
 original launch. Pause, cancel and shutdown checks are unchanged. A proven stop
@@ -865,8 +874,8 @@ with a separate false result for that name, and acquires distinct resources in
 revalidated inside each lease; aliases never receive a new timeout. The lease lasts through
 admission, final validation, actual worker return and evidence completion. All
 siblings, queue/lease/host admission, probes and Git commands share the original
-30-second batch, with new-work admission ending at 20 seconds and running Git
-ending at 22 seconds to reserve proof/recording time. Current path/config/transport
+30-second batch, with new-work admission ending at 18 seconds and running Git
+stopped at 20 seconds to reserve proof/recording time. Current path/config/transport
 are revalidated between phases.
 Manual Git, hooks, other hosts and arbitrary same-UID writers do not cooperate;
 last-window/ABA, OS cleanup and persistence timing limits remain.

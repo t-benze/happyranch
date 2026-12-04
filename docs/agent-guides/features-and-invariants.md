@@ -919,9 +919,18 @@ transport stability is cooperative, not a lock; last-window/ABA and transactiona
 correspondence of remote observations remain limitations, with no rollback.
 All probes/prechecks/children/final checks and siblings share ONE original 30-second
 batch deadline including scan and executor-queue delay. Discovery, lease waiting
-and new Git commands stop at 20 seconds, before intent/attempted records. A child
-already admitted stops running at 22 seconds, retaining eight seconds for the
-existing TERM/KILL, consuming wait and original records. Final prelaunch validation,
+and new Git commands stop at 18 seconds, before intent/attempted records. A child
+already admitted is stopped at 20 seconds, retaining ten seconds for the existing
+TERM/KILL, consuming wait and original records. Those ten seconds pay for up to
+2.25 seconds of kill/exit capture, ONE database stall of up to five seconds at any
+command or closing-record step, and 2.75 seconds for the remaining records. With
+that single stall and worst legal kill time, original end and closure records
+complete, launch proceeds, and incomplete repositories remain false/stale.
+A stall of ten seconds or more at command end, or any genuinely unproven end,
+still refuses launch. One stall between five and ten seconds, or several stalls,
+may close only with complete original proof; otherwise launch is refused.
+This bound assumes the other record steps fit their stated allowance; it is not
+an OS scheduling guarantee. Final prelaunch validation,
 retained lease validation and evidence lock waits keep the original 30-second
 deadline, so crossing the new-work cutoff after attempted does not veto that
 original launch. Pause, cancel and shutdown checks are unchanged. A proven stop
