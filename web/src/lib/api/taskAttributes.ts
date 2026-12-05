@@ -26,13 +26,23 @@ Promise<AttributeDefinitionRead> => request(`${definitions(slug)}/${encodeURICom
   method: 'POST', body: { expected_version: expectedVersion },
 });
 
-export const getAttributes = (slug: string, taskId: string, sessionId?: string): Promise<TaskAttributesRead> =>
-  request(attributes(slug, taskId), { params: sessionId === undefined ? {} : { session_id: sessionId } });
+export type TaskAttributeThreadProof = {
+  thread_id: string;
+  invocation_token: string;
+  agent: string;
+};
 
-export const saveAttributes = (slug: string, taskId: string, changes: AttributeChange[], sessionId?: string):
+type TaskAttributeProof = string | TaskAttributeThreadProof;
+const proofParams = (proof?: TaskAttributeProof) =>
+  typeof proof === 'string' ? { session_id: proof } : proof ?? {};
+
+export const getAttributes = (slug: string, taskId: string, proof?: TaskAttributeProof): Promise<TaskAttributesRead> =>
+  request(attributes(slug, taskId), { params: proofParams(proof) });
+
+export const saveAttributes = (slug: string, taskId: string, changes: AttributeChange[], proof?: TaskAttributeProof):
 Promise<TaskAttributesRead> => request(attributes(slug, taskId), {
-  method: 'PUT', body: { changes }, params: sessionId === undefined ? {} : { session_id: sessionId },
+  method: 'PUT', body: { changes }, params: proofParams(proof),
 });
 
-export const getAttributeHistory = (slug: string, taskId: string, params?: { definition_id?: string; session_id?: string }):
+export const getAttributeHistory = (slug: string, taskId: string, params?: { definition_id?: string } & ({ session_id?: string } | TaskAttributeThreadProof)):
 Promise<TaskAttributeHistoryRead> => request(`${attributes(slug, taskId)}/history`, { params });

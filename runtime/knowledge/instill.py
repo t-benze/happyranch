@@ -3,9 +3,9 @@
 Public transport and caller authentication belong to the knowledge router.
 
 No new task, provider, executor or permission is created. Existing roster/team
-admission revalidates the recipient. Both async locks plus the DB RLock span a
-no-await census/write segment. Supported event-loop starts/writers cannot run
-inside it; DB worker threads cannot change task/start rows across the RLock.
+admission revalidates the recipient. Both coroutine gates span the joined native
+census/write operation. The worker owns the complete DB RLock interval;
+participating starts/writers wait until it retires, including on cancellation.
 External same-UID/multiprocess filesystem writers are not fenced by these locks.
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ import json
 import os
 from typing import TYPE_CHECKING
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.learnings_store import InvalidLearningEntry, MemoryItem, MemoryStore
 from runtime.knowledge.admission import collect_import_blockers
@@ -124,38 +125,42 @@ class InstillLifecycle:
     async def submit(self, recipient_id: str, body: InstillConfirmation) -> ImportOperation:
         async with self.org.teams_lock:
             async with self.org.db_lock:
-                with self.org.db._lock:
-                    original = self.store.find(recipient_id, body.submission_id)
-                    if original is not None:
-                        if json.loads(original['confirmation_json']) != body.model_dump():
-                            raise ImportError('knowledge_import_confirmation_conflict')
-                        return self.store.projection(original['operation_id'])
-                    selected = self._selection(recipient_id, body)
-                    memory = self._admit(recipient_id)
-                    memory.check_proposed()
-                    admit(self.org.root, [item.model_dump(mode='json') for item in selected.values()])
-                    source_id = self.archives.get_archive(body.archive_id)['source_id']
-                    prospective = dict(source_id=source_id, archive_id=body.archive_id,
-                                       archive_version=body.archive_version, recipient_id=recipient_id)
-                    first = int(memory.next_id().split('-')[1])
-                    memory.check_batch([self._entry(prospective, item, f'MEM-{first + index:03d}')
-                                        for index, item in enumerate(selected.values())])
-                    operation = self.store.create(recipient_id, source_id, body)
-                    return self._run(operation)
+                def native_operation() -> ImportOperation:
+                    with self.org.db._lock:
+                        original = self.store.find(recipient_id, body.submission_id)
+                        if original is not None:
+                            if json.loads(original['confirmation_json']) != body.model_dump():
+                                raise ImportError('knowledge_import_confirmation_conflict')
+                            return self.store.projection(original['operation_id'])
+                        selected = self._selection(recipient_id, body)
+                        memory = self._admit(recipient_id)
+                        memory.check_proposed()
+                        admit(self.org.root, [item.model_dump(mode='json') for item in selected.values()])
+                        source_id = self.archives.get_archive(body.archive_id)['source_id']
+                        prospective = dict(source_id=source_id, archive_id=body.archive_id,
+                                           archive_version=body.archive_version, recipient_id=recipient_id)
+                        first = int(memory.next_id().split('-')[1])
+                        memory.check_batch([self._entry(prospective, item, f'MEM-{first + index:03d}')
+                                            for index, item in enumerate(selected.values())])
+                        operation = self.store.create(recipient_id, source_id, body)
+                        return self._run(operation)
+                return await joined_thread(native_operation)
 
     async def retry(self, operation_id: str) -> ImportOperation:
         async with self.org.teams_lock:
             async with self.org.db_lock:
-                with self.org.db._lock:
-                    operation = self.store.get(operation_id)
-                    if operation['state'] == 'Succeeded':
-                        return self.store.projection(operation_id)
-                    self._admit(operation['recipient_id'])
-                    # Do not overlap another confirmed operation on this recipient.
-                    if any(o['operation_id'] != operation_id and o['state'] in {'Queued', 'Processing'}
-                           for o in self.store.list(operation['recipient_id'])):
-                        raise ImportError('knowledge_import_inflight_reopen_operation')
-                    return self._run(operation)
+                def native_operation() -> ImportOperation:
+                    with self.org.db._lock:
+                        operation = self.store.get(operation_id)
+                        if operation['state'] == 'Succeeded':
+                            return self.store.projection(operation_id)
+                        self._admit(operation['recipient_id'])
+                        # Do not overlap another confirmed operation on this recipient.
+                        if any(o['operation_id'] != operation_id and o['state'] in {'Queued', 'Processing'}
+                               for o in self.store.list(operation['recipient_id'])):
+                            raise ImportError('knowledge_import_inflight_reopen_operation')
+                        return self._run(operation)
+                return await joined_thread(native_operation)
 
     async def show(self, operation_id: str) -> ImportOperation:
         async with self.org.db_lock:
@@ -174,36 +179,38 @@ class InstillLifecycle:
         """
         async with self.org.teams_lock:
             async with self.org.db_lock:
-                with self.org.db._lock:
-                    self._history_recipient(recipient_id)
-                    try:
-                        archive = self.archives.get_archive(archive_id)
-                    except ArchiveError:
-                        raise ImportError('knowledge_import_ready_same_org_archive_required') from None
-                    reason, blockers = None, []
-                    try:
-                        if archive['source_id'] == recipient_id:
-                            raise ImportError('knowledge_import_source_equals_recipient')
-                        self._admit(recipient_id)
-                    except ImportError as error:
-                        reason, blockers = error.code, error.blockers
-                    identity = {'archive_id': archive_id, 'archive_version': archive['version'],
-                                'recipient_id': recipient_id}
-                    items = []
-                    for raw in archive['items']:
-                        item = CuratedItem.model_validate(raw)
-                        item_reason = ('knowledge_import_item_ineligible' if
-                                       not self._item_eligible(item) else None)
-                        row = self.store.item(identity, item.item_id)
-                        mapping = (ImportMapping(operation_id=row['operation_id'], memory_id=row['memory_id'],
-                                                 state=row['state'], reason=row['reason'], completed_at=row['completed_at'])
-                                   if row else None)
-                        items.append(ImportEligibilityItem(item_id=item.item_id, eligible=item_reason is None,
-                                                           reason=item_reason, mapping=mapping,
-                                                           default_selected=reason is None and item_reason is None and row is None))
-                    return ImportEligibility(recipient_id=recipient_id, archive_id=archive_id,
-                                             archive_version=archive['version'], source_id=archive['source_id'],
-                                             recipient_eligible=reason is None, reason=reason, blockers=blockers, items=items)
+                def native_operation() -> ImportEligibility:
+                    with self.org.db._lock:
+                        self._history_recipient(recipient_id)
+                        try:
+                            archive = self.archives.get_archive(archive_id)
+                        except ArchiveError:
+                            raise ImportError('knowledge_import_ready_same_org_archive_required') from None
+                        reason, blockers = None, []
+                        try:
+                            if archive['source_id'] == recipient_id:
+                                raise ImportError('knowledge_import_source_equals_recipient')
+                            self._admit(recipient_id)
+                        except ImportError as error:
+                            reason, blockers = error.code, error.blockers
+                        identity = {'archive_id': archive_id, 'archive_version': archive['version'],
+                                    'recipient_id': recipient_id}
+                        items = []
+                        for raw in archive['items']:
+                            item = CuratedItem.model_validate(raw)
+                            item_reason = ('knowledge_import_item_ineligible' if
+                                           not self._item_eligible(item) else None)
+                            row = self.store.item(identity, item.item_id)
+                            mapping = (ImportMapping(operation_id=row['operation_id'], memory_id=row['memory_id'],
+                                                     state=row['state'], reason=row['reason'], completed_at=row['completed_at'])
+                                       if row else None)
+                            items.append(ImportEligibilityItem(item_id=item.item_id, eligible=item_reason is None,
+                                                               reason=item_reason, mapping=mapping,
+                                                               default_selected=reason is None and item_reason is None and row is None))
+                        return ImportEligibility(recipient_id=recipient_id, archive_id=archive_id,
+                                                 archive_version=archive['version'], source_id=archive['source_id'],
+                                                 recipient_eligible=reason is None, reason=reason, blockers=blockers, items=items)
+                return await joined_thread(native_operation)
 
     def _entry(self, operation: dict, item: CuratedItem, identifier: str) -> MemoryItem:
         now = _now()

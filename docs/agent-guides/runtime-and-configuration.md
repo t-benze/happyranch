@@ -4553,6 +4553,29 @@ repairs native lifecycle state. No historical holder identity can be inferred
 from the #1992 stack alone. Periodic reaper DB operations run off the event loop;
 this is not a claim that every route or scheduler is free of synchronous DB work.
 
+Issue #2033 bounds TaskQueue's cross-thread raw publication wait to five seconds.
+Insertion and timeout refusal use the existing queue admission mutex: either
+insertion completes with its real outcome, or timeout records a definite refusal
+and the queued callback cannot insert later. Native generation publishers still
+observe the original insertion result or exception. A submission exception keeps
+its uncertain receipt/reservation; it is not reclassified as a definite refusal.
+`admit_retry_feedback` retains Database._lock and BEGIN IMMEDIATE through the
+synchronous insertion/refusal. A timeout leaves its previously committed PENDING
+feedback intact for startup rediscovery; it grants no new claim or late enqueue.
+Existing native failure/close ownership remains in force on publication errors.
+The breaker held-uncommitted check locks inside an awaited worker; its guest
+expiry write uses joined native work so cancellation does not abandon a DB writer.
+Explicit lock intervals in attribute access, Instill submit/retry/eligibility,
+preparation/failed-continuation reconciliation, root persistence, guest activity,
+and continuation cancellation publication run as joined native operations. Their
+existing coroutine gates stay held until the worker retires. Human-recovery
+preflight retains its publisher RLock and nonblocking DB acquire on its owning
+loop: a busy DB immediately retries, and a worker publication cannot hold the DB
+indefinitely waiting for this loop. The ordinary kill/backstop ownership check
+runs off-loop. Implicit synchronized Database calls remain a separate follow-up;
+the publication fail-safe bounds this holder/waiter cycle.
+See [the finite model](../specs/formal/queue-publication/README.md).
+
 
 ### Nightly root sockets and worktree activity (THR307 seq445)
 

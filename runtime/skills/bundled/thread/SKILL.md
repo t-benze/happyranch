@@ -329,6 +329,32 @@ Write `${TMPDIR:-/tmp}/thread-dispatch-<thread_id>.json`:
 `target_agent` is optional; if supplied, use `<your permanent agent ID>` (any
 other target is rejected). `team` is optional and defaults to your team.
 
+Optional `"attributes":{"cost":3,"label":"follow-up","ready":false}` supplies
+this task's initial values by current org-defined key. Repeated `--attr key=value`
+flags also work, using the same typed parsing as `happyranch run --attr`. Distinct
+flag keys merge with the file map; duplicate keys in flags or across file/flags refuse. Discover definitions with
+`happyranch attributes list --org <slug>`; these are illustrative keys, never
+installed defaults. Omission or `{}` records empty admission; null/non-objects,
+unknown/archived keys and invalid values refuse the whole dispatch before task
+ID allocation, messages or audits. Successful values and history commit with the
+task as your dispatcher agent, with `supplied_at_admission` provenance.
+
+In this thread turn, task attribute get/set/clear/history require all three
+`--thread-id <id> --invocation-token <token> --as-agent <your permanent agent ID>`.
+Do not supply `--session-id` with them. For example:
+
+```bash
+happyranch attributes set TASK-123 cost 4 --org <slug> --thread-id <id> --invocation-token <token> --as-agent <your permanent agent ID> --note "Updated estimate"
+happyranch attributes get TASK-123 --org <slug> --thread-id <id> --invocation-token <token> --as-agent <your permanent agent ID> --json
+happyranch attributes clear TASK-123 cost --org <slug> --thread-id <id> --invocation-token <token> --as-agent <your permanent agent ID>
+happyranch attributes history TASK-123 --org <slug> --thread-id <id> --invocation-token <token> --as-agent <your permanent agent ID> --json
+```
+
+The existing pending invocation proof is checked without consumption. Your task
+owner/owning-manager authority still applies; edits record you as an agent.
+A task session uses its current `--session-id` instead. No proof selects the
+existing Founder bearer path, so always include your applicable agent proof.
+
 Then:
 happyranch threads dispatch --org <slug> --thread-id <id> --from-file "${TMPDIR:-/tmp}/thread-dispatch-<id>.json"
 
@@ -347,7 +373,9 @@ inherit them. For ordinary handoff selections, see the
 
 Each distinct dispatch posts its own system message into the thread. There is no
 per-turn dispatch count limit. The daemon hashes the stripped brief, effective team,
-effective self target, `resolves` (or empty string), and invocation purpose, plus model/effort when selected. Repeating
+effective self target, `resolves` (or empty string), and invocation purpose, plus
+model/effort when selected and a key-sorted nonempty attribute map. Omission and
+`{}` have the same identity. Repeating
 that same request on the same pending token returns the original task with
 `replayed: true` and creates no task, message, audit or supersession. If the
 successor is still pending, replay restores a missing queue notification; an

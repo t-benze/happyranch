@@ -1,8 +1,8 @@
 # Custom Task Attributes — storage, HTTP, creation, decisions and CLI
 
-Status: PR1 foundation, PR2 HTTP adapters, PR3 plain creation/CLI and PR4 manager decisions;
-THR-390 / TASK-19073 / TASK-19160. Other creation producers and UI remain
-subsequent slices. No definitions are seeded.
+Status: PR1 foundation, PR2 HTTP adapters, PR3 plain creation/CLI, PR4 manager decisions,
+and thread dispatch/admitted agent edits (THR-390 / TASK-20710). Other internal
+creation producers remain outside admission. No definitions are seeded.
 The source contract is `runtime/task_attributes.py`,
 `runtime/infrastructure/db/task_attributes.py`, and the additive installer in
 `SchemaMixin._create_tables`. This spec implements PRD v1.0 F1–F6 storage portions
@@ -213,6 +213,17 @@ Founder. Definition mutations reject agent binding context and use the existing
 human bearer boundary unchanged. That bearer cannot cryptographically identify
 a human token holder; PR2 makes no stronger identity claim.
 
+Task GET/PUT attributes and history also accept query `thread_id`,
+`invocation_token`, `agent` together, mutually exclusive with `session_id` (422
+`attribute_validation_failed` on partial or mixed proof). The existing
+non-consuming `_validate_invocation_token` checks a pending REPLY, BOOTSTRAP or
+TASK_FOLLOWUP for that thread and permanent agent ID. Invalid/consumed proofs
+retain its existing 401/409 refusals. This does not consume the turn or grant
+extra authority. The same canonical roster owner/owning-manager checks apply,
+without task session-currency checks; writes stamp the proven agent and
+`actor_kind="agent"`. Bearer remains required. No-proof Founder behavior and
+all existing history, including historical Founder-stamped events, stay intact.
+
 Task edits accept Founder, current task owner, the target team's current
 registered executable manager, or a current registered executable manager owning
 the immediate persisted parent. Manager registration must be unambiguous and
@@ -329,7 +340,9 @@ knowledge-distill keeps its existing atomic `bind` and prior provenance.
 The registered CLI producer is `happyranch run --attr KEY=VALUE` (repeatable),
 with existing owner/brief/model/attachment options. `attributes list|show`
 provides definitions, and `attributes get|set|clear|history` uses PR2 routes.
-All verbs support explicit org/session proof and machine JSON. Numeric tokens
+All verbs support explicit org/session proof and machine JSON. Task get/set/clear/history
+also accept `--thread-id`, `--invocation-token`, `--as-agent` together instead of
+`--session-id`; `--as-agent` forwards the permanent ID as query `agent`. Numeric tokens
 are finite JSON numbers with exact native integers, Boolean tokens exactly
 `true`/`false`, strings literal RHS; duplicates are rejected before map collapse.
 No attrs requires no discovery request. Set/clear read definition version and
@@ -445,3 +458,24 @@ explicit uncertainty, not idempotency. Edit retains stable-ID/version/full-field
 reconciliation. Formal safety model and finite TLC result:
 [attribute-keyless-create](formal/attribute-keyless-create/README.md); review
 evidence only, never a required CI gate.
+
+
+## Thread dispatch admission (THR-390 / TASK-20710)
+
+POST `/threads/{thread_id}/dispatch` and `happyranch threads dispatch --from-file`
+accept optional `attributes:{key:native_value}`. The CLI forwards the file map
+and accepts repeated `--attr KEY=VALUE` using the `run --attr` parser. Distinct
+keys merge with the file map; duplicates in flags or across file/flags refuse. The field and container validator
+match plain POST creation. The shared admission validator runs inside the
+existing writer before ID allocation, task/system message/audit writes. The
+initial values, positive empty admission, history and value audits commit in
+that same transaction with the proven dispatcher as agent. This includes the
+manager-only task-followup replacement path. Keyed 422 and storage 503 refusals
+match plain creation; invalid input leaves the pending token and all task,
+thread, attribute and audit rows unchanged. No attribute name has special logic.
+
+The creation routes with admission are plain POST, delegate, each fanout child,
+each then-leg, and thread dispatch. Internal producers do not acquire admission
+implicitly. Thread replay includes key-sorted nonempty attribute maps in the
+existing digest, preserves omitted/{} identity, and never writes attributes a
+second time. Self-only, participant, purpose and team rules are unchanged.
