@@ -101,7 +101,6 @@ def seek_observations(rows: list[dict[str, Any]], total: int) -> list[dict[str, 
                 # alignment, but count ALL work before this target delivery.
                 if row.get('seek') == number and row['offset'] >= target - total * .05:
                     hit = True
-                    break
         over_budget = requested > 8 * 1024 * 1024 or served > 8 * 1024 * 1024
         observed = total > 8 * 1024 * 1024 and not cached and requested > 0
         status = 'FAIL' if observed and over_budget else 'PASS' if observed and reached and hit else 'INCONCLUSIVE'
@@ -134,7 +133,10 @@ def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: in
         outcomes[phase] = dict(play_seek_pause=playback, initial_bytes=initial, direct_seek=direct,
                                continuation=continuation, slices_bounded=bounded, seeks=seeks)
         if not playback:
-            if case.get('status') in ('PASS', 'FAIL') and controls[phase.split(':')[0]]:
+            failed_step = case.get('stage')
+            unobserved_seek_failure = failed_step in ('seek90', 'rapidPausedSeek') and not any(
+                row['step'] == failed_step and row['status'] in ('PASS', 'FAIL') for row in seeks)
+            if case.get('status') in ('PASS', 'FAIL') and not unobserved_seek_failure and controls[phase.split(':')[0]]:
                 negatives.append(phase + ':play/seek/pause')
             else:
                 missing.append(phase + ':play/seek/pause')

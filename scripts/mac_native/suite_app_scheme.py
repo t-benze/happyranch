@@ -756,6 +756,8 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
             if media_receipt.is_file() and media_receipt.stat().st_size <= 1024 * 1024:
                 section['attachment_media'] = json.loads(media_receipt.read_text())
             section['attachment_media'].update(status='INCONCLUSIVE', error=type(error).__name__)
+            section['attachment_media']['qualification'] = dict(status='INCONCLUSIVE', decision='undecided',
+                missing_facts=['successful media build/execution and complete receipt capture'])
             media_receipt.write_text(json.dumps(section['attachment_media']) + '\n')
         # A media/build failure never suppresses the full native workload.
         inventory = source_inventory(ROOT / 'app/mac/Tests')

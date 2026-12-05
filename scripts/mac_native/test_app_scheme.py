@@ -828,6 +828,9 @@ class NativeWorkloadEvidenceTests(unittest.TestCase):
                 names = [row['name'] for row in report['app_scheme']['commands']]
                 self.assertLess(names.index('media_product_build'), names.index('product_xctest'))
                 self.assertTrue((Path(folder) / 'attachment-media-receipt.json').is_file())
+                media = json.loads((Path(folder) / 'attachment-media-receipt.json').read_text())
+                self.assertEqual(media.get('qualification', {}).get('decision'), 'undecided')
+                self.assertTrue(media['qualification']['missing_facts'])
                 test_calls = [(argv, kwargs) for argv, kwargs in calls if 'test' in argv]
                 self.assertEqual(len(test_calls), 2, 'separate full-package library invocations, even after timeout')
                 for index, (argv, kwargs) in enumerate(test_calls):

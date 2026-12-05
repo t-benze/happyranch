@@ -39,3 +39,8 @@ Use the same pinned command with `AttachmentBridge.cfg AttachmentBridge`.
 Pinned TLC 2.19, one worker/fp 0/seed 1/512 MiB: exit 0, all four
 invariants checked, 2678 generated / 1292 distinct states, depth 10.
 Receipt: dev_agent `output/TASK-20616/tlc-bridge.txt`. Logical model only.
+
+The updated `AttachmentSave.tla` also includes a cancellable pre-GET bootstrap
+phase. Blocked lookup cannot require a UI callback to end the Save. Pinned TLC
+with the same options: exit 0, all four invariants plus ShutdownEnds checked,
+188 generated / 115 distinct states, depth 16 (`output/TASK-20616/tlc-save.txt`).

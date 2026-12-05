@@ -119,19 +119,20 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
 const m=document.getElementById('media');m.pause();m.src=source;m.load();
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const until=async f=>{const end=performance.now()+7000;while(!f()){if(m.error)throw Error('codec');if(performance.now()>end)throw Error('deadline');await delay(25);}};
+let stage='load',played=false;
 try {
  await until(()=>Number.isFinite(m.duration)&&m.duration>0);
- await m.play();await until(()=>m.currentTime>1);m.pause();
+ stage='play';await m.play();await until(()=>m.currentTime>1);played=true;m.pause();stage='seek90';
  await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'seek90',seek:1,target:.9});
  const duration=m.duration;m.currentTime=duration*.9;await until(()=>!m.seeking&&m.currentTime>=duration*.89);
- const seek=m.currentTime;await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'reached',seek:1,paused:m.paused});await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'rapidPausedSeek',seek:2,target:.8});m.currentTime=duration*.1;m.currentTime=duration*.5;m.currentTime=duration*.8;
+ const seek=m.currentTime;stage='rapidPausedSeek';await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'reached',seek:1,paused:m.paused});await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'rapidPausedSeek',seek:2,target:.8});m.currentTime=duration*.1;m.currentTime=duration*.5;m.currentTime=duration*.8;
  await until(()=>!m.seeking&&m.currentTime>=duration*.79);await delay(250);
- const paused=m.paused;await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'reached',seek:2,paused});m.pause();return {status:'PASS',play:true,seek:seek/duration,paused};
-} catch(e) {m.pause();return {status:'FAIL',play:false,seek:0,paused:m.paused,mediaError:m.error?.code||0};}
+ const paused=m.paused;await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'reached',seek:2,paused});m.pause();return {status:'PASS',stage,play:true,seek:seek/duration,paused};
+} catch(e) {m.pause();return {status:'FAIL',stage,play:played,seek:0,paused:m.paused,mediaError:m.error?.code||0};}
 """#, arguments: ["source": source], in: nil, contentWorld: .page)
             if let values = result as? [String: Any] {
                 var safe: [String: Any] = ["phase": phase, "requests": requests]
-                for key in ["status", "play", "seek", "paused", "mediaError"] { safe[key] = values[key] }
+                for key in ["status", "stage", "play", "seek", "paused", "mediaError"] { safe[key] = values[key] }
                 log.write("case", safe)
             } else { log.write("case", ["phase": phase, "status": "INCONCLUSIVE"]) }
         } catch { log.write("case", ["phase": phase, "status": "INCONCLUSIVE"]) }

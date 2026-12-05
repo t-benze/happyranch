@@ -123,6 +123,14 @@ class AttachmentMediaReceiptTests(unittest.TestCase):
         self.assertEqual(result['status'], 'INCONCLUSIVE')
         self.assertEqual(result['decision'], 'undecided')
         self.assertIn(phase + ':seek90 uncached seek', result['missing_facts'])
+        # A seek timeout without its own uncached request is still missing
+        # observation, even when the decoder's earlier playback succeeded.
+        for row in events:
+            if row.get('phase') == phase and row.get('event') == 'case':
+                row.update(status='FAIL', stage='seek90', play=True)
+        result = assess(events, samples, 0)
+        self.assertEqual(result['status'], 'INCONCLUSIVE')
+        self.assertEqual(result['decision'], 'undecided')
 
     def test_xpc_attribution_requires_own_new_pids_and_verified_exit(self) -> None:
         def process(pid: int, name: str, parent: int = 1) -> dict:

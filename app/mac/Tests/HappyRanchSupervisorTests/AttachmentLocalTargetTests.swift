@@ -9,13 +9,20 @@ private final class AttachmentRotatingCredential: DaemonCredentialProvider, @unc
     private var lookupCount = 0
     private var blockAt = 0
     let entered = AttachmentDecision<Bool>()
+    let secondEntered = AttachmentDecision<Bool>()
+    private var blockedCount = 0
     func block(after count: Int = 0) { lock.withLock { blocker = DispatchSemaphore(value: 0); blockAt = lookupCount + count + 1 } }
     func unblock() { lock.withLock { blocker }?.signal() }
     private var value: String? = "synthetic-first"
     func set(_ value: String?) { lock.withLock { self.value = value } }
     func credential() throws -> String {
         let wait = lock.withLock { lookupCount += 1; return lookupCount >= blockAt ? blocker : nil }
-        if let wait { entered.settle(.success(true)); wait.wait() }
+        if let wait {
+            let index = lock.withLock { blockedCount += 1; return blockedCount }
+            if index == 1 { entered.settle(.success(true)) }
+            else { secondEntered.settle(.success(true)) }
+            wait.wait()
+        }
         return try lock.withLock { guard let value else { throw AttachmentFailure.authenticationRequired }; return value }
     }
 }
@@ -102,6 +109,7 @@ final class AttachmentLocalTargetTests: XCTestCase {
                 do { _ = try await replacement.read(offset: 0, empty: true); replacementDone.settle(.failure(AttachmentFailure.saveFailed)) }
                 catch { replacementDone.settle(.success((error as? AttachmentFailure) ?? .saveFailed)) }
             }
+            _ = try await credential.secondEntered.wait()
             next.cancel()
             let replacementFailure = try await replacementDone.wait()
             XCTAssertEqual(replacementFailure, .cancelled)

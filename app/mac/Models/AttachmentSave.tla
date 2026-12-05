@@ -10,8 +10,11 @@ Snapshot == /\ phase = "snapshot" /\ ~cancelled /\ ~closed
             /\ phase' = "question" /\ folder' = TRUE
             /\ UNCHANGED <<cancelled, decision, gets, closed, closeGets, retries>>
 Consent == /\ phase = "question" /\ ~cancelled /\ ~closed
-           /\ phase' = "transfer" /\ decision' = TRUE
+           /\ phase' = "bootstrap" /\ decision' = TRUE
            /\ UNCHANGED <<cancelled, folder, gets, closed, closeGets, retries>>
+BootstrapComplete == /\ phase = "bootstrap" /\ ~cancelled /\ ~closed
+                     /\ phase' = "transfer"
+                     /\ UNCHANGED <<cancelled, decision, folder, gets, closed, closeGets, retries>>
 Fetch == /\ phase = "transfer" /\ ~cancelled /\ ~closed /\ gets < 2
          /\ gets' = gets + 1
          /\ UNCHANGED <<phase, cancelled, decision, folder, closed, closeGets, retries>>
@@ -37,7 +40,7 @@ CompletePublish == /\ phase = "publishing" /\ phase' = "finished" /\ folder' = F
 EndCancelled == /\ cancelled /\ decision /\ phase \notin {"publishing", "finished"}
                 /\ phase' = "finished" /\ folder' = FALSE
                 /\ UNCHANGED <<cancelled, decision, gets, closed, closeGets, retries>>
-Next == Choose \/ Snapshot \/ Consent \/ Fetch \/ Busy \/ Retry \/ Cancel \/ Close \/ Publish \/ CompletePublish \/ EndCancelled
+Next == Choose \/ Snapshot \/ Consent \/ BootstrapComplete \/ Fetch \/ Busy \/ Retry \/ Cancel \/ Close \/ Publish \/ CompletePublish \/ EndCancelled
 Spec == Init /\ [][Next]_vars /\ WF_vars(EndCancelled) /\ WF_vars(CompletePublish)
 NoGETAfterClose == closed => gets = closeGets
 NoUIWaitAfterClose == (closed /\ phase \notin {"publishing", "finished"}) => decision
