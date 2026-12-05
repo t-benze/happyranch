@@ -59,8 +59,9 @@ including `coding_release_import_cli_only`; the independent runtime lock and
 required static lint now agree. The other three fixture bytes/pins are unchanged.
 THR-413 P4 B3 adds exactly eight founder file-operation method/templates
 (118 → 126): capability GET; Begin/check/store PUT; checked/finalize/status/cancel
-POST. The raw policy SHA-256 pin is
-`86b50ecbec33817352b1c2ca4114b87f1bfc496e88cb6389e081ff5b419c2aea`.
+POST. P5-A adds the founder send-status POST template (126 → 127).
+The raw policy SHA-256 pin is
+`9466d677ff4ad391458f4132759ae8a7bed0c5f0b365a79e6acbb4286338defb`.
 All prior forbidden classes, exclusions and the other three fixture pins remain.
 Agent file proofs are denied by the connector; no send/bind or artifact-read
 admission follows. See the [remote contract](../../docs/agent-guides/contracts/remote-access-and-remote-jobs.md#thread-upload-ingress-thr-413-p4-b3).

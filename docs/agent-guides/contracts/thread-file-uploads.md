@@ -1124,3 +1124,40 @@ recovery, binding, capacity and lifecycle scripts above. B2 adds HTTP seam risk
 coverage rather than duplicate filesystem crash campaigns. Generated TypeScript
 wire types/route descriptors are in `web/src/lib/api/threadFiles.generated.ts`;
 P6 owns browser transfer orchestration and UI, B3 connector forwarding, P8 CLI.
+
+## P5-A publication seam
+
+`ThreadMessageOperations` in `runtime/infrastructure/thread_message_operations.py`
+owns explicit additive send/bind installation, send serialization, frozen-source
+scan, durable intents and atomic receipt publication. `reference_check_for` installs
+it during org initialization; startup settles send intents before upload recovery,
+expiry or usage refresh. No GET/status installs or publishes anything.
+
+P5-B's single joinable seam is `owner.publication(service,
+materializations=((usage_id, FileAllocation), ...))`: reserve before writing,
+retain the returned `LegacyWriterCustody`, and place message, private rows,
+refs and delivery writes inside the yielded connection. The context takes
+capacity fence → DB lock → BEGIN IMMEDIATE, materializes each original
+reservation, and commits once. No scan/hash/fsync belongs inside it. P5-A Ready
+operations are already accounted and use `bound_in`, never another reservation.
+P5-B conversion of legacy/guest writers remains separate.
+
+Supported focused commands (long selections use durable jobs):
+
+```sh
+uv run --frozen python scripts/test_thread_message_operations.py -v
+uv run --frozen python scripts/test_thread_message_operations.py --crashes
+uv run --frozen python scripts/test_thread_message_operations.py --http
+uv run --frozen python scripts/test_thread_message_operations.py --qualify
+```
+
+P5-A also extracts the existing return-proof preparation into
+`service.begin_unpin(operation_id, send_id) -> UnpinPreparation` and
+`service.step_unpin(work, max_seconds=1.0, max_bytes=2097152) -> UnpinProof | None`.
+Keep the cursor and call `work.close()` once when done. Hash progress survives
+between startup slices in RAM. Each slice permits one bounded read, then yields
+at its cooperative time/byte budget; individual OS calls remain nonpreemptible.
+Only a complete verified hash can yield the existing issuer-bound proof.
+`prepare_unpin` retains its original blocking digest/close behavior, and
+`unpin_in` retains every existing revision/stat/issuer predicate. This is a
+send-return owner extraction under EM ruling 2, with no upload/guest conversion.

@@ -134,3 +134,38 @@ intended native-DB, slot-return and proof counterexamples (depths 4, 3 and 3).
 Exact commands/exits and stream hashes are in
 `dev_agent/output/TASK-20628/tlc-results.json` (task recall). An initial invocation
 from the wrong directory exited 255 with no model loaded; it is not a pass.
+
+
+## P5-A send/bind model
+
+`SendBind.tla` models one immutable actor/send ID, two Ready inputs, live
+RAM-only payload selection, the pre-admission terminal replay clarification,
+admitted digest comparison, durable intents, partial renames, atomic message/
+refs/bound/receipt publication, crashes and failed/held recovery. Live guards
+prevent a crashed scan or intent from automatically publishing. Matching-control
+terminal pre-admission replay stutters for either authored payload; different
+controls or admitted/live payloads add a conflict. Terminal states cannot Begin
+again. The two-file finite instance covers partial publication; the concrete
+standalone script additionally uses five files.
+
+Run with the pinned jar above, separate task-scratch metadirs:
+
+```sh
+/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/send-bind" -config send-bind.cfg SendBind
+/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/send-bind-negative" -config send-bind-unsafe.cfg SendBind
+```
+
+Author evidence, TASK-20679 (2026-12-05 Asia/Shanghai), existing TLC 2.19 /
+Java 21.0.13.1 and jar SHA-256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`:
+
+| Selection | Exit | Evidence |
+| --- | --- | --- |
+| send-bind | 0 | 1,403 generated / 265 distinct, queue empty, depth 10; six invariants held |
+| send-bind-unsafe | 12 (expected) | AtomicPublication counterexample at depth 4; message and one bound file appear without the atomic receipt |
+
+This is a finite ordering abstraction, not a proof of SHA collision resistance,
+SQL/OS implementations, directory identity races, clock fairness or power-loss
+fsync durability. Concrete SIGKILL/reopen checks cover intent, partial rename,
+before message COMMIT and after COMMIT windows. Unpin hash cursors refine the
+recovery action without changing its publication or failure states.

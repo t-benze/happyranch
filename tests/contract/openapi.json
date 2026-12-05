@@ -4778,6 +4778,32 @@
         ]
       }
     },
+    "/api/v1/orgs/{slug}/thread-message-operations/{send_id}/status": {
+      "POST": {
+        "params": [
+          [
+            "X-HappyRanch-File-Proof",
+            "header"
+          ],
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "send_id",
+            "path"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/api/v1/orgs/{slug}/threads": {
       "GET": {
         "params": [

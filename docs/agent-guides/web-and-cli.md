@@ -1,5 +1,27 @@
 # Web And CLI
 
+## File send receipt and reconciliation (P5-A)
+
+JSON thread compose/compose-as-agent/reply/send may include closed
+`file_commit={version:1,send_id:UUID,operation_ids:[UUID...]}` for selected Ready
+uploads (1–5 distinct IDs; at most five total including existing refs).
+Successful opt-in sends retain the endpoint's ordinary result and add
+`send_id` and `message_seq`. Existing clients without this opt-in retain their
+ordinary behavior; multipart does not accept new operation commits.
+
+After a lost response, POST Control `{version:1,proof}` to
+`/api/v1/orgs/{slug}/thread-message-operations/{send_id}/status` with the existing
+bearer and identical base64url Control in `X-HappyRanch-File-Proof`. The exact
+response is `{version:1,send_id,state,thread_id,message_seq,error}`. Only committed
+has thread/sequence values. Unknown original IDs return not_started; wrong
+ownership is 404. Checking/committing/held must remain unresolved in clients;
+status performs no send. Confirmed failed attempts require a new send ID.
+For a pre-admission terminal failure, matching controls replay the original
+content-free failure even if the edited text differs. After admission, different
+payload conflicts with 409 operation_conflict. No upload/UI activation follows
+from this server interface; client transfer orchestration remains separate.
+
+
 Org-secret [saved-output masking](org-secrets.md#saved-output-masking-d2) covers
 runtime job/transcript/diagnostic projections. The local sequential Final adapter
 constructs closed diagnostics before its first receipt write, then derives its

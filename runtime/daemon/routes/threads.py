@@ -6,14 +6,14 @@ import hashlib
 import json as _json
 import mimetypes
 
-from runtime.org_secrets.content import admit, admit_async, fields
+from runtime.org_secrets.content import admit, admit_async, fields, refuse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from runtime.daemon.auth import require_token, _require_human
 from runtime.daemon.content_disposition import attachment_content_disposition
@@ -237,6 +237,52 @@ class AttachmentRefBody(BaseModel):
     attachment_id: str | None = None
 
 
+class FileCommit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+    version: Literal[1]
+    send_id: str
+    operation_ids: list[str] = Field(min_length=1, max_length=5)
+
+    @field_validator('version', mode='before')
+    @classmethod
+    def exact_version(cls, value: Any) -> Any:
+        if type(value) is not int:
+            raise ValueError('invalid_request')
+        return value
+
+    @field_validator('send_id', 'operation_ids')
+    @classmethod
+    def exact_ids(cls, value: Any) -> Any:
+        from uuid import UUID
+        items = value if isinstance(value, list) else [value]
+        if len(set(items)) != len(items) or any(str(UUID(item)) != item for item in items):
+            raise ValueError('invalid_request')
+        return value
+
+
+class SendError(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    code: str
+    max_bytes: int | None
+    retryable: bool
+
+
+class SendContentRefusal(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    code: Literal['org_secret_content_refused']
+    message: str
+
+
+class MessageOperationStatus(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    version: Literal[1]
+    send_id: str
+    state: Literal['not_started','checking','committing','committed','failed','held']
+    thread_id: str | None
+    message_seq: int | None
+    error: SendError | SendContentRefusal | None
+
+
 class ComposeBody(BaseModel):
     subject: str
     recipients: list[str]
@@ -244,6 +290,7 @@ class ComposeBody(BaseModel):
     attachments: list[AttachmentRefBody] = Field(default_factory=list)
     forwarded_from_id: str | None = None
     forwarded_from_kind: str | None = None  # 'thread'
+    file_commit: FileCommit | None = None
 
 
 class ComposeAsAgentBody(BaseModel):
@@ -254,6 +301,7 @@ class ComposeAsAgentBody(BaseModel):
     attachments: list[AttachmentRefBody] = Field(default_factory=list)
     task_id: str | None = None
     session_id: str | None = None
+    file_commit: FileCommit | None = None
 
 
 def _validate_display_name(name: str) -> None:
@@ -576,6 +624,8 @@ async def _compose_thread_multipart(
             status_code=422, detail={"code": "invalid_body_json"},
         )
     body = ComposeBody(**body_data)
+    if body.file_commit is not None:
+        raise HTTPException(400, detail={"code": "invalid_request"})
     file_fields = [
         v for k, v in form.multi_items()
         if k == "files" and hasattr(v, "read")
@@ -791,6 +841,8 @@ async def compose_thread(
     # JSON path (backward compatible).
     body_data = await request.json()
     body = ComposeBody(**body_data)
+    if body.file_commit is not None:
+        return await _file_send(request, org, body, mode='compose')
 
     subject = body.subject.strip()
     if not subject:
@@ -940,6 +992,8 @@ async def _compose_agent_thread_multipart(
             status_code=422, detail={"code": "invalid_body_json"},
         )
     body = ComposeAsAgentBody(**body_data)
+    if body.file_commit is not None:
+        raise HTTPException(400, detail={"code": "invalid_request"})
     file_fields = [
         v for k, v in form.multi_items()
         if k == "files" and hasattr(v, "read")
@@ -1194,6 +1248,8 @@ async def compose_thread_as_agent(
     # JSON path.
     body_data = await request.json()
     body = ComposeAsAgentBody(**body_data)
+    if body.file_commit is not None:
+        return await _file_send(request, org, body, mode='compose-as-agent')
     subject = body.subject.strip()
     if not subject:
         raise HTTPException(status_code=422, detail={"code": "empty_subject"})
@@ -1779,6 +1835,7 @@ class ReplyBody(BaseModel):
     attachments: list[AttachmentRefBody] = Field(default_factory=list)
     in_response_to_seq: int
     resolution: ThreadResolutionBody | None = None
+    file_commit: FileCommit | None = None
 
 
 def _validate_invocation_token(
@@ -1820,8 +1877,10 @@ def _validate_invocation_token(
 
 @router.post("/threads/{thread_id}/reply")
 async def reply_thread_endpoint(
-    slug: str, thread_id: str, body: ReplyBody, org: OrgDep,
+    slug: str, thread_id: str, body: ReplyBody, org: OrgDep, request: Request = None,
 ) -> dict:
+    if body.file_commit is not None:
+        return await _file_send(request, org, body, mode='reply', thread_id=thread_id)
     t = org.db.get_thread(thread_id)
     if t is None:
         raise HTTPException(status_code=404, detail={"code": "not_found"})
@@ -2495,6 +2554,7 @@ class SendBody(BaseModel):
     task_id: str | None = None
     session_id: str | None = None
     resolution: ThreadResolutionBody | None = None
+    file_commit: FileCommit | None = None
 
 
 class _SendThreadError(Exception):
@@ -2717,8 +2777,10 @@ async def _post_agent_message(
 
 @router.post("/threads/{thread_id}/send")
 async def send_thread_endpoint(
-    slug: str, thread_id: str, body: SendBody, org: OrgDep,
+    slug: str, thread_id: str, body: SendBody, org: OrgDep, request: Request = None,
 ) -> dict:
+    if body.file_commit is not None:
+        return await _file_send(request, org, body, mode='send', thread_id=thread_id)
     try:
         return await _send_thread_message_inprocess(
             org, slug, thread_id,
@@ -3544,3 +3606,315 @@ def _normalize_thread_attachments(
             )
         )
     return out
+
+
+async def _file_send(request: Request, org: Any, body: Any, *, mode: str,
+                     thread_id: str | None = None) -> dict:
+    """New JSON opt-in only. Legacy and multipart writers retain their path."""
+    from runtime.daemon.routes.thread_files import Control, _authority, _enrolled, _joined, _pairs, _REQUEST_SLOTS
+    from runtime.infrastructure.thread_file_operations import UploadDestination
+    from runtime.infrastructure.thread_file_capacity import UploadCode, UploadError
+    from runtime.infrastructure.attachment_reader import AttachmentReader
+    from runtime.infrastructure.db.shared_artifacts import SharedThreadAttachment
+    from runtime.infrastructure.shared_artifact_service import SharedArtifactError
+    commit = body.file_commit
+    admitted = _REQUEST_SLOTS.acquire(blocking=False)
+    try:
+        if not admitted:
+            raise UploadError(UploadCode.BUSY)
+        if len(request.headers.getlist('authorization')) != 1:
+            raise UploadError(UploadCode.AUTHENTICATION_REQUIRED)
+        # FastAPI has parsed reply/send bodies already. Validate duplicate keys
+        # and the whole wire budget before any protocol receipt/effect.
+        raw = await request.body()
+        if len(raw) > 65_536 or request.headers.get('content-encoding', 'identity') != 'identity':
+            raise UploadError(UploadCode.INVALID_REQUEST)
+        _json.loads(raw, object_pairs_hook=_pairs, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+        if type(commit.version) is not int:
+            raise UploadError(UploadCode.INVALID_REQUEST)
+        if mode == 'reply':
+            proof = dict(kind='invocation', agent_id=body.speaker, thread_id=thread_id,
+                         invocation_token=body.invocation_token)
+        elif mode == 'compose-as-agent' or any(getattr(body, key, None) is not None
+                                             for key in ('composer', 'task_id', 'session_id')):
+            if not all(getattr(body, key, None) for key in ('composer', 'task_id', 'session_id')):
+                raise UploadError(UploadCode.PROOF_INVALID)
+            proof = dict(kind='task', agent_id=body.composer, task_id=body.task_id, session_id=body.session_id)
+        else:
+            proof = dict(kind='founder')
+        control = Control.model_validate(dict(version=1, proof=proof))
+        state = request.app.state.daemon
+        publication_owner = org.db._thread_message_operations
+        lifecycle = getattr(org, '_thread_file_lifecycle', None)
+        if lifecycle is not None and not lifecycle.settled_sends:
+            raise UploadError(UploadCode.BUSY)
+        actor = 'founder' if proof['kind'] == 'founder' else proof['agent_id']
+        prior = await _joined(publication_owner.row, actor, commit.send_id)
+        first = _json.loads(prior['operation_ids_json'])[0] if prior is not None else commit.operation_ids[0]
+        owner, authority = await _joined(_authority, org, control, first, receipt=prior is not None,
+                                         bearer=request.headers.get('authorization'))
+        with org.db._lock:
+            upload_row = org.db._conn.execute('SELECT destination_json FROM thread_file_operations_v1 WHERE operation_id=?', (first,)).fetchone()
+        if upload_row is None:
+            raise UploadError(UploadCode.NOT_FOUND)
+        destination = UploadDestination.model_validate_json(upload_row['destination_json'])
+        compose = mode in ('compose', 'compose-as-agent')
+        recipients = (list(destination.recipients) if prior and prior['state'] == 'committed' else
+            _resolve_message_recipients(org, list(body.recipients), body.body_markdown)) if compose else []
+        if (compose and (destination.kind != 'compose' or tuple(sorted(recipients)) != tuple(sorted(destination.recipients)))) or (
+                not compose and (destination.kind != 'thread' or destination.thread_id != thread_id)):
+            raise UploadError(UploadCode.CONFLICT)
+        refs = [ref.model_dump(mode='json') for ref in body.attachments]
+        authored = body.model_dump(mode='json', exclude={'file_commit','session_id','invocation_token'})
+        controls = dict(mode=mode, recipients=recipients,
+            legacy_refs=[dict(attachment_id=ref.attachment_id, artifact_name=ref.artifact_name, generation=ref.generation)
+                         for ref in body.attachments],
+            operation_ids=commit.operation_ids, in_response_to_seq=getattr(body, 'in_response_to_seq', None),
+            forwarded_from_id=getattr(body, 'forwarded_from_id', None))
+        service_shared = artifact_service(org)
+        addresses = None
+        effect: dict = {}
+        private_records: list = []
+        def send_authority() -> bool:
+            try:
+                return authority()
+            except UploadError as error:
+                if (mode != 'reply' or error.code != UploadCode.PROOF_CONSUMED or not effect
+                        or not org.db._lock._is_owned() or not org.db._conn.in_transaction):
+                    raise
+                invocation = org.db.get_invocation_any_status(body.invocation_token)
+                if (invocation is None or invocation.id != owner.invocation_id
+                        or invocation.status.value != 'consumed' or invocation.thread_id != thread_id
+                        or invocation.agent_name != actor or invocation.reply_message_seq != effect['seq']
+                        or not _enrolled(org, actor)):
+                    raise error
+                # Only our own exact in-transaction terminal receipt qualifies.
+                # Reuse P4's bearer, immutable owner and participant checks;
+                # enrollment above remains a fresh-publication requirement.
+                historical, receipt_authority = _authority(org, control, first, receipt=True,
+                    bearer=request.headers.get('authorization'))
+                if historical != owner:
+                    raise error
+                receipt_authority()
+                return True
+
+        def validate() -> None:
+            nonlocal addresses
+            # Classify from the frozen raw request outside DB writer custody;
+            # inside the transaction only validate that original SQL proof.
+            if not org.db._lock._is_owned():
+                if compose and _resolve_message_recipients(org, list(body.recipients), body.body_markdown) != recipients:
+                    raise UploadError(UploadCode.SOURCE_CHANGED)
+                _validate_message_addresses(org, body.body_markdown, founder_recipients=(recipients if compose else
+                    [p.agent_name for p in org.db.list_thread_participants(thread_id)]) if actor == 'founder' else None)
+                addresses = org.db.prepare_thread_message(body.body_markdown)
+            else:
+                org.db.validate_thread_message(addresses)
+            for original in private_records:
+                if org.db.get_thread_scoped_attachment(thread_id, original.attachment_id) != original:
+                    raise UploadError(UploadCode.SOURCE_CHANGED)
+            if len(refs) + len(commit.operation_ids) > MAX_THREAD_ATTACHMENTS:
+                raise UploadError(UploadCode.TOO_MANY)
+            resolution = getattr(body, 'resolution', None)
+            if resolution is not None and not body.body_markdown.strip():
+                raise UploadError(UploadCode.INVALID_METADATA)
+            if compose:
+                if not body.subject.strip() or not recipients:
+                    raise UploadError(UploadCode.INVALID_METADATA)
+                if mode == 'compose-as-agent' and not (org.root / 'workspaces' / actor).exists():
+                    raise UploadError(UploadCode.PROOF_INVALID)
+                if mode == 'compose-as-agent' and not any(r != actor for r in recipients):
+                    raise UploadError(UploadCode.INVALID_METADATA)
+                if mode == 'compose':
+                    if ((body.forwarded_from_id is None) != (body.forwarded_from_kind is None)
+                            or body.forwarded_from_kind not in (None, 'thread')
+                            or (body.forwarded_from_id and org.db.get_thread(body.forwarded_from_id) is None)):
+                        raise UploadError(UploadCode.INVALID_METADATA)
+            else:
+                thread = org.db.get_thread(thread_id)
+                if thread is None or thread.status is not ThreadStatus.OPEN:
+                    raise UploadError(UploadCode.THREAD_NOT_OPEN)
+                if actor != 'founder' and not org.db.is_thread_participant(thread_id, actor):
+                    raise UploadError(UploadCode.NOT_PARTICIPANT)
+
+        def select_legacy(snapshot: Any) -> tuple:
+            out, selected, private_readers = [], [], []
+            seen: set[str] = set()
+            try:
+                for ref in body.attachments:
+                    identifier = ('private:' + ref.attachment_id) if ref.attachment_id else ('shared:' + ref.artifact_name.strip())
+                    if identifier in seen or (ref.attachment_id and ref.artifact_name):
+                        raise UploadError(UploadCode.INVALID_REQUEST)
+                    seen.add(identifier)
+                    if ref.attachment_id:
+                        row = org.db.get_thread_scoped_attachment(thread_id, ref.attachment_id) if thread_id else None
+                        if row is None:
+                            raise UploadError(UploadCode.NOT_FOUND)
+                        refuse(snapshot, row.display_name, row.content_type)
+                        private_records.append(row)
+                        reader = AttachmentReader.open(org.root, ('threads', thread_id, 'attachments', ref.attachment_id), size=row.size_bytes)
+                        private_readers.append(reader)
+                        name = ref.display_name.strip() if ref.display_name is not None else row.display_name
+                        mime = _normalize_content_type(ref.content_type, name) if ref.content_type is not None else row.content_type
+                        out.append(ThreadAttachment(artifact_name='', thread_attachment_id=ref.attachment_id,
+                            display_name=name, content_type=mime, size_bytes=row.size_bytes, uploaded_by=actor))
+                    else:
+                        name = ref.artifact_name.strip()
+                        source = service_shared.select_for_bind(name, ref.generation)
+                        selected.append(source)
+                        display = ref.display_name.strip() if ref.display_name is not None else name
+                        mime = _normalize_content_type(ref.content_type, name)
+                        out.append(SharedThreadAttachment(artifact_name=name, display_name=display, content_type=mime,
+                            size_bytes=source.reader.size, uploaded_by=actor,
+                            generation=source.row['generation'] if source.row else 1))
+                    _validate_display_name(out[-1].display_name)
+                return out, selected, service_shared, private_readers
+            except BaseException:
+                for reader in private_readers + [item.reader for item in selected]:
+                    reader.close()
+                raise
+
+        def allocate(conn: Any) -> str:
+            return org.db.next_thread_id() if compose else thread_id
+
+        def publish(conn: Any, actual_thread: str, attachments: list) -> tuple[dict, int]:
+            from datetime import datetime, timezone
+            resolution = getattr(body, 'resolution', None)
+            stamp = datetime.now(timezone.utc).isoformat()
+            if compose:
+                turn_cap = resolve_org_setting_threads(org.db, code_default=OrgConfig())['default_turn_cap']
+                org.db.insert_thread(ThreadRecord(id=actual_thread, subject=body.subject.strip(), turn_cap=turn_cap,
+                    composed_by=actor,
+                    composed_from_task_id=getattr(body, 'task_id', None),
+                    forwarded_from_id=getattr(body, 'forwarded_from_id', None),
+                    forwarded_from_kind=getattr(body, 'forwarded_from_kind', None)), uncommitted=True)
+                for participant in dict.fromkeys(([actor] if actor != 'founder' else []) + recipients):
+                    if participant != FOUNDER_LITERAL:
+                        conn.execute('INSERT INTO thread_participants(thread_id,agent_name,added_at,added_by) VALUES(?,?,?,?)',
+                                     (actual_thread, participant, stamp, actor))
+            for attachment in attachments:
+                if attachment.thread_attachment_id and attachment.thread_attachment_id in [
+                        p['attachment_id'] for p in conn.execute('SELECT attachment_id FROM thread_file_bind_intents_v1 WHERE actor_id=? AND send_id=?',
+                            (owner.actor_id, commit.send_id))]:
+                    conn.execute('INSERT INTO thread_scoped_attachments '
+                        '(attachment_id,thread_id,display_name,size_bytes,content_type,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?)',
+                        (attachment.thread_attachment_id, actual_thread, attachment.display_name, attachment.size_bytes,
+                         attachment.content_type, actor, stamp))
+            kwargs = dict(thread_id=actual_thread, speaker=actor, body_markdown=body.body_markdown or None,
+                attachments=attachments, _addresses=addresses,
+                resolve=resolution is not None, resolution_next_owner=resolution.next_owner if resolution else None,
+                resolution_teams=org.teams,
+                resolution_agents={a.name for a in prompt_loader.list_agents(OrgPaths(org.root))} if resolution else None)
+            settlement = None
+            if mode == 'reply':
+                inv = _validate_invocation_token(org, token=body.invocation_token, expected_agent=actor,
+                    expected_thread_id=actual_thread, require_purposes=[ThreadInvocationPurpose.REPLY,
+                        ThreadInvocationPurpose.BOOTSTRAP, ThreadInvocationPurpose.TASK_FOLLOWUP])
+                seq, settlement, arrivals = org.db.reply_conversational_in(conn, token=body.invocation_token,
+                    token_purpose=inv.purpose, **kwargs)
+            else:
+                addressed = [r for r in (recipients if compose else
+                    [p.agent_name for p in org.db.list_thread_participants(actual_thread)]) if r not in (FOUNDER_LITERAL, actor)]
+                seq, arrivals = org.db.record_conversational_arrival_in(conn, kind=ThreadMessageKind.MESSAGE,
+                    sent_from_task_id=getattr(body, 'task_id', None), recipients=[] if resolution else addressed, **kwargs)
+            conn.execute('UPDATE threads SET turns_used=turns_used+1 WHERE id=?', (actual_thread,))
+            if compose:
+                org.db.insert_audit_log_uncommitted(task_id=actual_thread, agent=actor, action='thread_started',
+                    payload=dict(subject=body.subject.strip(), initial_recipients=recipients,
+                        forwarded_from_id=getattr(body, 'forwarded_from_id', None),
+                        composed_by=actor,
+                        composed_from_task_id=getattr(body, 'task_id', None)))
+            org.db.insert_audit_log_uncommitted(task_id=actual_thread, agent=actor, action='thread_message_sent',
+                payload=dict(seq=seq, kind='message', attachment_count=len(attachments),
+                             attachment_names=[a.artifact_name for a in attachments]))
+            tokens = [a.invocation_token for a in arrivals if a.invocation_token is not None]
+            if settlement is not None and settlement.follow_on_token is not None:
+                tokens.append(settlement.follow_on_token)
+            effect.update(thread_id=actual_thread, seq=seq, tokens=tokens, attachments=attachments)
+            if compose:
+                result = dict(thread_id=actual_thread, started_at=org.db.get_thread(actual_thread).started_at.isoformat(),
+                              pending_replies=[a.agent_name for a in arrivals])
+                if mode == 'compose-as-agent':
+                    result.update(composed_by=actor, composed_from_task_id=body.task_id)
+            elif mode == 'reply':
+                result = dict(thread_id=actual_thread, seq=seq, kind='message')
+            else:
+                result = dict(thread_id=actual_thread, seq=seq, pending_replies=[a.agent_name for a in arrivals])
+            return result, seq
+
+        with state.thread_file_request(org) as uploads:
+            # Preserve request/org custody across every native worker, including
+            # disconnect and repeated cancellation. No async DB lock spans scan.
+            result = await _joined(publication_owner.send, uploads, owner=owner, destination=destination,
+                send_id=commit.send_id, operation_ids=commit.operation_ids, controls=controls, authored=authored,
+                content=(getattr(body, 'subject', None), body.body_markdown,
+                    [(ref.artifact_name, ref.display_name, ref.content_type) for ref in body.attachments]),
+                revalidate=send_authority, select_legacy=select_legacy, validate=validate, allocate=allocate, publish=publish)
+            if effect:
+                for token in effect['tokens']:
+                    await org.thread_queue.put(ThreadJob(org_slug=org.slug, invocation_token=token))
+                await _publish_thread_event(org, org.slug, thread_id=effect['thread_id'], seq=effect['seq'],
+                    speaker=actor, kind='message', preview=body.body_markdown or _attachments_preview(effect['attachments']), status='open')
+                if getattr(body, 'resolution', None) is not None:
+                    await maybe_auto_archive_thread(org, effect['thread_id'], 'resolving_' + mode)
+            from fastapi.responses import JSONResponse
+            return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+    except UploadError as exc:
+        raise HTTPException(exc.status, detail=exc.detail(certain=exc.code == UploadCode.BUSY),
+            headers={'Cache-Control': 'no-store', **({'Retry-After':'1'} if exc.code == UploadCode.BUSY else {})}) from None
+    except (ValueError, OSError, _SendThreadError, SharedArtifactError):
+        raise HTTPException(400, detail={'code': 'invalid_request', 'max_bytes': None, 'retryable': False},
+                            headers={'Cache-Control': 'no-store'}) from None
+    finally:
+        if admitted:
+            _REQUEST_SLOTS.release()
+
+
+def _send_status_wire() -> dict:
+    variants = []
+    for kind, names in [('founder', []), ('task', ['agent_id','task_id','session_id']),
+                         ('invocation', ['agent_id','thread_id','invocation_token'])]:
+        properties = dict(kind={'type':'string','const':kind})
+        properties.update({name: {'type':'string'} for name in names})
+        variants.append(dict(type='object', properties=properties, required=['kind', *names], additionalProperties=False))
+    return dict(requestBody={'required':True, 'content':{'application/json':{'schema':{
+        'type':'object', 'properties':{'version':{'type':'integer','const':1}, 'proof':{'oneOf':variants}},
+        'required':['version','proof'], 'additionalProperties':False}}}},
+        parameters=[{'name':'X-HappyRanch-File-Proof','in':'header','required':True,
+                     'schema':{'type':'string','maxLength':5462}}])
+
+
+@router.post('/thread-message-operations/{send_id}/status', response_model=MessageOperationStatus,
+             openapi_extra=_send_status_wire())
+async def thread_message_status(slug: str, send_id: str, org: OrgDep, request: Request) -> dict:
+    from runtime.daemon.routes.thread_files import Control, _authority, _header, _joined, _json as parse_control, _read, _REQUEST_SLOTS
+    from runtime.infrastructure.thread_file_capacity import UploadCode, UploadError
+    admitted = _REQUEST_SLOTS.acquire(blocking=False)
+    try:
+        if not admitted:
+            raise UploadError(UploadCode.BUSY)
+        if len(request.headers.getlist('authorization')) != 1:
+            raise UploadError(UploadCode.AUTHENTICATION_REQUIRED)
+        if request.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'application/json':
+            raise UploadError(UploadCode.INVALID_REQUEST)
+        header = _header(request)
+        actor = 'founder' if header.proof.kind == 'founder' else header.proof.agent_id
+        operation = org.db._thread_message_operations
+        row = await _joined(operation.row, actor, send_id)
+        ids = _json.loads(row['operation_ids_json']) if row else []
+        owner, authority = await _joined(_authority, org, header, ids[0] if ids else None,
+            receipt=row is not None, bearer=request.headers.get('authorization'))
+        control = parse_control(await _read(request, 65_536), Control)
+        if control.proof != header.proof:
+            raise UploadError(UploadCode.PROOF_INVALID)
+        await _joined(authority)
+        with request.app.state.daemon.thread_file_request(org):
+            result = await _joined(operation.status, owner, send_id)
+        from fastapi.responses import JSONResponse
+        return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+    except UploadError as exc:
+        error = UploadError(UploadCode.NOT_FOUND) if exc.code == UploadCode.OWNER_MISMATCH else exc
+        raise HTTPException(error.status, detail=error.detail(), headers={'Cache-Control': 'no-store'}) from None
+    finally:
+        if admitted:
+            _REQUEST_SLOTS.release()

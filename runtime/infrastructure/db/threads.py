@@ -240,7 +240,14 @@ class ThreadsMixin:
             "SELECT MAX(CAST(SUBSTR(id, 5) AS INTEGER)) AS m "
             "FROM threads WHERE id GLOB 'THR-[0-9]*'"
         )
-        n = (cursor.fetchone()["m"] or 0) + 1
+        maximum = cursor.fetchone()["m"] or 0
+        # P5 reserves a real compose ID in a private durable intent before the
+        # filesystem move. Ordinary writers must not allocate that same ID.
+        if self._conn.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_message_operations_v1'").fetchone():
+            reserved = self._conn.execute("SELECT MAX(CAST(SUBSTR(thread_id,5) AS INTEGER)) FROM "
+                "thread_message_operations_v1 WHERE thread_id GLOB 'THR-[0-9]*'").fetchone()[0] or 0
+            maximum = max(maximum, reserved)
+        n = maximum + 1
         return f"THR-{n:03d}"
 
     @_synchronized
