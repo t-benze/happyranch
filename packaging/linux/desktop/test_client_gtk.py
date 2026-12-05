@@ -299,6 +299,493 @@ class GTKTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(predicate(), "GTK/WebKit result did not arrive")
 
+    def test_native_attachment_save_dialog_bridge_and_retirement(self):
+        from app_scheme_webkit import AppScheme, LocalDaemon, ORIGIN
+        from test_app_scheme import AttachmentTests
+        peer = AttachmentTests()
+        peer.setUp()
+        self.addCleanup(peer.doCleanups)
+        with tempfile.TemporaryDirectory(prefix="hr-native-save-") as directory:
+            root = Path(directory)
+            bundle = root / "bundle"
+            bundle.mkdir()
+            (bundle / "index.html").write_text("<!doctype html><title>Save fixture</title><p>Native Save</p>")
+            for language in ("en", "zh-CN"):
+                scheme = AppScheme(bundle, peer.server.server_port, root / language, attachment_save=True)
+                scheme.locale = {"current": language, "persisted": False}
+                window = Gtk.ApplicationWindow(application=self.app)
+                window.add(scheme.view)
+                window.show_all()
+                try:
+                    def evaluate(source):
+                        values = []
+                        def done(view, result, _data):
+                            values.append(json.loads(view.call_async_javascript_function_finish(result).to_json(0)))
+                        scheme.view.call_async_javascript_function(source, -1, None, None, None, None, done, None)
+                        self.pump(lambda: bool(values))
+                        return values[0]
+                    scheme.view.load_uri(ORIGIN + "/")
+                    self.pump(lambda: scheme.bridge_token is not None)
+                    def start(number):
+                        evaluate("window.results=[];window.progress=[];window.offProgress=happyranchConnection.on('attachment.saveProgress',raw=>progress.push(JSON.parse(raw)));"
+                            "const state=JSON.parse(await happyranchConnection.call('app.status','{}'));"
+                            "happyranchConnection.call('attachment.save',JSON.stringify({version:1,requestId:'00000000-0000-0000-0000-" + f"{number:012d}" + "',"
+                            "targetGeneration:state.generation,path:'/api/v1/orgs/test/threads/THR-1/attachments/file',"
+                            "name:'../文\\\\file.bin',sizeBytes:" + str(len(peer.data)) + "})).then(raw=>results.push(JSON.parse(raw)));return null;")
+                        self.pump(lambda: scheme.attachment_saves.dialog is not None)
+                        dialog = scheme.attachment_saves.dialog
+                        self.assertEqual(dialog.get_title(), "保存附件" if language == "zh-CN" else "Save attachment")
+                        self.assertFalse(dialog.get_do_overwrite_confirmation())
+                        self.assertNotIn("/", dialog.get_current_name())
+                        return dialog
+                    dialog = start(1)
+                    output = os.environ.get("HAPPYRANCH_SAVE_OUTPUT")
+                    if output:
+                        display = dialog.get_window()
+                        image = Gdk.pixbuf_get_from_window(display, 0, 0, dialog.get_allocated_width(), dialog.get_allocated_height())
+                        image.savev(str(Path(output) / ("save-dialog-" + language + ".png")), "png", [], [])
+                    destination = root / (language + ".bin")
+                    dialog.set_current_folder(str(destination.parent))
+                    dialog.set_current_name(destination.name)
+                    self.pump(lambda: dialog.get_filename() == str(destination))
+                    dialog.response(Gtk.ResponseType.ACCEPT)
+                    self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].result;"), "saved")
+                    self.assertEqual(destination.read_bytes(), peer.data)
+                    self.assertGreater(evaluate("return progress.length;"), 0)
+                    raw = evaluate("return JSON.stringify(results)+JSON.stringify(progress);")
+                    for private in (str(root), "synthetic-attachment-bearer", "127.0.0.1"):
+                        self.assertNotIn(private, raw)
+                    evaluate("offProgress();return null;")
+                    # Dialog cancellation has one terminal result and no file.
+                    dialog = start(2)
+                    dialog.response(Gtk.ResponseType.CANCEL)
+                    self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].result;"), "cancelled")
+                    evaluate("offProgress();return null;")
+                    # Real bridge cancellation while the upstream holds headers.
+                    peer.mode = "stall"
+                    peer.arrived.clear()
+                    dialog = start(3)
+                    cancelled = root / (language + "-cancelled.bin")
+                    dialog.set_current_folder(str(cancelled.parent))
+                    dialog.set_current_name(cancelled.name)
+                    self.pump(lambda: dialog.get_filename() == str(cancelled))
+                    dialog.response(Gtk.ResponseType.ACCEPT)
+                    self.pump(peer.arrived.is_set)
+                    evaluate("await happyranchConnection.call('attachment.cancelSave','{\"version\":1,\"requestId\":\"00000000-0000-0000-0000-000000000003\"}');return null;")
+                    self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].result;"), "cancelled")
+                    self.assertFalse(cancelled.exists())
+                    self.assertEqual(list(root.glob(".happyranch-save-*.part")), [])
+                    evaluate("offProgress();return null;")
+                    # Chooser response performs no lstat on GTK. While the
+                    # worker's first filesystem step stalls, GTK can cancel.
+                    import app_scheme_webkit as native_save
+                    transfer = native_save._attachment_save._transfer
+                    peer.mode = "normal"
+                    entered, released = threading.Event(), threading.Event()
+                    identity = transfer.destination_identity
+                    def slow_identity(path, **kwargs):
+                        entered.set()
+                        released.wait(.6)
+                        return identity(path, **kwargs)
+                    dialog = start(7)
+                    slow = root / (language + "-slow.bin")
+                    dialog.set_current_folder(str(slow.parent))
+                    dialog.set_current_name(slow.name)
+                    self.pump(lambda: dialog.get_filename() == str(slow))
+                    with patch.object(transfer, "destination_identity", slow_identity):
+                        began = time.monotonic()
+                        dialog.response(Gtk.ResponseType.ACCEPT)
+                        try:
+                            self.assertLess(time.monotonic() - began, .3, "chooser response must not wait for lstat")
+                            self.pump(entered.is_set)
+                            self.assertLess(time.monotonic() - began, .3, "GTK must keep pumping while worker lstat stalls")
+                            evaluate("await happyranchConnection.call('attachment.cancelSave','{\"version\":1,\"requestId\":\"00000000-0000-0000-0000-000000000007\"}');return null;")
+                        finally:
+                            released.set()
+                        self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].code;"), "cancelled")
+                    self.assertFalse(slow.exists())
+                    evaluate("offProgress();return null;")
+                    # In-place local service replacement retires the open
+                    # chooser before reset, with the same document/generation.
+                    scheme.local_daemon = scheme.daemon
+                    generation = scheme.generation
+                    dialog = start(8)
+                    before = len(peer.requests)
+                    scheme.local_service_changed("starting")
+                    self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].code;"), "targetChanged")
+                    self.assertIsNone(scheme.attachment_saves.dialog)
+                    self.assertEqual(scheme.generation, generation)
+                    self.assertEqual(len(peer.requests), before)
+                    scheme.local_service_changed("running", f"http://127.0.0.1:{peer.server.server_port}/", True)
+                    evaluate("offProgress();return null;")
+                    peer.mode = "stall"
+                    # A committed target switch ends this exact operation and
+                    # settles it without replaying its request on the new target.
+                    peer.arrived.clear()
+                    dialog = start(4)
+                    switched = root / (language + "-switched.bin")
+                    dialog.set_current_folder(str(switched.parent))
+                    dialog.set_current_name(switched.name)
+                    self.pump(lambda: dialog.get_filename() == str(switched))
+                    dialog.response(Gtk.ResponseType.ACCEPT)
+                    self.pump(peer.arrived.is_set)
+                    scheme.select_target(None, owner_saves=())
+                    self.pump(lambda: evaluate("return results.length;") == 1)
+                    self.assertEqual(evaluate("return results[0].code;"), "targetChanged")
+                    self.assertFalse(switched.exists())
+                    self.assertEqual(list(root.glob(".happyranch-save-*.part")), [])
+                    scheme.select_target(LocalDaemon(peer.server.server_port), owner_saves=())
+                    peer.arrived.clear()
+                    dialog = start(5)
+                    navigated = root / (language + "-navigated.bin")
+                    dialog.set_current_folder(str(navigated.parent))
+                    dialog.set_current_name(navigated.name)
+                    self.pump(lambda: dialog.get_filename() == str(navigated))
+                    dialog.response(Gtk.ResponseType.ACCEPT)
+                    self.pump(peer.arrived.is_set)
+                    scheme.view.load_uri(ORIGIN + "/next")
+                    self.pump(lambda: not scheme.attachment_saves.worker.is_alive())
+                    self.pump(lambda: scheme.bridge_token is not None)
+                    self.pump(lambda: scheme.attachment_saves.active is None)
+                    self.assertFalse(navigated.exists())
+                    self.assertEqual(list(root.glob(".happyranch-save-*.part")), [])
+                    peer.arrived.clear()
+                    dialog = start(6)
+                    closed = root / (language + "-closed.bin")
+                    dialog.set_current_folder(str(closed.parent))
+                    dialog.set_current_name(closed.name)
+                    self.pump(lambda: dialog.get_filename() == str(closed))
+                    dialog.response(Gtk.ResponseType.ACCEPT)
+                    self.pump(peer.arrived.is_set)
+                    window.destroy()
+                    self.pump(lambda: not scheme.attachment_saves.worker.is_alive())
+                    self.assertFalse(closed.exists())
+                    self.assertEqual(list(root.glob(".happyranch-save-*.part")), [])
+                    peer.mode = "normal"
+                finally:
+                    scheme.close()
+                    if scheme.attachment_saves.worker:
+                        scheme.attachment_saves.worker.join(1)
+                        self.assertFalse(scheme.attachment_saves.worker.is_alive())
+                    window.destroy()
+
+    def test_native_attachment_snapshot_question_consent_and_retirement(self):
+        import app_scheme_webkit as native
+        from test_app_scheme import AttachmentTests
+        transfer = native._attachment_save._transfer
+        peer = AttachmentTests()
+        peer.setUp()
+        peer.data = b"verified attachment"
+        self.addCleanup(peer.doCleanups)
+        mutations = [(kind, moment) for kind in ("replace", "edit")
+                     for moment in ("beforeQuestion", "atQuestion", "afterAnswer")]
+        endings = [(reason, state) for reason in ("cancel", "target", "navigate", "local", "close")
+                   for state in ("snapshot", "question")]
+        cases = mutations + endings + [("close", "newDecision"), ("cancelClose", "question"),
+                                       ("answerClose", "question"), ("closeAnswer", "question"),
+                                       ("decline", "question"), ("arrival", "snapshot"),
+                                       ("freeArrival", "snapshot"), ("folderMove", "question")]
+        for language in ("en", "zh-CN"):
+            for kind, moment in cases:
+                with self.subTest(language=language, kind=kind, moment=moment), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    bundle = root / "bundle"
+                    bundle.mkdir()
+                    (bundle / "index.html").write_text("<!doctype html><title>Native consent</title>")
+                    chosen = root / "Downloads"
+                    folder = root / "chosen-folder"
+                    folder.mkdir()
+                    chosen.symlink_to(folder, target_is_directory=True)
+                    # Literal markup-looking text must stay literal in the question.
+                    destination = chosen / '<文 & "file">.bin'
+                    free = kind in ("arrival", "freeArrival")
+                    if not free:
+                        destination.write_bytes(b"consented")
+                    scheme = native.AppScheme(bundle, peer.server.server_port, root / "web", attachment_save=True)
+                    scheme.locale = {"current": language, "persisted": False}
+                    closing = kind in ("close", "cancelClose", "answerClose", "closeAnswer")
+                    # Only one Gtk.Application may export its profiler on the
+                    # process's shared bus connection. Quit the suite's app,
+                    # then replace it in teardown after the shutdown checks.
+                    application = self.app
+                    self.assertTrue(application.get_is_registered())
+                    window = Gtk.ApplicationWindow(application=application)
+                    window.add(scheme.view)
+                    window.show_all()
+                    entered, release = threading.Event(), threading.Event()
+                    workers, handles = [], []
+                    identity, save = transfer.destination_identity, transfer.save
+                    before = len([r for r in peer.requests if "/attachments/" in r[0]])
+                    def shutdown(_application=None):
+                        scheme.close()
+                        application.quit()
+                    def stopped_worker():
+                        # Observe shutdown before dispatching any queued GTK idle.
+                        release.set()
+                        worker = scheme.attachment_saves.worker
+                        worker.join(2)
+                        self.assertFalse(worker.daemon)
+                        self.assertFalse(worker.is_alive(), "Save worker must end after GTK quits without another callback")
+                        for fd in handles:
+                            with self.assertRaises(OSError, msg="snapshot folder must close before GTK resumes"):
+                                os.fstat(fd)
+                        self.assertEqual(len([r for r in peer.requests if "/attachments/" in r[0]]), before)
+                        self.assertEqual(destination.read_bytes(), b"consented")
+                        self.assertFalse(list(folder.glob(".happyranch-save-*.part")))
+                    def evaluate(source):
+                        values = []
+                        def done(view, result, _data):
+                            values.append(json.loads(view.call_async_javascript_function_finish(result).to_json(0)))
+                        scheme.view.call_async_javascript_function(source, -1, None, None, None, None, done, None)
+                        self.pump(lambda: bool(values))
+                        return values[0]
+                    def start(number, path):
+                        args = dict(version=1, requestId=f"00000000-0000-0000-0000-{number:012d}",
+                            targetGeneration=scheme.generation,
+                            path="/api/v1/orgs/test/threads/THR-1/attachments/file",
+                            name=path.name, sizeBytes=len(peer.data))
+                        evaluate("window.results=[];happyranchConnection.call('attachment.save'," + json.dumps(json.dumps(args))
+                            + ").then(raw=>results.push(JSON.parse(raw)),raw=>results.push({retired:JSON.parse(raw).code}));return null;")
+                        self.pump(lambda: scheme.attachment_saves.dialog is not None)
+                        dialog = scheme.attachment_saves.dialog
+                        dialog.set_current_folder(str(path.parent))
+                        dialog.set_current_name(path.name)
+                        self.pump(lambda: dialog.get_filename() == str(path))
+                        # The pre-fix GTK path may ask its built-in question.
+                        # Accept it to reach the regression boundary; shipping
+                        # code disables that signal and asks after the snapshot.
+                        dialog.connect("confirm-overwrite", lambda _dialog: Gtk.FileChooserConfirmation.ACCEPT_FILENAME)
+                        return dialog
+                    def mutate():
+                        if kind == "edit":
+                            destination.write_bytes(b"unconsented update")
+                        else:
+                            update = folder / "editor-update"
+                            update.write_bytes(b"unconsented update")
+                            os.replace(update, destination)
+                    def snapshot(path, **kwargs):
+                        self.assertIsNot(threading.current_thread(), threading.main_thread())
+                        if kwargs.get("directory") is not None:
+                            handles.append(kwargs["directory"])
+                        if Path(path).name != destination.name:
+                            return identity(path, **kwargs)
+                        if kind == "arrival":
+                            entered.set()
+                            self.assertTrue(release.wait(4))
+                            return identity(path, **kwargs)
+                        result = identity(path, **kwargs)
+                        if moment in ("snapshot", "beforeQuestion"):
+                            entered.set()
+                            self.assertTrue(release.wait(4))
+                        return result
+                    def saving(*args, **kwargs):
+                        if kind == "answerClose":
+                            # Hold the accepted transfer before any GET so close
+                            # can retire it even if the worker wins scheduling.
+                            entered.set()
+                            self.assertTrue(release.wait(4))
+                        if moment == "afterAnswer":
+                            mutate()
+                        return save(*args, **kwargs)
+                    try:
+                        scheme.view.load_uri(native.ORIGIN + "/")
+                        self.pump(lambda: scheme.bridge_token is not None)
+                        with patch.object(transfer, "destination_identity", snapshot), patch.object(transfer, "save", saving):
+                            dialog = start(1, destination)
+                            if moment == "newDecision":
+                                # Retire during construction, before selected stores
+                                # its newer Event. The worker's entry check must
+                                # reject cancellation instead of waiting on it.
+                                event = threading.Event
+                                newer = []
+                                def retiring_event():
+                                    decision = event()
+                                    if not newer:
+                                        newer.append(decision)
+                                        shutdown()
+                                    return decision
+                                def select_and_quit(_application):
+                                    dialog.response(Gtk.ResponseType.ACCEPT)
+                                application.connect("activate", select_and_quit)
+                                # FileChooser delivers ACCEPT asynchronously. Keep
+                                # this test-side patch through that delivery, scoped
+                                # to the Save module rather than Python/GTK threads.
+                                with patch.object(native._attachment_save, "threading",
+                                        SimpleNamespace(Event=retiring_event, Thread=threading.Thread)):
+                                    self.assertEqual(application.run([]), 0)
+                                self.assertIs(scheme.attachment_saves.active["decision"], newer[0])
+                                self.assertFalse(newer[0].is_set())
+                                self.assertFalse(handles, "cancel before worker entry must not open a folder")
+                                stopped_worker()
+                                continue
+                            began = time.monotonic()
+                            # A response directly exercises the shipping GTK signal;
+                            # built-in GTK overwrite confirmation is separately checked.
+                            dialog.response(Gtk.ResponseType.ACCEPT)
+                            self.assertLess(time.monotonic() - began, .3)
+                            self.pump(lambda: scheme.attachment_saves.worker is not None or scheme.attachment_saves.active is None)
+                            if scheme.attachment_saves.worker is not None:
+                                workers.append(scheme.attachment_saves.worker)
+                            if moment in ("snapshot", "beforeQuestion"):
+                                self.pump(entered.is_set)
+                                self.assertFalse(dialog.get_sensitive(), "chooser stays open and inactive during snapshot")
+                                self.assertEqual(len([r for r in peer.requests if "/attachments/" in r[0]]), before)
+                                self.assertFalse(list(folder.glob(".happyranch-save-*.part")))
+                                if kind in ("replace", "edit", "arrival", "freeArrival"):
+                                    mutate()
+                                if kind not in ("cancel", "target", "navigate", "local", "close"):
+                                    release.set()
+                            if kind in ("cancel", "target", "navigate", "local", "close", "cancelClose", "answerClose", "closeAnswer"):
+                                if moment == "question":
+                                    self.pump(lambda: getattr(scheme.attachment_saves, "question", None) is not None
+                                              or scheme.attachment_saves.active is None)
+                                    self.assertIsNotNone(getattr(scheme.attachment_saves, "question", None), "native question precedes every overwrite")
+                                    self.assertEqual(len([r for r in peer.requests if "/attachments/" in r[0]]), before)
+                                if closing:
+                                    if kind == "cancelClose":
+                                        evaluate("await happyranchConnection.call('attachment.cancelSave','{\"version\":1,\"requestId\":\"00000000-0000-0000-0000-000000000001\"}');return null;")
+                                    question = scheme.attachment_saves.question
+                                    def close_and_quit(_application):
+                                        if kind == "answerClose":
+                                            question.response(Gtk.ResponseType.ACCEPT)
+                                        scheme.close()
+                                        if kind == "closeAnswer":
+                                            question.response(Gtk.ResponseType.ACCEPT)
+                                        application.quit()
+                                    application.connect("activate", close_and_quit)
+                                    self.assertEqual(application.run([]), 0)
+                                    self.assertTrue(handles, "question/blocked snapshot must own an actual folder")
+                                    stopped_worker()
+                                    continue
+                                if kind == "cancel":
+                                    evaluate("await happyranchConnection.call('attachment.cancelSave','{\"version\":1,\"requestId\":\"00000000-0000-0000-0000-000000000001\"}');return null;")
+                                elif kind == "target":
+                                    scheme.select_target(None, owner_saves=())
+                                elif kind == "navigate":
+                                    scheme.invalidate_document()
+                                elif kind == "local":
+                                    scheme.local_daemon = scheme.daemon
+                                    scheme.local_service_changed("starting")
+                                else:
+                                    scheme.close()
+                                self.pump(lambda: scheme.attachment_saves.active is None)
+                                self.assertIsNone(getattr(scheme.attachment_saves, "question", None))
+                                self.assertEqual(len([r for r in peer.requests if "/attachments/" in r[0]]), before)
+                                if kind in ("cancel", "target", "local"):
+                                    self.pump(lambda: evaluate("return results.length;") == 1)
+                                    self.assertEqual(evaluate("return results[0].code;"), "cancelled" if kind == "cancel" else "targetChanged")
+                                if kind == "cancel" and moment == "snapshot":
+                                    # The first worker remains blocked. A later Save
+                                    # can complete while the old snapshot is blocked.
+                                    later = start(2, chosen / "later.bin")
+                                    self.assertTrue(workers[0].is_alive())
+                                    later.response(Gtk.ResponseType.ACCEPT)
+                                    self.pump(lambda: scheme.attachment_saves.active is None)
+                                    workers.append(scheme.attachment_saves.worker)
+                                    self.assertTrue(workers[0].is_alive())
+                                    self.assertEqual(evaluate("return results[0].result;"), "saved")
+                                    self.assertEqual((chosen / "later.bin").read_bytes(), peer.data)
+                                if kind == "navigate" and moment == "question":
+                                    scheme.view.load_uri(native.ORIGIN + "/?new-document")
+                                    self.pump(lambda: scheme.bridge_token is not None)
+                                    later = start(2, chosen / "after-navigation.bin")
+                                    later.response(Gtk.ResponseType.ACCEPT)
+                                    self.pump(lambda: scheme.attachment_saves.active is None)
+                                    workers.append(scheme.attachment_saves.worker)
+                                    self.assertEqual(evaluate("return results[0].result;"), "saved")
+                                    self.assertEqual((chosen / "after-navigation.bin").read_bytes(), peer.data)
+                                    self.assertEqual(destination.read_bytes(), b"consented")
+                                release.set()
+                                continue
+                            if kind == "freeArrival":
+                                self.pump(lambda: scheme.attachment_saves.active is None)
+                                self.assertEqual(evaluate("return results[0].code;"), "destinationChanged")
+                                self.assertEqual(destination.read_bytes(), b"unconsented update")
+                                continue
+                            self.pump(lambda: getattr(scheme.attachment_saves, "question", None) is not None
+                                      or scheme.attachment_saves.active is None)
+                            question = getattr(scheme.attachment_saves, "question", None)
+                            self.assertIsNotNone(question, "only a snapshot-specific native answer grants overwrite consent")
+                            self.assertEqual(question.get_property("text"), "替换此文件？" if language == "zh-CN" else "Replace this file?")
+                            self.assertEqual(question.get_property("secondary-text"), destination.name)
+                            self.assertFalse(question.get_property("secondary-use-markup"))
+                            self.assertIs(question.get_default_widget(), question.get_widget_for_response(Gtk.ResponseType.CANCEL))
+                            self.assertEqual(len([r for r in peer.requests if "/attachments/" in r[0]]), before)
+                            self.assertFalse(list(folder.glob(".happyranch-save-*.part")))
+                            if kind == "decline":
+                                output = os.environ.get("HAPPYRANCH_SAVE_OUTPUT")
+                                if output:
+                                    self.pump(question.get_mapped)
+                                    painted = []
+                                    GLib.timeout_add(100, lambda: (painted.append(True), False)[1])
+                                    self.pump(lambda: bool(painted))
+                                    image = Gdk.pixbuf_get_from_window(question.get_window(), 0, 0,
+                                        question.get_allocated_width(), question.get_allocated_height())
+                                    image.savev(str(Path(output) / ("replace-question-" + language + ".png")), "png", [], [])
+                                question.response(Gtk.ResponseType.CANCEL)
+                                self.pump(dialog.get_sensitive)
+                                self.assertIs(scheme.attachment_saves.dialog, dialog)
+                                self.assertEqual(len([r for r in peer.requests if "/attachments/" in r[0]]), before)
+                                self.assertEqual(destination.read_bytes(), b"consented")
+                                dialog.set_current_name("new-name.bin")
+                                self.pump(lambda: dialog.get_filename() == str(chosen / "new-name.bin"))
+                                dialog.response(Gtk.ResponseType.ACCEPT)
+                                workers.append(scheme.attachment_saves.worker)
+                            elif kind == "arrival":
+                                question.response(Gtk.ResponseType.CANCEL)
+                                self.pump(dialog.get_sensitive)
+                                self.assertEqual(destination.read_bytes(), b"unconsented update")
+                                dialog.response(Gtk.ResponseType.CANCEL)
+                            else:
+                                if moment == "atQuestion":
+                                    mutate()
+                                if kind == "folderMove":
+                                    folder.rename(root / "moved-folder")
+                                    folder.mkdir()
+                                    destination.write_bytes(b"replacement folder file")
+                                question.response(Gtk.ResponseType.ACCEPT)
+                            self.pump(lambda: scheme.attachment_saves.active is None)
+                            if kind in ("replace", "edit"):
+                                self.assertEqual(evaluate("return results[0].code;"), "destinationChanged")
+                                self.assertEqual(destination.read_bytes(), b"unconsented update")
+                            elif kind == "decline":
+                                self.assertEqual(evaluate("return results[0].result;"), "saved")
+                                self.assertEqual((chosen / "new-name.bin").read_bytes(), peer.data)
+                            elif kind == "folderMove":
+                                self.assertEqual(evaluate("return results[0].result;"), "saved")
+                                self.assertEqual((root / "moved-folder" / destination.name).read_bytes(), peer.data)
+                                self.assertEqual(destination.read_bytes(), b"replacement folder file")
+                    finally:
+                        release.set()
+                        scheme.close()
+                        # Explicit recovery only after the shutdown assertions:
+                        # the old-production red proof must not strand Python.
+                        if scheme.attachment_saves.active is not None:
+                            scheme.attachment_saves.active["decision"].set()
+                        if scheme.attachment_saves.worker is not None:
+                            workers.append(scheme.attachment_saves.worker)
+                        for worker in workers:
+                            worker.join(2)
+                            self.assertFalse(worker.is_alive())
+                        context = GLib.MainContext.default()
+                        while context.pending():
+                            context.iteration(False)
+                        for fd in handles:
+                            with self.assertRaises(OSError, msg="late/declined snapshot folder handle must close"):
+                                os.fstat(fd)
+                        window.destroy()
+                        scheme = window = None
+                        if closing:
+                            type(self).app = Gtk.Application(application_id="org.happyranch.ClientSmoke")
+                            self.assertTrue(self.app.register(None))
+                        import gc
+                        gc.collect()
+
     def test_main_bridge_status_event_and_frame_navigation_refusal(self) -> None:
         from app_scheme_webkit import AppScheme, ORIGIN
         import app_scheme_webkit as main_owner
