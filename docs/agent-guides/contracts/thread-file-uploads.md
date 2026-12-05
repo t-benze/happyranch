@@ -1161,20 +1161,32 @@ file custody records, not legacy send-idempotency receipts. Numeric attachment
 and compose ID allocation includes pending private receipts. Files have one
 exclusive name, are completely written/fsynced before the row becomes visible,
 and a zero-byte create allocation records the owned inode before content writes.
-Final allocations materialize in the same transaction as private/message,
-reference, delivery and audit rows. No file hash, write or fsync runs inside
+Configured legacy writers probe `capacity.check_write` before content writes
+and again at finalize, outside publication/DB locks; unconfigured writers skip
+these probes. Final allocations materialize in the same transaction as
+private/message, reference, delivery and audit rows. No file hash, write or fsync runs inside
 message publication. Guest source consumption follows successful publication.
 
 Proven cold-start send settlement also settles pending P5-B custody in bounded
 slices before upload recovery/inventory. A recorded exact inode without private
-or message references is removed and fsynced before reservation release; a
-reservation interrupted before its custody INSERT cannot have created a file.
+or message references is removed and fsynced before reservation release. ENOENT
+also requires a successful sync of the verified surviving parent outside the
+publication transaction; failed or ambiguous sync leaves the usage counted and
+the custody journal pending. A reservation interrupted before its custody INSERT cannot have created a file.
 Committed rows/files are preserved even when COMMIT raised after taking effect.
 The narrow create-before-inode-receipt crash window, replacement/link/reference
 uncertainty or failed removal stays held and counted, with an uncertain custody
 receipt; recovery never guesses ownership or discounts bytes. No automatic
 retry, delivery or legacy send replay is added. Ordinary unconfigured uploads
 still work, without a reservation row or materialization.
+
+Ended-seat cleanup journals configured private-row retirement before removal,
+then releases the exact completed usage only after durable absence. The existing
+`compose_private` custody record uses `p5_guest_cleanup` (not `p5_legacy`) so the
+ended-seat sweep owns its retries, including an absent file after failed sync.
+Posted references remain retained. Cleanup drops only post-commit inherited DB
+custody before taking capacity fence → DB lock; no fsync occurs in publication.
+The unconfigured cleanup interval is unchanged.
 
 Supported focused commands (long selections use durable jobs):
 

@@ -98,6 +98,8 @@ class AttachmentsMixin:
                                     # The zero-byte create receipt binds custody
                                     # to this inode without consuming byte quota.
                                     service.capacity.materialize(conn, item['usage_id'], FileAllocation.from_stat(info))
+                            if item['result'].enforced:
+                                service.capacity.check_write(item['usage_id'], service.configuration)
                             stream.write(item['content'])
                             stream.flush()
                             os.fsync(stream.fileno())
@@ -105,6 +107,8 @@ class AttachmentsMixin:
                             item['allocation'] = FileAllocation.from_stat(info)
                             item['final_identity'] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
                         os.fsync(directory)
+                    if item['result'].enforced:
+                        service.capacity.check_write(item['usage_id'], service.configuration)
                 materializations = tuple((item['usage_id'], item['allocation']) for item in written
                                          if item['result'].enforced)
                 yield thread_id, written, materializations
@@ -148,8 +152,6 @@ class AttachmentsMixin:
 
     def _settle_private_upload(self, service: Any, item: dict) -> None:
         """Only an owned, unreferenced inode or proven absence can release."""
-        from runtime.infrastructure.attachment_reader import source_directory
-
         owner = self._thread_message_operations
         tid, aid = item['thread_id'], item['attachment_id']
         with self._lock:
@@ -160,22 +162,7 @@ class AttachmentsMixin:
         # Includes a COMMIT that took effect and then raised. Never compensate it.
         if referenced:
             return
-        absent = tid is None
-        if tid is not None:
-            try:
-                with source_directory(self.db_path.parent / 'threads', (tid, 'attachments', aid)) as directory:
-                    try:
-                        info = os.stat(aid, dir_fd=directory, follow_symlinks=False)
-                    except FileNotFoundError:
-                        absent = True
-                    else:
-                        if (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                                and (info.st_dev, info.st_ino) == item['identity']):
-                            os.unlink(aid, dir_fd=directory)
-                            os.fsync(directory)
-                            absent = True
-            except FileNotFoundError:
-                absent = True
+        absent = tid is None or self._remove_private_upload(tid, aid, item['identity'])
         with owner.publication(service) as conn:
             usage = conn.execute('SELECT * FROM thread_file_usage_v1 WHERE usage_id=?', (item['usage_id'],)).fetchone()
             if usage is not None and not usage['released']:
@@ -187,6 +174,50 @@ class AttachmentsMixin:
             else:
                 conn.execute("UPDATE shared_artifact_operations SET phase='uncertain',failure='compose_compensation_unproven' "
                              'WHERE operation_id=?', (item['operation_id'],))
+
+    def _remove_private_upload(self, tid: str, aid: str, identity: tuple) -> bool:
+        """Prove durable absence from held no-follow surviving directories."""
+        from contextlib import ExitStack
+
+        if not re.fullmatch(r'THR-[0-9]+', tid) or not re.fullmatch(r'att-[0-9]+', aid):
+            return False
+        with ExitStack() as stack:
+            directory = os.open(self.db_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, directory)
+            parents = [(None, self.db_path.parent, directory)]
+            def synced_absence(name: str) -> bool:
+                os.fsync(directory)
+                # A sync of a detached/replaced directory is ambiguous.
+                for parent, part, held in parents:
+                    current = os.stat(part, dir_fd=parent, follow_symlinks=False)
+                    original = os.fstat(held)
+                    if (not stat.S_ISDIR(current.st_mode)
+                            or (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino)):
+                        return False
+                try:
+                    os.stat(name, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    return True
+                return False
+            for part in ('threads', tid, 'attachments'):
+                try:
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                except FileNotFoundError:
+                    return synced_absence(part)
+                stack.callback(os.close, child)
+                parents.append((directory, part, child))
+                directory = child
+            try:
+                info = os.stat(aid, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or (info.st_dev, info.st_ino) != identity):
+                    return False
+                os.unlink(aid, dir_fd=directory)
+            # ENOENT alone cannot retire an earlier failed unlink sync.
+            return synced_absence(aid)
 
     def recover_private_uploads(self, service: Any, *, deadline: float) -> None:
         """Called only by the send owner's positively proven cold-start slice."""

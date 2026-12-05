@@ -449,6 +449,28 @@ class ThreadGuestsMixin:
     @_synchronized
     def cleanup_ended_thread_guest_files(self, guest_id: str | None = None) -> None:
         """Post-commit cleanup only; the existing sweep also retries interrupted cleanup."""
+        # End owners call here after COMMIT while retaining reentrant DB
+        # custody. Drop and restore that depth before any capacity fence wait.
+        # Never expose a caller-owned transaction to another worker.
+        if self._conn.in_transaction:
+            return
+        configured = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_file_usage_v1'").fetchone()
+        if configured and (self._conn.execute(
+                "SELECT 1 FROM thread_file_usage_v1 WHERE kind='reservation' AND usage_id LIKE 'legacy:%' "
+                "AND released=0 AND settlement='complete' LIMIT 1").fetchone() or self._conn.execute(
+                "SELECT 1 FROM shared_artifact_operations WHERE operation='compose_private' "
+                "AND json_extract(metadata_json,'$.p5_guest_cleanup')=1 LIMIT 1").fetchone()):
+            depth = 0
+            while self._lock._is_owned():
+                self._lock.release()
+                depth += 1
+            try:
+                self._cleanup_accounted_thread_guest_files(guest_id)
+            finally:
+                for _ in range(depth):
+                    self._lock.acquire()
+            return
         try:
             candidates = {guest_id} if guest_id else ThreadGuestFiles.existing_seats(self.db_path.parent)
         except (OSError, ValueError):
@@ -478,6 +500,96 @@ class ThreadGuestsMixin:
             except (OSError, ValueError):
                 self._conn.rollback()
                 logging.getLogger(__name__).warning("Guest file cleanup deferred for %s", row["guest_id"])
+
+    def _cleanup_accounted_thread_guest_files(self, guest_id: str | None) -> None:
+        """Journal row retirement before unlink; release only durable absence."""
+        import os
+        import stat
+        from types import SimpleNamespace
+        from uuid import uuid4
+        from runtime.infrastructure.attachment_reader import source_directory
+        from runtime.infrastructure.thread_file_capacity import ThreadFileCapacity, UploadError
+
+        owner = self._thread_message_operations
+        root = self.db_path.parent
+        service = SimpleNamespace(capacity=ThreadFileCapacity(root.parent.parent, root, self))
+        try:
+            candidates = {guest_id} if guest_id else ThreadGuestFiles.existing_seats(root)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("Guest file cleanup deferred: unsafe transit root")
+            return
+        for candidate in candidates:
+            try:
+                with self._lock:
+                    seat = self._conn.execute(
+                        "SELECT guest_id,app_id,thread_id FROM thread_guests WHERE state='ended' AND guest_id=?",
+                        (candidate,)).fetchone()
+                    if seat is None:
+                        continue
+                    uploads = self._conn.execute(
+                        "SELECT attachment_id FROM thread_scoped_attachments a WHERE thread_id=? AND uploaded_by=? AND NOT EXISTS "
+                        "(SELECT 1 FROM thread_message_attachments m WHERE m.thread_id=a.thread_id AND m.thread_attachment_id=a.attachment_id)",
+                        (seat['thread_id'], f"guest:{candidate}")).fetchall()
+                for upload in uploads:
+                    tid, aid = seat['thread_id'], upload['attachment_id']
+                    with source_directory(root / 'threads', (tid, 'attachments', aid)) as directory:
+                        info = os.stat(aid, dir_fd=directory, follow_symlinks=False)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise ValueError('unsafe guest upload')
+                    with owner.publication(service) as conn:
+                        if conn.execute('SELECT 1 FROM thread_message_attachments WHERE thread_id=? AND thread_attachment_id=? LIMIT 1',
+                                (tid, aid)).fetchone():
+                            continue
+                        if not conn.execute('SELECT 1 FROM thread_scoped_attachments WHERE thread_id=? AND attachment_id=? AND uploaded_by=?',
+                                (tid, aid, f'guest:{candidate}')).fetchone():
+                            continue
+                        usages = conn.execute(
+                            "SELECT usage_id FROM thread_file_usage_v1 WHERE kind='reservation' AND usage_id LIKE 'legacy:%' "
+                            "AND device=? AND inode=? AND released=0 AND settlement='complete'",
+                            (info.st_dev, info.st_ino)).fetchall()
+                        # Keep the existing private-file custody journal. This
+                        # marker belongs to ended-seat cleanup, not send recovery.
+                        operation = str(uuid4())
+                        stamp = datetime.now(timezone.utc).isoformat()
+                        conn.execute("INSERT INTO shared_artifact_operations "
+                            "(operation_id,name,generation,operation,phase,reserved_bytes,created_at,updated_at,filesystem_identity,metadata_json) "
+                            "VALUES(?,?,1,'compose_private','reserved',0,?,?,?,?)",
+                            (operation, f'thread-private:{tid}/{aid}', stamp, stamp,
+                             json.dumps(dict(device=info.st_dev, inode=info.st_ino)),
+                             json.dumps(dict(p5_guest_cleanup=True, guest_id=candidate, thread_id=tid, attachment_id=aid,
+                                             capacity_usage_ids=[u['usage_id'] for u in usages]))))
+                        # New references must revalidate this row at publication.
+                        # The journal retains its custody across a failed unlink.
+                        conn.execute('DELETE FROM thread_scoped_attachments WHERE thread_id=? AND attachment_id=?', (tid, aid))
+                with self._lock:
+                    pending = [dict(row) for row in self._conn.execute(
+                        "SELECT * FROM shared_artifact_operations WHERE operation='compose_private' "
+                        "AND json_extract(metadata_json,'$.p5_guest_cleanup')=1 "
+                        "AND json_extract(metadata_json,'$.guest_id')=?", (candidate,))]
+                for row in pending:
+                    metadata = json.loads(row['metadata_json'])
+                    tid, aid = metadata['thread_id'], metadata['attachment_id']
+                    observed = json.loads(row['filesystem_identity'])
+                    with self._lock:
+                        if self._conn.execute('SELECT 1 FROM thread_message_attachments WHERE thread_id=? AND thread_attachment_id=? LIMIT 1',
+                                (tid, aid)).fetchone():
+                            raise ValueError('guest upload referenced')
+                    if not self._remove_private_upload(tid, aid, (observed['device'], observed['inode'])):
+                        raise ValueError('guest upload custody changed')
+                    with owner.publication(service) as conn:
+                        if conn.execute('SELECT 1 FROM thread_message_attachments WHERE thread_id=? AND thread_attachment_id=? LIMIT 1',
+                                (tid, aid)).fetchone():
+                            raise ValueError('guest upload referenced')
+                        from runtime.infrastructure.thread_file_capacity import AbsenceProof
+                        for usage_id in metadata['capacity_usage_ids']:
+                            usage = conn.execute('SELECT * FROM thread_file_usage_v1 WHERE usage_id=?', (usage_id,)).fetchone()
+                            if usage is not None and not usage['released']:
+                                service.capacity.release_in(conn, usage_id, proof=AbsenceProof(
+                                    usage_id, usage['device'], usage['inode'], usage['materialized_bytes'], True, True, True))
+                        conn.execute('DELETE FROM shared_artifact_operations WHERE operation_id=?', (row['operation_id'],))
+                ThreadGuestFiles(root, seat['app_id'], candidate).cleanup()
+            except (OSError, ValueError, UploadError):
+                logging.getLogger(__name__).warning("Guest file cleanup deferred for %s", candidate)
 
     @_synchronized
     def read_thread_guest(self, token: str, since_seq: int | None = None, limit: int = 50) -> dict:

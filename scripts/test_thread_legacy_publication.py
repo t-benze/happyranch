@@ -71,8 +71,9 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
             files=[('files', ('private.txt', b'abc', 'text/plain'))])
 
     async def agent_compose(self) -> object:
-        self.db.insert_task(TaskRecord(id='TASK-legacy', assigned_agent='worker', team='retiring', brief='Synthetic',
-            status=TaskStatus.IN_PROGRESS, current_session_id='synthetic-legacy-session'))
+        if self.db.get_task('TASK-legacy') is None:
+            self.db.insert_task(TaskRecord(id='TASK-legacy', assigned_agent='worker', team='retiring', brief='Synthetic',
+                status=TaskStatus.IN_PROGRESS, current_session_id='synthetic-legacy-session'))
         self.org.sessions.set_active('TASK-legacy', 'worker', 'synthetic-legacy-session', org_slug='alpha')
         return await self.client.post(PREFIX + '/threads/compose-as-agent',
             data={'body': json.dumps(dict(subject='Agent legacy', recipients=['founder'], body_markdown='hello',
@@ -89,6 +90,178 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
             json=dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name=name, arguments=args)))
         self.assertEqual(result.status_code, 200, result.text)
         return result.json()['result']
+
+    async def test_ended_guest_cleanup_releases_once(self) -> None:
+        await self._ended_guest_cleanup('revoke')
+
+    async def test_expired_guest_cleanup_releases_once(self) -> None:
+        await self._ended_guest_cleanup('expiry')
+
+    async def test_archived_guest_cleanup_releases_once(self) -> None:
+        await self._ended_guest_cleanup('archive')
+
+    async def _ended_guest_cleanup(self, ending: str) -> None:
+        from datetime import datetime, timedelta, timezone
+        from runtime.models import ThreadStatus
+        self.service.configuration = configuration(enabled=False, limit=3)
+        joined = await self.guest()
+        source = Path(joined['out_dir']) / 'cleanup.txt'
+        source.write_bytes(b'abc')
+        result = await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name)
+        self.assertFalse(result['isError'], result)
+        if ending == 'revoke':
+            self.db.revoke_thread_guest('THR-1', 'G-1')
+        elif ending == 'expiry':
+            self.db.execute('UPDATE thread_guests SET expires_at=? WHERE guest_id=?',
+                ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(), 'G-1'))
+            self.db._conn.commit()
+            self.db.sweep_thread_guests()
+        else:
+            self.db.set_thread_status('THR-1', status=ThreadStatus.ARCHIVED)
+            self.db.set_thread_status('THR-1', status=ThreadStatus.OPEN)
+        self.db.cleanup_ended_thread_guest_files('G-1')
+        Fixture.refresh(self.service)
+        usage = self.service.capacity.usage(self.service.configuration)
+        self.assertEqual((usage.used_bytes, usage.reserved_bytes), (0, 0), 'ended guest deletion must release capacity')
+        self.assertTrue(all(u['released'] for u in self.usage()))
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0], 0)
+        self.assertEqual((await self.upload()).status_code, 200)
+
+    async def test_guest_cleanup_sync_failure_retries_and_preserves_posted(self) -> None:
+        import stat
+        from runtime.infrastructure.thread_file_capacity import ThreadFileCapacity
+        joined = await self.guest()
+        source = Path(joined['out_dir']) / 'cleanup.txt'
+        source.write_bytes(b'abc')
+        result = await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name)
+        posted_id = result['structuredContent']['attachment_id']
+        posted = await self.rpc('post_message', guest_token=joined['guest_token'], body_markdown='hello', attachment_ids=[posted_id])
+        self.assertFalse(posted['isError'])
+        source.write_bytes(b'abc')
+        result = await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name)
+        self.assertFalse(result['isError'])
+        original_sync, original_release = os.fsync, ThreadFileCapacity.release_in
+        attempts, releases = [], []
+        def sync(fd: int) -> None:
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                self.assertFalse(self.db._lock._is_owned())
+                self.assertFalse(self.db._conn.in_transaction)
+                attempts.append(True)
+                raise OSError('synthetic cleanup parent sync failure')
+            original_sync(fd)
+        def release(capacity: object, *args: object, **kwargs: object) -> None:
+            releases.append(True)
+            original_release(capacity, *args, **kwargs)
+        with patch.object(ThreadFileCapacity, 'release_in', release):
+            with patch.object(os, 'fsync', sync):
+                self.db.revoke_thread_guest('THR-1', 'G-1')
+                self.db.cleanup_ended_thread_guest_files('G-1')
+                self.assertGreaterEqual(len(attempts), 2, 'absent cleanup retry must sync again')
+                self.assertEqual(releases, [])
+                self.assertTrue(all(not u['released'] for u in self.usage()))
+                self.assertEqual(self.db.execute("SELECT COUNT(*) FROM shared_artifact_operations WHERE json_extract(metadata_json,'$.p5_guest_cleanup')=1").fetchone()[0], 1)
+            self.db.cleanup_ended_thread_guest_files('G-1')
+            self.db.cleanup_ended_thread_guest_files('G-1')
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(sum(u['released'] for u in self.usage()), 1)
+        self.assertEqual(self.db.execute('SELECT attachment_id FROM thread_scoped_attachments').fetchone()[0], posted_id)
+        self.assertEqual((self.org.root / 'threads' / 'THR-1' / 'attachments' / posted_id).read_bytes(), b'abc')
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM shared_artifact_operations WHERE json_extract(metadata_json,'$.p5_guest_cleanup')=1").fetchone()[0], 0)
+
+    async def test_configured_writers_probe_before_write_and_finalize(self) -> None:
+        import stat
+        joined = await self.guest()
+        source = Path(joined['out_dir']) / 'floor.txt'
+        original_reserve = self.service.capacity.reserve
+        original_vfs, original_sync = os.statvfs, os.fsync
+        original_check = self.service.capacity.check_write
+        for stage in ('write', 'finalize'):
+            for name, action in (('standalone', self.upload), ('compose', self.compose),
+                    ('mixed', self.mixed_compose), ('agent', self.agent_compose),
+                    ('guest', lambda: self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name))):
+                with self.subTest(stage=stage, writer=name):
+                    source.write_bytes(b'abc')
+                    low, checks = False, []
+                    def reserve(*args: object, **kwargs: object) -> object:
+                        nonlocal low
+                        result = original_reserve(*args, **kwargs)
+                        low = stage == 'write'
+                        return result
+                    def sync(fd: int) -> None:
+                        nonlocal low
+                        result = original_sync(fd)
+                        if stat.S_ISREG(os.fstat(fd).st_mode) and os.fstat(fd).st_size == 3:
+                            low = True
+                        return result
+                    def vfs(path: object) -> object:
+                        result = original_vfs(path)
+                        if low:
+                            values = list(result); values[4] = 0
+                            return os.statvfs_result(values)
+                        return result
+                    def check(*args: object, **kwargs: object) -> None:
+                        self.assertFalse(self.db._lock._is_owned(), 'floor probe must run outside DB/publication locks')
+                        checks.append(True)
+                        original_check(*args, **kwargs)
+                    with patch.object(self.service.capacity, 'reserve', reserve), patch.object(os, 'statvfs', vfs), \
+                            patch.object(os, 'fsync', sync), patch.object(self.service.capacity, 'check_write', check):
+                        result = await action()
+                    if name == 'guest':
+                        self.assertTrue(result['isError'], result)
+                        self.assertTrue(source.exists())
+                    else:
+                        self.assertEqual(result.status_code, 503, result.text)
+                        self.assertEqual(result.json()['detail']['code'], 'disk_capacity_unavailable')
+                    self.assertEqual(len(checks), 1 if stage == 'write' else 2)
+                    self.assertTrue(all(u['released'] for u in self.usage()))
+                    self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0], 0)
+        self.service.configuration = UploadConfiguration()
+        source.write_bytes(b'abc')
+        with patch.object(self.service.capacity, 'check_write', side_effect=AssertionError('unconfigured probe')):
+            self.assertEqual((await self.upload()).status_code, 200)
+            self.assertEqual((await self.compose()).status_code, 200)
+            self.assertFalse((await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name))['isError'])
+
+    async def test_absent_private_recovery_requires_parent_sync(self) -> None:
+        import stat
+        from runtime.daemon.lifetime_lock import acquire_daemon_lock
+        home = Path(self.tmp.name) / 'proof-home'
+        home.mkdir()
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait(timeout=10)
+        (home / 'daemon.pid').write_text(str(dead.pid))
+        lock = acquire_daemon_lock(home)
+        self.addCleanup(os.close, lock.fd)
+        self.assertTrue(lock.proof.proven)
+        original_mat, original_unlink, original_sync = self.service.capacity.materialize, os.unlink, os.fsync
+        removed, attempts = [], []
+        def materialize(conn: object, *args: object, **kwargs: object) -> None:
+            original_mat(conn, *args, **kwargs)
+            if kwargs.get('complete'):
+                raise OSError('synthetic publication rollback')
+        def unlink(path: object, *args: object, **kwargs: object) -> None:
+            result = original_unlink(path, *args, **kwargs)
+            if isinstance(path, str) and path.startswith('att-'):
+                removed.append(path)
+            return result
+        def sync(fd: int) -> None:
+            if removed and stat.S_ISDIR(os.fstat(fd).st_mode):
+                self.assertFalse(self.db._conn.in_transaction)
+                attempts.append(True)
+                raise OSError('synthetic parent sync failure')
+            original_sync(fd)
+        with patch.object(self.service.capacity, 'materialize', materialize), patch.object(os, 'unlink', unlink), patch.object(os, 'fsync', sync):
+            with self.assertRaises(OSError):
+                await self.compose()
+            before = len(attempts)
+            with self.assertRaisesRegex(OSError, 'synthetic parent sync failure'):
+                self.db._thread_message_operations.settle(self.service, lock.proof)
+            self.assertGreater(len(attempts), before, 'ENOENT recovery must retry surviving-parent fsync')
+            self.assertFalse(self.usage()[0]['released'], 'failed sync must retain counted usage')
+            self.assertEqual(self.db._thread_message_operations.pending(), 1)
+        self.assertEqual(self.db._thread_message_operations.settle(self.service, lock.proof), 0)
+        self.assertTrue(self.usage()[0]['released'])
+        self.assertEqual(self.db._thread_message_operations.settle(self.service, lock.proof), 0)
 
     async def test_legacy_upload_and_compose_materialize_with_rows(self) -> None:
         observed = []
