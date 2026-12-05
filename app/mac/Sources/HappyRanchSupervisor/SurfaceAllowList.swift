@@ -290,11 +290,12 @@ public struct SurfaceAllowList: Sendable {
     ///   - rawPath: The original raw path from the request.
     /// - Returns: `true` if the request is allowed, `false` if it is denied.
     public func isAllowed(method: String, path: String, rawPath: String) -> Bool {
-        // Compare both candidates with the same one-pass denial normalization
-        // as the other CLI-only workflow families. Wildcards match one ID only.
+        // Compare CLI-only secret, workflow and guest families with one-pass
+        // denial normalization. Wildcards match one ID only; no extra allows.
         for candidate in [rawPath, path].map(Self.stageDenialCandidate) {
             if method == "POST",
-               ["/guests/mcp", "/workflows/sequential/cancel-close-never-launched"].contains(candidate),
+               ["/secrets/get", "/secrets/list", "/guests/mcp",
+                "/workflows/sequential/cancel-close-never-launched"].contains(candidate),
                deniedMethods.contains("POST \(candidate)") {
                 return false
             }

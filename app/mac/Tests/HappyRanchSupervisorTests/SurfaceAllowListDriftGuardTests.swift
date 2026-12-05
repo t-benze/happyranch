@@ -118,7 +118,7 @@ struct SurfaceAllowListDriftGuardTests {
         }
     }
 
-    @Test("CLI secret reads are denied in both forms while org-secret routes remain allowed")
+    @Test("CLI secret reads deny equivalent targets while org-secret routes remain allowed")
     func cliSecretReadClassification() throws {
         let (included, excluded) = try Self.loadClassification()
         let policy = SurfaceAllowList.default
@@ -144,10 +144,25 @@ struct SurfaceAllowListDriftGuardTests {
                     let concrete = Self.concretize(template
                         .replacingOccurrences(of: "{name}", with: name)
                         .replacingOccurrences(of: "{operation_id}", with: "operation-1"))
-                    let normalized = DaemonPathNormalizer.stripApiPrefix(concrete)
-                    for raw in [concrete, normalized] {
-                        #expect(policy.isAllowed(method: method, path: normalized, rawPath: raw) == expected,
-                                "\(method) \(raw) should be \(expected ? "ALLOWED" : "DENIED")")
+                    for target in [concrete, DaemonPathNormalizer.stripApiPrefix(concrete)] {
+                        let variants = Set([
+                            target,
+                            target.replacingOccurrences(of: "/get", with: "/%67et")
+                                .replacingOccurrences(of: "/list", with: "/%6cist"),
+                            target.replacingOccurrences(of: "/list", with: "/%6Cist"),
+                            target.replacingOccurrences(of: "/secrets/", with: "/secrets%2f"),
+                            target.replacingOccurrences(of: "/secrets/", with: "/secrets%2F"),
+                        ])
+                        for variant in variants {
+                            for suffix in ["", "/", "?probe=1", "/?probe=1"] {
+                                let raw = variant + suffix
+                                // Match HomeConnector's input: queries and escapes remain in path.
+                                let path = DaemonPathNormalizer.stripApiPrefix(
+                                    raw.hasSuffix("/") ? String(raw.dropLast()) : raw)
+                                #expect(policy.isAllowed(method: method, path: path, rawPath: raw) == expected,
+                                        "\(method) \(raw) should be \(expected ? "ALLOWED" : "DENIED")")
+                            }
+                        }
                     }
                 }
             }
