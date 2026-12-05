@@ -106,6 +106,8 @@ An offline/synthetic DB without that attribute is accepted with the proven
 lifetime proof; production PR B must retain the actual org fence. Recovery does
 not acquire or manufacture either authority proof.
 
+Persisted operation IDs must still be canonical UUIDs before any generated
+path is opened; malformed historical names are held without filesystem access.
 The queue contains only nonterminal rows captured by this constructor. New
 operations of this process are never selected. Counts are cumulative over that
 snapshot: `settled` includes adopted Ready and successfully released terminal

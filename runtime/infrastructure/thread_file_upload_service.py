@@ -307,6 +307,7 @@ class ThreadFileUploads:
             return "settled"
         if row["pinned_send_id"] is not None:
             return "pinned"
+        _uuid(op.operation_id)  # Persisted names must still be generated UUID slots.
         stage = op.staging
         if stage is None:
             # A detached descriptor invalidates every process-local hash cursor.

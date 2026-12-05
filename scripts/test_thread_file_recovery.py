@@ -548,6 +548,27 @@ class RecoveryChecks(unittest.TestCase):
                 self.assertEqual((obs["rows"][0]["state"], obs["rows"][0]["error_code"]), ("held", "operation_expired"))
                 self.assertEqual((obs["total"], obs["live"], len(obs["files"])), (CHUNK_BYTES + 17, 1, 1))
 
+    def test_invalid_generated_id_never_traverses(self) -> None:
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="upload-recover-path-")))
+            run_child("seed", root)
+            run_child("upload", root, "stored", kill=True)
+            threads = root / "orgs/alpha/threads"
+            (threads / ".upload-staging" / OP).rename(threads / "foreign")
+            with sqlite3.connect(root / "orgs/alpha/happyranch.db") as db:
+                db.execute("UPDATE thread_file_operations_v1 SET operation_id='../foreign'")
+                db.execute("UPDATE thread_file_usage_v1 SET usage_id='../foreign',operation_id='../foreign' WHERE kind='reservation'")
+            service = open_service(root, stack)
+            lock = cold_proof(root)
+            stack.callback(os.close, lock.fd)
+            before = observation(service)
+            result = service.recover(lock.proof)
+            after = observation(service)
+            self.assertEqual(after["files"], before["files"])
+            self.assertEqual(result.held, 1)
+            self.assertEqual(after["rows"][0]["state"], "held")
+            self.assertEqual((after["total"], after["live"]), (CHUNK_BYTES + 17, 1))
+
     def test_org_fence_checked_when_attached(self) -> None:
         from runtime.infrastructure.org_access_fence import OrgAccessFence
         root, _, service, proof = self.fixture()
