@@ -465,6 +465,30 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
             os.close(fd)
 
 
+    async def test_missing_invalid_policy_keeps_small_legacy_and_guest_paths(self) -> None:
+        path = Path(self.tmp.name) / 'synthetic-upload-policy.yaml'
+        joined = await self.guest()
+        source = Path(joined['out_dir']) / 'small-policy.txt'
+        for invalid in (False, True):
+            with self.subTest(invalid=invalid):
+                if invalid:
+                    path.write_text('private_thread_storage: {limit_bytes: invalid}\n')
+                self.service.configuration = test_thread_file_lifecycle.read_configuration(path)
+                with self.assertRaises(test_thread_file_lifecycle.UploadError) as caught:
+                    await asyncio.to_thread(self.service.begin, str(uuid4()),
+                        UploadOwner(actor_id='founder', kind='founder'),
+                        UploadDestination(kind='thread', draft_id=str(uuid4()), thread_id='THR-1'), lambda: True,
+                        display_name='large.txt', content_type=None, size_bytes=10_485_761)
+                self.assertEqual(caught.exception.code, 'capacity_unconfigured')
+                response = await self.upload(b'x' * 10_485_760)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()['size_bytes'], 10_485_760)
+                source.write_bytes(b'x' * 10_485_760)
+                guest = await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name)
+                self.assertFalse(guest['isError'], guest)
+                self.assertFalse(source.exists())
+                self.assertEqual(self.usage(), [])
+
     async def test_mixed_legacy_guest_and_ready_send_at_bound(self) -> None:
         # Reuse the retained real two-pass upload fixture methods with this org.
         upload = object.__new__(Fixture)

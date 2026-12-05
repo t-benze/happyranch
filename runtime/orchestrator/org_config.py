@@ -956,6 +956,30 @@ def load_org_config(paths: OrgPaths) -> OrgConfig:
     return _build_org_config(data, str(path))
 
 
+def initialize_fresh_thread_file_policy(paths: OrgPaths) -> None:
+    """Seed only a newly created skeleton; never called on existing org load.
+
+    THR-413 seq45 uses decimal bytes. An example's explicit (even partial)
+    upload policy is preserved, so initialization never repairs invalid policy.
+    """
+    path = paths.org_config_path
+    raw = yaml.safe_load(path.read_text()) if path.exists() else {}
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise OrgConfigError("fresh org configuration must be a mapping")
+    if any(key in raw for key in (
+        "private_thread_storage", "private_thread_free_disk_floor_bytes", "large_thread_uploads_enabled",
+    )):
+        return
+    raw.update(private_thread_storage={
+        "limit_bytes": 50_000_000_000,
+        "warning_bytes": 40_000_000_000,
+        "over_limit_policy": "refuse_files_over_10_mib",
+    }, private_thread_free_disk_floor_bytes=10_000_000_000, large_thread_uploads_enabled=False)
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+
+
 # ------------------------------------------------------------------
 # ALLOW-LIST keys that the Settings GUI can mutate via PUT /settings/org.
 # Every other top-level key in org/config.yaml is carried through verbatim
