@@ -621,14 +621,19 @@ class ProducerMoveAdmission:
 
 
 async def run_native_producer(org, kind, source_id, action):
-    admission = owner_for(org.db)
+    admission = await joined_thread(owner_for, org.db)
     if admission is None:
         return await action(None)
     owner = None
     deferred = failed = False
     primary = None
-    try:
+    def reserve():
+        nonlocal owner
+        # Retain an admitted owner even if cancellation arrives before the
+        # joined worker returns it to this coroutine's assignment.
         owner = admission.reserve(kind, source_id)
+    try:
+        await joined_thread(reserve)
         if owner is None:
             return
         from runtime.org_secrets.store import store_for
@@ -644,7 +649,7 @@ async def run_native_producer(org, kind, source_id, action):
     finally:
         if owner is not None:
             try:
-                owner.finish(deferred=deferred, failed=failed)
+                await joined_thread(owner.finish, deferred=deferred, failed=failed)
             except BaseException as settlement:
                 if primary is None:
                     raise
@@ -713,7 +718,7 @@ def native_claim(db, agent_id):
 async def redeliver_native_jobs(org):
     from runtime.daemon.jobs_runner import start_registered_job
     from runtime.infrastructure.async_work import joined_thread
-    admission = owner_for(org.db)
+    admission = await joined_thread(owner_for, org.db)
     if admission is None:
         return
     for job_id, retained in tuple(admission.deferred_jobs.items()):

@@ -82,6 +82,103 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_producer_lifecycle_native_operations_leave_loop_live(self) -> None:
+        from runtime.orchestrator import producer_move
+        for phase in ('lookup', 'reserve', 'finish', 'redelivery'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, _):
+                    org.db.insert_task(TaskRecord(id='TASK-901', brief='synthetic producer',
+                        assigned_agent='worker', team='retiring', status=TaskStatus.IN_PROGRESS,
+                        current_session_id='sess-synthetic'))
+                    org.db.insert_job(JobRecord(id='JOB-901', task_id='TASK-901', agent_name='worker',
+                        title='synthetic', rationale='producer ownership', script_text='pass',
+                        interpreter=JobInterpreter.PYTHON3, created_at='2026-12-05T00:00:00Z'))
+                    admission = producer_move.owner_for(org.db)
+                    queue = TaskQueue()
+                    queue.bind_loop(asyncio.get_running_loop())
+                    failures, holders = [], []
+                    contending = threading.Event()
+                    acquire = org.db._lock.acquire
+                    loop_thread = threading.current_thread()
+                    selected = (producer_move.owner_for if phase in ('lookup', 'redelivery') else
+                        admission.reserve if phase == 'reserve' else producer_move.ProducerPreparation.finish)
+                    def holder() -> None:
+                        try:
+                            with org.db._lock:
+                                entered.set()
+                                if not contending.wait(2):
+                                    raise AssertionError('producer operation never contended')
+                                queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                    def operation(*args: Any, **kwargs: Any) -> Any:
+                        thread = threading.Thread(target=holder, daemon=True)
+                        holders.append(thread)
+                        thread.start()
+                        self.assertTrue(entered.wait(2))
+                        return selected(*args, **kwargs)
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if entered.is_set() and threading.current_thread() not in holders:
+                            contending.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('producer acquired Database lock on loop')
+                        return acquire(*args, **kwargs)
+                    entered = threading.Event()
+                    target, name = ((producer_move, 'owner_for') if phase in ('lookup', 'redelivery') else
+                        (admission, 'reserve') if phase == 'reserve' else (producer_move.ProducerPreparation, 'finish'))
+                    seen = []
+                    async def action(owner: Any) -> str:
+                        seen.append(owner)
+                        return 'native-action'
+                    with patch.object(target, name, side_effect=operation, autospec=phase == 'finish'), \
+                            patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        if phase == 'redelivery':
+                            await producer_move.redeliver_native_jobs(org)
+                        else:
+                            self.assertEqual(await producer_move.run_native_producer(org, 'job', 'JOB-901', action),
+                                'native-action')
+                        for thread in holders:
+                            await asyncio.to_thread(thread.join, 2)
+                            self.assertFalse(thread.is_alive())
+                        self.assertEqual(failures, [])
+                        self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                    if seen:
+                        self.assertTrue(seen[0].state.producer_settled)
+                        self.assertFalse(seen[0].owner_live)
+                        self.assertNotIn(('job', 'JOB-901'), admission.live)
+                    self.assertFalse(org.db._conn.in_transaction)
+
+    async def test_cancelled_producer_reservation_settles_returned_owner(self) -> None:
+        from runtime.orchestrator import producer_move
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, _):
+                org.db.insert_task(TaskRecord(id='TASK-901', brief='synthetic producer',
+                    assigned_agent='worker', team='retiring', status=TaskStatus.IN_PROGRESS,
+                    current_session_id='sess-synthetic'))
+                org.db.insert_job(JobRecord(id='JOB-901', task_id='TASK-901', agent_name='worker',
+                    title='synthetic', rationale='producer cancellation', script_text='pass',
+                    interpreter=JobInterpreter.PYTHON3, created_at='2026-12-05T00:00:00Z'))
+                admission = producer_move.owner_for(org.db)
+                reserve = admission.reserve
+                loop = asyncio.get_running_loop()
+                returned = []
+                def cancelled_reserve(*args: Any) -> Any:
+                    owner = reserve(*args)
+                    returned.append(owner)
+                    loop.call_soon_threadsafe(work.cancel)
+                    return owner
+                action = AsyncMock()
+                with patch.object(admission, 'reserve', side_effect=cancelled_reserve):
+                    work = asyncio.create_task(producer_move.run_native_producer(org, 'job', 'JOB-901', action))
+                    with self.assertRaises(asyncio.CancelledError):
+                        await work
+                action.assert_not_awaited()
+                self.assertEqual(len(returned), 1)
+                self.assertTrue(returned[0].state.producer_settled)
+                self.assertTrue(returned[0].state.failed_cleanup)
+                self.assertFalse(returned[0].owner_live)
+                self.assertNotIn(('job', 'JOB-901'), admission.live)
+
     async def test_writer_reservations_join_entry_exit_and_keep_receipts(self) -> None:
         from runtime.orchestrator import producer_move
         from runtime.workflows import authority, profile_coordinator

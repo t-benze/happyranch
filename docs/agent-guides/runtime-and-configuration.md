@@ -4613,6 +4613,10 @@ Workflow authority and consumer intervals join their reservation entry/exit
 without retaining a native lock across that reservation yield. Consumer finish
 publication/adoption and compensation run as complete joined operations; the
 separate enclosing authority publisher/canonical-writer audit remains open.
+Dream, wake and schedule producer wrappers join their complete owner lookup,
+reservation and terminal settlement; job redelivery joins its owner lookup too.
+A cancelled reservation records its returned owner inside that same worker
+before delivering cancellation, so the original finalizer settles its ownership.
 
 See [the finite model](../specs/formal/queue-publication/README.md).
 
