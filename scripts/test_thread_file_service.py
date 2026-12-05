@@ -1122,7 +1122,17 @@ class ServiceChecks(unittest.TestCase):
                     self.error(code, call)
                 s = f.status(op)
                 self.assertIn(s["state"], ("failed", "held"))
-                self.assertIsNone(f.a._row(op)["writer_id"])
+                row = f.a._row(op)
+                if case == "inode_receipt":
+                    # A3a must keep the failed outcome through held custody:
+                    # this created inode never acquired a durable receipt.
+                    self.assertEqual(s["state"], "held")
+                    self.assertEqual(row["writer_id"], "cleanup:failed")
+                    self.assertEqual(row["error_code"], str(code))
+                    self.assertIsNone(row["inode"])
+                    self.assertEqual(f.a.capacity._row(f.a.db._conn, op)["released"], 0)
+                else:
+                    self.assertIsNone(row["writer_id"])
                 self.assertEqual(s["state"] == "held", f.path(op).exists() or f.path(op, "ready").exists())
                 if s["state"] == "held":
                     self.assertIn(f.a._key(op), service_module._SLOTS.live)

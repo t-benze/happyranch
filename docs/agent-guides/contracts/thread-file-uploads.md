@@ -1,7 +1,7 @@
 # Private thread upload custody
 
-Status: **P4 A1 foundations plus A2 operation service**. A3 restart recovery
-and P5 publication calls, and PR B HTTP integration are separate planned slices.
+Status: **P4 A1 foundations, A2 operation service and A3a restart recovery**.
+A3b pin/unpin/bound calls and PR B HTTP/startup/tick integration remain separate slices.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. HTTP routes, raw-body ingress, connector and API mirrors
 arrive in PR B. A2 is a synchronous domain service, with no HTTP endpoint. Existing 10 MiB writers retain their behavior. Large uploads
@@ -69,7 +69,7 @@ state live in the same usage table, without another quota owner or table.
 The A2 state vocabulary follows the required protocol: `checking → storing → finalizing → ready → bound`;
 `cancelling` drains owned work, `failed`/`cancelled`/`expired` are terminal,
 and `held` retains uncertain custody and accounting. A2 implements durable CAS transitions, 120-second byte inactivity and 24-hour
-custody; status never renews either. Pins and bound transitions arrive in A3.
+custody; status never renews either. Pins and bound transitions arrive in A3b.
 
 ## Custody and restart boundary
 
@@ -82,24 +82,139 @@ Verify each complete pass-2 chunk before writing; verify whole length/hash again
 fsync file/directories, rename atomically, then COMMIT Ready metadata. Finish all
 identity-changing work before P1 can read the eventual bound file.
 
-| Crash window | Required A3 restart recovery (A2 never continues old-process rows) |
-| --- | --- |
-| Before Begin / lost Begin response | No file; original UUID distinguishes absent from checking reservation. |
-| Pass 1 / secret refusal / clean EOF before manifest COMMIT | No persisted content. Restart fails nonrecoverable checking; release only after proven no file. |
-| Manifest committed before create | Invalidate continuation; proven absence permits release. |
-| Create before inode receipt | Name alone proves no ownership; hold/count the unreceipted object. |
-| Pass 2 / ENOSPC / disconnect / cancel | Drain the actual worker; cleanup exact known staging only under the full reference/identity predicate. Never close another worker's descriptor or release its slot early. |
-| Fsync / rename / Ready COMMIT failure | Verify prepared identity/length/hash; recover same Ready receipt only with safe commit proof, otherwise cleanup/hold. |
-| Ready before send / expiry / Remove | Only never-bound, unpinned staging qualifies; failed sends retain Ready files. |
-| Committed cancel / lost response | Return the same terminal tombstone; do not allocate or unlink again. |
-| Unknown old process or fences | No cleanup/publication without existing exclusive daemon/org fences. |
+Recovery is the explicit synchronous interface below. PR B must construct the
+one org service before admitting new operations, retain the normal daemon
+lifetime and org-access custody, and call `recover` **off the event loop** until
+`pending == 0`. Capture the actual `LockProof` returned by
+`runtime.daemon.lifetime_lock.acquire_daemon_lock`; no PID, age or deadline is an
+alternative. PR B owns startup ordering, subsequent background usage refresh,
+and the once-a-minute expiry tick; none is wired in A3a.
 
-Cleanup must prove terminal/expired state, no writer/pin, exact generated
-single-link inode/extent/hash, and absence of **all** standard references and
-committed send/bind receipts in one DB writer interval, including both rename
-paths. Missing queries or uncertainty hold/count bytes. Recovery must be an
-explicit fenced call, at most 100 operations or 10 seconds per batch. PR B will
-wire startup recovery and the once-a-minute expiry tick after this exists.
+```python
+service.recover(proof: Any, *, max_operations: int = 100,
+                max_seconds: float = 10.0) -> RecoveryResult
+# frozen dataclass, only content-free fields:
+# proven: bool; reason: str; settled: int; held: int; pending: int; pinned: int
+```
+
+Only exact `LockProof` instances with `proven is True` admit recovery. Missing,
+unproven and duck-typed proofs return `proven=False, reason='lock_not_proven'`
+without changing rows, files, cursors or counts. If `db._org_access_fence` is
+attached, its existing `assert_held()` is checked before recovery and again per
+selected row; a failed initial check returns `org_fence_not_held` with no effects.
+An offline/synthetic DB without that attribute is accepted with the proven
+lifetime proof; production PR B must retain the actual org fence. Recovery does
+not acquire or manufacture either authority proof.
+
+Persisted operation IDs must still be canonical UUIDs before any generated
+path is opened; malformed historical names are held without filesystem access.
+The queue contains only nonterminal rows captured by this constructor. New
+operations of this process are never selected. Counts are cumulative over that
+snapshot: `settled` includes adopted Ready and successfully released terminal
+operations; `held` and `pinned` are rows examined and left counted; `pending`
+is the remaining queue, including unfinished hashes or busy operations. A
+concurrent recover returns current counts with `reason='recovery_busy'`.
+An admitted slice returns `reason='recovered'`, even for an empty queue.
+Arguments must be 1..100 operations and positive finite seconds <=10, otherwise
+`invalid_request`. Each snapshot row is visited at most once per call; unfinished
+work rotates to the back. Held/pinned rows are examined once per service
+instance, so they cannot starve the rest or spin forever. Changed evidence for a
+held row is reconsidered at the next service construction under fresh proof.
+A3b/P5 will settle their own pins before upload recovery through their separate
+calls; A3a never clears a send pin.
+
+| Kill window / durable state | A3a result under proven custody |
+| --- | --- |
+| After Begin COMMIT; mid check; clean EOF before manifest COMMIT / checking | No continuation. Prove generated names absent; fail with `operation_expired`, release reservation and live slot. An unexpected object is held. |
+| Manifest COMMIT before create; after mkdir / storing without inode | Both generated names and any other children must be positively absent. An empty generated UUID directory may be removed. Then fail/`operation_expired` and release. |
+| After create, before inode receipt / storing without inode, object present | Hold and count it. Generated name alone never proves ownership. |
+| Mid chunk write; chunk written before receipt; all stored before finalize / storing with inode | Verify the recorded inode and every fully receipted manifest chunk; clean through `_cleanup`, then fail/`operation_expired` and release. See the bounded tail exception below. |
+| After finalizing COMMIT, still at part / finalizing | Verify and clean the staging file; fail/`operation_expired`, release. |
+| Rename before Ready COMMIT / finalizing, file at ready | Require fully stored `extent_bytes = store_bytes = size_bytes`, recorded device/inode/length/mtime, regular single link, our uid, 0600, exact generated path and whole SHA-256. Sync file/directories again; complete accounting and the same Ready receipt/attachment ID. Only ctime may differ after rename. The same exception admits cleanup at the Ready name regardless of the cancel flag; it never publishes Ready for a cancelled row or relaxes an already-Ready receipt. |
+| After Ready COMMIT / ready | Require the complete recorded identity, length and whole SHA-256. Adopt for normal owner status/cancel/expiry; row, ID and original deadline unchanged. Missing, changed or misplaced files stay held/counting. Past-deadline Ready uses normal expiry cleanup. |
+| After cancelling COMMIT / cancelling | Resume cleanup with the original durable outcome/error; release only after positive absence and reference proof. |
+| Unlink before release COMMIT / cancelling | All generated names and children absent, verified surviving parents synced, and no reference permits release, preserving the original outcome/error. A storing or Ready inode unexpectedly missing is held, never treated as successful cleanup. |
+| After terminal COMMIT / failed, cancelled, expired; bound | Not captured or touched. No repeated release, unlink or publication. |
+| During recovery itself | Committed cancelling outcome, terminal/release and Ready receipts survive. A later process reopens under new proof; it finishes cancelling absence or re-verifies the file before any effect. |
+| Held | Reconcile only on the same positive ownership/hash/reference predicate. Matching staging can be cleaned. A held row with `cancel_requested=1` and a durable `cleanup:failed/expired/cancelled` marker can also settle after all generated names/children are absent, surviving parents are checked and synced, and the reference check succeeds. An unmarked missing recorded inode, ambiguous prior outcome or uncertain object remains held/counting. Held never supplies authority to invent Ready. |
+| Any pinned row | Untouched and reported in `pinned`, with reservation and live slot retained. |
+| Unknown old process / unproven proof | No mutation or publication. |
+
+Manager-selected interrupted-write exception applies **only to cleanup**, never
+Ready: accept recorded device/inode, regular single link, our uid, 0600 and exact
+generated path; every fully receipted chunk must match its clean manifest hash.
+An additional unreceipted tail may be at most one protocol chunk and never exceed
+`size_bytes`. A longer tail, changed prefix, wrong identity/mode/link/owner/path
+or unknown sibling is held. Whole-file SHA-256 remains mandatory for Ready.
+
+The terminal-intent cross below applies independently to cancel (`cancelled`, no
+error), failure (`failed`, original error) and expiry (`expired`,
+`operation_expired`). Each terminal admission commits `cancelling`,
+`cancel_requested=1`, and its `cleanup:<outcome>` marker before the kill; the
+inode/extent receipt remains the last committed one. No terminal intent may
+adopt or publish Ready.
+
+| File phase at that COMMIT and kill | Durable receipt and disk | Cold result for each of the three intents |
+| --- | --- | --- |
+| Nothing created: checking or manifest-before-create | No inode; no file or UUID directory | Sync surviving parents, prove absence/reference-free, preserve outcome/error, release bytes and slot. |
+| UUID mkdir before create | No inode; empty generated directory | Remove empty directory, sync parents, same terminal settlement. |
+| Created without receipt | No inode; generated `part` exists | Identity doubt: held, full reservation and slot retained, file untouched. |
+| Partly stored | Inode and completed chunks; `part` with committed prefix, optionally one interrupted chunk tail | Verify identity, manifest prefix and bounded tail, clean; preserve terminal outcome/error and release. |
+| Fully stored | Full inode/extent receipt; complete `part` | Verify whole SHA-256, clean, settle original outcome/error. |
+| Finalizing before rename | Prepared full receipt; complete `part` | Same cleanup; no Ready completion. |
+| Renamed before Ready COMMIT | Prepared full receipt with pre-rename ctime; complete `ready` | Only ctime may differ; equal dev/inode/length/mtime, full stored receipt, whole SHA-256 and all other cleanup guards required. Clean and settle original outcome/error. |
+| Ready | Exact Ready receipt; complete `ready` | Verify exact receipt and whole SHA-256, clean and settle original outcome/error. |
+
+| Second kill inside recovery, crossed with each terminal intent | Durable row / disk after kill | Next cold process |
+| --- | --- | --- |
+| During hash (partial, stored, finalizing, renamed, Ready) | `cancelling`, same marker/error; same file and receipt | Reopen and rehash from zero; same terminal settlement after full proof. |
+| After unlink (same five phases) | `cancelling`, same marker/error; empty UUID directory | Prove all names absent, remove directory, sync surviving parents, reference check, release. |
+| After UUID removal before sync (mkdir and those five phases) | `cancelling`, same marker/error; UUID absent | Open and validate no-follow surviving chain, fsync `.upload-staging` then `threads` before release. If `.upload-staging` is absent, sync `threads`. |
+| Held renamed cleanup, including another kill at each of those three boundaries | Held marker/cancel flag is reconciled to `cancelling` before effects; disk as above | Same proof and original outcome; no Ready publication. |
+| Sync or descriptor close fails after removal | `held`, marker/error and cancel flag preserved; names absent, bytes/slot counted | Next process uses that durable cleanup intent plus absence, parent sync and reference proof; settle. Failed sync releases nothing. |
+| No inode receipt or no UUID directory | Hash/unlink or UUID-removal kill is unreachable | No invented inode proof or cleanup effect; follow the first table. |
+
+Both absence paths sync outside the DB writer interval. Even when a prior process
+already removed the UUID directory, recovery opens the surviving descriptor-relative
+no-follow parent chain, checks the device and generated-directory owner/mode, and
+syncs it before any release. A sync or close error retains counted custody. A
+replaced inode, same-size changed bytes (even with mtime restored), changed mtime,
+or hardlink at a cancelled row's Ready name stays held. Standard references,
+pins and either P5 table retain the existing conservative custody rules. Legacy
+missing outcome discriminators remain explicitly ambiguous as described below.
+
+Cancellation COMMIT now uses the existing `writer_id` slot, after the worker is
+asked to drain, for `cleanup:failed`, `cleanup:expired` or `cleanup:cancelled`.
+This is the brief-authorized durable cancellation discriminator; no schema or
+accounting field changes. The original `error_code` survives hold and restart.
+Terminal COMMIT clears `writer_id`. Legacy cancelling rows with no discriminator
+can derive cancelled from no error and failed from an unambiguous non-expiry
+error. Legacy `operation_expired` could mean failed or expired: keep held, even
+across another restart, rather than manufacture an outcome. Legacy held rows
+whose outcome was already erased are also held.
+
+Recovery retains the exact operation lock across hashing; status does not need
+that lock. No service map lock, DB writer or filesystem fence spans hashing,
+writing or fsync. Hashing uses 64 KiB reads and rotates cooperatively at the
+call deadline, allowing at least one read per selected file. Individual native
+calls cannot be preempted. Hash cursors and held descriptors resume across calls
+in one process; after a kill, hashes restart from zero against freshly reopened
+identity. Durable phase/outcome/release progress survives that kill. Recovery
+never resumes upload chunks and never starts a capacity inventory. It works with
+capacity unconfigured, switched off or incomplete. `_cleanup`, `StagingFile` and
+the existing capacity accounting remain the only deletion/release path: fresh
+row under the operation lock; filesystem fence -> DB lock -> transaction;
+reference check and unlink in one writer interval; descriptor relinquished before
+one close; live slot returned only after real settlement. Both P5 table names
+still conservatively prevent deletion. Sent/standard-referenced files are never
+deleted by this slice.
+
+Standalone recovery checks:
+`uv run --frozen python scripts/test_thread_file_recovery.py -v`.
+`--qualify` actually writes 1,000,000,000 bytes in a child, SIGKILLs it after
+rename, then cold-recovers and independently censuses/hashes the bytes, usage and
+slots, reporting time and peak RSS. Run qualification as a durable job. Test-only
+wrappers stop at the real effects; no product kill hook or test-only export.
 
 ## Capacity owner: exact A2 / P5 interface
 
@@ -335,15 +450,17 @@ to the caller; they do not authorize publication or reservation release.
 ## Planned downstream slices
 
 There is no live-config reader, writer wiring or activation in A1/A2.
-A2 owns Begin-to-Ready/cancel/status/live slots/staging and live expiry; A3 owns
-restart recovery and P5 pin/unpin/bound calls and subprocess custody windows. PR B owns HTTP/connector/API docs. The A3 APIs do not exist here. P5 uses the capacity signatures above when its writer integration is
-commissioned, but must wait for A3 for pin/bound transitions. Existing readers
+A2 owns Begin-to-Ready/cancel/status/live slots/staging and live expiry; A3a adds
+explicit restart recovery and subprocess custody windows. A3b owns P5
+pin/unpin/bound calls. PR B owns HTTP/connector/API docs, startup and tick wiring.
+P5 uses the capacity signatures above when commissioned, and waits for A3b for
+pin/bound transitions. Existing readers
 and writers keep their current behavior. Independent review, scoped QA and
 manager merge remain separate gates.
 
 The [bounded model](../../specs/formal/thread-files/README.md) explores required
 upload/cancel/expiry/crash safety, with actual TLC results and negative witnesses.
-It does not qualify the planned production lifecycle/recovery implementation;
+It does not qualify production wiring or concrete filesystem recovery;
 A1 capacity arithmetic and inventory have separate executable checks.
 
 Fail-closed choices where the spec is silent: reject unexpected objects attached
@@ -515,9 +632,10 @@ are still checked at effect boundaries. Once finalize is admitted and commits
 custody deadline plus cancellation and live authority, without a client byte
 inactivity timeout. Ready retains the same original custody expiry. Historical
 nonterminal rows remain counted and mutation-refused (`operation_expired`); A3
-must settle them under the existing exclusive daemon/org fences before reuse.
-No restart recovery or P5 pin/unpin/bound API is supplied by A2. A3 must extend
-standard-reference checking when P5's two tables exist; A2 holds on their presence.
+settles them only through the explicit `recover` call under the existing fences.
+A3a supplies explicit recovery as described above. A3b adds P5 pin/unpin/bound;
+standard-reference checking must be extended when P5's two tables are understood.
+Until then their presence conservatively holds deletion.
 
 Additional A1 capacity methods (existing wrappers unchanged):
 
@@ -569,5 +687,12 @@ stutter in that abstraction; no state or effect order changed in the overlap
 repair. The model does not represent kernel descriptor reuse; the standalone
 close-then-EIO cases check unrelated handles as well as upload custody.
 The model does not represent two competing callers or stale pre-lock snapshots,
-so its safety result is not a proof of those interleavings. A3 recovery/Pin/Bind
-remain abstract model actions.
+so its safety result is not a proof of those interleavings. A3a recovery now refines the Recover action: pins remain unchanged, cancelling
+preserves its outcome, and prepared Ready does not need renewed upload authority.
+ReconcileHeld abstracts fresh positive full proof for a formerly held inode or a
+marked cleanup absence. `cleanupIntent` persists the terminal discriminator;
+`CleanupUncertain` represents a held receipt after removal/close uncertainty.
+The cold-process scripts check concrete directory fsync ordering and failure.
+Host/filesystem crash durability is neither modeled nor experimentally tested.
+Pin/Bind remain abstract future A3b/P5 actions. The finite model still abstracts
+hash cursors, cooperative time, inode/tail proof details and process memory.
