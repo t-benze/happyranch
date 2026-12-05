@@ -801,7 +801,10 @@ class NativeWorkloadEvidenceTests(unittest.TestCase):
             raw, records, inventory = native_evidence(parameterized=parameterized)
             stream = native_stream(records) + (b'{' if code is None else b'')
             with tempfile.TemporaryDirectory(dir=ROOT) as folder:
-                report, calls = {}, []
+                report, calls, images = {}, [], []
+                def hdiutil(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+                    images.append(argv)
+                    return subprocess.CompletedProcess(argv, 7, b"", b"synthetic create refused")
                 def transfer(url: str, archive: Path, *args: object) -> dict:
                     with tarfile.open(archive, 'w:gz'):
                         pass
@@ -822,9 +825,14 @@ class NativeWorkloadEvidenceTests(unittest.TestCase):
                     'scripts.mac_native.suite_app_scheme.verify_checksum'
                 ), patch('scripts.mac_native.suite_app_scheme.source_inventory', return_value=inventory), patch(
                     'scripts.mac_native.suite_app_scheme._prepare_keychain'
-                ):
+                ), patch('scripts.mac_native.attachment_volume_probe.subprocess.run', side_effect=hdiutil):
                     with self.assertRaisesRegex(RuntimeError, 'bin_path failed'):
                         run(report, Path(folder))
+                self.assertEqual([argv[argv.index('-fs') + 1] for argv in images], ['HFS+', 'FAT32'])
+                volumes = report['app_scheme']['attachment_volumes']
+                for key in ('disk_full', 'unsupported'):
+                    self.assertEqual(volumes[key]['commands'][0]['exit_code'], 7)
+                    self.assertIn('synthetic create refused', volumes[key]['commands'][0]['stderr'])
                 names = [row['name'] for row in report['app_scheme']['commands']]
                 self.assertLess(names.index('media_product_build'), names.index('product_xctest'))
                 self.assertTrue((Path(folder) / 'attachment-media-receipt.json').is_file())
@@ -1216,6 +1224,18 @@ class QualificationVerdictTests(unittest.TestCase):
                 self.assertEqual(row['sha256'], hashlib.sha256(raw).hexdigest())
                 self.assertEqual(row['head'], raw[:2048].decode(errors='replace'))
                 self.assertEqual(row['tail'], raw[-2048:].decode(errors='replace'))
+                self.assertIn('compiler_errors', row)
+                if label == 'middle':
+                    expected_errors = (b'Example.swift:42:7: error: missing argument\n'
+                                       b'error: second diagnostic\nerror: fatalError')
+                elif label == 'overflow':
+                    expected_errors = (b'error: ' + b'x' * 1000 + b'\n') * 99 + b'error: ' + b'x' * 1000
+                elif label == 'unicode':
+                    expected_errors = ('error: ' + '\u5931\u8d25' * 40000).encode()
+                else:
+                    expected_errors = b''
+                self.assertEqual(gzip.decompress(base64.b64decode(row['compiler_errors']['data'])), expected_errors)
+                self.assertLessEqual(len(json.dumps(row['compiler_errors']).encode()), 65536)
                 errors = row.get('error_context')
                 self.assertIsInstance(errors, dict, 'command report must retain compiler diagnostics')
                 self.assertEqual(errors['truncated'], truncated)

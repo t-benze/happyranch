@@ -20,7 +20,7 @@ enum AttachmentMediaFixtures {
             mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
         guard ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat,
             UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &client) == noErr else {
-            ExtAudioFileDispose(file); throw AttachmentFailureFixture.failed
+            _ = ExtAudioFileDispose(file); throw AttachmentFailureFixture.failed
         }
         var silence = [Float](repeating: 0, count: 1024)
         let written = silence.withUnsafeMutableBytes { bytes -> Bool in
@@ -47,10 +47,10 @@ enum AttachmentMediaFixtures {
               let pixel else { throw AttachmentFailureFixture.failed }
         guard CVPixelBufferLockBaseAddress(pixel, []) == kCVReturnSuccess else { throw AttachmentFailureFixture.failed }
         guard let base = CVPixelBufferGetBaseAddress(pixel) else {
-            CVPixelBufferUnlockBaseAddress(pixel, []); throw AttachmentFailureFixture.failed
+            _ = CVPixelBufferUnlockBaseAddress(pixel, []); throw AttachmentFailureFixture.failed
         }
         base.initializeMemory(as: UInt8.self, repeating: 0, count: CVPixelBufferGetDataSize(pixel))
-        CVPixelBufferUnlockBaseAddress(pixel, [])
+        _ = CVPixelBufferUnlockBaseAddress(pixel, [])
         let end = ProcessInfo.processInfo.systemUptime + 20
         for index in 0..<100 {
             while !input.isReadyForMoreMediaData {

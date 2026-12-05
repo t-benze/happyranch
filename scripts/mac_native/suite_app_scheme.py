@@ -705,6 +705,7 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
                 row.update(exit_code=code, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
                            elapsed_seconds=time.monotonic() - started,
                            head=raw[:2048].decode(errors='replace'), tail=raw[-2048:].decode(errors='replace'),
+                           compiler_errors=archive_stream(b'\n'.join(line for line in raw.splitlines() if b'error:' in line)),
                            error_context=_error_context(raw), test_results=terminal_results(raw.decode(errors='replace')),
                            loader_diagnostics=_loader_diagnostics(raw))
             if code and not allow_failure:
@@ -768,14 +769,18 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
             section['keychain_fixture'].append(dict(name=name, status=status, expected=expected, actual=actual))
         with ExitStack() as cleanup:
             section['attachment_volumes'] = {'disk_full': {}, 'unsupported': {}}
-            try:
-                full = cleanup.enter_context(attachment_volume_probe.volume(scratch, 'attachment-full-volume', 'HFS+', '32m', section['attachment_volumes']['disk_full']))
-                env['HAPPYRANCH_ATTACHMENT_FULL_VOLUME'] = str(full)
-                unsupported = cleanup.enter_context(attachment_volume_probe.volume(scratch, 'attachment-unsupported-volume', 'MS-DOS FAT32', '64m', section['attachment_volumes']['unsupported']))
-                env['HAPPYRANCH_ATTACHMENT_UNSUPPORTED_VOLUME'] = str(unsupported)
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                section['attachment_volumes']['error'] = type(error).__name__
-                # Missing fixture never suppresses the ordinary native workload.
+            for key, name, filesystem, size, variable in (
+                ('disk_full', 'attachment-full-volume', 'HFS+', '32m', 'HAPPYRANCH_ATTACHMENT_FULL_VOLUME'),
+                ('unsupported', 'attachment-unsupported-volume', 'FAT32', '64m', 'HAPPYRANCH_ATTACHMENT_UNSUPPORTED_VOLUME'),
+            ):
+                try:
+                    mounted = cleanup.enter_context(attachment_volume_probe.volume(
+                        scratch, name, filesystem, size, section['attachment_volumes'][key]))
+                    env[variable] = str(mounted)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    section['attachment_volumes'][key]['error'] = type(error).__name__
+                    section['attachment_volumes']['error'] = 'fixture setup failed'
+                    # Try the other image independently, then both test libraries.
             _prepare_keychain(cleanup, env, scratch, deadline, keychain_row, section['keychain_fixture'])
             captures = {}
             native = section['native_tests']

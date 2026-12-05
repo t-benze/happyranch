@@ -144,8 +144,8 @@ try {
     private func processID(_ object: NSObject, _ name: String) -> Int32? {
         let selector = NSSelectorFromString(name)
         guard object.responds(to: selector), let type = object_getClass(object),
-              let method = class_getInstanceMethod(type, selector), method_getNumberOfArguments(method) == 2,
-              let result = method_copyReturnType(method) else { return nil }
+              let method = class_getInstanceMethod(type, selector), method_getNumberOfArguments(method) == 2 else { return nil }
+        let result = method_copyReturnType(method)
         defer { free(result) }
         guard String(cString: result) == "i" else { return nil } // pid_t, not an object/NSInteger
         typealias Getter = @convention(c) (AnyObject, Selector) -> Int32

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import subprocess
 import tempfile
 import time
 import unittest
@@ -192,40 +193,56 @@ class AttachmentMediaReceiptTests(unittest.TestCase):
 
 class AttachmentVolumeFixtureTests(unittest.TestCase):
     def test_owned_images_detach_after_success_attach_failure_and_workload_failure(self) -> None:
-        for fault in ('none', 'attach', 'workload', 'detach'):
+        for fault in ('none', 'create', 'attach', 'info', 'workload', 'detach', 'timeout', 'plist'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 image = root / 'attachment-full-volume/disk.dmg'
                 attached = False
                 calls = []
-                def hdiutil(arguments: list[str]) -> bytes:
+                def hdiutil(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
                     nonlocal attached
+                    arguments = argv[1:]
                     calls.append(arguments[0])
+                    output = b''
                     if arguments[0] == 'create':
                         image.write_bytes(b'synthetic image')
+                        self.assertEqual(arguments[arguments.index('-type') + 1], 'UDIF')
+                        self.assertEqual(arguments[arguments.index('-layout') + 1], 'NONE')
                     elif arguments[0] == 'attach':
-                        attached = True
-                        if fault == 'attach':
-                            raise RuntimeError('synthetic partial attach')
+                        attached = True  # even a nonzero/timeout may have attached
                     elif arguments[0] == 'info':
-                        return plistlib.dumps({'images': [{'image-path': str(image), 'system-entities': [{'dev-entry': '/dev/disk999'}]}] if attached else []})
-                    elif arguments[0] == 'detach':
-                        if fault == 'detach':
-                            raise RuntimeError('synthetic detach refused')
+                        output = plistlib.dumps([] if fault == 'plist' else {'images': [{'image-path': str(image), 'system-entities': [{'dev-entry': '/dev/disk999'}]}] if attached else []})
+                    elif arguments[0] == 'detach' and fault != 'detach':
                         attached = False
-                    return b''
+                    if fault == 'timeout' and arguments[0] == 'attach':
+                        raise subprocess.TimeoutExpired(argv, 30, stderr=b'synthetic timeout detail')
+                    code = 7 if arguments[0] == fault else 0
+                    return subprocess.CompletedProcess(argv, code, output, b'synthetic failure detail' + b'x' * 9000 if code else b'')
                 receipt = {}
-                with patch.object(attachment_volume_probe, '_hdiutil', side_effect=hdiutil), patch.object(
+                with patch.object(attachment_volume_probe.subprocess, 'run', side_effect=hdiutil), patch.object(
                     attachment_volume_probe.os.path, 'ismount', side_effect=lambda _: attached
                 ):
                     try:
                         with attachment_volume_probe.volume(root, 'attachment-full-volume', 'HFS+', '32m', receipt):
                             if fault == 'workload':
                                 raise RuntimeError('synthetic native failure')
-                    except RuntimeError:
+                    except (AttributeError, ValueError, RuntimeError, subprocess.TimeoutExpired):
                         self.assertNotEqual(fault, 'none')
-                self.assertIn('detach', calls)
-                self.assertEqual(image.exists(), fault == 'detach')
-                self.assertEqual(attached, fault == 'detach')
-                self.assertEqual(receipt['cleanup'], 'uncertain; image and scratch preserved' if fault == 'detach' else 'detached and image deleted')
-                self.assertEqual((root / 'attachment-cleanup-uncertain').exists(), fault == 'detach')
+                if fault not in ('create', 'info', 'plist'):
+                    self.assertIn('detach', calls)
+                uncertain = fault in ('detach', 'info', 'plist')
+                self.assertEqual(image.exists(), uncertain)
+                self.assertEqual(attached, uncertain)
+                self.assertEqual(receipt['cleanup'], 'uncertain; image and scratch preserved' if uncertain else 'detached and image deleted')
+                self.assertEqual((root / 'attachment-cleanup-uncertain').exists(), uncertain)
+                self.assertIn('commands', receipt)
+                commands = receipt['commands']
+                self.assertEqual([row['subcommand'] for row in commands], calls)
+                for row in commands:
+                    self.assertIn('exit_code', row)
+                    self.assertLessEqual(len(row['stderr'].encode()), 4096)
+                if fault in ('create', 'attach', 'info', 'detach', 'timeout'):
+                    failed = next(row for row in commands if row.get('error') or row['exit_code'])
+                    self.assertEqual(failed['subcommand'], 'attach' if fault == 'timeout' else fault)
+                    self.assertEqual(failed['exit_code'], None if fault == 'timeout' else 7)
+                    self.assertIn('synthetic', failed['stderr'])

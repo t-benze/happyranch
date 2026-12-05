@@ -1193,9 +1193,11 @@ qualified negative chooses AVPlayer for P3-B implementation/qualification.
 Full rules, buffer accounting, Mac-specific replacement consent and the proposed
 three-run plan are in [the Mac README](../../../app/mac/README.md#p3-a-first-short-206-media-qualification).
 
-No Mac/Jenkins/GitHub macOS run was authorized or submitted in TASK-20607.
-Native compilation, tests, fixture decoding, process-tree plateau and real Save
-are NOT RUN. Portable receipt tests do not qualify any of them.
+THR-413 seq45 authorizes at most six Mac runs across P3-A/P3-B. Run 1
+(Jenkins #114) used one and failed HappyRanchApp compilation before the test
+targets compiled; five remain for manager submission. Native test execution,
+fixture decoding, process-tree plateau and real Save are NOT RUN. Portable
+receipt tests do not qualify any of them.
 
 The native workload also creates two small job-owned images with system
 `/usr/bin/hdiutil`: 32 MiB HFS+ for a 64 MiB Save that must fail with `diskFull`
@@ -1206,5 +1208,16 @@ Images and mountpoints live only under suite scratch; attach uses `-nobrowse
 the fixture paths. Fixture setup failure is recorded and cannot suppress the
 ordinary native workload. Cleanup reconciles partial attach by exact image path,
 detaches only owned devices, verifies absence then deletes the image even after
-workload failure. Failed detach fails cleanup and preserves scratch rather than
-recursing through a mount. These cases and all macOS behavior remain NOT RUN.
+workload failure. Failed detach fails cleanup and preserves scratch inside the
+suite rather than recursing through a mount. The job's outer EXIT trap still
+removes its scratch; preservation does not extend beyond the suite. These cases
+and all macOS behavior remain NOT RUN.
+
+Images use blank read/write `-type UDIF -layout NONE`, filesystem names `HFS+`
+and `FAT32`, and DOS-safe label `HRSAVEPROBE`. The 64 MiB FAT32 image exceeds
+Apple's 32.5 MiB minimum for forced FAT32. Each create/attach/info/detach receipt
+records argv, nullable exit code, 30-second timeout and at most 4096 stderr bytes;
+a failed first image does not prevent trying the second. Exact-image info plist
+validation and verified detach still gate deletion. Compiler receipts additionally
+archive every captured `error:` line as gzip+base64, independent of the bounded
+human-readable context; existing command/artifact limits remain unchanged.

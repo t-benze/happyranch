@@ -2977,13 +2977,23 @@ mounts it there with `hdiutil -nobrowse -noautoopen` and runs a 64 MiB native Sa
 It requires `diskFull` (or truthful `saveUncertain`/`cleanupUncertain`), never Saved,
 an unchanged existing file and no owned partial. A second 64 MiB FAT32 image
 checks `filesystemUnsupported`, no GET and no overwrite. Both native fixtures
-are NOT RUN until an authorized Mac run; missing fixtures fail the suite while
+remain NOT RUN after run 1 failed image setup; missing fixtures fail the suite while
 the ordinary test libraries still run. Outside this suite, that fixture test
 reports an explicit environmental skip. No sudo, Finder or install is used.
 Cleanup reconciles even a failed attach by exact image path, detaches only its
 own devices and deletes the image after verified detach, including after a test
-failure. Failed detach preserves the image/scratch and fails cleanup; recursive
-scratch deletion never crosses an outstanding mount.
+failure. Failed detach preserves the image/scratch inside the suite and fails
+cleanup; suite scratch deletion never crosses an outstanding mount. The job's
+outer EXIT trap still removes its scratch, so this is not job-level preservation.
+
+Images use blank read/write `-type UDIF -layout NONE`, filesystem names `HFS+`
+and `FAT32`, and DOS-safe label `HRSAVEPROBE`. The 64 MiB FAT32 image exceeds
+Apple's 32.5 MiB minimum for forced FAT32. Each create/attach/info/detach receipt
+records argv, nullable exit code, 30-second timeout and at most 4096 stderr bytes;
+a failed first image does not prevent trying the second. Exact-image info plist
+validation and verified detach still gate deletion. Compiler receipts additionally
+archive every captured `error:` line as gzip+base64, independent of the bounded
+human-readable context; existing command/artifact limits remain unchanged.
 
 ### P3-A: first short-206 media qualification
 
@@ -3049,7 +3059,8 @@ Portable receipt checks (no Mac evidence):
 python3 -B -m unittest scripts.mac_native.test_attachment_media_probe scripts.mac_native.test_app_scheme -q
 ```
 
-Proposed Mac run plan (none authorized/submitted by P3-A):
+Mac run plan: THR-413 seq45 authorizes at most six runs across P3-A/P3-B;
+run 1 (Jenkins #114) used one, leaving five. The manager submits the runs.
 
 1. Reviewed P3-A head, `SUITE=app-scheme`: first media decision/own receipt,
    product compilation, then every XCTest/Swift Testing case and existing
@@ -3057,11 +3068,15 @@ Proposed Mac run plan (none authorized/submitted by P3-A):
    media receipt chooses the named P3-B fallback; missing evidence stays
    inconclusive. Test failures retain media evidence and need focused repair.
 2. Combined reviewed P3-A/P3-B head, same suite with selected media qualification:
-   play/paused-seek/retirement plus direct/connector >128 MiB and exact 1 GB Save,
+   play/paused-seek/retirement plus direct/connector >128 MiB Saves below 256 MiB,
    checksums, real folders/dialogs, memory/slots and source/access faults. Failure
    means the selected path is not qualified; fix its bounded ownership/codec path.
-3. Only if needed and separately granted, same suite for concrete remaining
+3. Only if needed within the remaining allowance, same suite for concrete remaining
    failures plus installed-shell/filesystem/full-disk cases. No automatic rerun.
+
+The job keeps `ulimit -f 262144` (256 MiB per file). A full
+1,000,000,000-byte Save on a Mac is **NOT RUN** in this venue; the limit must
+not be changed for this plan.
 
 The bounded lifecycle model is `app/mac/Models/AttachmentSave.tla`; the task file
 boundary places it here instead of the generic `docs/specs/formal` location.
