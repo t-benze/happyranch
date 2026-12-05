@@ -426,9 +426,16 @@ Request:
   "dispatcher": "engineering_head",
   "brief": "Implement 45-day refund window with grace period audit",
   "target_agent": "dev_agent",
-  "team": "engineering"
+  "team": "engineering",
+  "attributes": {"cost": 3, "label": "follow-up", "ready": false}
 }
 ```
+
+Optional `attributes` uses current org-defined keys, with native numeric/string/boolean
+values. Omission/{} admits no values; null/non-object and invalid/unknown/archived
+keys refuse with the plain-create 422 shape before task ID allocation. Admission,
+values/history and success audits commit with the task/message under the proven
+dispatcher agent. See the [attribute contract](2026-11-25-custom-task-attributes.md#thread-dispatch-admission-thr-390--task-20710).
 
 Token validation: same as §5.3 steps 1–2 (with `agent_name=dispatcher`).
 THR-352 removes the per-token dispatch slot restriction. Purposes are `reply`,
@@ -437,7 +444,9 @@ the same-token causal-root restriction (§ thread-task-followup design). Close-o
 purposes remain ineligible. Self-only dispatch and same-team authority apply.
 
 Idempotency: SHA-256 over compact UTF-8 JSON array (stripped brief, effective_team,
-effective_target, resolves-or-empty, purpose). The same pending token and digest
+effective_target, resolves-or-empty, purpose), plus selected model/effort and
+a key-sorted nonempty attribute map. Omission and {} retain the existing
+identity. The same pending token and digest
 return the original task ID and `replayed: true` without another task, message,
 audit or supersession. Replay republishes a still-pending successor only when
 it is absent from the task queue, recovering post-commit enqueue failure.

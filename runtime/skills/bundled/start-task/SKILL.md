@@ -90,13 +90,20 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    when needed. Repeat `--attr key=value` for distinct keys. Duplicate keys,
    unknown/archived keys and invalid values refuse the whole create. Missing
    values stay unset; no parent values are inherited. Plain `run`/POST creation,
-   including attachments, and per-target delegate/fanout/then decisions support
-   initial values (see the decision contract below). Editing later preserves the original
+   including attachments, thread self-dispatch, and per-target delegate/fanout/then
+   decisions support initial values (see the decision contract below). Editing
+   later preserves the original
    admission and appends history. Set/clear use the read definition version and
    current revision; conflict or uncertain transport exits nonzero, with no
    automatic retry. Read back before deliberately issuing another mutation.
    Agents discover definitions; Founder owns their configuration. Existing
    owner/owning-manager edit authority still applies.
+   In a thread turn without a task session, get/set/clear/history instead use
+   all of `--thread-id <thread-id>`, `--invocation-token <current-token>` and
+   `--as-agent <your-permanent-agent-id>`, mutually exclusive with `--session-id`.
+   The existing non-consuming thread validator proves the agent; the same roster
+   authority applies, and history records the agent. Never omit agent proof and
+   accidentally select the Founder bearer path. See the thread skill for examples.
 
 4. **Plan and execute.** Treat `role_guidance` as your primary instruction when present; otherwise treat `brief` as the full instruction. If repo writes are needed, invoke the **make-worktree** skill first.
 

@@ -5359,6 +5359,7 @@ class TasksMixin:
         team: str,
         request_digest: str,
         applied_settings: dict | None = None,
+        attributes: dict[str, Any] | None = None,
     ) -> dict:
         """Atomically admit replacements from the same task follow-up turn.
 
@@ -5366,6 +5367,8 @@ class TasksMixin:
         existing persisted authority for the causal-root/replacement relation.
         No task column is repurposed.  The caller must hold the teams registry
         lock after establishing that ``dispatcher`` is the team's manager.
+        With attributes, validate and allocate the task ID inside this writer;
+        None preserves the existing internal producer contract.
         """
         now = _now().isoformat()
         try:
@@ -5476,6 +5479,9 @@ class TasksMixin:
                 self._conn.rollback()
                 return {"ok": False, "code": "task_followup_dispatch_already_used"}
 
+            if attributes is not None:
+                validate_initial_attributes(self, attributes)
+                task = task.model_copy(update={"id": self.next_task_id()})
             params = (
                 task.id, task.status.value, task.assigned_agent, task.team,
                 task.brief, task.revision_count, task.created_at.isoformat(),
@@ -5497,6 +5503,10 @@ class TasksMixin:
             )
             self._insert_task_owner_uncommitted(task.id)
             self._record_task_overrides_uncommitted(task)
+            if attributes is not None:
+                write_initial_attributes_uncommitted(
+                    self, task.id, attributes, actor_id=dispatcher, actor_kind="agent",
+                )
             sys_seq = self._append_thread_message_uncommitted(
                 thread_id=thread_id, speaker=dispatcher,
                 kind=ThreadMessageKind.SYSTEM,

@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json as _json
 import mimetypes
+import sqlite3
 
 from runtime.org_secrets.content import admit, admit_async, fields
 from datetime import datetime, timezone
@@ -13,7 +14,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from runtime.daemon.auth import require_token, _require_human
 from runtime.daemon.content_disposition import attachment_content_disposition
@@ -23,6 +24,9 @@ from runtime.daemon.runner import enqueue_task
 from runtime.daemon.state import DaemonState
 from runtime.daemon.thread_queue import ThreadJob
 from runtime.infrastructure.db.tasks import TaskThreadOriginUnavailable
+from runtime.infrastructure.db.task_attributes import AttributeStoreError
+from runtime.task_attributes import AttributeValidationError
+from runtime.task_attribute_admission import validate_initial_attributes, write_initial_attributes_uncommitted
 from runtime.infrastructure.db.threads import ThreadResolutionError
 from runtime.infrastructure.db.thread_guests import ThreadGuestError
 from runtime.infrastructure.memory_collection import CensusReadUnavailable
@@ -2013,6 +2017,18 @@ class DispatchBody(BaseModel):
     # that this continuation supersedes. Honored ONLY for a manager-authorized
     # dispatch (maker-checker); a worker self-dispatch must NEVER auto-close it.
     resolves: str | None = None
+    attributes: dict[str, Any] = Field(
+        default_factory=dict,
+        description="This task's explicit initial values by current attribute key; omitted means empty admission",
+    )
+
+    @field_validator("attributes", mode="before")
+    @classmethod
+    def attribute_object(cls, value: Any) -> dict:
+        if not isinstance(value, dict):
+            raise HTTPException(422, detail={"code": "attribute_validation_failed",
+                                             "errors": {"attributes": ["expected_object"]}})
+        return value
 
 
 class ThreadDispatchResponse(BaseModel):
@@ -2129,7 +2145,7 @@ async def dispatch_from_thread_endpoint(
             assert_origin_unheld(org, resolves)
         from runtime.daemon.routes.tasks import _validated_task_overrides, _task_selection_view
 
-        await admit_async(org.root, body.brief, brief, body.model)
+        await admit_async(org.root, body.brief, brief, body.model, body.attributes)
         definitions = None
         def dispatch_selection() -> tuple[dict, dict]:
             selection = _validated_task_overrides(
@@ -2142,6 +2158,9 @@ async def dispatch_from_thread_endpoint(
         digest_parts = [brief, effective_team, effective_target, resolves or "", inv.purpose.value]
         if body.model is not None or body.reasoning_effort is not None:
             digest_parts.append([body.model, body.reasoning_effort])
+        if body.attributes:
+            # Keep the existing empty-map identity, independent of JSON key order.
+            digest_parts.append({"attributes": dict(sorted(body.attributes.items()))})
         request_digest = hashlib.sha256(_json.dumps(
             digest_parts,
             ensure_ascii=False, separators=(",", ":"),
@@ -2169,17 +2188,17 @@ async def dispatch_from_thread_endpoint(
                     )
                 async with org.db_lock:
                     selection, applied = dispatch_selection()
-                    task_id = org.db.next_task_id()
                     result = org.db.dispatch_task_followup_replacement(
                         token=body.invocation_token,
                         thread_id=thread_id,
                         dispatcher=dispatcher,
                         task=TaskRecord(
-                            id=task_id, brief=brief, team=effective_team,
+                            id="pending", brief=brief, team=effective_team,
                             assigned_agent=effective_target,
                             dispatched_from_thread_id=thread_id, **selection,
                         ),
                         team=effective_team, request_digest=request_digest, applied_settings=applied,
+                        attributes=body.attributes,
                     )
             if not result["ok"]:
                 raise HTTPException(status_code=409, detail={"code": result["code"]})
@@ -2224,6 +2243,7 @@ async def dispatch_from_thread_endpoint(
                                 )
 
                         selection, applied = dispatch_selection()
+                        validate_initial_attributes(org.db, body.attributes)
                         task_id = org.db.next_task_id()
                         result = org.db._dispatch_thread_task_uncommitted(
                             token=body.invocation_token, thread_id=thread_id, dispatcher=dispatcher,
@@ -2235,6 +2255,10 @@ async def dispatch_from_thread_endpoint(
                         )
                         if not result["ok"]:
                             raise HTTPException(status_code=409, detail={"code": result["code"]})
+                        if not result["replayed"]:
+                            write_initial_attributes_uncommitted(
+                                org.db, task_id, body.attributes, actor_id=dispatcher, actor_kind="agent",
+                            )
                         sys_seq = result["system_message_seq"]
                         audit = AuditLogger(org.db)
                         # Canonical supersede tail shared with resolve_escalation_in_process
@@ -2288,6 +2312,12 @@ async def dispatch_from_thread_endpoint(
             "replayed": False,
             **_task_selection_view(org.db.get_task(task_id), org),
         }
+    except AttributeValidationError as exc:
+        root_tail_failed = True
+        raise HTTPException(422, detail={"code": "attribute_validation_failed", "errors": exc.errors}) from exc
+    except (AttributeStoreError, sqlite3.Error) as exc:
+        root_tail_failed = True
+        raise HTTPException(503, detail={"code": "attribute_storage_unavailable"}) from exc
     except BaseException:
         root_tail_failed = True
         raise
