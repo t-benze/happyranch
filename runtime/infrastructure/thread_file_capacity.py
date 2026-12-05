@@ -465,6 +465,8 @@ class ThreadFileCapacity:
         # Legacy custody is deliberately outside the configured writer interval.
         if not protocol and (configuration.private_thread_storage is None
                              or configuration.private_thread_free_disk_floor_bytes is None):
+            if requested_bytes > SMALL_FILE_BYTES:
+                raise UploadError(UploadCode.UNCONFIGURED)
             return CapacityResult(False, custody=self._legacy_custody())
         with self._write() as conn:
             return self.reserve_in(conn, usage_id, requested_bytes, configuration,
