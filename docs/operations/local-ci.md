@@ -104,6 +104,7 @@ new CI trigger is run. Existing active-task/root/job keepers remain unchanged.
 
 ```bash
 uv run --frozen python -B -m unittest scripts.test_task_attributes -v
+uv run --frozen pytest scripts/test_task_attributes.py::ThreadAttributeTests -q --tb=short
 ```
 
 Runs accepted C01–C18 pure-validation and real disposable SQLite cases, including
@@ -131,6 +132,13 @@ transaction faults and outer sibling barrier cases. The accepted design's case
 25 is a separate independent disposable CLI/API transcript; in-process or static
 checks do not substitute for it. No new lane or trigger is added.
 No daemon lifespan, provider or live state in the focused in-process cases.
+T01–T07 extend that same standalone attribute venue for thread dispatch native
+scalar admission, empty-org/container/semantic refusals before allocation,
+agent provenance, ordinary/follow-up transaction rollback and replay; task
+attribute thread-proof identity, unchanged roster authority, Founder attribution,
+wrong/consumed proof denials, and real CLI parser/ASGI transport forwarding.
+The targeted pytest selection above imports no retired tests and starts no
+listener or provider. Existing plain/delegate/fanout/then cases stay in this venue.
 OpenAPI generation remains
 `uv run --frozen python scripts/generate_openapi_snapshot.py --write`, followed
 by the same command with `--check`; full body/response models are checked in
