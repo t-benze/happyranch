@@ -943,7 +943,7 @@ async def run_job(
     if registration is not None and _JOBS_SHUTTING_DOWN:
         # A spawn already awaiting its Process at the early fence still owns
         # its original registration; signal it as soon as it binds.
-        await admission_work(_term_for_shutdown, registration, clock=asyncio.get_running_loop().time)
+        await joined_thread(_term_for_shutdown, registration, clock=asyncio.get_running_loop().time)
 
     stdout_head: list[bytes] = []
     stderr_head: list[bytes] = []
@@ -965,7 +965,9 @@ async def run_job(
             except ProcessLookupError:
                 pass
         else:
-            await admission_work(_signal_registered_job, registration,
+            # This is the original registered process's cleanup, not fresh
+            # runner admission; the registration retains its existing checks.
+            await joined_thread(_signal_registered_job, registration,
                 'timeout' if sig == signal.SIGTERM else 'output_cap', sig)
 
     pump_out = asyncio.create_task(_pump_stream(
