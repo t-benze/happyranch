@@ -3722,8 +3722,10 @@ shipped shape. Cancellation-tail discovery uses unfinished-run keys, the
 terminal-source outer fence uses unfinished runs and live native carriers,
 and the native cancellation source-status proof projects only its used cell.
 The pending-only `workflow_seq_runs_last_event(last_event_id)` index also bounds
-SQLite's deferred foreign-key lookup when an event is inserted; it changes no
-foreign-key, row, or history check and follows the same offline installation rule.
+SQLite's deferred run-to-event lookup when an event is inserted. The
+`workflow_seq_visits_predecessor(predecessor_event_id)` index bounds its visit-to-event
+lookup under the admission writer's deferred-foreign-key mode. Both change no
+foreign-key, row, or history check and follow the same offline installation rule.
 Native decision claims still compare all existing claim fields; legacy @1
 fingerprint/ownership checks retain the brief/note values they actually use.
 

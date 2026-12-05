@@ -18,7 +18,10 @@ result predicate without scanning prior source sessions. It follows the same
 fresh-only/offline-only installation and rollback rules.
 The tenth index, `workflow_seq_runs_last_event` on `workflow_seq_runs(last_event_id)`,
 keeps SQLite from scanning finished runs when an event INSERT resolves the run's
-deferred foreign key. The foreign key and its validation remain unchanged.
+deferred foreign key. The eleventh index, `workflow_seq_visits_predecessor` on
+`workflow_seq_visits(predecessor_event_id)`, also bounds the event lookup from
+visits when the admission writer defers foreign keys. Both foreign keys and
+their validation remain unchanged.
 There is no intermediate pending shape to recognize. Migration preserves every
 existing row, engine-1/retained behavior, settings, roles, run cap and budget.
 After explicit migration, an engine-2-only org with no retained operational rows
