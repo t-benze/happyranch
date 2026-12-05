@@ -14,8 +14,10 @@ remain outside this cooperative guarantee.
 """
 from __future__ import annotations
 
+from runtime.infrastructure.async_work import joined_thread
+
 from runtime.infrastructure.producer_admission import NativeWriterLifecycle, historical_disk_sweep
-from runtime.orchestrator.producer_move import native_writer
+from runtime.orchestrator.producer_move import async_native_writer, native_writer
 
 import asyncio
 import fcntl
@@ -470,7 +472,7 @@ class ProfileCoordinator:
         leases before the org publisher gate. Publication/compensation capture
         runs only after that segment has released all profile leases.
         """
-        with native_writer(org.db, publisher=publisher, agents=(consumer,), teams=teams) as disposition:
+        async with async_native_writer(org.db, publisher=publisher, agents=(consumer,), teams=teams) as disposition:
             org.workflow_authority._profile_coordinator = self
             async with org.workflow_authority._async_writer_lock:
                 interval = _ConsumerWriterInterval(
@@ -478,30 +480,24 @@ class ProfileCoordinator:
                     executor=executor, preserve=preserve,
                     native_disposition=disposition,
                 )
-                try:
-                    yield interval
-                except BaseException:
+                def finish(*, compensation: bool) -> None:
                     if interval.fenced:
                         if interval.adoption is not None:
                             if not self._finish_consumer_adoption(interval):
                                 disposition.uncertain = True
                         elif not org.workflow_authority.publish_after_supported_change(
-                            publisher=f"{publisher}:compensation",
+                            publisher=f"{publisher}:compensation" if compensation else publisher,
                             fence_journal_id=interval.fence_journal_id,
                             publisher_invocation=interval.publisher_invocation,
                         ):
                             disposition.uncertain = True
+                try:
+                    yield interval
+                except BaseException:
+                    await joined_thread(finish, compensation=True)
                     raise
                 else:
-                    if interval.fenced:
-                        if interval.adoption is not None:
-                            if not self._finish_consumer_adoption(interval):
-                                disposition.uncertain = True
-                        elif not org.workflow_authority.publish_after_supported_change(
-                            publisher=publisher, fence_journal_id=interval.fence_journal_id,
-                            publisher_invocation=interval.publisher_invocation,
-                        ):
-                            disposition.uncertain = True
+                    await joined_thread(finish, compensation=False)
 
     def _rebind_adoption(self, names: Sequence[str]) -> _RebindAdoption | None:
         """Recognize only a complete, same-profile, forward remove owner.

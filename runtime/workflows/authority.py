@@ -860,7 +860,7 @@ class WorkflowAuthorityCoordinator:
         thread lock also serializes synchronous startup and thread-pool
         writers with the interval.
         """
-        with native_writer(self._db, publisher=publisher) as disposition:
+        async with async_native_writer(self._db, publisher=publisher) as disposition:
             async with self._async_writer_lock:
                 with self._publisher_lock:
                     interval = _SupportedWriterInterval(self, publisher=publisher, native_disposition=disposition)

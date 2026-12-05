@@ -82,6 +82,87 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_writer_reservations_join_entry_exit_and_keep_receipts(self) -> None:
+        from runtime.orchestrator import producer_move
+        from runtime.workflows import authority, profile_coordinator
+        for consumer in (False, True):
+            for phase in (('enter', 'exit', 'publish') if consumer else ('enter', 'exit')):
+                with self.subTest(consumer=consumer, phase=phase), tempfile.TemporaryDirectory() as temp:
+                    async with fixture(Path(temp) / 'org') as (org, _):
+                        queue = TaskQueue()
+                        queue.bind_loop(asyncio.get_running_loop())
+                        held, contender = threading.Event(), threading.Event()
+                        failures, holders = [], []
+                        acquire = org.db._lock.acquire
+                        native = producer_move.native_writer
+                        publish_current = org.workflow_authority.publish_after_supported_change
+                        generation = org.workflow_authority.capture_admission().ready.generation
+                        loop_thread = threading.current_thread()
+                        def publish() -> None:
+                            try:
+                                with org.db._lock:
+                                    held.set()
+                                    if not contender.wait(3):
+                                        raise AssertionError('writer reservation never contended')
+                                    queue.enqueue(org.slug, 'TASK-holder')
+                            except BaseException as exc:
+                                failures.append(exc)
+                            finally:
+                                held.clear()
+                        def start_holder() -> None:
+                            holder = threading.Thread(target=publish, name='writer-db-holder', daemon=True)
+                            holders.append(holder)
+                            holder.start()
+                            self.assertTrue(held.wait(3))
+                        def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                            if held.is_set() and threading.current_thread() not in holders:
+                                contender.set()
+                                if threading.current_thread() is loop_thread:
+                                    failures.append('writer reservation acquired Database lock on loop')
+                            return acquire(*args, **kwargs)
+                        def finish_publication(**kwargs: Any) -> bool:
+                            if phase == 'publish':
+                                start_holder()
+                            return publish_current(**kwargs)
+                        @contextmanager
+                        def ordered_writer(*args: Any, **kwargs: Any):
+                            if phase == 'enter':
+                                start_holder()
+                            with native(*args, **kwargs) as disposition:
+                                try:
+                                    yield disposition
+                                finally:
+                                    if phase == 'exit':
+                                        start_holder()
+                        with patch.object(producer_move, 'native_writer', new=ordered_writer), \
+                                patch.object(authority, 'native_writer', new=ordered_writer), \
+                                patch.object(profile_coordinator, 'native_writer', new=ordered_writer), \
+                                patch.object(org.db._lock, 'acquire', side_effect=observed_acquire), \
+                                patch.object(org.workflow_authority, 'publish_after_supported_change', side_effect=finish_publication):
+                            interval = (org._profile_coordinator.consumer_writer(org=org, publisher='liveness-writer',
+                                consumer='worker', preserve=True) if consumer else
+                                org.workflow_authority.async_writer_interval(publisher='liveness-writer'))
+                            async with interval as selected:
+                                self.assertIsNotNone(selected.native_disposition.writer_id)
+                                if phase == 'publish':
+                                    def change() -> None:
+                                        with selected.canonical_change():
+                                            pass
+                                    await joined_thread(change)
+                            for holder in holders:
+                                await asyncio.to_thread(holder.join, 3)
+                                self.assertFalse(holder.is_alive())
+                            self.assertEqual(failures, [])
+                            self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                        rows = org.db.get_audit_logs_by_action('team_move_native_writer')
+                        self.assertEqual([row['payload']['state'] for row in rows
+                            if row['payload']['publisher'] == 'liveness-writer'], ['active', 'settled'])
+                        self.assertEqual(producer_move.owner_for(org.db).writers, {})
+                        self.assertEqual(org.workflow_authority.capture_admission().ready.generation,
+                            generation + (phase == 'publish'))
+                        self.assertFalse(org.db._conn.in_transaction)
+                        self.assertFalse(org.workflow_authority._async_writer_lock.locked())
+
     async def test_terminal_job_drain_native_intervals_contend_off_loop(self) -> None:
         from runtime.daemon import jobs_runner
         from runtime.orchestrator.run_step import _kill_jobs_for_terminating_task, _HumanFailedRecoveryOperation

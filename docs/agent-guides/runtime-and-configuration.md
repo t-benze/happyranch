@@ -4606,6 +4606,10 @@ Terminal-task job drain joins its original owner validation and backstop batch;
 the human-recovery drain joins its complete publisher/DB preflight, then schedules
 retry or delivers the native control on its original loop. Cancellation waits
 for native validation to retire before the existing incomplete root tail runs.
+Workflow authority and consumer intervals join their reservation entry/exit
+without retaining a native lock across that reservation yield. Consumer finish
+publication/adoption and compensation run as complete joined operations; the
+separate enclosing authority publisher/canonical-writer audit remains open.
 
 See [the finite model](../specs/formal/queue-publication/README.md).
 
