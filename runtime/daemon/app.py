@@ -38,6 +38,7 @@ from runtime.daemon.routes import (
     task_attributes,
     teams,
     threads,
+    thread_files,
     tokens,
     usage,
     workflow_cutover,
@@ -591,6 +592,7 @@ def create_app(state: DaemonState) -> FastAPI:
     from runtime.daemon.routes import guests
     app.include_router(guests.router, prefix="/api/v1/orgs/{slug}", tags=["guests"])
     app.include_router(threads.router, prefix="/api/v1/orgs/{slug}", tags=["threads"])
+    app.include_router(thread_files.router, prefix="/api/v1/orgs/{slug}", tags=["thread-files"])
     app.include_router(dreams.router, prefix="/api/v1/orgs/{slug}", tags=["dreams"])
     app.include_router(work_hours.router, prefix="/api/v1/orgs/{slug}", tags=["work-hours"])
     app.include_router(schedules.router, prefix="/api/v1/orgs/{slug}", tags=["schedules"])

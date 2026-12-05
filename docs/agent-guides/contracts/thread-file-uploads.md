@@ -1,11 +1,11 @@
 # Private thread upload custody
 
 Status: **P4 A1 foundations, A2 operation service, A3a restart recovery and A3b
-caller-transaction pin/unpin/bound, and B1 daemon lifecycle**. B2 HTTP ingress,
+caller-transaction pin/unpin/bound, B1 daemon lifecycle and B2 HTTP ingress**.
 B3 connector and P5 send publication remain separate slices.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
-remains the contract. HTTP routes, raw-body ingress, connector and API mirrors
-arrive in B2/B3. A2 is a synchronous domain service, with no HTTP endpoint. Existing 10 MiB writers retain their behavior. Large uploads
+remains the contract. B2 supplies daemon routes and generated wire types; B3
+owns connector admission. A2 remains the synchronous domain service. Existing 10 MiB writers retain their behavior. Large uploads
 remain off; no capacity, warning, floor or retention value is provisioned.
 
 ## Implemented owner and callable components
@@ -947,3 +947,173 @@ Pin/Bind and the return/prove/Unpin sequence model the A3b/P5 boundary.
 The model README records this revision's eight invariants and four negative
 witnesses. The finite model still abstracts
 hash cursors, cooperative time, inode/tail proof details and process memory.
+
+## B2: HTTP routes and wire types
+
+`runtime/daemon/routes/thread_files.py` owns request-only handlers. They bypass
+only the legacy content-boundary parser/422 adapter, retain its secret-refusal
+OpenAPI documentation, and return the protocol's closed errors. No old upload,
+send, bind, guest, shared, connector or UI behavior changes. Large admission
+still requires file-only explicit capacity and the enabled switch; nothing is
+installed by B2. The new protocol (including small files) requires configuration;
+existing ≤10 MiB endpoints keep their prior behavior.
+
+Let `B=/api/v1/orgs/{slug}/thread-file-operations`. Every request requires the
+existing `Authorization: Bearer …` and `X-HappyRanch-File-Proof`. The latter is
+**unpadded base64url of UTF-8 Control JSON**, at most 4096 decoded bytes; aggregate
+request headers are limited to 16 KiB. Proofs never go in URLs, logs or receipts.
+The header is required on control calls as well as chunks/capabilities, enabling
+actor authentication before body ingress. Control bodies repeat the identical
+proof; mismatch is 401 `proof_invalid`. No query parameters are accepted.
+
+| Method and exact path | Request | Success |
+| --- | --- | --- |
+| `PUT B/{operation_id}` | Begin | 201 new Status; 200 identical in-process replay |
+| `PUT B/{operation_id}/check/{index}` | raw `application/octet-stream` | 200 Status after full bounded check |
+| `POST B/{operation_id}/checked` | EndCheck | 200 storing Status after clean EOF/manifest/create receipt |
+| `PUT B/{operation_id}/store/{index}` | raw `application/octet-stream` | 200 Status after full-chunk verification and write receipt |
+| `POST B/{operation_id}/finalize` | Control | 200 ready Status; identical attachment ID on replay |
+| `POST B/{operation_id}/status` | Control | 200 current stored Status; no mutation |
+| `POST B/{operation_id}/cancel` | Control | 200 terminal Status, or 202 cancelling while an owned worker drains |
+| `GET /api/v1/orgs/{slug}/thread-file-capabilities` | header only | 200 Capabilities |
+
+All JSON bodies are ≤65,536 actual UTF-8 bytes, `application/json`, closed and
+strict. Duplicate keys at any depth, nonfinite numbers, Boolean/string counts,
+unknown fields/versions, malformed UUIDs and unsupported framing are refused.
+`Content-Encoding` must be identity; chunk bodies are ≤2,097,152 actual bytes.
+Content-Length over the relevant cap refuses before read; absent length is
+counted from actual ASGI frames and stopped at the first cap+1 observation.
+Server HTTP framing errors before ASGI admission remain transport refusals;
+truncated requests cannot produce a successful chunk receipt.
+
+Closed request objects (all members required):
+
+```text
+Proof = {kind:"founder"}
+      | {kind:"task",agent_id,task_id,session_id}
+      | {kind:"invocation",agent_id,thread_id,invocation_token}
+Control = {version:1,proof:Proof}
+Destination = {kind:"thread",draft_id:UUID,thread_id}
+            | {kind:"compose",draft_id:UUID,recipients:[permanent IDs or "@founder"]}
+Begin = Control + {destination:Destination,display_name,content_type:null|string,size_bytes:null|integer}
+EndCheck = Control + {byte_count:integer,sha256:64 lowercase hex}
+```
+
+Recipient sets have 1..100 unique ASCII IDs (≤200 bytes each), canonicalized and
+rechecked against current identities. Filenames retain the existing 200-character
+validation and MIME is ≤255 ASCII bytes. `size_bytes=null` reserves 1 GB. Known
+or actual total 1,000,000,001 refuses 413 with `max_bytes=1000000000`. Indices
+are canonical decimal 0..476; a short chunk seals pass 1, and EndCheck is always
+required. Zero bytes sends no check/store chunks and still checks/finalizes.
+
+The exact successful bodies are:
+
+```text
+Status = {version:1,operation_id,state,check_bytes,store_bytes,size_bytes:null|integer,
+ chunk_bytes:2097152,next_index,expires_at:UTC ISO string,attachment_id:null|string,
+ sha256:null|string,capacity:null|{used_bytes,reserved_bytes,limit_bytes,warning_bytes,warning:boolean},
+ error:null|Error|ContentRefusal,committed_message:null|{thread_id,message_seq,send_id}}
+Capabilities = {version:1,max_file_bytes:1000000000,max_files:5,chunk_bytes:2097152,
+ large_uploads_enabled:boolean,capacity_configured:boolean,streaming_reads:boolean}
+Error = {code,max_bytes:null|integer,retryable:boolean}
+```
+
+States are checking, storing, finalizing, ready, bound, cancelling, failed,
+cancelled, expired and held. No Status is a send receipt until P5 commits bound.
+Begin's mapping has a transport-only `.created=True` attribute only when its
+atomic new-operation branch wins; it is never a serialized Status field.
+
+All protocol refusals are `{"detail":Error}` with `Cache-Control: no-store`:
+
+| HTTP | Codes |
+| --- | --- |
+| 400 | `invalid_request`, `invalid_order` |
+| 401 | `authentication_required`, `proof_invalid` |
+| 403 | `not_participant`, `operation_owner_mismatch` |
+| 404 | `operation_not_found` (also unknown org without listing orgs) |
+| 409 | `operation_conflict`, `chunk_conflict`, `source_changed`, `proof_consumed`, `thread_not_open`, `operation_not_ready` |
+| 410 | `operation_expired` |
+| 413 | `attachment_too_large`, `attachment_quota_exceeded` |
+| 422 | `too_many_attachments`, `invalid_metadata` |
+| 429 | `upload_busy`, plus `Retry-After: 1` |
+| 503 | `store_unavailable`, `large_uploads_disabled`, `capacity_unconfigured`, `usage_unavailable`, `disk_capacity_unavailable`, `operation_held` |
+| 507 | `disk_full` |
+
+`max_bytes` is 1000000000 only for `attachment_too_large`, otherwise null.
+Refusals conservatively set `retryable=false`, except `upload_busy=true` after
+positive non-admission. Clients must reconcile Status before deliberately
+retrying uncertain effects. Secret refusal is the unchanged **fixed 409**
+`{"detail":{"code":"org_secret_content_refused","message":…}}` envelope in
+[org secrets](../org-secrets.md#content-admission), also no-store. It contains no
+filename, location, value, secret identity/count or exception text.
+
+Authority and custody:
+
+- Bearer, org and actor proof are checked before body read. For existing
+  operations, exact owner and persisted destination/participation are checked
+  before read too. A new Begin reveals its destination in its bounded JSON;
+  destination gates then run before any service admission/effect. Invocation
+  operations require their exact existing proof thread; they cannot compose.
+- Existing task-session/invocation validators and participant gates are reused.
+  Every service checkpoint rechecks bearer, original proof, enrollment and
+  destination. Recovery sessions cannot upload. The upload never consumes proof.
+- Task operation owners store SHA-256 of the originally validated session ID in
+  their session identity slot; invocation owners store the historical integer
+  row ID. Neither raw credential is copied into the upload row. An ended task
+  session or consumed invocation may only POST status for that exact persisted
+  owner/operation; it returns capacity null and performs no fresh capacity or
+  secret/source lookup. Participation still applies. Other calls refuse.
+- `DaemonState.thread_file_request(org)` spans ingress and every joined native
+  worker. `admit_body` precedes reading, including Content-Length validation,
+  and spans chunk work/context retirement. Two bodies per daemon, one per org
+  and operation; 429 is returned before reading even to a transmitting client.
+- New-route requests also have a process-wide 32-request admission ceiling,
+  taken before worker submission/body read and held through joined retirement.
+  This bounds queued native calls and control JSON (at most 2 MiB total before
+  parser overhead). Excess requests return the same non-admitted 429; ordinary
+  thread reads retain their own path. This is not an installed capacity value.
+- `service.body_progress(body)` is synchronous, off-loop RAM-only activity
+  tracking for nonempty received frames. It revalidates and enforces the prior
+  120-second byte gap before advancing activity. Empty frames, status, CPU work
+  and completed exact replays never renew inactivity. Dropped partial ingress
+  retains only RAM activity; restart already expires that phase. The fixed
+  24-hour custody deadline never moves.
+- Disconnect/cancel joins native work before returning body/org slots. Repeated
+  task cancellation is shielded until the original worker returns. Ingress
+  checks cancellation/shutdown at 100 ms intervals; daemon stop drains admitted
+  requests before closing service/DB custody. Individual OS calls remain
+  nonpreemptible.
+
+Supported evidence commands (full/large runs use durable jobs):
+
+```sh
+uv run --frozen python scripts/test_thread_file_routes.py -v
+uv run --frozen python scripts/test_thread_file_routes.py --qualify
+uv run --frozen python scripts/generate_thread_file_api.py --write
+uv run --frozen python scripts/generate_thread_file_api.py --check
+uv run --frozen python scripts/generate_openapi_snapshot.py --write
+uv run --frozen python scripts/generate_openapi_snapshot.py --check
+```
+
+The route script reuses B1's isolated HOME/runtime/port/real lifetime lock and
+real create_app lifespan, adding a Uvicorn TCP listener. No live path fallback,
+provider or installed configuration is used. It observes ordinary actors/replay,
+strict/early refusals, authority loss, two-org body overlap/read availability,
+check/store/finalize cancellation, disconnect and shutdown. Synthetic encrypted
+secrets straddle both sides of the 2 MiB boundary with filesystem/DB census.
+Logical service clocks cover advancing byte activity; the full script also
+observes the actual 120-second byte-inactivity timeout over HTTP. Request-task
+cancellation additionally drives the shipping handler directly.
+`--qualify` uses a separate server process, actually writes 0/1/999999999/1000000000
+bytes through both HTTP passes to Ready, independently reads/hashes disk bytes,
+and sends an unknown-size 1000000001-byte check pass to its exact refusal. It
+samples server RSS/PSS every 100 ms and per-size tracemalloc peaks. These are
+maker measurements, not independent QA or the complete mixed-load 192 MiB
+qualification. No connector, send/bind, Web UI or activation claim follows.
+
+T05's complete snapshot/key-state cross, T10 crash windows, T11 deletion safety,
+and T12/T13 accounting/disk fault cross remain owned by the retained service,
+recovery, binding, capacity and lifecycle scripts above. B2 adds HTTP seam risk
+coverage rather than duplicate filesystem crash campaigns. Generated TypeScript
+wire types/route descriptors are in `web/src/lib/api/threadFiles.generated.ts`;
+P6 owns browser transfer orchestration and UI, B3 connector forwarding, P8 CLI.
