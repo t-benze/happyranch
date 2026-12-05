@@ -29,7 +29,7 @@ import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import AsyncExitStack, ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from datetime import datetime, timedelta
@@ -2627,7 +2627,7 @@ async def _run_scheduled_worker(state: Any, summary: Path, date: str) -> dict:
 
 
 async def _run_deletion_worker(state: Any, summary: Path, date: str | None, *, manual_backlog: bool = False, refusal: str | None = None) -> dict:
-    from runtime.orchestrator.producer_move import native_writer
+    from runtime.orchestrator.producer_move import async_native_writer
     from runtime.orchestrator.team_move import DeferredTeamMove
     started = time.monotonic()
     started_at = datetime.now().astimezone().isoformat()
@@ -2661,12 +2661,12 @@ async def _run_deletion_worker(state: Any, summary: Path, date: str | None, *, m
         return report
     # Reservations span filesystem/process work; their short gate/transaction
     # does not. Retain active evidence on process loss; D reads the same history.
-    with ExitStack() as stack:
+    async with AsyncExitStack() as stack:
         roots, writers, dispositions, deferred = [], {}, {}, {}
         for slug, org in sorted(state.orgs_snapshot().items()):
             check(deadline)
             try:
-                disposition = stack.enter_context(native_writer(org.db, publisher='disk_sweep'))
+                disposition = await stack.enter_async_context(async_native_writer(org.db, publisher='disk_sweep'))
             except DeferredTeamMove as exc:
                 deferred[slug] = exc.code
                 continue

@@ -80,6 +80,80 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cleanup_reservations_contend_off_loop_and_keep_receipts(self) -> None:
+        from runtime.daemon import disk_sweeper, workspace_cleanup_scheduler
+        from runtime.orchestrator import producer_move
+        for disk in (False, True):
+            for phase in ('enter', 'exit'):
+                with self.subTest(disk=disk, phase=phase), tempfile.TemporaryDirectory() as temp:
+                    async with fixture(Path(temp) / 'org') as (org, _):
+                        queue = TaskQueue()
+                        queue.bind_loop(asyncio.get_running_loop())
+                        held, contender = threading.Event(), threading.Event()
+                        failures, holders = [], []
+                        acquire = org.db._lock.acquire
+                        native = producer_move.native_writer
+
+                        def publish() -> None:
+                            try:
+                                with org.db._lock:
+                                    held.set()
+                                    if not contender.wait(3):
+                                        raise AssertionError('reservation never contended')
+                                    queue.enqueue(org.slug, 'TASK-holder')
+                            except BaseException as exc:
+                                failures.append(exc)
+
+                        def start_holder() -> None:
+                            holder = threading.Thread(target=publish, name='cleanup-db-holder', daemon=True)
+                            holders.append(holder)
+                            holder.start()
+                            self.assertTrue(held.wait(3))
+
+                        def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                            if held.is_set() and threading.current_thread() not in holders:
+                                contender.set()
+                            return acquire(*args, **kwargs)
+
+                        @contextmanager
+                        def ordered_writer(*args: Any, **kwargs: Any):
+                            if phase == 'enter':
+                                start_holder()
+                            with native(*args, **kwargs) as disposition:
+                                try:
+                                    yield disposition
+                                finally:
+                                    if phase == 'exit':
+                                        start_holder()
+
+                        worker = AsyncMock(return_value=dict(outcome='incomplete', orgs=[]))
+                        with patch.object(producer_move, 'native_writer', new=ordered_writer), \
+                                patch.object(workspace_cleanup_scheduler, 'native_writer', new=ordered_writer, create=True), \
+                                patch.object(org.db._lock, 'acquire', side_effect=observed_acquire), \
+                                patch.object(disk_sweeper, '_scheduled_admission', return_value={'state': 'allowed'}), \
+                                patch.object(disk_sweeper, 'run_worker', new=worker):
+                            if disk:
+                                state = SimpleNamespace(orgs_snapshot=lambda: {org.slug: org})
+                                report = await disk_sweeper._run_deletion_worker(
+                                    state, Path(temp) / 'sweep.json', 'synthetic-date')
+                                self.assertEqual(report['outcome'], 'incomplete')
+                                worker.assert_awaited_once()
+                                self.assertEqual(list(worker.call_args.kwargs['native_writers']), [str(org.root)])
+                            else:
+                                result = await workspace_cleanup_scheduler.trigger_cleanup(
+                                    org, agent='synthetic-unassigned', enqueue=lambda *args: self.fail('unexpected enqueue'))
+                                self.assertIsNone(result)
+                            for holder in holders:
+                                await asyncio.to_thread(holder.join, 3)
+                                self.assertFalse(holder.is_alive())
+                            self.assertEqual(failures, [])
+                            self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                        publisher = 'disk_sweep' if disk else 'workspace_cleanup'
+                        rows = org.db.get_audit_logs_by_action('team_move_native_writer')
+                        self.assertEqual([row['payload']['state'] for row in rows
+                            if row['payload']['publisher'] == publisher], ['active', 'unknown' if disk else 'settled'])
+                        self.assertEqual(producer_move.owner_for(org.db).writers, {})
+
     async def test_job_registration_preserves_loop_heartbeat(self) -> None:
         # The admitted branch must also leave raw launch/callback installation
         # on its loop while its durable registration waits for the real DB.

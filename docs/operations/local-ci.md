@@ -5816,7 +5816,11 @@ and existing queue lifetime, with only provider execution replaced by a recorder
 normal admission launches once and canceled admission joins without launching.
 Policy-control cases exercise both HTTP v2 controls, selector/control receipt
 replay, and cancellation during native reservation entry with retained UNKNOWN
-audit evidence and no policy write. Host health is supplied
+audit evidence and no policy write. Cleanup reservation cases cover entry and
+exit for both workspace cleanup and disk sweep, requiring the holder's real
+publication and ACTIVE-to-SETTLED/UNKNOWN audit receipts. Only the destructive
+disk worker boundary is replaced; no deletion is authorized by these cases.
+Host health is supplied
 at its existing observation boundary;
 these cases do not certify real host cleanup readiness. Required checks stay
 lint and static only. General integration remains SKIPPED (THR-243); no retired Python

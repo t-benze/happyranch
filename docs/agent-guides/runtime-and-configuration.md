@@ -4570,7 +4570,10 @@ keeps loop registries on the loop and joins its timed native reads under the
 original 250ms allowance; snapshot drift remains unknown/BUSY. The sequential
 native-to-loop bridge refuses before scheduling when its caller owns Database._lock,
 including a caller-owned BEGIN IMMEDIATE writer; refusal cannot leave a late loop
-effect behind. The remaining signaling/authority-wrapper loop audit stays open
+effect behind. Workspace cleanup and disk sweep join native reservation entry
+and exit off-loop, preserving reservation order, writer IDs and uncertainty;
+multi-org disk reservations unwind in reverse order after their owned worker.
+The remaining signaling/authority-wrapper loop audit stays open
 in the draft fix; this does not claim every route is free of synchronous DB work.
 See [the finite model](../specs/formal/queue-publication/README.md).
 

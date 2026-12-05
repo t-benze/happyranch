@@ -93,7 +93,7 @@ Contract-relevant bounds (all documented in the workspace-cleanup behavior tests
 """
 from __future__ import annotations
 
-from runtime.orchestrator.producer_move import native_writer
+from runtime.orchestrator.producer_move import async_native_writer
 from runtime.orchestrator.team_move import DeferredTeamMove
 
 import asyncio
@@ -1198,7 +1198,7 @@ async def trigger_cleanup(
     Historical reports/associations stay unchanged. New trigger audits retain
     all six keys with ``report_thread_id`` null.
     """
-    with native_writer(org.db, publisher='workspace_cleanup', agents=(agent,)) as writer:
+    async with async_native_writer(org.db, publisher='workspace_cleanup', agents=(agent,)) as writer:
         if now_utc is None:
             now_utc = datetime.now(timezone.utc)
 
