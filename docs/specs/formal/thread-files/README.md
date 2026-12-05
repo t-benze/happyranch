@@ -2,8 +2,8 @@
 
 Status: bounded protocol model for the approved [large attachment
 contract](../../2026-12-04-large-thread-attachments.md). The P4 implementation is
-implemented through A3b in the synchronous domain service. HTTP/startup/tick
-wiring and P5 publication remain separate. This model is not executable
+implemented through A3b in the synchronous domain service, with B1 daemon
+lifecycle wiring. B2/B3 HTTP/connector and P5 publication remain separate. This model is not executable
 filesystem, caller-fence, crash-test or HTTP evidence.
 
 One operation has two chunks, one reservation, one possible attachment, and at
@@ -111,3 +111,26 @@ negative configs exit 12 with their intended invariants (depths 9, 7 and 8);
 unproven-unpin exit 12 violates `UnpinnedAtReady` at depth 18. Exact argv, exits
 and stream hashes: `dev_agent/output/TASK-20618/tlc-results.json` and `tlc-*.log`
 (task recall). No host/power-loss or unconditional liveness claim follows.
+
+
+B1 adds `DaemonLifecycle.tla`, a separate finite close/admission/recovery model.
+Five worker kinds abstract body, hash, recovery, inventory and tick custody.
+Removal refusal keeps admission open; Stop fences new work; Finish drains an
+existing worker; Close requires drain and returns slots before DB retirement.
+Recovery requires the original proof (abstracted as an immutable bit).
+`daemon-lifecycle.cfg` checks native DB custody, closed-slot return and proven
+recovery. Each of `daemon-close-before-drain.cfg`, `daemon-slot-leak.cfg`, and
+`daemon-invent-proof.cfg` removes its corresponding guard and must produce a
+counterexample. Use the same pinned TLC recipe with module `DaemonLifecycle`.
+This does not model Python scheduling, descriptors/lock acquisition, timers,
+two-org fairness, hash budgets, repeated attachments or filesystem durability;
+the standalone lifecycle script owns those concrete observations. No
+unconditional liveness or production/service-manager claim follows.
+
+B1 author TLC 2.19 / Java 21.0.13.1 (2026-12-05 Asia/Shanghai):
+`daemon-lifecycle` exit 0, 1,861 generated / 390 distinct, depth 10, queue empty;
+all three invariants held. The three negative configs each exit 12 with their
+intended native-DB, slot-return and proof counterexamples (depths 4, 3 and 3).
+Exact commands/exits and stream hashes are in
+`dev_agent/output/TASK-20628/tlc-results.json` (task recall). An initial invocation
+from the wrong directory exited 255 with no model loaded; it is not a pass.
