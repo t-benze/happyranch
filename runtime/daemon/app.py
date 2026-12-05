@@ -306,7 +306,7 @@ async def _lifespan(app: FastAPI):
         from runtime.daemon.dream_queue import dream_worker_loop
 
         for org in state.orgs_snapshot().values():
-            recover_running_dreams(org)
+            await asyncio.to_thread(recover_running_dreams, org)
 
         dream_worker_tasks = [
             asyncio.create_task(dream_worker_loop(state, state.settings))
