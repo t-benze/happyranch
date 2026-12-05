@@ -32,7 +32,7 @@
  *     it; leaving the page, the target or the org retires it. Contract:
  *     `docs/agent-guides/browser-attachment-delivery.md`.
  */
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Ban,
   CircleHelp,
@@ -341,7 +341,8 @@ function transferKeyOf(slug: string, threadId: string, attachment: ThreadAttachm
 /**
  * Page-level Download custody: the latest streamed Download per attachment.
  * It lives outside the viewer so closing (and reopening) the viewer neither
- * cancels nor forgets a Download; leaving the org retires them all.
+ * cancels nor forgets a Download; leaving the org retires them all. The org
+ * observer is {@link useAttachmentOrgOwner}, mounted by the org route layout.
  */
 const transfers = new Map<string, AttachmentDownload>();
 const transferListeners = new Set<() => void>();
@@ -366,6 +367,34 @@ function retireTransfersFor(org: string | null): void {
   attachmentTransport().retireAll();
   transfers.clear();
   for (const listener of transferListeners) listener();
+}
+
+/**
+ * The org-departure owner for large-file transfers (P9). Mounted once by the
+ * org-scoped route layout (`OrgLayout` in `routes.tsx`), which stays mounted
+ * across every page of an org and sees `/orgs/A/...` -> `/orgs/B/...` even
+ * when no viewer or Threads page is mounted. Leaving the org retires every
+ * Download (also one still preparing) and media address of this page.
+ * Closing the viewer or moving between pages of the same org changes nothing.
+ */
+export function useAttachmentOrgOwner(): void {
+  const routeOrg = useOrgSlugOptional();
+  // Layout effect: retire before the new org's page effects issue requests.
+  useLayoutEffect(() => retireTransfersFor(routeOrg), [routeOrg]);
+}
+
+/** A refusal reported by the transport, as the existing access states. */
+function transportRefusal(code: string | null): AccessFailure | null {
+  switch (code) {
+    case 'unauthorized':
+      return 'signIn';
+    case 'access_denied':
+      return 'denied';
+    case 'not_found':
+      return 'missing';
+    default:
+      return null;
+  }
 }
 
 const TRANSFER_ACTIVE = new Set<DownloadSnapshot['state']>(['preparing', 'started']);
@@ -401,16 +430,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 
 /** A refusal of the identity read shown as the existing access states (V-states). */
 function streamAccessFailure(error: AttachmentTransportError): AccessFailure | null {
-  switch (error.code) {
-    case 'unauthorized':
-      return 'signIn';
-    case 'access_denied':
-      return 'denied';
-    case 'not_found':
-      return 'missing';
-    default:
-      return error.status === 410 ? 'expired' : null;
-  }
+  return transportRefusal(error.code) ?? (error.status === 410 ? 'expired' : null);
 }
 
 /**
@@ -722,14 +742,23 @@ function StreamMediaPreview({
   video,
   mime,
   onFailure,
+  onRefused,
 }: {
   media: AttachmentMedia;
   video: boolean;
   mime: string;
   onFailure: (next: ViewState) => void;
+  /** A read was refused (sign-in, denied, missing): the parent ends the access generation. */
+  onRefused: (reason: AccessFailure) => void;
 }): JSX.Element {
   const { t } = useTranslation();
   const snapshot = useSyncExternalStore(media.subscribe, media.snapshot, media.snapshot);
+  const refusal = snapshot.state === 'error' ? transportRefusal(snapshot.error) : null;
+  useEffect(() => {
+    if (refusal) onRefused(refusal);
+    // onRefused is a fresh closure each render; only a new refusal matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refusal]);
   const element = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   const [failed, setFailed] = useState<StreamReason | null>(null);
   const resumeAt = useRef<number | null>(null);
@@ -743,7 +772,9 @@ function StreamMediaPreview({
       const read = media.snapshot();
       if (read.state === 'retired') return;
       if (read.state === 'error') {
-        setFailed(streamReasonOf(read.error));
+        const refused = transportRefusal(read.error);
+        if (refused) onRefused(refused);
+        else setFailed(streamReasonOf(read.error));
         return;
       }
       const code = target.error?.code;
@@ -816,7 +847,8 @@ function TransferStatus({
   onRetry,
 }: {
   download: AttachmentDownload;
-  onRetry: () => void;
+  /** Absent while access is refused: Download is disabled, so no retry button. */
+  onRetry?: () => void;
 }): JSX.Element | null {
   const { t, locale } = useTranslation();
   const snap = useSyncExternalStore(download.subscribe, download.snapshot, download.snapshot);
@@ -881,7 +913,7 @@ function TransferStatus({
           {t(K('transfer.cancel'))}
         </Button>
       )}
-      {(action === 'retry' || action === 'again') && (
+      {onRetry && (action === 'retry' || action === 'again') && (
         <Button variant="outline" size="sm" className="min-h-11 sm:min-h-0" onClick={onRetry}>
           <RotateCcw aria-hidden="true" />
           {t(K(action === 'retry' ? 'tryAgain' : 'transfer.downloadAgain'))}
@@ -922,9 +954,6 @@ export interface AttachmentViewerProps {
 }
 
 export function AttachmentViewer({ attachment, slug, threadId, sourceKey = '', onClose }: AttachmentViewerProps): JSX.Element {
-  // Leaving the org retires this page's large-file Downloads and media (P9).
-  const routeOrg = useOrgSlugOptional();
-  useEffect(() => retireTransfersFor(routeOrg), [routeOrg]);
   return (
     <Dialog open={attachment !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
       {attachment && (
@@ -970,6 +999,8 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   // renderer callbacks created for it are dropped once it has ended.
   const generation = useRef(0);
   const previewController = useRef<AbortController | null>(null);
+  /** The live generation's registered media address, retired by a refusal. */
+  const liveMedia = useRef<AttachmentMedia | null>(null);
   const [viewGeneration, setViewGeneration] = useState(0);
 
   /** Apply a preview/renderer outcome only if its generation is still live. */
@@ -998,7 +1029,10 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
         controller.signal,
         () => { if (generation.current === gen) setState({ kind: 'preparing' }); },
         (found) => { identity.current = found; granted(); },
-        (media) => { registered = media; },
+        (media) => {
+          registered = media;
+          if (generation.current === gen) liveMedia.current = media;
+        },
       )
       : loadPreview(slug, threadId, attachment, family, controller.signal, urls, granted, prefersReducedMotion());
     load.then(
@@ -1023,6 +1057,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
       urls.revokeAll();
       // Unmount, source change or Retry: the media address stops answering.
       (registered as AttachmentMedia | null)?.retire();
+      if (liveMedia.current === registered) liveMedia.current = null;
     };
   }, [slug, threadId, attachment, family, attempt, streamed, source]);
 
@@ -1036,6 +1071,9 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   const refuseAccess = (reason: AccessFailure) => {
     generation.current += 1;
     previewController.current?.abort();
+    // A registered media address stops answering at once (no further reads).
+    liveMedia.current?.retire();
+    liveMedia.current = null;
     setViewGeneration(generation.current);
     setDimensions(null);
     setState({ kind: 'access', reason });
@@ -1047,11 +1085,24 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
       // Large file: hand over from this click. The handle is page-owned, so
       // closing the viewer keeps the Download going.
       if (transferActive) return;
+      // The org this viewer was opened under has been left: never start for it.
+      if (transferOrg !== null && transferOrg !== slug) return;
+      const gen = generation.current;
       const known = identity.current;
-      setTransfer(transferKey, attachmentTransport().startDownload(source, {
+      const handle = attachmentTransport().startDownload(source, {
         filename: attachment.display_name,
         ...(known ? { identity: known } : {}),
-      }));
+      });
+      setTransfer(transferKey, handle);
+      // Like the small-file branch: a refusal for the generation the Download
+      // was launched in ends that generation (pending preview aborted, its
+      // late body dropped, media retired) and shows the access state. One
+      // superseded by Try again or a source change, or arriving after the
+      // viewer closed, is dropped; the page-owned Download keeps its own state.
+      void handle.done.then((final) => {
+        const reason = final.state === 'failed' || final.state === 'interrupted' ? transportRefusal(final.error) : null;
+        if (reason && mounted.current && generation.current === gen) refuseAccess(reason);
+      });
       return;
     }
     if (download === 'starting') return;
@@ -1247,6 +1298,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
             video={state.video}
             mime={state.mime}
             onFailure={(next) => settle(viewGeneration, next)}
+            onRefused={(reason) => { if (mounted.current && generation.current === viewGeneration) refuseAccess(reason); }}
           />
         </div>
       );
@@ -1353,7 +1405,10 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
               </Button>
             </DialogClose>
           </div>
-          {streamed && transfer && !access && <TransferStatus download={transfer} onRetry={onDownload} />}
+          {/* Under a refusal only the incomplete-file guidance stays (delete and download again). */}
+          {streamed && transfer && (!access || transferSnap?.state === 'interrupted') && (
+            <TransferStatus download={transfer} onRetry={access ? undefined : onDownload} />
+          )}
           {!streamed && (download === 'started' || download === 'failed' || download === 'starting') && !access && (
             <p className={`text-caption mt-2 ${download === 'failed' ? 'text-danger' : 'text-text-secondary'}`}>
               {download === 'starting' ? t(K('dlStarting')) : download === 'started' ? t(K('dlStarted')) : t(K('dlFailed'))}

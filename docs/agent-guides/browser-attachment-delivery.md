@@ -37,7 +37,8 @@ completely and checks 206, exact `Content-Range`, length and the strong ETag bef
 byte on. The request is then over, so a paused player or a paused browser download holds none of
 the daemon's four read slots, and at most one slice waits in the worker. One slice is in flight
 per registration. A 429 is retried six times over about 20 seconds; a 401 gets one fresh bearer.
-Nothing else is retried. A slice that closes early ends the body with an error, never an end of file.
+Nothing else is retried by the transport. On top of that, the P9 viewer retries a busy media
+identity read twice more itself (after 2 s, then 4 s) and then shows Try again. A slice that closes early ends the body with an error, never an end of file.
 
 ## Download
 
@@ -109,7 +110,21 @@ imports only `attachmentTransport.ts`.
   (2 s, 4 s) after the transport's own 429 retries, then shows Try again.
 - **Download.** `startDownload()` runs in the click. The handle is kept in a page-level store
   keyed by org, thread and attachment, outside the viewer, so closing or reopening the viewer
-  keeps and shows it. Switching org calls `retireAll()`. Copy by state:
+  keeps and shows it. Closing the viewer or moving between pages of the same org keeps it.
+- **Leaving the org.** `useAttachmentOrgOwner()` (exported by the viewer) is mounted by the
+  org-scoped route layout (`OrgLayout` in `web/src/routes.tsx`), which stays mounted across every
+  page of an org. When the route org changes it calls `retireAll()`, so the previous org's
+  Downloads (also one still preparing, which then never registers or navigates) and media
+  addresses stop even when no viewer or Threads page is mounted. A viewer opened under the old org
+  never starts a new Download.
+- **Refusals.** A streamed Download or a registered media read refused with `unauthorized`,
+  `access_denied` or `not_found`, in the access generation it was launched in, ends that
+  generation like a Phase 1 refusal: the pending preview is aborted and its late body dropped,
+  the media address is retired, and the viewer shows the existing access state with Download
+  disabled. An `interrupted` Download keeps its delete-and-download-again guidance. A refusal
+  superseded by Retry or a source change, or arriving after the viewer closed, is dropped.
+
+Download copy by state:
 
 | State | Viewer copy |
 | --- | --- |

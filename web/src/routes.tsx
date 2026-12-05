@@ -54,6 +54,7 @@ import { isDesktopShell } from '@/features/desktop-dialogs/desktopShell';
 import { DesktopHeader } from '@/features/desktop-dialogs/DesktopHeader';
 import { OwnerGateProvider } from '@/shared/owners';
 import { ThreadsPage } from '@/features/threads/ThreadsPage';
+import { useAttachmentOrgOwner } from '@/features/threads/AttachmentViewer';
 import { TodosPage } from '@/features/todos/TodosPage';
 import { PROTOTYPES_DISABLED, prototypeRoutes } from '@/prototypes';
 import { features } from '@/config/features';
@@ -113,9 +114,18 @@ function AppShellErrorBoundary({
   );
 }
 
+/** Org-scoped page owner: stays mounted across every page of an org. */
+function OrgTransferOwner(): null {
+  // THR-413 P9: leaving the org retires the previous org's large-file
+  // Downloads (also preparing ones) and media, even with no viewer mounted.
+  useAttachmentOrgOwner();
+  return null;
+}
+
 function OrgLayout(): JSX.Element {
   return (
     <OrgProvider>
+      <OrgTransferOwner />
       <Outlet />
     </OrgProvider>
   );
