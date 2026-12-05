@@ -101,9 +101,8 @@ H.264/AAC and subtitle tracks are unsupported and must offer Download. Small
 VBR MP3 and VP9/Opus tail-moov fixtures additionally passed the real Main and
 connector controls, 10/50/90% paused seeks, end/replay and retirement. Tail-moov
 video showed changed frames. The focused GTK MP4 case uses a real encoder and
-two-second interleave, plus a delayed test-side upstream. These receipts do not
-qualify large per-format seeks, paused-minute/stall memory or 30+30 cleanup
-cycles; those remain acceptance work until their exact-head receipts say otherwise.
+two-second interleave, plus a delayed test-side upstream. These small fixtures
+do not qualify large per-format seeks or video decoder/raw-frame memory.
 
 Application buffers are capped at 8MiB with 64KiB reader slices, exact decoder
 pulls up to 2MiB, one process-wide player (retiring included), bounded appsrc and
@@ -118,18 +117,30 @@ seek-data may reposition it again. The existing GTK controls case holds a real
 read, requests a newer seek and verifies the replacement offset arrives before
 the old response is released; completing it preserves paused intent.
 
-TASK-20622 records the six-format real-connector matrix and PCM WAV memory at
-10MB/100MB/1,000,000,000 bytes, including a paused minute and a stalled sink.
-Those receipts include request offsets/bytes, 100ms process-tree samples and
-separate application-buffer counts. They qualify their recorded source head
-only. A later held-read seek fix requires fresh touched acceptance and local CI;
-the open PR and task handoff distinguish completed receipts from pending jobs.
-The three existing lifecycle/remote-runtime/window suite failures remain
-failures. A long same-process retirement probe additionally aborted after many
-window recreations; fresh-state isolation and fatal-stack diagnostics are
-recorded separately and must not erase that failed receipt. Large video
-raw-frame/decoder memory, physical HiDPI/input and reference-machine interaction
-remain unqualified; no shipping gate is enabled by these scoped measurements.
+TASK-20622 JOB-11037–11041 qualify runtime head
+`3bb76cb646e9c777003893faaf8bba8d2faeb917`, including the held-read seek fix.
+The six-format real-Main/connector matrix, local/connector sequences and faults,
+48 local plus 42 remote retirement state/cause cases, and 30 normal plus 30
+interrupted cycles per path completed successfully. PCM WAV memory at
+10MB/100MB/1,000,000,000 bytes includes a paused minute and a stalled sink:
+zero subsequent reads in either steady state, 2,428,928 counted application
+bytes, median sample intervals 100.1–100.4ms and p95 106.4–106.8ms. App/children/
+connector RSS peaks were 405–443MiB, PSS 191–216MiB, without file-size growth.
+The separate Broadway display/frontend processes are excluded from those
+process trees; STEP 0 above records their cost. Request offsets and bytes,
+source/runtime identities, commands and exits remain in the task output.
+
+Cycles returned every read/player slot and removed the widgets and attachment
+Python workers. After five seconds settling, process fd/thread counts were
+37/27 versus 29/18 at baseline on both paths; settled PSS increased about
+4.4–4.6MiB. These counts do not establish a leak-free native resource inventory.
+The final long same-process 48-case retirement diagnostic passed, but the
+earlier abort after 40 cases remains unexplained and its failed receipt is
+retained. The existing lifecycle/remote-runtime/window suite failures also
+remain failures. Large video raw-frame/decoder memory, physical HiDPI/input
+and reference-machine interaction remain unqualified. The PR and task handoff
+list all remaining acceptance gaps; no shipping gate is enabled by these
+scoped measurements.
 
 The bounded lifecycle model is kept beside the helper to honor this slice's
 explicit packaging/two-doc scope: `packaging/linux/desktop/AttachmentMedia.tla`

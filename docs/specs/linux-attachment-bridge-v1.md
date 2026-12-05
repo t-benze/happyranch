@@ -326,9 +326,10 @@ the obsolete reader before installing the next pinned reader; an epoch drops
 late read completions before another request or push. Retired state delivery
 is cancelled, and old timers cannot render or emit for a replacement player.
 
-This capability remains gated pending the full real-connector, per-format,
-retirement/fault, memory and cycle qualification. See the release handbook for
-executed evidence versus remaining acceptance and the reserved package change.
+This capability remains gated. The release handbook distinguishes the executed
+real-connector format, retirement/fault, PCM memory and cycle cases from remaining
+acceptance, including native resource attribution, large video decoder memory,
+physical input/scale qualification and the reserved package change.
 
 ## Header contract gap
 
