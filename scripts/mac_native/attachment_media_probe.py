@@ -130,7 +130,7 @@ def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: in
     def harness_failure(case: dict[str, Any]) -> bool:
         return (case.get('playErrorName') == 'NotAllowedError' or case.get('errorName') == 'NotAllowedError'
                 or case.get('seekPlayErrorName') == 'NotAllowedError'
-                or case.get('play') is not True and (case.get('visibilityState') == 'hidden'
+                or (case.get('status') != 'PASS' or case.get('play') is not True) and (case.get('visibilityState') == 'hidden'
                     or case.get('windowVisible') is False or case.get('windowOcclusionVisible') is False))
     controls = {codec: cases.get(codec + ':control', {}).get('status') == 'PASS'
                 and not harness_failure(cases[codec + ':control']) for codec in ('wav', 'mp3', 'h264-aac')}

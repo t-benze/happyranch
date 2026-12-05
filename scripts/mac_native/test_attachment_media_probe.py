@@ -109,7 +109,7 @@ console.log(JSON.stringify(rows));
         events, samples = evidence()
         for row in events:
             if row.get('event') == 'case':
-                row.update(play=True, visibilityState='hidden', windowOcclusionVisible=False)
+                row.update(play=True, visibilityState='hidden', windowVisible=False, windowOcclusionVisible=False)
         self.assertEqual(assess(events, samples, 0)['status'], 'PASS')
         for row in events:
             if row.get('event') == 'case' and row.get('phase') == 'wav:large-b.wav':
@@ -118,6 +118,37 @@ console.log(JSON.stringify(rows));
         self.assertEqual(result['status'], 'INCONCLUSIVE')
         self.assertEqual(result['decision'], 'undecided')
         self.assertEqual(result['qualified_negatives'], [])
+
+        # Earlier playback survives a subsequent seek failure in the producer.
+        # Even an observed over-budget scan cannot qualify a hidden-page failure.
+        for visibility in ({'visibilityState': 'hidden'}, {'windowVisible': False},
+                           {'windowOcclusionVisible': False}):
+            with self.subTest(visibility=visibility):
+                events, samples = evidence()
+                phase = 'wav:large-b.wav'
+                start = next(i for i, row in enumerate(events)
+                             if row.get('phase') == phase and row.get('event') == 'intent')
+                end = next(i for i in range(start + 1, len(events))
+                           if events[i].get('phase') == phase and events[i].get('event') == 'case')
+                rows = [events[start]]
+                unit, total = 2 * 1024 * 1024, 160 * 1024 * 1024
+                for number in range(5):
+                    fields = dict(phase=phase, seek=1, offset=number * unit,
+                                  end=(number + 1) * unit - 1, total=total)
+                    rows += [dict(fields, event='request', requestedEnd=total - 1),
+                             dict(fields, event='slice'), dict(fields, event='served', bytes=unit)]
+                events[start:end] = rows
+                case = next(row for row in events if row.get('phase') == phase and row.get('event') == 'case')
+                case.update(status='FAIL', stage='seek90', play=True, seek=0, paused=True,
+                            playStartTime=0, playEndTime=1.1, playPromise='resolved',
+                            errorName='TimeoutError', errorMessage='deadline at seek90', **visibility)
+                result = assess(events, samples, 0)
+                self.assertTrue(all(result['controls'].values()))
+                self.assertEqual(result['status'], 'INCONCLUSIVE')
+                self.assertEqual(result['result'], 'HOST_OR_HARNESS_CANNOT_PLAY_MEDIA')
+                self.assertEqual(result['decision'], 'undecided')
+                self.assertEqual(result['qualified_negatives'], [])
+                self.assertIn(phase, result['host_or_harness_failures'])
 
     def test_fetch_after_reached_is_counted_only_until_first_target_fetch(self) -> None:
         total, unit = 160 * 1024 * 1024, 2 * 1024 * 1024
