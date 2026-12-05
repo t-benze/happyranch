@@ -1,8 +1,9 @@
 """Scoped sequential integrity primitives, never current authority.
 
-Task projections keep THR-404 Option B's pinned settings contract. Explicit
-write roots additionally authenticate the full selected settings chains; writer
-wiring and retained-family certification belong to their respective owners.
+Task projections keep THR-404 Option B's pinned settings contract. Complete
+write roots retain source closure and full settings chains. Explicit run writes
+on the recognized pending layout use the common cancellation read set only
+after both operational compatibility questions select it.
 """
 from __future__ import annotations
 
@@ -112,7 +113,8 @@ def _graph(conn: sqlite3.Connection, metadata: dict, task_id: str | None, budget
         if before == (len(run_ids), len(sources), len(waits)):
             break
     _require(runs.keys() == run_ids, 'orphan_history')
-    data = {table: [] for table in sequential_tables(2 if 'workflow_seq_source_wait_sets' in metadata else 1)}
+    data = {table: [] for table in sequential_tables(2 if 'workflow_seq_source_wait_sets' in metadata else 1,
+                                                  pending='workflow_seq_pending' in metadata)}
     data['workflow_seq_runs'] = list(runs.values())
     data['workflow_seq_schema_versions'] = read('workflow_seq_schema_versions', '1', ())
     if not runs and not waits:
@@ -176,6 +178,7 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
     results = {value for rows in data.values() for row in rows for key, value in row.items()
                if key.endswith('result_id') and value is not None}
     generic_runs = {row['id'] for row in data['workflow_seq_runs'] if row.get('engine_version', 1) == 2}
+    terminal_visits = set()
     for row in data['workflow_seq_evidence']:
         budget.step()
         if row['run_id'] not in generic_runs or row['kind'] not in ('terminal', 'outer'):
@@ -184,6 +187,8 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
         # callbacks can be trusted before any scalar result_id is populated.
         # Source-outer IDs are also retained (and already match the run column).
         proof = _decode(_hashed(row['evidence_bytes'], row['evidence_digest']), budget)
+        if row['kind'] == 'terminal':
+            terminal_visits.add(row['visit_id'])
         for reference in (proof, proof.get('callback')):
             if reference is not None and reference.get('result_id') is not None:
                 results.add(reference['result_id'])
@@ -213,6 +218,11 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
         budget.consumed += legacy.consumed - opening[0]
         budget.accepted_rows += legacy.accepted_rows - opening[1]
         budget.traversed += legacy.traversed - opening[2]
+    # Observe the narrower ledger without changing or replenishing it. PR2's
+    # allowance leaves covered-cancel room in this cumulative native read too.
+    pending_callback = any(visit['state'] in ('queued', 'running') and visit['id'] not in terminal_visits
+        for visit in data['workflow_seq_visits'])
+    budget._native_usage = (legacy.consumed, legacy.traversed, legacy.accepted_rows, len(selected), pending_callback)
     # Apply C's original cumulative ceilings after charging retained work.
     from runtime.workflows.coding_authority_history import _CALL_ROW_LIMIT
     from runtime.workflows._read_exhaustion import check
@@ -225,8 +235,9 @@ def _native_metadata(conn: sqlite3.Connection, data: dict[str, list[dict]], budg
 def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]], *,
             expected_org_slug: str, budget: _ReadBudget, schema_budget: _ReadBudget,
             full_settings: bool = False,
+            run_batch: dict | None = None,
             retained_budget: _Budget | None = None) -> dict:
-    """Full selected replay shared with the original task projection."""
+    """Unchanged run replay, with separate batch/session validation owners."""
     _data_types(data, budget)
     for table, rows in data.items():
         _foreign_keys(conn, table, rows, budget, schema_budget=schema_budget)
@@ -242,8 +253,9 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
     if runs:
         native_tasks = {row['source_task_id'] for row in runs.values()} | {
             row['carrier_task_id'] for row in runs.values()} | {row['task_id'] for row in visits.values()}
-        predicate, args = _in('owner_id', set(runs) | set(visits) | {
-            row['id'] for row in data.get('workflow_seq_source_wait_sets', [])})
+        predicate, args = (_in('task_id', native_tasks) if run_batch is not None else
+            _in('owner_id', set(runs) | set(visits) | {
+                row['id'] for row in data.get('workflow_seq_source_wait_sets', [])}))
         marks = _read_selected(conn, metadata, 'workflow_task_ownership', budget,
             'version IN (2,3) AND (' + predicate + ')', args)
         _require(all(row['task_id'] in native_tasks for row in marks), 'ownership_relation_conflict')
@@ -255,7 +267,7 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
         if run.get('engine_version', 1) == 2:
             _generic_admission_history(conn, org_slug=expected_org_slug, run=run,
                 compiled=definitions[run['definition_id']], settings=setting, snapshot=snapshots[setting['id']],
-                data=data, budget=budget)
+                data=data, budget=budget, targeted_ownership=run_batch is not None)
         else:
             rv = [row for row in visits.values() if row['run_id'] == run['id']]
             re = [row for row in events.values() if row['run_id'] == run['id']]
@@ -269,13 +281,25 @@ def _replay(conn: sqlite3.Connection, metadata: dict, data: dict[str, list[dict]
         for table in ('workflow_seq_assignments', 'workflow_seq_controls', 'workflow_seq_node_counters'):
             _require(all(row['run_id'] in runs and runs[row['run_id']]['engine_version'] == 2
                          for row in data[table]), 'control_owner_conflict')
-        from runtime.workflows.sequential_initiator import validate_initiator_history
-        validate_initiator_history(conn, data, runs, visits, events, definitions, budget, expected_org_slug)
+        from runtime.workflows.sequential_initiator import (
+            validate_batch_history, validate_initiator_history, validate_run_inbox, validate_run_pending,
+        )
+        if run_batch is None:
+            validate_initiator_history(conn, data, runs, visits, events, definitions, budget, expected_org_slug)
+        else:
+            validate_batch_history(conn, run_batch,
+                {row['id']: row for row in run_batch['workflow_seq_runs']}, budget, expected_org_slug,
+                targeted=True)
+            validate_run_inbox(data, runs, visits, events, definitions, budget)
+            validate_run_pending(conn, data, budget)
     _auxiliary(conn, data, runs, visits, events, budget, definitions)
     validate_sequential_ownership(conn, org_slug=expected_org_slug, budget=budget,
         runs={key: row for key, row in runs.items() if row.get('engine_version', 1) == 1},
         visits={key: row for key, row in visits.items() if row.get('engine_version', 1) == 1})
-    _native_metadata(conn, data, budget, schema_budget=schema_budget, retained_budget=retained_budget)
+    native = data if run_batch is None else dict(data,
+        workflow_seq_runs=run_batch['workflow_seq_runs'],
+        workflow_seq_source_memberships=run_batch['workflow_seq_source_memberships'])
+    _native_metadata(conn, native, budget, schema_budget=schema_budget, retained_budget=retained_budget)
     return definitions
 
 
@@ -327,6 +351,7 @@ class ScopedSequentialHistory:
     data: dict[str, list[dict]]
     metadata: dict
     budget: _ReadBudget
+    run_owned: bool = False
 
 
 def _roots(values: frozenset[str], budget: _ReadBudget) -> frozenset[str]:
@@ -365,12 +390,15 @@ def _settings_chain(conn: sqlite3.Connection, metadata: dict, data: dict[str, li
 def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, deadline: float,
                        run_ids: frozenset[str] = frozenset(), source_ids: frozenset[str] = frozenset(),
                        definition_ids: frozenset[str] = frozenset(), settings_ids: frozenset[str] = frozenset(),
+                       run_write: bool = False,
                        retained_budget: _Budget | None = None) -> ScopedSequentialHistory:
-    """Full replay of explicit run/source closure and complete settings chains.
+    """Replay explicit roots, selecting run-owned scope only when requested.
 
     The caller owns the existing transaction, locks and absolute deadline. This
     acquires none, commits nothing, and performs no current-authority checks.
-    A settings/definition-only root may select zero runs. H is applied separately
+    Complete callers keep source closure/settings chains. Eligible run writes
+    use cancellation_read_set and pinned settings/receipts; a preflight selects
+    its prospective pins without older source runs. H is applied separately
     at the caller's original capacity seam, using the returned ledger.
     """
     _require(conn.in_transaction, 'task_history_requires_snapshot')
@@ -386,22 +414,30 @@ def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
     with _sql_budget(conn, observed):
         _native_contract(conn, observed)
     with _sql_budget(conn, budget):
+        from runtime.workflows.sequential_run_read_set import cancellation_read_set, use_run_read_set
+        narrow = run_write and use_run_read_set(conn, layout.pending, budget)
         for source in source_ids:
-            read_sequential_owner(conn, task_id=source, org_slug=expected_org_slug)
-        data = _graph(conn, metadata, None, budget, run_roots=run_ids, source_roots=source_ids)
+            read_sequential_owner(conn, task_id=source, org_slug=expected_org_slug, targeted=narrow)
+        if narrow:
+            data, batch = cancellation_read_set(conn, metadata, budget,
+                run_ids=run_ids, definition_ids=definition_ids, settings_ids=settings_ids)
+        else:
+            data = _graph(conn, metadata, None, budget, run_roots=run_ids, source_roots=source_ids)
         _require([tuple(row.values()) for row in data['workflow_seq_schema_versions']] == [(layout.schema_version,)],
                  'schema_marker_invalid')
         _require(data['workflow_seq_runs'] or not data.get('workflow_seq_source_wait_sets'),
                  'initiator_membership_missing')
-        _settings_chain(conn, metadata, data, org_slug=expected_org_slug,
-                        definition_ids=definition_ids, settings_ids=settings_ids, budget=budget)
+        if not narrow:
+            _settings_chain(conn, metadata, data, org_slug=expected_org_slug,
+                            definition_ids=definition_ids, settings_ids=settings_ids, budget=budget)
         definitions = _replay(conn, metadata, data, expected_org_slug=expected_org_slug,
                              budget=budget, schema_budget=observed,
-                             full_settings=True, retained_budget=retained_budget)
+                             full_settings=not narrow, run_batch=batch if narrow else None,
+                             retained_budget=retained_budget)
     budget.check()
     history = SequentialHistory(layout, 'storage readable', tuple(sorted(definitions)),
                                 tuple(sorted(row['id'] for row in data['workflow_seq_runs'])))
-    return ScopedSequentialHistory(history, data, metadata, budget)
+    return ScopedSequentialHistory(history, data, metadata, budget, narrow)
 
 
 def read_cancellation_headroom(conn: sqlite3.Connection, *, expected_org_slug: str,

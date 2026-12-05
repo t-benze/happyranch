@@ -22,6 +22,157 @@ the old fresh-install/reopen API is removed. Their SQL shape and stored workflow
 input bytes are unchanged. Fresh-org tests use the current creator, and reopened
 knowledge fixtures use the complete read-only validator.
 
+## PR 2 workflow baseline measurements
+
+The existing private schema venue accepts
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-baseline=meters`
+for the nested/reset meter observer check, `--pr2-baseline=smoke` for one healthy
+input across fourteen operations/readers, `--pr2-baseline=matrix` for the
+three-size dimensional measurements, and `--pr2-baseline=cap` for the unchanged
+fourth-unfinished-run refusal. The matrix finishes historical runs through the
+real writers before starting more; native callbacks and closure observations
+remain synthetic. It does not start a provider or daemon.
+
+`--pr2-baseline=notifications` measures real delivery/default consumption and
+done checks while finishing runs one at a time until the original writer
+refuses (or 100 finish). It also checks a two-run page, default whole-page
+consumption and unacknowledged redelivery to later synthetic current sessions.
+The separate 100 / 1,000 / 10,000 / 100,000 notification probes are **QUERY
+ONLY**: bulk rows satisfy canonical SQL checks, primary/unique keys and foreign
+keys, but their run histories and receipts are not replay-certified. No writer,
+startup or whole-history validator is called on those bulk rows. Their results
+measure the current delivery-candidate and done-pending queries, not the full
+operation. `--pr2-baseline=notifications-smoke` checks the same preparation at
+100 rows and up to three real completed runs. Full-source operations at larger
+sizes remain refused or unmeasured, as reported. No product gate is disabled.
+
+`settlement_candidate_page` is the original settlement discovery page;
+`publication_rediscovery` measures the actual continuation rediscovery call,
+including wake validation. They are separate readers. The fourth-run case also
+measures both readers with one, two and three Held runs and no publishable visit.
+
+These selectors report the operation's own bytes, work, rows and charged SQL
+steps across every observed ledger, including nested or reset meters. SQL totals
+include cancellation reservations and the original progress handler's 1,000-step
+ticks; they are not an independent exact count of executed VM instructions.
+Aggregated totals can exceed one ledger's ceiling. Inputs use fresh private
+orgs per dimension/size and fixture-warm connections, with database restoration
+between operations. Wall time is descriptive. The measurement selectors do not
+assert flat cost yet; refusals and input-preparation failures are labelled.
+An optional absolute `WORKFLOW_BASELINE_OUTPUT` ending in `.gz` saves the full
+meter records compressed while writing. Use a durable job for the full matrix.
+The baseline notification selector covers query measurements. The separate
+`acceptance-notifications` selector below exercises full operations using real
+writer histories; query-only measurements never substitute for that result.
+
+The per-run core adds `--pr2-run=damage`: a real native cancel fence accepts a
+healthy run beside a damaged earlier source run; own-run damage and the classic
+layout still refuse with the original cause and no committed effects. Complete
+history remains the damage oracle. `--pr2-run=flat-source` measures start,
+advance, hold/retry, single-run cancel, done-check and source settlement at the
+original0/1/3 earlier-batch sizes;
+`--pr2-run=flat` extends those operations across all seven baseline dimensions.
+Both reuse the original nested/reset meter observer. They require exact bytes,
+work and rows outside the deliberately linear ancestor dimension, with at most
+10,000 charged SQL steps' spread for nested 1,000-step tick rounding and index
+depth. `source-forty` below separately covers40 finished/consumed source runs;
+the full dimensional selection uses a job.
+`--pr2-run=damage-core` adds 86 own/other/classic cases across admission pins,
+hash/sequence/projection, native closure, outputs, recovery, batch, ownership and
+pending custody. Each refused native cancel preserves the complete storage
+snapshot; each eligible other-run case commits cancellation. Flat fixtures hold
+the owned Save receipt shape and callback INTEGER width constant while the
+original historical dimensions grow; raw earlier failed measurements remain
+separate evidence.
+
+`--pr2-run=choice` traces the two compatibility questions across real run
+validators and cancel, checks a new transaction acquires them again, compares
+classic/engine-1/retained fallback data and costs, and propagates a denied
+question. Its paired cost connections disable prepared-statement caching so
+cumulative VM tick phases match; product meters and nested accounting remain
+unchanged. `--pr2-run=mixed-pins` requires a healthy two-definition original
+batch to admit atomically, retaining native metadata and all original batch pin checks.
+`--pr2-run=mixed-lifecycle` extends it with each run's advance/hold/retry/cancel
+and same-batch versus other-batch definition/settings/receipt damage.
+`--pr2-run=batch-width` records fixed-width costs at one and eight distinct pins.
+Eight unfinished runs still refuse the unchanged reservation on main and this
+branch; a successful eight-run cancellation is deferred until PR3's cap change.
+
+`--pr2-run=source-forty` finishes and consumes40 real runs through the existing
+private writers, then compares start, advance, native cancellation, source
+settlement, delivery and consumption at 1/40. Bytes/work/rows must match exactly;
+the same 10k SQL tolerance remains. The classic layout still refuses at its
+original finite ceiling; that is a separate negative compatibility result.
+`--pr2-run=source-pages` covers a full 32-run delivered page, partial/default
+consumption, exact receipt replay, complete consumed-set damage, owned
+notification/event/definition damage, and a source-specific pending-integrity
+log event while another source continues. These reuse the private schema venue,
+not a new execution venue; no production test seam or cap change.
+
+PR2 shared native journal selectors in the same private schema venue are
+`--pr2-run=journal-once` (also an unchanged-main failing control),
+`journal-fresh`, `journal-fitting`, `journal-exhausted` and `journal-unknown`
+with the same `--pr2-run=` prefix. They observe unchanged product meters,
+native control-row creation/Save/update invalidation, fresh session and entry
+checks, a served fitting cancel through the 1 MiB journal maximum, genuine
+run-history exhaustion demonstrated by the acquisition counters before the
+route, original clean-close retry, and three unchanged unknown retry/sweep
+cycles. Native preparations and real workflow writers use synthetic private
+orgs and closure inputs; no provider/systemd launch occurs. Rollback probes
+abort only after a fitting real fence; they never inject exhaustion. Finished
+carrier repeat keeps unchanged main's409 and exact storage. Source questions
+and the history allowance use their separate selectors below. Run the
+complete final selector union and local CI through the durable jobs contract.
+
+The existing `--pr2-layout=plans` keeper also captures the actual bounded
+cancellation-headroom cursor and checks its `workflow_seq_headroom_runs` index.
+It measures identical query answers and VM/byte counts across 100, 1,000 and
+10,000 query-only finished rows. This is query evidence; the real-writer
+`--pr2-run=acceptance-notifications` case owns the 100,000 notification operations.
+
+`--pr2-layout=plans` also inspects SQLite's actual event INSERT program: the
+run-to-last-event and visit-to-predecessor-event foreign keys must use their
+new-layout indexes without scanning earlier runs or visits. The case compiles
+both ordinary and deferred-foreign-key modes, matching the real admission writer.
+The complete real-writer notification selector below checks the operations at scale; the plan alone is not that acceptance result.
+
+The same venue supports `--pr2-run=allowance-interrupt`: it interrupts the real
+candidate event INSERT through the existing SQL and deadline guards and checks
+that the original exception, whole rollback and later fitting acceptance survive.
+`--pr2-run=allowance-history3` checks a short history before the full durable-job
+`--pr2-run=allowance-history` measurement. The latter uses legal authored limits
+up to64 visits, includes retry/rebrief recovery, and measures hold and covered
+Held/Running cancellation deltas at3,6,16 and the largest reachable prefix. An
+unchanged meter may end the history earlier; that is recorded explicitly.
+`--pr2-run=allowance-visits-2k`, `allowance-visits-20k`, `allowance-visits-200k`
+and `allowance-visits-max` record the D27 visit boundary with one unfinished run;
+`allowance-visits-2k-three` and `allowance-visits-20k-three` retain three unfinished
+runs. These are measurements with the product constants, not threshold tuning
+or a claim of flat cost. They reuse the private schema fixture and synthetic
+native closure inputs; no provider or host launch is involved.
+
+The same venue supports `--pr2-run=acceptance-unfinished`: all six operations
+at1/2/3 unfinished org runs, with independent sources. It forwards every original
+cancellation-headroom acquisition and reservation, reporting those costs and
+the remaining counters separately. Fresh SQLite connections disable prepared
+statement caching, as in the paired compatibility measurement, so seed cache
+warmth cannot masquerade as SQL growth. Only the original org-wide reservation
+and its inputs grow. `--pr2-run=acceptance-ordinary` varies unrelated ordinary
+tasks, results and audits independently at0/50/500 using the same six-operation
+flat-cost keeper.
+
+`--pr2-run=acceptance-notifications-smoke` uses real start/finish/delivery/receipt
+writers for100 notifications. `--pr2-run=acceptance-notifications` continues
+through100/1000/10000/100000 and must run as a durable job. It retains three old
+unconsumed notifications while consuming later ones, then measures actual
+delivery, default mixed-run page consumption and done checks at every size,
+including the all-consumed state. No cloned history or query-only corpus enters
+these operations. The fixture's current-session observations stay synthetic;
+`NativeTerminalSettlementTests.test_finished_notification_reaches_three_original_source_sessions`
+separately drives genuine private TaskInvocation admission, callback and original
+close for three later source sessions through the established fake backend.
+Neither venue launches a provider, daemon or real systemd operation.
+
 ## Focused attachment readers (THR-413 P1)
 
 ```bash
@@ -465,6 +616,14 @@ It starts no task executor, serving daemon or retired unit/integration suite.
 uv run --frozen python -B -m unittest scripts.test_thread_startup_release.NativeTerminalSettlementTests -v
 ```
 
+The proof-cost keeper compares statements, expanded SQL bytes and stored proof
+bytes at 1 and 8 visits, 1 and 3 admitted runs, and 1 and 256 genuine journal
+entries. Separate cases isolate sibling count and journal occupancy. Its
+reachable-history comparison uses 1 and 24 visits with ordinary result IDs of
+equal decimal width; real closed failures and later source callbacks create
+every retry. Unrelated ordinary result writers establish that fixed width,
+without creating workflow history or proofs or changing any product limit.
+
 The focused `scripts/test_task_cancel.py` keepers drive all four Founder
 reconciliation catches with journal, other-read and unlisted failures, retaining
 the real malformed-definition and storage-corruption cases. They assert the
@@ -508,6 +667,14 @@ positive outer proof. A genuine conflicting repeat keeps its first terminal row.
 Exact outer repeats after real Held/Finished transitions quietly preserve every
 snapshot row and the journal. These tests use genuine invocations and write no
 proofs by hand.
+
+The exhausted shared-journal keeper accepts two real document outputs (1,048,576
+and 800,000 bytes) before three original closed launch failures. It then prepares
+ordinary sibling sessions through their native writer. The independent replay
+and terminal-source fence probes record actual acquisition charges, preserve the
+original terminal/outer proofs on refusal, and finish exactly once after the
+original siblings close. Product meters and journal limits stay unchanged.
+
 The selection also checks terminal-before-diagnostic and independently committed
 terminal/outer evidence when the later fence or definition read is faulted, plus
 same-byte repeat and conflicting-byte rollback through the genuine invocation.
@@ -1569,6 +1736,47 @@ comparison; its successful capacity gate moves to I2. All caps/checks remain.
 
 ### S9 reader parity keepers
 
+Pending-layout checks use the existing private schema venue on Python3.14:
+
+```bash
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=compatibility
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=triggers
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=rollback
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=corruption
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=readers
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=plans
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=metadata-limit
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-classic --pr2-layout=metadata-limit
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=migration
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-classic --fresh-catalog=registration
+```
+
+`--pr2-classic` selects the frozen pre-pending creation input for the same
+existing selector; it changes no production reader. Canonical fresh assertions
+compare the corresponding complete independent reference, and snapshots retain
+all typed cells with the pending composite key in place of its nonexistent
+rowid. Compatibility compares genuine old/new business answers and retained
+operational refusals, with no automatic upgrade. Corruption checks missing/extra/
+altered objects and both key differences, including one missing plus one extra
+key at equal counts. Plans record exact VM steps and projected bytes at several
+sizes, positive and empty compatibility answers and sparse/empty pending answers
+through 100,000 notifications. Bulk rows are SQL-valid query inputs only, never
+passed to replay, operations or load. They do not prove flat operation cost.
+`metadata-limit` asserts 32 real batches finish and are consumed without hidden
+metadata exhaustion on the eligible run reader. The classic input retains the
+baseline's separate finished-history refusal with the original failed allowance
+and callers. Neither input changes a gate or declares its observed run count a
+product contract.
+`migration` invokes the real operator script on private synthetic copies: empty,
+three-source consumed/unconsumed/mixed real-writer history, retained preservation,
+equal-count missing/extra keys, interruption rollback, zero-write check/rerun,
+partial shape and stopped-state/path refusal. Every original schema definition,
+typed cell and rowid is compared. The final job sets the test-only
+`PR2_OLD_READER_ROOT` to its authenticated unchanged-main archive, proving that
+the older reader refuses a migrated copy. No live daemon/systemd is used.
+Use a durable job for the complete final selector union and local CI; no full
+schema, retired Python unit suite or ad hoc Product E2E run is authorized here.
+
 Use the existing commands, with frozen Python3.14:
 
 ```bash
@@ -2547,7 +2755,7 @@ _timer_sync/publish_end, action/SQL admission, THREE publishers, capture/prepare
 close/evidence and C/E rules remain unchanged. New raising interruptions stop
 optional work through the existing handlers; no status recomputation masks them.
 
-Map at most32 saved TB nodes and16 actual phases through reviewed code objects
+Map at most 32 saved TB nodes and16 actual phases through reviewed code objects
 and immediate require caller only. Missing/unrecognized/overflow origin is UN,
 not a guessed ancestor. The exact23-byte `HRD2:S:SS:OO:BB:TT:R:F\n` closed grammar
 exports only stage/origin/actual owner/timer-tie/restoration/first-minimum labels.
@@ -5530,7 +5738,8 @@ broken mark inside the closure. Temporary mutations remove the stamp's status
 condition, share fence deadlines and remove query_only; each must fail its
 named keeper, then be restored byte-exactly. The walk uses targeted ownership
 and selected native rows; it no longer certifies unrelated family history.
-Per-run fences remain source-history replays until PR2. Several independent
+Eligible PR2 per-run fences use the run and its original batch; old-layout,
+engine-1 and retained paths keep source-history replay. Several independent
 fence deadlines may hold one atomic request's writer beyond five seconds.
 `--s6b=targeted_source` pins failed/cancelled/superseded source fencing in
 ordinary and original-settlement modes: exact member stamps, source cause and
@@ -5544,7 +5753,9 @@ and checks rollback and index removal.
 drives the real private provider body through the Founder member-stop route
 before native exit, with callback-before and callback-after cases. Original
 terminal/outer hooks and the sweep finish only that run; callback bytes, source
-and sibling remain unchanged.
+and sibling remain unchanged. The stopped-original fixture fixes the enqueue
+timestamp's serialized width so the exact native byte/work comparison isolates
+sibling history; all native request equality and cost assertions remain active.
 `--s6b=targeted_restart` uses three admitted runs (Held, originally proved,
 prepared-unbound), commits one family stop, then attaches a fresh dispatcher and
 Pause store and drives the real sweep twice. The proved member finishes, the
@@ -5797,6 +6008,112 @@ Python units, general integration or Product E2E are added to this venue. Long
 runs, local_ci all and long-hook pushes retain the durable-job boundary.
 
 
+Focused PR2 chain persistence uses the existing standalone and private schema
+venues, with Python3.14: `uv run --frozen --python 3.14 python -B -m unittest
+scripts.test_task_attributes.DecisionCreationTests.test_current_chain_child_native_writers -v`
+and `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-run=chain-ids`.
+The latter checks real chain/batch equality, pointer damage, query-only carrier
+scaling and unchanged-main rollback when PR2_OLD_READER_ROOT names its exact archive.
+
+
+PR2 pending shape includes `workflow_seq_live_children`, the partial native
+`tasks(parent_task_id,created_at)` index excluding all four terminal states.
+Fresh initialization and the explicit offline pending migration alone create
+it. Existing org startup never adds it. Exact complete, selected and retained
+layout readers include its DDL; missing/changed/extra shapes refuse. Native
+canonical reference projections include its required columns without changing
+org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
+classic generic reopen; migration equality, byte preservation and rollback
+keepers cover this same complete target. The index belongs to the complete
+pending layout; no intermediate pending shape is supported.
+
+
+PR2 flat source questions (D14–D17) apply only after exact pending-layout
+recognition and the unchanged engine-1/retained discriminator. Source identity
+uses fixed native columns. Unfinished runs use fixed-column headers and
+membership by key, without replaying events or acquiring Start/snapshot payloads; any explicitly named control/wait run is matched by key,
+including finished members, with the existing answer. Pending keys and the
+current immutable delivered page retain their order, 32-row page size and
+cursor. Each page notification is checked against its inbox and consumption
+rows and memberships; damage refuses, never means no outstanding work. The
+current-result receipt retains its exact page/consumed-set proof.
+
+Clause(c), explicitly changed text: consumed finished source runs are no longer
+replayed or listed by readiness, prompt, done/control/wait. They belong to the
+audit. The prompt still names every run whose notification it delivers, even
+if that run has finished; it lists unfinished runs too. Historical source
+session receipts outside the addressed page/result are no longer a source
+question's veto (clause(b)); current-page/current-result custody remains strict.
+Classic, engine-1 and retained paths keep complete source validation.
+
+`workflow_seq_source_session_results` on native
+`task_results(task_id,agent,session_id)` preserves the exact current-session
+result predicate at flat cost. Like the live-child index it is created only
+by fresh pending-layout initialization or the explicit offline migration,
+with no generic startup installation, column/key change or intermediate
+shipped shape. Cancellation-tail discovery uses unfinished-run keys, the
+terminal-source outer fence uses unfinished runs and live native carriers,
+and the native cancellation source-status proof projects only its used cell.
+Native decision claims still compare all existing claim fields; legacy @1
+fingerprint/ownership checks retain the brief/note values they actually use.
+
+The same private schema venue adds `--pr2-run=source-questions`,
+`--pr2-run=source-damage`, `--pr2-run=source-payload-cancel` and
+`--pr2-run=unit-costs` on Python3.14. Source-question vectors retain all nested
+meters. Real writers build1/2/40 finished-consumed sessions; private native
+inputs vary terminal siblings and prior sessions1/40/10000, and three source
+text columns0/100000/1000000 bytes each. The existing read-only reopen fixture
+makes each operation's prepared-VM tick phase independent of its setup. No
+meter, counter or limit changes. Bytes/work/rows are exact across sizes and
+SQL tolerance stays2000 charged steps. Bulk native rows are valid native query
+inputs; they do not claim full org replay. `unit-costs` measures one hold and
+one held-run native cancel separately on an empty shared journal; each ledger
+is reported separately. The allowance selectors measure the required hold and
+cancel room. These unit-cost samples do not substitute for the dimensional
+acceptance and compatibility measurements. No CI trigger or live host execution
+is added.
+
+D11 admission-bound evidence uses the same venue with
+`--pr2-run=admission-shared-batch`, `--pr2-run=admission-distinct-batch`,
+`--pr2-run=admission-shared-successive` and
+`--pr2-run=admission-distinct-successive`. Each starts from an empty source,
+enumerates widths1..8 using real Start@2 admission, and asserts main's maximum
+of3 for these inputs. Successive cases retain genuinely Held unfinished runs
+across source sessions. Every admitted member is independently cancelled from
+the identical pre-cancel database snapshot; siblings stay unchanged and each
+cancel adds one inbox row. Refused admission changes no row. Distinct cases
+reuse the mixed-pin fixture's exact synthetic definition/settings rows; product
+budgets and the reservation are unchanged. Meter records include every nested
+ledger, so their sum is an operation cost, not a run-owned allowance. These
+cases cover the D11 maxima; the dimensional, refusal-shape and compatibility
+selectors and the D12 table measure their respective contracts separately.
+
+The `flat` and `flat-source` cases also measure and assert hold→retry,
+initiator done-check and source settlement, alongside start, advance and
+single-run cancel. All nested/reset meter increments remain included. The
+seven existing baseline dimensions retain their exact byte/work/row checks
+and10000-step aggregate SQL tolerance; the declared ancestor-walk exception
+remains linear. Unfinished-org scaling at the admitted sizes is a separate
+acceptance1 requirement; the D11 boundary cases alone do not establish it for
+all six operations.
+
+D17 clause(c): damaged unfinished-run events no longer veto readiness, prompt,
+done, control/wait observation or original source-outer publication. The run's
+own next write still replays it and refuses; the control writer does so before
+mutation. Source identity, wait set, membership and page custody still refuse
+damage. The prompt names each unfinished run as one small row; cost is linear
+in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
+PR3 audit. Delivery/consumption/receipt already validate exact page keys;
+source-outer publication now validates only its original proof and membership.
+
+D25 adds `--pr2-run=control-damage` in the same private schema venue: retry,
+rebrief, reassign and cancel each refuse damage to events, visits, evidence,
+controls, counters, inbox and the run row, with the full database unchanged.
+Running cancellation also pins progress and unbound visit state before overwrite.
+D26 updates only the source sibling-event assertions under clause(c); each
+now checks that the sibling's own next cancel still refuses unchanged. Classic
+layout keeps the former source refusal. No capacity selector changes.
+
 TASK-20503 terminal-source layout regression uses the existing private schema-shell
 venue (focused only, no providers, network or real systemd):
 
@@ -5812,6 +6129,34 @@ row drift roll back; a point stop refuses a live foreign child. Replay preserves
 the original unknown journal and proofs. Completion-audit exhaustion retains its
 causal meter for both complete and absence-reader callers.
 
+
+The history allowance uses focused `--pr2-run=allowance-layout`, `allowance-start`,
+`allowance-start-boundary`, `allowance-start-stop`, `allowance-accept`,
+`allowance-controls`, `allowance-native`, `allowance-native-limit` and
+`allowance-room` selectors in the existing private synthetic schema venue,
+with WORKFLOW_SCHEMA_PYTHON=3.14. The layout case takes PR2_OLD_READER_ROOT
+pointing at an unchanged main archive to compare classic charging. It proves
+missing/wrong/extra layout refusal and genuine finite reference exhaustion.
+The small-meter cases change only test-side fresh allowance capacity, leaving
+caller meters, native constants and the org-wide reservation unchanged.
+Boundary, native exhaustion and maximum callback/identity room cases use real
+product constants. Full schema, retired units and Product E2E are excluded.
+
+`--pr2-run=allowance-pristine` drives queue_started before SID/render/prepare,
+then replay, projection, source receive/consume and cancel with an unaffected
+sibling. `allowance-prepared` keeps a real private native preparation outstanding
+and refuses both a second queue owner and a false pristine hold. No backend
+probe or launch occurs. These extend the same private schema venue.
+
+PR2 outcome evidence adds `--pr2-run=allowance-race` (two synchronized workers,
+twice), `allowance-states` (Held immediate cancellation, Running fence and finish,
+exact prior dependency retention plus bounded delta, later source redelivery and
+consumption, unaffected sibling), and the existing standalone native fixture:
+`uv run --frozen --python 3.14 python -B -m unittest scripts.test_thread_startup_release.NativeTerminalSettlementTests.test_history_allowance_cannot_gate_original_proofs -v`.
+The native test fakes backend observations using the established fixture; it
+never runs a real probe or launch. Acceptance rollback observes the actual
+mounted dispatcher's queue/owners, outbox and rows, and primes a real shared
+journal copy which must be invalidated and recharged after rollback.
 
 ## Startup history accounting (#2027 part 1)
 

@@ -151,10 +151,16 @@ def _controls(org: Any, conn: sqlite3.Connection, source: str, tasks: dict[str, 
             break
         key = rows[0][0]
     if getattr(org.db, '_task_pause_store', None) is not None:
-        pauses = _engine_rows(conn, 'task_pause_controls', budget, 'root_task_id=?', (key,))
-        _check(len(pauses) <= 1)
-        for pause in pauses:
-            for entry in decode_journal(pause['admission_journal_json'])['entries']:
+        from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
+        if sharing_journal(conn, budget):
+            acquired = read_journal(conn, key, budget)
+            journals = [] if acquired is None else [acquired[1]]
+        else:
+            pauses = _engine_rows(conn, 'task_pause_controls', budget, 'root_task_id=?', (key,))
+            _check(len(pauses) <= 1)
+            journals = [decode_journal(pause['admission_journal_json']) for pause in pauses]
+        for journal in journals:
+            for entry in journal['entries']:
                 budget.step()
                 incomplete |= entry['task_id'] in tasks
     for key, task in tasks.items():

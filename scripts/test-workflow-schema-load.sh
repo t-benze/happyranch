@@ -22,6 +22,15 @@ from contextlib import redirect_stdout, redirect_stderr
 import hashlib
 import io
 
+# Clause (a): keep the exact pre-pending fresh layout as a named compatibility
+# input for the same existing selectors. Only test-side creation is replaced.
+pr2_classic = '--pr2-classic' in sys.argv
+if pr2_classic:
+    assert len(sys.argv) == 3 and sys.argv[1] == '--pr2-classic'
+    sys.argv.remove('--pr2-classic')
+    from scripts.workflow_pending_layout_cases import _classic_fixture
+    patch('runtime.infrastructure.workflow_schema.initialize_fresh_org_database', _classic_fixture).start()
+
 # All new fence filesystem effects, including legacy fixture loads, stay private.
 _schema_home = tempfile.TemporaryDirectory(prefix="workflow-schema-home-")
 os.environ["HAPPYRANCH_DAEMON_HOME"] = str(Path(_schema_home.name).resolve())
@@ -159,6 +168,28 @@ S5_CASES = ('batch_all_or_none', 'source_outer_all_runs', 'hold_A_run_B', 'retur
     'settlement_delivery', 'settlement_alarm', 'settlement_safety', 'settlement_receipt',
     'settlement_unknown', 'settlement_success_cancel')
 s5_case = None
+pr2_baseline_case = None
+pr2_layout_case = None
+pr2_run_case = None
+if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-run='):
+    pr2_run_case = sys.argv[1].split('=', 1)[1]
+    assert pr2_run_case in ('acceptance-unfinished', 'acceptance-ordinary', 'acceptance-notifications', 'acceptance-notifications-smoke', 'damage', 'damage-core', 'control-damage', 'allowance-interrupt', 'allowance-history3', 'allowance-history', 'allowance-visits-2k', 'allowance-visits-20k', 'allowance-visits-200k', 'allowance-visits-max', 'allowance-visits-2k-three', 'allowance-visits-20k-three', 'allowance-states', 'allowance-race', 'allowance-prepared', 'allowance-pristine', 'allowance-covered-boundary', 'allowance-layout', 'allowance-start-stop', 'allowance-start-boundary', 'allowance-native', 'allowance-native-limit', 'allowance-room', 'allowance-start', 'allowance-accept', 'allowance-controls', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids', 'source-unfinished', 'source-questions', 'source-damage', 'source-payload-cancel', 'unit-costs', 'admission-shared-batch', 'admission-distinct-batch', 'admission-shared-successive', 'admission-distinct-successive')
+    if pr2_run_case == 'choice':
+        s7a_case = 'read_set_choice'
+    else:
+        s5_case = 'pr2-run'
+    sys.argv[1:] = ['--assignments']
+if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-layout='):
+    pr2_layout_case = sys.argv[1].split('=', 1)[1]
+    assert pr2_layout_case in ('compatibility', 'triggers', 'rollback', 'corruption', 'readers', 'plans', 'metadata-limit', 'migration', 'live-index')
+    s5_case = 'pr2-layout'
+    sys.argv[1:] = ['--assignments']
+if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-baseline='):
+    pr2_baseline_case = sys.argv[1].split('=', 1)[1]
+    assert pr2_baseline_case in ('meters', 'smoke', 'matrix', 'cap', 'notifications', 'notifications-smoke')
+    # Reuse the private S3/S4/S5 fixture definitions, with no aggregate cases.
+    s5_case = 'pr2-baseline'
+    sys.argv[1:] = ['--assignments']
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s5='):
     s5_case = sys.argv[1].split('=', 1)[1]
     assert s5_case in ('all', 'pilot_copy', *S5_CASES)
@@ -669,8 +700,13 @@ def storage_snapshot(conn):
         for kind, table, _, _ in schema:
             if kind == 'table':
                 quoted = '"' + table.replace('"', '""') + '"'
+                # Clause (a): the new key-only work list has no rowid. All old
+                # tables retain the exact original rowid + typed-cell snapshot.
+                query = ('SELECT * FROM ' + quoted + ' ORDER BY initiator_task_id,notification_id'
+                         if table == 'workflow_seq_pending' else
+                         'SELECT _rowid_,* FROM ' + quoted + ' ORDER BY _rowid_')
                 rows = tuple(tuple((type(value).__name__, value) for value in row)
-                             for row in cursor.execute('SELECT _rowid_,* FROM ' + quoted + ' ORDER BY _rowid_'))
+                             for row in cursor.execute(query))
                 tables[table] = (len(rows), rows)
         return schema, tables
     finally:
@@ -2179,7 +2215,7 @@ if sys.argv[1:] in ([], ['--assignments']):
             terminal_conditions=dict(done=dict(output='final_output')))
 
     @contextmanager
-    def s3_fixture(*, defaults=None, definition=None, slug='scratch', packaged=False, released=False, layout='J'):
+    def s3_fixture(*, defaults=None, definition=None, slug='scratch', packaged=False, released=False, layout='J', maximum_identities=False):
         with tempfile.TemporaryDirectory(prefix='s3-assignment-') as scratch:
             home = Path(scratch).resolve()
             runtime = RuntimeDir.init(home / 'runtime')
@@ -2187,13 +2223,20 @@ if sys.argv[1:] in ([], ['--assignments']):
             _seed_skeleton(root, from_example=None)
             (root / 'org/config.yaml').write_text('reviewer_agents: []\n')
             (root / 'org/teams.yaml').write_text('teams:\n  engineering:\n    manager: s3_manager\n    workers: [s3_author, s3_alt, s3_review]\n  other:\n    manager: s3_other_manager\n    workers: [s3_other]\n')
+            aliases = {name: name.ljust(64, 'x') for name in ('s3_manager', 's3_author', 's3_alt', 's3_review', 's3_other_manager', 's3_other')} if maximum_identities else {}
+            if aliases:
+                teams = root / 'org/teams.yaml'
+                text = teams.read_text()
+                import re
+                text = re.sub(r's3_(?:other_manager|manager|author|review|other|alt)\b', lambda match: aliases[match[0]], text)
+                teams.write_text(text)
             agents = {}
             for name in ('s3_manager', 's3_author', 's3_alt', 's3_review', 's3_other_manager', 's3_other'):
-                agents[name] = AgentDef(name=name, team='other' if name.startswith('s3_other') else 'engineering',
+                agents[name] = AgentDef(name=aliases.get(name, name), team='other' if name.startswith('s3_other') else 'engineering',
                     role='manager' if name.endswith('manager') else 'worker', executor='codex', model='target-model',
                     reasoning_effort='high', allow_rules=(), repos={}, enrolled_by=None, enrolled_at_task=None,
                     enrolled_at=None, system_prompt='Private no-launch assignment proof')
-                (root / 'org/agents' / (name + '.md')).write_text(render_agent_text(agents[name]))
+                (root / 'org/agents' / (agents[name].name + '.md')).write_text(render_agent_text(agents[name]))
             with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
                 if layout in ('F', 'F-unindexed'):
                     from scripts.workflow_terminal_source_cases import initialize_f_coding
@@ -2209,8 +2252,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                     org._profile_coordinator = org.workflow_authority._profile_coordinator = coordinator
                     coordinator.reconcile_startup()
                     db, conn = org.db, org.db._conn
-                    source = TaskRecord(id='s3-source', assigned_agent='s3_manager', team='engineering',
-                        task_type='task', status='in_progress', current_session_id='s3-source-session',
+                    source = TaskRecord(id='s3-source'.ljust(128, 'x') if maximum_identities else 's3-source', assigned_agent=aliases.get('s3_manager', 's3_manager'), team='engineering',
+                        task_type='task', status='in_progress', current_session_id='s3-source-session'.ljust(128, 'x') if maximum_identities else 's3-source-session',
                         brief='Private source', model_override='initiator-model', reasoning_effort_override='low', override_source='manager')
                     db.insert_task(source)
                     if released:
@@ -2241,6 +2284,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                     command = dict(format='workflow-sequential-start@2', operation_key='s3-start', definition=pin.model_dump(mode='json'),
                         settings=dict(generation=1, snapshot_digest=assignment_digest(saved)), request='Private assignment goal', inputs=[],
                         role_overrides=s3_role_inputs(dict(compiled.definition.roles)), step_overrides=[], lower_limits=compiled.definition.limits.model_dump(mode='json', exclude_unset=True))
+                    for role in command['role_overrides']:
+                        role['principal'] = aliases.get(role['principal'], role['principal'])
                     setting = dict(conn.execute("SELECT * FROM workflow_seq_settings WHERE id='s3-settings'").fetchone())
                     claim = RetryClaim.from_task(source, result_row_id=result)
                     def admit(value, *, task_suffix=''):
@@ -2513,6 +2558,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     def s4closed(f, visit_id, *, summary=None, terminal='timeout', positive=True, native_status=None, classification=None, preserve_session=False, callback_status='completed'):
         visit = s4row(f, 'workflow_seq_visits', visit_id)
         sid = visit['session_id'] if preserve_session else 'private-session-' + str(visit['ordinal'])
+        if getattr(f, 'maximum_identities', False):
+            sid = sid.ljust(128, 'x')
         f.conn.execute("UPDATE workflow_seq_visits SET session_id=?,state='running' WHERE id=?", (sid, visit_id))
         f.conn.execute("UPDATE tasks SET current_session_id=?,status=?,completed_at=? WHERE id=?",
             (sid, native_status or ('completed' if summary is not None else 'failed'), '2026-11-19T00:00:00+00:00', visit['task_id']))
@@ -4196,7 +4243,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             action='continue_same_root', confidence=0.5, uncertainty_codes=[])
 
     @contextmanager
-    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J'):
+    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False):
         definition = s3_definition()
         if recoveries:
             definition['limits']['max_recoveries'] = recoveries
@@ -4206,8 +4253,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         definition['nodes'][0]['outcomes']['reject'] = dict(action='fail', code='declared_failure')
         definition['nodes'][0]['outcomes']['pause'] = dict(action='hold', owner='initiator', remedy='no_automatic_retry')
         definition['terminal_conditions']['early'] = dict(output='develop_output')
-        with s3_fixture(definition=definition, packaged=packaged, layout=layout) as f:
-            parent = TaskRecord(id='s5-parent', assigned_agent='s3_manager', team='engineering',
+        with s3_fixture(definition=definition, packaged=packaged, layout=layout, maximum_identities=maximum_identities) as f:
+            f.maximum_identities = maximum_identities
+            parent = TaskRecord(id='s5-parent'.ljust(128, 'x') if maximum_identities else 's5-parent', assigned_agent=f.source.assigned_agent, team='engineering',
                 task_type='task', status='in_progress', block_kind='delegated', brief='Wider goal')
             f.db.insert_task(parent)
             f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', (parent.id, f.source.id))
@@ -4313,6 +4361,21 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         except BaseException:
             f.conn.rollback()
             raise
+
+    if pr2_baseline_case is not None:
+        from scripts.workflow_run_baseline import run_baseline
+        run_baseline(globals(), pr2_baseline_case)
+        raise SystemExit(0)
+
+    if pr2_run_case is not None and pr2_run_case != 'choice':
+        from scripts.workflow_run_write_cases import run_write_cases
+        run_write_cases(globals(), pr2_run_case)
+        raise SystemExit(0)
+
+    if pr2_layout_case is not None:
+        from scripts.workflow_pending_layout_cases import run_layout_cases
+        run_layout_cases(globals(), pr2_layout_case)
+        raise SystemExit(0)
 
     # The P1 worker cases reuse S5's real initiator/batch fixture. Run the
     # S4b table after that fixture is defined, including in the full aggregate.
@@ -6107,6 +6170,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     team='engineering', task_type='subtask', brief='Retained visit'),
                 authority=f.org.workflow_authority, capture=capture)
         return ids
+
+    if pr2_run_case == 'choice':
+        from scripts.workflow_run_write_cases import run_write_cases
+        run_write_cases(globals(), pr2_run_case)
+        raise SystemExit(0)
 
     # S6b reuses S5/S6a's private SQLite/native fixtures. Real production cancel
     # writers and original source-result identities are exercised; no provider
@@ -9694,7 +9762,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     return original(conn,**kwargs)
                 def business():
                     tables=[r[0] for r in f.conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND (name GLOB 'workflow_seq_*' OR name IN ('tasks','task_results')) ORDER BY name")]
-                    return {table:tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in tables}
+                    return {table:tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+
+                        (' ORDER BY initiator_task_id,notification_id' if table == 'workflow_seq_pending' else ' ORDER BY rowid'))) for table in tables}
                 before=business()
                 with patch.object(owner,'read_write_history',after_insert):
                     await setup_put(f,setup_admission(first,'unit-a-rollback',5),expected=409,code='sequential_history_unverified')
@@ -9879,6 +9948,12 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     expected = dict(source_outer_sibling='digest', source_outer_earlier='digest',
                         source_outer_receipt='digest', source_outer_capacity='read_bytes_exhausted',
                         source_outer_rollback='group-a-after-proof-fault')
+                    # Clauses c/d: older batches/receipts and source H are
+                    # outside this publication's current-result read set.
+                    scoped_outer = not pr2_classic and case in (
+                        'source_outer_earlier', 'source_outer_receipt', 'source_outer_capacity')
+                    if scoped_outer or (case == 'source_outer_sibling' and not pr2_classic):
+                        expected.pop(case)
                     real_validate = sequential_initiator._validate_write
                     def after_proof(*args, **kwargs):
                         assert f.conn.execute("SELECT count(*) FROM workflow_seq_evidence WHERE visit_id IS NULL AND kind='outer'").fetchone()[0] == 2
@@ -9948,6 +10023,21 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         assert case not in expected, 'Group A accepted '+case
                         if case == 'source_outer_stale':
                             assert s5snap(f) == before and f.queue._queue.qsize() == queued, 'Group A no-member SID changed state'
+                        elif scoped_outer:
+                            current = [ids for ids in f.batch_ids if s4row(f, 'workflow_seq_runs', ids.run_id)['source_result_id'] == f.actor.result_row_id]
+                            assert len(current) == 1
+                            proof = _evidence(f.conn, current[0].run_id, None, 'outer')
+                            assert proof['positive'] is True and proof['result_id'] == f.actor.result_row_id
+                            assert proof['session_id'] == f.source.current_session_id
+                            assert f.queue._queue.qsize() == queued + 1
+                            assert f.dispatcher.queue_admission_allowed(current[0].visit_task_id)
+                            after = s5snap(f)
+                            for table in before:
+                                if table != 'workflow_seq_evidence':
+                                    assert after[table] == before[table], (case, table)
+                            earlier_ids = {ids.run_id for ids in f.batch_ids} - {current[0].run_id}
+                            assert tuple(row for row in after['workflow_seq_evidence'] if row[1] in earlier_ids) == tuple(
+                                row for row in before['workflow_seq_evidence'] if row[1] in earlier_ids)
                         else:
                             proofs = [_evidence(f.conn, ids.run_id, None, 'outer') for ids in f.batch_ids]
                             assert all(body['positive'] is (not failed) for body in proofs), 'Group A changed original outer polarity'
@@ -9959,6 +10049,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 saved, queued = s5snap(f), f.queue._queue.qsize()
                                 s5release(f)
                                 assert s5snap(f) == saved and f.queue._queue.qsize() == queued, 'Group A exact outer replay changed bytes/effects'
+                    if case == 'source_outer_sibling' and not pr2_classic:
+                        from scripts.workflow_run_write_cases import _refuse_member_cancel
+                        _refuse_member_cancel(globals(), f, 1)
                     with s5reopen(f) as reopened:
                         assert tuple(reopened.execute('SELECT run_id,evidence_bytes,evidence_digest FROM workflow_seq_evidence WHERE visit_id IS NULL')) == tuple(
                             f.conn.execute('SELECT run_id,evidence_bytes,evidence_digest FROM workflow_seq_evidence WHERE visit_id IS NULL'))
@@ -10572,10 +10665,13 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             try:
                                 receipt = act()
                             except (ValueError, RuntimeError) as exc:
-                                assert defect in ('selected_event', 'sibling_event') and 'digest' in str(exc), (case, action, defect, str(exc))
+                                # Clause (c): own damage still refuses; sibling
+                                # event damage is outside the new run read set.
+                                assert (defect == 'selected_event' or (pr2_classic and defect == 'sibling_event')) \
+                                    and str(exc) == 'workflow_seq_digest_invalid', (case, action, defect, str(exc))
                                 assert s5snap(f) == before, (case, 'refusal leaked rows')
                             else:
-                                assert defect in ('valid', 'unrelated'), (case, 'accepted selected damage')
+                                assert defect in ('valid', 'unrelated') or (not pr2_classic and defect == 'sibling_event'), (case, 'accepted selected damage')
                                 run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
                                 assert run['cas'] == value['expected_cas']+1
                                 assert run['state'] == ('running' if action != 'cancel' else 'finished')
@@ -10621,6 +10717,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 damage(f, 'workflow_seq_consumption_receipts',
                                     'UPDATE workflow_seq_consumption_receipts SET receipt_digest=?', ('0'*64,))
                             before = s5snap(f)
+                            refused_damage = defect in ('sibling_event', 'receipt') and pr2_classic
                             try:
                                 if stage == 'dependencies':
                                     with s5reopen(f) as conn:
@@ -10644,10 +10741,13 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                             apply=lambda: (_ for _ in ()).throw(AssertionError('receipt replay reapplied')))
                                     assert replay == raw and s5snap(f) == saved
                             except (ValueError, RuntimeError) as exc:
-                                assert defect in ('sibling_event', 'receipt') and 'digest' in str(exc), (stage, defect, str(exc))
+                                assert refused_damage and 'digest' in str(exc), (stage, defect, str(exc))
                                 assert s5snap(f) == before, (stage, defect, 'refusal leaked rows')
                             else:
-                                assert defect in ('valid', 'unrelated'), (stage, defect, 'affected corruption accepted')
+                                assert not refused_damage, (stage, defect, 'affected corruption accepted')
+                            if defect == 'sibling_event' and not pr2_classic:
+                                from scripts.workflow_run_write_cases import _refuse_member_cancel
+                                _refuse_member_cancel(globals(), f, 1)
                             print('PASS S7a initiator_scope', stage, defect, flush=True)
             if case in ('dispatch_scope', 'hold_scope'):
                 for defect in ('valid', 'unrelated', 'sibling_event'):
@@ -10678,10 +10778,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         try:
                             act()
                         except (ValueError, RuntimeError) as exc:
-                            assert defect == 'sibling_event' and 'digest' in str(exc), (case, defect, str(exc))
+                            # Clause (c); classic input keeps the original veto.
+                            assert pr2_classic and defect == 'sibling_event' and str(exc) == 'workflow_seq_digest_invalid', (case, defect, str(exc))
                             assert s5snap(f) == before, (case, 'refusal leaked transition/wake')
                         else:
-                            assert defect != 'sibling_event', (case, 'ignored affected sibling corruption')
+                            assert not pr2_classic or defect != 'sibling_event', (case, 'ignored affected sibling corruption')
                             run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
                             assert run['state'] == ('finished' if case == 'dispatch_scope' else 'held')
                             wake = json.loads(f.conn.execute('SELECT notification_bytes FROM workflow_seq_inbox').fetchone()[0])
@@ -10816,9 +10917,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                     f.db._workflow_continuation.preflight_start_uncommitted(f.source.id)
                         except ValueError as exc:
                             expected = dict(affected_hash='digest', affected_pin='foreign_key', capacity='read_bytes_exhausted', other_source='read_bytes_exhausted')
+                            assert pr2_classic or defect not in ('affected_hash', 'affected_pin'), ('new run read earlier batch', defect, str(exc))
                             assert defect in expected and expected[defect] in str(exc), (defect, str(exc))
                         else:
-                            assert defect in ('valid', 'unrelated'), 'preflight accepted ' + defect
+                            # Clause (c): new admission does not replay older runs.
+                            assert defect in ('valid', 'unrelated') or (not pr2_classic and defect in ('affected_hash', 'affected_pin')), 'preflight accepted ' + defect
                         finally:
                             _start_capture.reset(token)
                         assert s5snap(f) == before, 'preflight changed native/workflow rows'
@@ -10834,10 +10937,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             ids = f.batch()
                         except ValueError as exc:
                             expected = dict(affected_hash='digest', affected_pin='foreign_key', capacity='read_bytes_exhausted', other_source='read_bytes_exhausted')
+                            assert pr2_classic or defect not in ('affected_hash', 'affected_pin'), ('new batch read earlier batch', defect, str(exc))
                             assert defect in expected and expected[defect] in str(exc), ('batch', defect, str(exc))
                             assert s5snap(f) == before, 'affected/capacity batch refusal leaked allocations'
                         else:
-                            assert defect in ('valid', 'unrelated'), 'batch admitted ' + defect
+                            assert defect in ('valid', 'unrelated') or (not pr2_classic and defect in ('affected_hash', 'affected_pin')), 'batch admitted ' + defect
                             assert len(ids) == 1 and len(f.conn.execute('SELECT 1 FROM workflow_seq_source_memberships WHERE source_task_id=?',
                                 (f.source.id,)).fetchall()) == 3, 'three-run admission lost source memberships'
                             assert s4row(f, 'workflow_seq_runs', ids[0].run_id)['source_result_id'] == result
@@ -10970,7 +11074,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             ('' if defect == 'missing' else ' AND version=2'), ('release/happyranch/coding',))
                         tables = [r[0] for r in f.conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
                         def inventory():
-                            return {table: tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in tables}
+                            return {table: tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+
+                                (' ORDER BY initiator_task_id,notification_id' if table == 'workflow_seq_pending' else ' ORDER BY rowid'))) for table in tables}
                         before, changes = inventory(), f.conn.total_changes
                         authority = f.org.workflow_authority
                         pointer = authority._pointer
@@ -13017,7 +13122,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     asyncio.run(run_cases(dr_fixture, dr_start, dr_inventory))
                 elif case == 'C35':
                     from scripts.workflow_cancel_close_cases import run_scope_cases
-                    asyncio.run(run_scope_cases(dr_fixture, dr_start, dr_inventory, s7legacy))
+                    asyncio.run(run_scope_cases(dr_fixture, dr_start, dr_inventory, s7legacy, classic=pr2_classic))
                 elif case == 'C33':
                     asyncio.run(dr_refused_launches())
                 elif case == 'C32':
@@ -14173,7 +14278,7 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                         db, conn = org.db, org.db._conn
                         history = read_sequential_history(conn, expected_org_slug='scratch')
                         assert history.layout.document == 'J' and history.layout.sequential and history.layout.ownership == 2 and history.layout.schema_version == 2, 'A2 route must initialize fresh combined J+Coding+sequential+ownership2'
-                        assert _layout(conn) == _canonical_sequential_layout('J', coding_extension=True, owner_indexed=True, ownership=2, schema_version=2), 'A2 route differs from independent combined reference'
+                        assert _layout(conn) == _canonical_sequential_layout('J', coding_extension=True, owner_indexed=True, ownership=2, schema_version=2, pending=not pr2_classic), 'A2 route differs from independent combined reference'
                         assert list(org.teams.teams()) == ['default']
                         manager = org.teams.manager_for_team('default')
                         assert manager.kind == 'human' and manager.principal == 'founder' and manager.workers == ()
@@ -16112,6 +16217,9 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                                 connection.execute('PRAGMA foreign_keys=ON')
                         if phase not in ('between local', 'between uncommitted'):
                             assert db._conn.total_changes == before, 'external fixture changed local counter'
+                        # The load settles transient startup work; an unknown
+                        # caller-owned transaction uses the ordinary fallback.
+                        # Keep the complete retained tuple and budget in equality.
                         expected = sequential_outcome(lambda: read_sequential_history(
                             db._conn, expected_org_slug='scratch',
                             # PR #2028 settles the inventory's ledger only for
@@ -16383,7 +16491,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         hits = owner.hits
                         actual = sequential_outcome(lambda: seq_read(db))
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            conn, expected_org_slug='scratch', startup=True).retained)
+                            conn, expected_org_slug='scratch', startup=config != 'text factory').retained)
                         assert actual == expected, config + ' changed complete outcome'
                         assert owner.hits == hits, config + ' change returned a sequential hit'
                     finally:

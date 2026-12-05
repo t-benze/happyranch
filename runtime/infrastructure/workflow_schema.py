@@ -850,9 +850,12 @@ def _sequential_validated_rows(conn: sqlite3.Connection) -> dict[str, list[dict]
 
 @lru_cache(maxsize=72)
 def _canonical_sequential_layout(layout: str, *, coding_extension: bool,
-                                 owner_indexed: bool, ownership: int, schema_version: int = 2) -> tuple[object, ...]:
+                                 owner_indexed: bool, ownership: int, schema_version: int = 2,
+                                 pending: bool = False) -> tuple[object, ...]:
     """Independent combined reference for every installed-layout reader."""
-    from runtime.infrastructure.workflow_sequential_schema import sequential_ddl
+    from runtime.infrastructure.workflow_sequential_schema import (
+        sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL,
+    )
     from runtime.infrastructure.workflow_sequential_ownership import (
         sequential_ownership_ddl, sequential_binding_view_ddl,
     )
@@ -864,6 +867,13 @@ def _canonical_sequential_layout(layout: str, *, coding_extension: bool,
             expected.execute(sequential_ownership_ddl(schema_version) if ownership == 2 else OWNERSHIP_DDL)
             expected.execute(sequential_binding_view_ddl(layout, coding_extension=coding_extension, schema_version=schema_version)
                              if ownership == 2 else binding_view_ddl(layout, coding_extension=coding_extension))
+        if pending:
+            if ownership != 2:
+                raise ValueError('workflow_schema_layout_mismatch')
+            # Reference-only native projection needed by the layout-owned index.
+            expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
+            expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
+            _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
         return _layout(expected)
 
 
@@ -910,12 +920,13 @@ def _read_structure(conn: sqlite3.Connection) -> tuple[Literal['F', 'E', 'G', 'H
            for row in actual[0] for value in row[1:3]):
         marked = bool(names & {'workflow_task_ownership', 'workflow_task_owner_bindings'})
         from runtime.infrastructure.workflow_sequential_ownership import SEQUENTIAL_V2_OWNERSHIP_DDL
+        from runtime.infrastructure.workflow_sequential_schema import SEQUENTIAL_PENDING_OBJECTS
         companion2 = ' '.join(SEQUENTIAL_V2_OWNERSHIP_DDL.strip().removesuffix(';').split())
         ownership = (2 if any(row[1] == 'workflow_task_ownership' and row[3] == companion2
                               for row in actual[0]) else 1) if marked else 0
         expected = _canonical_sequential_layout(layout, coding_extension=coding,
             owner_indexed=bool(_owner_indexes_present(conn)), ownership=ownership,
-            schema_version=2)
+            schema_version=2, pending=bool(names & SEQUENTIAL_PENDING_OBJECTS))
     if _object_keys(actual) != _object_keys(expected):
         raise ValueError('workflow_schema_object_set_mismatch')
     if actual != expected:
@@ -947,6 +958,25 @@ def _coding_document_exclusions(conn: sqlite3.Connection) -> frozenset[str]:
     if layout in ('I', 'J'):
         present.add('workflow_document_revision_operations')
     return frozenset(present)
+
+
+RETIRED_DOCUMENT_TABLES = (
+    'workflow_binding_snapshots', 'workflow_contexts', 'workflow_instances',
+    'workflow_instance_tasks', 'workflow_events', 'workflow_activations',
+    'workflow_active_activations', 'workflow_activation_operations',
+    'workflow_draft_dispatch_intents', 'workflow_draft_dispatch_events',
+    'workflow_submissions', 'workflow_submission_contributors',
+    'workflow_instance_contributors', 'workflow_rounds',
+    'workflow_review_requests', 'workflow_review_receipts',
+    'workflow_task_results', 'workflow_current_assignments',
+    'workflow_receipt_evidence', 'workflow_operation_replays',
+    'workflow_dispatch_operations', 'workflow_request_task_bridges',
+    'workflow_dispatch_outbox', 'workflow_dispatch_events',
+    'workflow_dispatch_callbacks', 'workflow_dispatch_effects',
+    'workflow_recovery_claims', 'workflow_submission_operations',
+    'workflow_submission_result_links', 'workflow_author_handoffs',
+    'workflow_document_revision_operations',
+)
 
 
 def _read_installed(
@@ -996,23 +1026,7 @@ def _read_installed(
     # literal schemas and bytes, but refuse positive work instead of inventing
     # an empty inventory or replaying the removed dispatch/review grammar.
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    for table in (
-        'workflow_binding_snapshots', 'workflow_contexts', 'workflow_instances',
-        'workflow_instance_tasks', 'workflow_events', 'workflow_activations',
-        'workflow_active_activations', 'workflow_activation_operations',
-        'workflow_draft_dispatch_intents', 'workflow_draft_dispatch_events',
-        'workflow_submissions', 'workflow_submission_contributors',
-        'workflow_instance_contributors', 'workflow_rounds',
-        'workflow_review_requests', 'workflow_review_receipts',
-        'workflow_task_results', 'workflow_current_assignments',
-        'workflow_receipt_evidence', 'workflow_operation_replays',
-        'workflow_dispatch_operations', 'workflow_request_task_bridges',
-        'workflow_dispatch_outbox', 'workflow_dispatch_events',
-        'workflow_dispatch_callbacks', 'workflow_dispatch_effects',
-        'workflow_recovery_claims', 'workflow_submission_operations',
-        'workflow_submission_result_links', 'workflow_author_handoffs',
-        'workflow_document_revision_operations',
-    ):
+    for table in RETIRED_DOCUMENT_TABLES:
         if table in tables and conn.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone() is not None:
             raise ValueError('workflow_document_data_unsupported: ' + table)
     from runtime.infrastructure.workflow_task_ownership import ownership_storage_present, validate_ownership_data
@@ -1237,7 +1251,9 @@ def initialize_fresh_org_database(path: Path, *, expected_org_slug: str) -> Data
     The caller owns the returned Database and its original close.
     """
     from runtime.infrastructure.database import Database
-    from runtime.infrastructure.workflow_sequential_schema import sequential_ddl
+    from runtime.infrastructure.workflow_sequential_schema import (
+        sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL,
+    )
     from runtime.infrastructure.workflow_task_ownership import initialize_fresh_sequential_ownership
     from runtime.workflows.sequential_history import (
         SequentialLayout, _ReadBudget, _native_contract, _read_layout, _sql_budget,
@@ -1258,11 +1274,12 @@ def initialize_fresh_org_database(path: Path, *, expected_org_slug: str) -> Data
             _execute_ddl(conn, sequential_ddl(2))
             conn.execute('INSERT INTO workflow_seq_schema_versions VALUES (2)')
             initialize_fresh_sequential_ownership(conn)
+            _execute_ddl(conn, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
             observed = _ReadBudget()
             reference = _ReadBudget(deadline=observed.deadline)
             data = _ReadBudget(deadline=observed.deadline)
             layout, metadata = _read_layout(conn, observed, reference, data)
-            if layout != SequentialLayout('J', True, True, 2, True, 2):
+            if layout != SequentialLayout('J', True, True, 2, True, 2, True):
                 raise ValueError('workflow_fresh_creation_target_mismatch')
             with _sql_budget(conn, data):
                 _native_contract(conn, data)

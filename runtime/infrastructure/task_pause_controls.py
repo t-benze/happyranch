@@ -12,6 +12,7 @@ import re
 import sqlite3
 import threading
 import time
+from copy import deepcopy
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Iterator
@@ -357,11 +358,24 @@ class TaskPauseStore:
             return self._gates.setdefault(root_id, threading.RLock())
 
     def row_uncommitted(self, root_id: str) -> dict | None:
-        row = self.db._conn.execute("SELECT * FROM task_pause_controls WHERE root_task_id=?", (root_id,)).fetchone()
+        from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
+        shared = sharing_journal(self.db._conn)
+        columns = ('root_task_id,schema_version,held,generation,paused_at,resumed_at,updated_at,actor,'
+            'release_pending_generation') if shared else '*'
+        row = self.db._conn.execute('SELECT ' + columns + ' FROM task_pause_controls WHERE root_task_id=?', (root_id,)).fetchone()
         if row is None:
             return None
         result = dict(row)
-        result["journal"] = decode_journal(result["admission_journal_json"])
+        if shared:
+            acquired = read_journal(self.db._conn, root_id)
+            if acquired is None:
+                raise PauseControlError('pause_control_unavailable')
+            result['admission_journal_json'], data = acquired
+            # Native callers edit a private working copy before save; never
+            # expose the shared decoded tree to a prospective writer.
+            result['journal'] = deepcopy(data)
+        else:
+            result["journal"] = decode_journal(result["admission_journal_json"])
         if (result["schema_version"] != 1 or type(result["generation"]) is not int
                 or not 0 <= result["generation"] <= MAX_GENERATION
                 or result["held"] not in (0, 1) or result["held"] != result["generation"] % 2
@@ -404,18 +418,24 @@ class TaskPauseStore:
     def ensure_uncommitted(self, root_id: str) -> dict:
         row = self.row_uncommitted(root_id)
         if row is None:
-            self.db._conn.execute(
+            self.write_control_uncommitted(
                 "INSERT INTO task_pause_controls VALUES (?,1,0,0,NULL,NULL,?,'runtime',NULL,?)",
                 (root_id, now(), '{"version":1,"entries":[]}'),
             )
             row = self.row_uncommitted(root_id)
         return row
 
+    def write_control_uncommitted(self, sql: str, args: tuple) -> sqlite3.Cursor:
+        """Lowest native writer for every control-row creation/update."""
+        from runtime.infrastructure.task_pause_journal import invalidate_journal
+        invalidate_journal(self.db._conn)
+        return self.db._conn.execute(sql, args)
+
     def save_journal_uncommitted(self, row: dict) -> None:
         """Persist canonical bytes only when different, under the caller's writer."""
         raw = json.dumps(row["journal"], sort_keys=True, separators=(",", ":"), allow_nan=False)
         decode_journal(raw)
-        self.db._conn.execute("UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=? AND admission_journal_json<>?",
+        self.write_control_uncommitted("UPDATE task_pause_controls SET admission_journal_json=? WHERE root_task_id=? AND admission_journal_json<>?",
                               (raw, row["root_task_id"], raw))
 
     def control(self, task_id: str, *, held: bool, expected_generation: int,
@@ -460,7 +480,7 @@ class TaskPauseStore:
                                 and task[2] == "in_progress" and task[3] is None):
                             entry["captured_generation"] = generation
                 self.save_journal_uncommitted(row)
-            self.db._conn.execute(
+            self.write_control_uncommitted(
                 "UPDATE task_pause_controls SET held=?,generation=?,actor=?,updated_at=?,"
                 "paused_at=CASE WHEN ? THEN ? ELSE paused_at END,"
                 "resumed_at=CASE WHEN ? THEN resumed_at ELSE ? END,release_pending_generation=? WHERE root_task_id=?",

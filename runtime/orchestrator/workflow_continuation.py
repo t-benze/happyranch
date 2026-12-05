@@ -62,20 +62,27 @@ def decision_schemas() -> list[dict]:
 def observation(db: Any, task_id: str) -> dict | None:
     """One coherent, read-only observation; absence alone retains legacy rules."""
     from runtime.workflows.sequential_initiator import observe_dependencies
+    from runtime.workflows.sequential_source_questions import source_rows
+    from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
     with db.coherent_read_view() as conn:
         value = observe_dependencies(conn, db, task_id)
-        task = db.get_task(task_id) if value is not None else None
+        if value is not None:
+            budget = _ReadBudget()
+            with _sql_budget(conn, budget):
+                rows = source_rows(conn, task_id, budget)
+                _require(len(rows) == 1, 'initiator_identity_conflict')
+                task = rows[0]
     if value is not None:
-        value['disposition'] = 'initiator_terminal' if task.status in ('completed', 'failed', 'cancelled', 'superseded') else 'pending'
+        value['disposition'] = 'initiator_terminal' if task['status'] in ('completed', 'failed', 'cancelled', 'superseded') else 'pending'
         value['unavailable_reason'] = None
         if value['disposition'] == 'pending':
             continuation = getattr(db, '_workflow_continuation', None)
             if continuation is not None:
                 from runtime.orchestrator.prompt_loader import load_agent
                 try:
-                    agent = load_agent(continuation.org.orchestrator._paths, task.assigned_agent)
-                    available = (agent is not None and agent.role == 'manager' and agent.team == task.team
-                        and continuation.org.teams.executable_manager_for_team(task.team) == task.assigned_agent)
+                    agent = load_agent(continuation.org.orchestrator._paths, task['assigned_agent'])
+                    available = (agent is not None and agent.role == 'manager' and agent.team == task['team']
+                        and continuation.org.teams.executable_manager_for_team(task['team']) == task['assigned_agent'])
                 except (OSError, ValueError, TypeError, KeyError):
                     available = False
                 if not available:
@@ -143,8 +150,19 @@ class WorkflowContinuation:
             if control else nullcontext())
         with observer:
             capture, starts = None, None
-            prior = self.db.get_latest_task_result(task_id, self.db.get_task(task_id).assigned_agent,
-                self.db.get_task(task_id).current_session_id)
+            from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+            from runtime.workflows.sequential_source_questions import source_rows
+            with self.db.coherent_read_view() as conn:
+                budget = _ReadBudget()
+                with _sql_budget(conn, budget):
+                    identity = source_rows(conn, task_id, budget)
+                    _require(len(identity) == 1, 'initiator_identity_conflict')
+                with _sql_budget(conn, budget):
+                    from runtime.workflows.sequential_engine import _engine_rows
+                    priors = _engine_rows(conn, 'task_results', budget, 'id IN (SELECT id FROM task_results '
+                        'WHERE task_id=? AND agent=? AND session_id=? LIMIT 1)',
+                        (task_id, identity[0]['assigned_agent'], identity[0]['current_session_id']), columns=('id',))
+                    prior = priors[0] if priors else None
             if decision and decision.get('action') == 'workflow_start' and 'workflows' in decision and prior is None:
                 from runtime.infrastructure.db.tasks import RetryClaim
                 from runtime.workflows.sequential_start import prepare_generic_batch, _policy, _require_runtime
@@ -251,7 +269,13 @@ class WorkflowContinuation:
         starts = _start_capture.get()
         _require(starts is not None, 'workflow_start_capture_missing')
         captures, revise_limit = starts
-        conn, task, budget = self.db._conn, self.db.get_task(task_id), _ReadBudget()
+        conn, budget = self.db._conn, _ReadBudget()
+        from runtime.workflows.sequential_source_questions import source_rows
+        from types import SimpleNamespace
+        with _sql_budget(conn, budget):
+            rows = source_rows(conn, task_id, budget)
+            _require(len(rows) == 1, 'initiator_identity_conflict')
+            task = SimpleNamespace(**rows[0])
         _require(conn.in_transaction and not self.org._runner_admission_closed, 'workflow_start_admission_closed')
         _require(revise_limit == 0 or task.revision_count < revise_limit, 'workflow_start_revisions_exhausted')
         with _sql_budget(conn, budget):
@@ -267,7 +291,8 @@ class WorkflowContinuation:
                 definitions.add(setting['definition_id'])
                 settings.add(setting['id'])
             selected = read_write_history(conn, expected_org_slug=self.org.slug, deadline=budget.deadline,
-                source_ids=frozenset((task_id,)), definition_ids=frozenset(definitions), settings_ids=frozenset(settings))
+                source_ids=frozenset((task_id,)), definition_ids=frozenset(definitions), settings_ids=frozenset(settings),
+                run_write=True)
             headroom = read_cancellation_headroom(conn, expected_org_slug=self.org.slug,
                 metadata=selected.metadata, budget=budget)
             runs, visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']
@@ -357,7 +382,9 @@ class WorkflowContinuation:
             return result
 
         def apply_effects() -> dict:
-            state = observe_dependencies(conn, self.db, task_id)
+            addressed = (tuple(parsed.run_ids) if parsed.action == 'workflow_wait' else
+                (parsed.workflow['run_id'],) if parsed.action == 'workflow_control' else ())
+            state = observe_dependencies(conn, self.db, task_id, addressed_run_ids=addressed)
             _require(state is not None, 'workflow_dependencies_unavailable')
             if parsed.action == 'workflow_wait':
                 _require(set(parsed.run_ids) <= set(state['run_ids']), 'workflow_run_not_owned')
@@ -406,8 +433,13 @@ class WorkflowContinuation:
         from runtime.workflows.sequential_contracts import GenericLimits
         from runtime.workflows.sequential_control import result_counters
         from runtime.workflows.sequential_reducer import reduce_generic_control
+        from runtime.workflows.sequential_source_questions import source_rows
         with self.db.coherent_read_view() as conn:
-            task = self.db.get_task(task.id)
+            budget = _ReadBudget()
+            with _sql_budget(conn, budget):
+                rows = source_rows(conn, task.id, budget)
+                _require(len(rows) == 1, 'initiator_identity_conflict')
+                task = SimpleNamespace(**rows[0])
             state = observation(self.db, task.id)
             if state is None:
                 return ''
@@ -594,7 +626,14 @@ class WorkflowContinuation:
         drain_source_cancellations(self.org, task_id, settlement=settlement)
         if terminal:
             return None
-        task = self.db.get_task(task_id)
+        from runtime.workflows.sequential_engine import _engine_rows
+        from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+        from types import SimpleNamespace
+        budget = _ReadBudget()
+        with self.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+            rows = _engine_rows(conn, 'tasks', budget, 'id=?', (task_id,),
+                columns=('id', 'status', 'task_type', 'block_kind', 'cancelled_at'))
+        task = SimpleNamespace(**rows[0]) if rows else None
         if task is None or not ready(self.org.orchestrator, task):
             return None
         selected = queue or getattr(self.org.orchestrator, '_queue', None)

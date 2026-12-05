@@ -294,7 +294,8 @@ class TransitionIds:
 
 
 def _engine_rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,
-                 where: str, args: tuple, *, omit: tuple[str, ...] = ()) -> list[dict]:
+                 where: str, args: tuple, *, omit: tuple[str, ...] = (),
+                 columns: tuple[str, ...] | None = None) -> list[dict]:
     # Bounded native metadata, then pre-fetch typeof/length gating. The complete
     # independently constructed schema comparison remains the final validator.
     from runtime.infrastructure.workflow_schema import _structure_cells
@@ -302,7 +303,10 @@ def _engine_rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,
 
     metadata = tuple(_structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
         ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'), ('cid',), budget, (table,)))
-    columns = tuple(row[1] for row in metadata if row[1] not in omit)
+    requested = columns
+    columns = tuple(row[1] for row in metadata if row[1] not in omit
+        and (requested is None or row[1] in requested))
+    _require(requested is None or set(columns) == set(requested), 'selected_columns_invalid')
     if table == 'task_pause_controls':
         from runtime.workflows._read_exhaustion import journal_charge
         with journal_charge(budget):
@@ -671,7 +675,8 @@ def _prepare_generic_admission(conn: sqlite3.Connection, db: Database, *, org_sl
                                source: RetryClaim, carrier_task: TaskRecord, visit_task: TaskRecord,
                                original_limits: GenericLimits, authority: WorkflowAuthorityCoordinator,
                                capture: AuthorityAdmissionCapture, assignments: object, budget: _ReadBudget,
-                               wait_set_id: str | None = None, pins: tuple | None = None) -> dict:
+                               wait_set_id: str | None = None, pins: tuple | None = None,
+                               targeted_ownership: bool = False) -> dict:
     """Validate a prospective member without allocating any run or native task."""
     from runtime.workflows.authority import generic_assignment_authority
     from runtime.workflows.sequential_assignments import assignment_digest, parse_assignment_start
@@ -700,7 +705,7 @@ def _prepare_generic_admission(conn: sqlite3.Connection, db: Database, *, org_sl
     validate_assignment_snapshot(resolved, stored, command, org_slug=org_slug)
     _require(all(item['origin'] == 'run' for item in resolved['roles']), 'assignment_capture_conflict')
     _result(conn, source.result_row_id, source.task_id, source.assigned_agent, source.current_session_id, budget)
-    owner = selected_owner(conn, source.task_id, org_slug)
+    owner = selected_owner(conn, source.task_id, org_slug, targeted=targeted_ownership)
     _require(db._retry_claim_matches(source) and (owner == ('legacy', None, None)
         or (wait_set_id is not None and owner == ('seq_source_wait_set', wait_set_id, None))), 'source_not_legacy')
     entry = next(item for item in resolved['nodes'] if item['node'] == stored.definition.entry_node)

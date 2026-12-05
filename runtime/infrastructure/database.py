@@ -34,7 +34,7 @@ import threading
 import time as _time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1987,8 +1987,11 @@ class Database(
         digest and never allocates a second result/attempt/audit; a changed
         assessment digest refuses.
         """
+        read_scope = ExitStack()
         try:
             self._conn.execute("BEGIN IMMEDIATE")
+            from runtime.workflows.sequential_run_read_set import run_read_scope
+            read_scope.enter_context(run_read_scope(self._conn))
             from runtime.workflows.recovery import classify_task
             from runtime.workflows.coding_authority_history import _Budget
             coding_budget = _Budget()
@@ -2222,6 +2225,8 @@ class Database(
         except Exception:
             self._conn.rollback()
             raise
+        finally:
+            read_scope.close()
 
 
 

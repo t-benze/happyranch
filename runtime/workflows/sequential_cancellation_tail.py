@@ -40,7 +40,8 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                 if not layout.sequential or layout.schema_version != 2:
                     return
                 runs = _engine_rows(conn, 'workflow_seq_runs', budget,
-                    "source_task_id=? AND engine_version=2 AND state='running' AND progress='cancelling'", (source_task_id,))
+                    "source_task_id=? AND state IN ('running','held') AND engine_version=2 "
+                    "AND state='running' AND progress='cancelling'", (source_task_id,), columns=('id',))
         for observed in runs:
             capture = (capture_admission(org.workflow_authority) if settlement else
                 org.workflow_authority.capture_admission())
@@ -222,11 +223,16 @@ def cancelled_owner_disposition_uncommitted(conn: sqlite3.Connection, org: Any, 
     else:
         _require(request.get('logical_id') == invocation.task.id, 'cancelled_owner_terminal_conflict')
     with _sql_budget(conn, budget):
-        rows = _engine_rows(conn, 'task_pause_controls', budget, 'root_task_id=?', (root,))
-        if not rows:
-            return disposition(False)
-        _require(len(rows) == 1, 'cancelled_owner_journal_conflict')
-        budget.reserve(24 * len(rows[0]['admission_journal_json'].encode('utf8')) + 512)
+        from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
+        if sharing_journal(conn, budget):
+            if read_journal(conn, root, budget) is None:
+                return disposition(False)
+        else:
+            rows = _engine_rows(conn, 'task_pause_controls', budget, 'root_task_id=?', (root,))
+            if not rows:
+                return disposition(False)
+            _require(len(rows) == 1, 'cancelled_owner_journal_conflict')
+            budget.reserve(24 * len(rows[0]['admission_journal_json'].encode('utf8')) + 512)
         # Reuse the native control reader's generation/identity semantics. In
         # particular, original entry generation need not equal today's Pause.
         pause = invocation.store.row_uncommitted(root)

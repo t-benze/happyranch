@@ -40,6 +40,27 @@ migration warning. Existing backups, evidence, dormant old tables and bundled
 Coding v1 seeds remain untouched. Positively fresh org creation remains direct
 schema2, with current definition-only bundled-preset registration.
 
+PR2 stage 2A extends fresh schema2 with the exact pending-notification/index
+suffix described in the [current storage contract](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
+The marker remains 2; a separate recognized-layout field distinguishes the two
+complete shapes. Existing orgs retain their exact old shape, complete readers,
+cap and engine-1 behavior. Startup installs no suffix or native tasks index.
+Partial/extra/altered suffix objects refuse. This stage changes storage
+recognition, trigger maintenance and an explicit stopped-daemon
+[operator migration script](../operations/workflow-pending-layout.md); per-run
+reading is now selected for explicit run-owned writers only when indexed
+operational checks exclude engine-1 and retained/unsupported work. Complete
+load/readers, settings Save and registration keep their previous reads.
+Eligible source-session delivery validates at most 32 notifications; consumption
+and receipt replay validate the whole page and exact consumed set without
+cancellation reservation. Source-outer publication validates its current-result
+batch. Eligible per-meter journal data is shared by exact stored text inside
+one connection/transaction, with native control-row writer invalidation and
+fresh per-reference closure/identity checks. Unelected/compatibility readers
+remain independent; large-journal refusal and sticky unknown custody remain.
+Source questions, history allowance and cap removal remain later work. The migration defaults to a write-free check;
+startup never invokes it. This text grants no live operator action.
+
 Startup diagnostics measure the full ordinary interval without upgrade-time
 subtraction; `workflow_upgrade` is no longer emitted. PR1925's pre-worker
 nonpublishing sequential settlement, publication after wiring with

@@ -196,7 +196,8 @@ def _ordinary_source(conn: sqlite3.Connection, org: Any, task_id: str,
         budget.step()
         _check(key not in seen and len(seen) < 20)
         seen.add(key)
-        rows = _engine_rows(conn, 'tasks', budget, 'id=?', (key,))
+        from runtime.workflows.sequential_source_questions import source_rows
+        rows = source_rows(conn, key, budget, brief=source is None)
         _check(len(rows) == 1)
         row = rows[0]
         _check(selected_owner(conn, key, org.slug) == ('legacy', None, None)
@@ -769,11 +770,15 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
             return tuple(replay)
         # No same-key partial admission is a fresh batch.
         wait_id = _identity('wait-set', org_slug, source.task_id)
-        owner = selected_owner(conn, source.task_id, org_slug)
+        metadata = _selected_layout(conn, budget)
+        from runtime.workflows.sequential_run_read_set import use_run_read_set
+        narrow = use_run_read_set(conn, 'workflow_seq_pending' in metadata, budget)
+        owner = selected_owner(conn, source.task_id, org_slug, targeted=narrow)
         _check(owner in (('legacy', None, None), ('seq_source_wait_set', wait_id, None)), 'workflow_seq_batch_source_conflict')
-        source_rows = _engine_rows(conn, 'tasks', budget, 'id=?', (source.task_id,))
-        _check(len(source_rows) == 1 and db._retry_claim_matches(source), 'workflow_seq_batch_source_conflict')
-        task = source_rows[0]
+        from runtime.workflows.sequential_source_questions import source_rows
+        sources = source_rows(conn, source.task_id, budget) if narrow else _engine_rows(conn, 'tasks', budget, 'id=?', (source.task_id,))
+        _check(len(sources) == 1 and db._retry_claim_matches(source), 'workflow_seq_batch_source_conflict')
+        task = sources[0]
         _check(task['status'] == 'in_progress' and task['task_type'] == 'task' and task['cancelled_at'] is None
             and task['completed_at'] is None
             and task['blocked_on_job_ids'] is None, 'workflow_seq_batch_source_conflict')
@@ -786,7 +791,6 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
         prepared, total = [], dict(max_visits=0, max_events=0, max_recoveries=0)
         if isinstance(remaining, tuple):
             _check(len(remaining) == len(captures), 'workflow_seq_batch_allowance_unavailable')
-        metadata = _selected_layout(conn, budget)
         for command_value, capture in zip(value['workflows'], captures, strict=True):
             raw = _bytes(command_value)
             command = _parse(raw, parse_assignment_start, budget)
@@ -805,7 +809,8 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
             prepared.append(_prepare_generic_admission(conn, db, org_slug=org_slug, compiled=compiled,
                 settings_row=setting, start=raw, source=source, carrier_task=carrier, visit_task=visit,
                 original_limits=storage.limits, authority=authority, capture=capture.authority,
-                assignments=capture, budget=budget, wait_set_id=wait_id, pins=(compiled, setting, storage)))
+                assignments=capture, budget=budget, wait_set_id=wait_id, pins=(compiled, setting, storage),
+                targeted_ownership=narrow))
             limits = generic_limits(compiled, storage.limits, command.lower_limits)
             if isinstance(remaining, tuple):
                 ceiling = remaining[len(prepared) - 1]
@@ -815,14 +820,15 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
                 total[key] += getattr(limits, key)
         if not isinstance(remaining, tuple):
             _check(all(total[key] <= getattr(remaining, key) for key in total), 'workflow_seq_batch_allowance_exhausted')
-        # Authenticate the full affected source and pin chains before allocation.
+        # Authenticate prospective pins before allocation; eligible run writes
+        # validate their own original batch after insertion, not older batches.
         # H includes every unfinished run and the prospective batch, charged on
         # this original ledger once; unrelated payloads are not H inputs.
         from runtime.workflows.sequential_task_history import read_write_history, read_cancellation_headroom
         selected = read_write_history(conn, expected_org_slug=org_slug, deadline=budget.deadline,
             source_ids=frozenset((source.task_id,)),
             definition_ids=frozenset(item['setting']['definition_id'] for item in prepared),
-            settings_ids=frozenset(item['setting']['id'] for item in prepared))
+            settings_ids=frozenset(item['setting']['id'] for item in prepared), run_write=True)
         headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
             metadata=selected.metadata, budget=budget)
         all_runs, all_visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']

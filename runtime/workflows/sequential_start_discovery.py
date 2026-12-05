@@ -84,7 +84,8 @@ def read_start_source_v2(conn: sqlite3.Connection, org: Any, *, task_id: str,
         if key in seen or len(seen) >= 20:
             raise ProjectionRefusal('sequential_task_session_required', 403)
         seen.add(key)
-        rows = _engine_rows(conn, 'tasks', budget, 'id=?', (key,))
+        from runtime.workflows.sequential_source_questions import source_rows
+        rows = source_rows(conn, key, budget)
         if not rows:
             raise ProjectionRefusal('task_not_found' if key == task_id else 'sequential_task_session_required',
                                     404 if key == task_id else 403)

@@ -464,6 +464,24 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
         if table in tables and conn.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone() is not None:
             raise ValueError('workflow_coding_data_unsupported: ' + table)
     sequential = _sequential_validated_rows(conn)
+    if 'workflow_seq_pending' in tables and 'workflow_seq_pending' not in sequential:
+        # Metadata/cutover readers and retained cancellation scopes need not
+        # carry the complete initiator inventory. Check both key differences
+        # here on their original connection/snapshot, never assume enrollment.
+        for sql in (
+            'SELECT 1 FROM workflow_seq_pending p LEFT JOIN workflow_seq_inbox i '
+            'USING(initiator_task_id,notification_id) LEFT JOIN workflow_seq_consumed_notifications c '
+            'USING(initiator_task_id,notification_id) '
+            'WHERE i.notification_id IS NULL OR c.notification_id IS NOT NULL LIMIT 1',
+            'SELECT 1 FROM workflow_seq_inbox i LEFT JOIN workflow_seq_consumed_notifications c '
+            'USING(initiator_task_id,notification_id) LEFT JOIN workflow_seq_pending p '
+            'USING(initiator_task_id,notification_id) '
+            'WHERE c.notification_id IS NULL AND p.notification_id IS NULL LIMIT 1',
+        ):
+            if budget is not None:
+                budget.step()
+            if conn.execute(sql).fetchone() is not None:
+                raise ValueError('workflow_seq_initiator_pending_conflict')
     storage, sources = QueuedStorage(), {}
     dormant = {'workflow_template_identities', 'workflow_template_drafts',
                'workflow_template_versions', 'workflow_template_identity_versions'}
@@ -479,7 +497,11 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
                       and name not in ('submission_bytes', 'candidate_bytes')]
         # Preserve the original full-row enrollment and candidate projection.
         # A workflow table can also contain ordinary, uncharged native history.
-        native_full = (table in sequential or table in dormant or table in (
+        # The authenticated pending work list has only two notification keys,
+        # no retained metadata, and no rowid. Its keys were checked either by
+        # the complete sequential owner or directly above. All metadata-bearing
+        # tables retain their original full-row/candidate discrimination.
+        native_full = ((table in sequential and table != 'workflow_seq_pending') or table in dormant or table in (
             'workflow_authorization_revisions', 'workflow_active_authorizations',
             'workflow_template_publish_operations', 'workflow_admission_records',
             'workflow_coding_mappings', 'workflow_coding_runs',

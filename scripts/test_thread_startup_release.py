@@ -3795,7 +3795,8 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
 class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
     """Real Linux finish -> host hook -> native close and @2 source release."""
 
-    def start_source(self, org: Any, invocation: Any, *, batches: int = 1, visit_limit: int = 1) -> Any:
+    def start_source(self, org: Any, invocation: Any, *, batches: int = 1, visit_limit: int = 1,
+                     document_history: bool = False) -> Any:
         """Use real @2 admission with the existing isolated org/authority fixture."""
         from runtime.infrastructure.db.tasks import RetryClaim
         from runtime.workflows.sequential_assignments import assignment_bytes, assignment_digest
@@ -3811,6 +3812,17 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 outcomes=dict(done=dict(action='terminal', condition='done')))],
             limits=dict(max_visits=visit_limit, max_events=4096 if visit_limit > 1 else 8, max_recoveries=visit_limit - 1),
             terminal_conditions=dict(done=dict(output='output')))
+        if document_history:
+            # Genuine accepted outputs make a single shared journal acquisition
+            # exceed the product meter; no budget or exhaustion is substituted.
+            for index in reversed(range(2)):
+                definition['nodes'].insert(0, dict(id='history' + str(index), role='author',
+                    responsibilities=['Return a document'], inputs=[dict(name='request', source='run.request', required=True)],
+                    output_contract=dict(slot='document' + str(index), type='immutable-document@1'),
+                    limits=dict(revisions=0, attempts=1, recoveries=0),
+                    outcomes=dict(done=dict(action='next', node='history1' if index == 0 else 'author'))))
+            definition['entry_node'] = 'history0'
+            definition['limits']['max_visits'] += 2
         raw = assignment_bytes(definition)
         compiled = compile_generic_definition(raw, source_digest=assignment_digest(raw))
         pin = compiled.pin
@@ -3852,7 +3864,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 remaining=compiled.definition.limits if batches == 1 else
                     tuple(compiled.definition.limits for _ in commands))
 
-    async def failure_history(self, org: Any, ids: Any, visits: int, supervisor: Any, spec: Any) -> str:
+    async def failure_history(self, org: Any, ids: Any, visits: int, supervisor: Any, spec: Any,
+                              first_task_id: str | None = None) -> str:
         """Original no-launch closes, retried by genuine later source callbacks."""
         import asyncio
         from runtime.orchestrator.host_supervisor import AdmissionRequest, LaunchResult
@@ -3860,7 +3873,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         from runtime.orchestrator.team_move import _task_tail
         from runtime.workflows.sequential_launch_failures import observe_failure
         dispatcher = org.workflow_sequential_dispatch
-        target = ids.visit_task_id
+        target = first_task_id or ids.visit_task_id
         for ordinal in range(1, visits):
             task = org.db.get_task(target)
             original = TaskInvocation(org.orchestrator, task, task.assigned_agent, 'failure-' + str(ordinal),
@@ -3913,7 +3926,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                        visit_diagnostic_payload: bool = False, visit_inspect: Any = None,
                        visit_callback: str | None = None, source_inspect: Any = None,
                        batches: int = 1, source_settled_inspect: Any = None, visit_producer: bool = False, visit_outcome: str = '',
-                       visit_sweep: bool = False, visit_failure: str = '', history_visits: int = 1) -> Any:
+                       visit_sweep: bool = False, visit_failure: str = '', history_visits: int = 1,
+                       document_history: bool = False) -> Any:
         import asyncio
         from runtime.platform.linux_systemd import _LaunchState
         from runtime.models import TaskRecord
@@ -3956,7 +3970,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 def body(running: Any) -> Any:
                     bodies.append(running)
                     if workflow:
-                        ids.extend(self.start_source(org, invocation, batches=batches, visit_limit=history_visits))
+                        ids.extend(self.start_source(org, invocation, batches=batches, visit_limit=history_visits,
+                            document_history=document_history))
                     if unsafe == 'active':
                         native.terminal_at = 10000.0
                     elif unsafe == 'unreadable':
@@ -4026,8 +4041,42 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                     if visit_fault is not None:
                         dispatcher = org.workflow_sequential_dispatch
                         target = ids[0].visit_task_id
+                        if document_history:
+                            import base64
+                            from runtime.orchestrator.task_pause import _invocation
+                            for size in (1048576, 800000):
+                                prior_owner = await asyncio.to_thread(dispatcher.queue_started, target)
+                                prior = prior_owner['invocation']
+                                prior.final_prompt = lambda: spec
+                                prior_request = AdmissionRequest(org=org.slug, agent_id=prior.agent, invocation_kind='task',
+                                    logical_id=prior.draft_request_key, executor_profile='synthetic', on_started=prior.started)
+                                prior.coding_request = prior_request
+                                native.running = dataclasses.replace(native.running, request_id=prior_request.logical_id)
+                                summary = json.dumps(dict(format='workflow-sequential-callback@2', outcome='done',
+                                    content_base64=base64.b64encode(b'x' * size).decode(), findings=[]),
+                                    sort_keys=True, separators=(',', ':'))
+                                def prior_body(_: Any) -> Any:
+                                    self.assertTrue(org.db.admit_task_completion_callback(task_id=prior.task.id,
+                                        agent=prior.agent, session_id=prior.session_id, output_summary=summary,
+                                        confidence_score=85, coding_admission=org.workflow_authority.capture_admission()))
+                                    return LaunchResult(success=True, duration_seconds=0)
+                                def prior_terminal(outcome: Any) -> None:
+                                    self.assertTrue(dispatcher.terminal_proof_first(prior, outcome, expected_request=prior_request))
+                                    prior.host_terminal(outcome)
+                                binding = _invocation.set(prior)
+                                try:
+                                    await asyncio.to_thread(supervisor.run, prior_request, launch_spec=spec,
+                                        launch_body=prior_body, final_prelaunch_validator=prior, on_terminal=prior_terminal)
+                                    await asyncio.to_thread(settle, prior)
+                                finally:
+                                    _invocation.reset(binding)
+                                await asyncio.to_thread(dispatcher.queue_finished, target, prior_owner)
+                                self.assertEqual(org.db.execute('SELECT length(content_bytes) FROM workflow_seq_outputs '
+                                    'WHERE task_id=?', (target,)).fetchone()[0], size)
+                                target = org.db.execute('SELECT task_id FROM workflow_seq_visits WHERE run_id=? AND selected=1',
+                                    (ids[0].run_id,)).fetchone()[0]
                         if history_visits > 1:
-                            target = await self.failure_history(org, ids[0], history_visits, supervisor, spec)
+                            target = await self.failure_history(org, ids[0], history_visits, supervisor, spec, target)
                         owner = await asyncio.to_thread(dispatcher.queue_started, target)
                         visit = owner['invocation']
                         visit.final_prompt = lambda: spec
@@ -4722,22 +4771,30 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                             org.db.update_task('TASK-terminal', status='failed')
                         observed['before'] = snapshot()
                         budgets: list = []
-                        from runtime.workflows import sequential_launch_failures
-                        closed_proof = sequential_launch_failures.closed_proof
+                        from runtime.infrastructure import task_pause_journal
+                        read_journal = task_pause_journal.read_journal
                         acquisitions: dict = {}
-                        def observed_close(conn: Any, run: Any, prior: Any, budget: Any) -> Any:
-                            def trace(sql: str) -> None:
-                                if 'FROM task_pause_controls WHERE root_task_id=' in sql and sql.endswith("'TASK-terminal'"):
-                                    acquisitions[id(budget)] = acquisitions.get(id(budget), 0) + 1
-                            with org.db.observe_trace(trace):
-                                return closed_proof(conn, run, prior, budget)
-
+                        charged_acquisitions: dict = {}
+                        def observed_journal(conn: Any, root_id: str, budget: Any = None) -> Any:
+                            scope = task_pause_journal._scope(conn, budget)
+                            self.assertIsNotNone(scope)
+                            meter = scope.meter
+                            if meter not in budgets:
+                                budgets.append(meter)
+                            before = getattr(meter, '_journal_bytes', 0)
+                            try:
+                                return read_journal(conn, root_id, budget)
+                            finally:
+                                delta = getattr(meter, '_journal_bytes', 0) - before
+                                charged_acquisitions[id(meter)] = charged_acquisitions.get(id(meter), 0) + delta
+                                if delta:
+                                    acquisitions[id(meter)] = acquisitions.get(id(meter), 0) + 1
                         def meter(*args: Any, **kwargs: Any) -> Any:
                             result = _ReadBudget(*args, **kwargs)
                             budgets.append(result)
                             return result
                         try:
-                            with patch.object(sequential_launch_failures, 'closed_proof', side_effect=observed_close):
+                            with patch.object(task_pause_journal, 'read_journal', side_effect=observed_journal):
                                 if route == 'fence':
                                     with patch('runtime.workflows.sequential_mixed_cancel._ReadBudget', side_effect=meter):
                                         fence_terminal_source(org, 'TASK-terminal')
@@ -4758,7 +4815,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         observed['meters'] = [dict(bytes=b.consumed, rows=b.accepted_rows, work=b.traversed,
                             sql_steps=b.sql_steps, journal_bytes=getattr(b, '_journal_bytes', 0),
                             native_absence_journal_reads=acquisitions.get(id(b), 0),
-                            native_absence_journal_charge=acquisitions.get(id(b), 0) * (24 * observed['journal_bytes'] + 512)) for b in budgets]
+                            native_absence_journal_charge=charged_acquisitions.get(id(b), 0)) for b in budgets]
                         self.assertEqual(snapshot(), observed['before'], route + ' independent refusal must roll back everything')
                     elif phase == 'settled':
                         settled = snapshot()
@@ -4805,12 +4862,13 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                             print('shared_history_exhaustion ' + json.dumps(observed, sort_keys=True), flush=True)
                         return retry()
                 with self.assertLogs('happyranch.workflows.sequential_settlement', level='WARNING') as logs:
-                    result = await self.scenario(workflow=True, history_visits=4, visit_fault=False,
+                    result = await self.scenario(workflow=True, history_visits=4, document_history=True, visit_fault=False,
                         visit_producer=True, visit_callback=callback, visit_inspect=inspect)
                 self.assertEqual(result.visit_errors, [])
                 self.assertEqual(result.producer_errors, [])
                 self.assertTrue(any('cause=' + observed['cause'] in line for line in logs.output), logs.output)
                 self.assertEqual(observed['cause'], 'root_journal_exhausted')
+                self.assertGreater(observed['journal_charge'], 0)
                 self.assertEqual(observed['journal_charge'], sum(m['native_absence_journal_charge'] for m in observed['meters']))
 
     async def test_proof_cost_ignores_admitted_siblings_and_native_journal(self) -> None:
@@ -4819,50 +4877,105 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         from runtime.workflows.sequential_proof import terminal_proof, outer_proof
         callback = json.dumps(dict(format='workflow-sequential-callback@2', outcome='done',
             content_base64='eyJ4IjoxfQ==', findings=[]), sort_keys=True, separators=(',', ':'))
-        measured = []
-        for batches, count, visits in ((1, 0, 1), (3, 255, 1), (1, 0, 8)):
-            observed, obligations = dict(visits=visits), []
-            def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
-                if phase == 'before':
-                    for index in range(count):
-                        task_id = ('TASK-obligation-' + str(index) + '-').ljust(256, 'x')
-                        org.db.insert_task(TaskRecord(id=task_id, assigned_agent='worker', team='retiring',
-                            parent_task_id='TASK-terminal', brief='Synthetic original preparation'))
-                        original = TaskInvocation(org.orchestrator, org.db.get_task(task_id), 'worker', str(index).ljust(256, 's'))
-                        original.prepare()
-                        obligations.append(original)
-                    observed['journal_bytes'] = len(visit.store.row_uncommitted('TASK-terminal')['admission_journal_json'].encode())
-                    observed['journal_entries'] = len(visit.store.row_uncommitted('TASK-terminal')['journal']['entries'])
-                    def observe(name: str, writer: Any, *args: Any, **kwargs: Any) -> Any:
-                        counts = [0, 0]
-                        def trace(sql: str) -> None:
-                            counts[0] += 1
-                            counts[1] += len(sql.encode('utf8'))
-                        with org.db.observe_trace(trace):
-                            result = writer(*args, **kwargs)
-                        observed[name] = counts
-                        return result
-                    stack.enter_context(patch('runtime.workflows.sequential_proof.terminal_proof',
-                        side_effect=lambda *a, **kw: observe('terminal', terminal_proof, *a, **kw)))
-                    stack.enter_context(patch('runtime.workflows.sequential_proof.outer_proof',
-                        side_effect=lambda *a, **kw: observe('outer', outer_proof, *a, **kw)))
-                elif phase == 'settled':
-                    observed['evidence_bytes'] = org.db.execute('SELECT SUM(length(CAST(evidence_bytes AS BLOB))) '
-                        'FROM workflow_seq_evidence WHERE visit_id=(SELECT id FROM workflow_seq_visits WHERE task_id=?)',
-                        (visit.task.id,)).fetchone()[0]
-                    for original in obligations:
-                        release_live(original)
-            result = await self.scenario(workflow=True, batches=batches, visit_fault=False,
-                visit_producer=True, visit_callback=callback, visit_inspect=inspect, history_visits=visits)
-            self.assertEqual(result.visit_errors, [])
-            self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
-            measured.append(observed)
-        print('proof_cost_admitted ' + json.dumps(measured, sort_keys=True), flush=True)
-        self.assertEqual(measured[0]['journal_entries'], 1)
-        self.assertEqual(measured[1]['journal_entries'], 256)
-        for key in ('terminal', 'outer', 'evidence_bytes'):
-            for sample in measured[1:]:
-                self.assertEqual(measured[0][key], sample[key], key + ' must not grow with prior visits/history/journal')
+        measured_groups = []
+        for padding, cases in ((0, ((1, 0, 1), (3, 255, 1), (1, 0, 8), (3, 0, 1), (1, 255, 1))),
+                               (100, ((1, 0, 1), (1, 0, 24)))):
+            measured = []
+            for batches, count, visits in cases:
+                observed, obligations = dict(visits=visits, batches=batches, result_padding=padding), []
+                def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+                    if phase == 'before':
+                        result_id = org.db.execute('SELECT id FROM task_results WHERE task_id=?',
+                            (visit.task.id,)).fetchone()[0]
+                        observed['result_id_digits'] = len(str(result_id))
+                        for index in range(count):
+                            task_id = ('TASK-obligation-' + str(index) + '-').ljust(256, 'x')
+                            org.db.insert_task(TaskRecord(id=task_id, assigned_agent='worker', team='retiring',
+                                parent_task_id='TASK-terminal', brief='Synthetic original preparation'))
+                            original = TaskInvocation(org.orchestrator, org.db.get_task(task_id), 'worker', str(index).ljust(256, 's'))
+                            original.prepare()
+                            obligations.append(original)
+                        observed['journal_bytes'] = len(visit.store.row_uncommitted('TASK-terminal')['admission_journal_json'].encode())
+                        observed['journal_entries'] = len(visit.store.row_uncommitted('TASK-terminal')['journal']['entries'])
+                        def observe(name: str, writer: Any, *args: Any, **kwargs: Any) -> Any:
+                            counts = [0, 0]
+                            def trace(sql: str) -> None:
+                                counts[0] += 1
+                                counts[1] += len(sql.encode('utf8'))
+                            with org.db.observe_trace(trace):
+                                result = writer(*args, **kwargs)
+                            observed[name] = counts
+                            return result
+                        stack.enter_context(patch('runtime.workflows.sequential_proof.terminal_proof',
+                            side_effect=lambda *a, **kw: observe('terminal', terminal_proof, *a, **kw)))
+                        stack.enter_context(patch('runtime.workflows.sequential_proof.outer_proof',
+                            side_effect=lambda *a, **kw: observe('outer', outer_proof, *a, **kw)))
+                    elif phase == 'settled':
+                        observed['evidence_bytes'] = org.db.execute('SELECT SUM(length(CAST(evidence_bytes AS BLOB))) '
+                            'FROM workflow_seq_evidence WHERE visit_id=(SELECT id FROM workflow_seq_visits WHERE task_id=?)',
+                            (visit.task.id,)).fetchone()[0]
+                        for original in obligations:
+                            release_live(original)
+                def fixed_result_width(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+                    if not padding:
+                        return
+                    # Allocate unrelated ordinary results through their real writer.
+                    # Hold callback INTEGER width fixed (102 vs125), independently
+                    # of genuine workflow retry history. No workflow history,
+                    # proof, allocator or admission gate is substituted.
+                    task_id = 'TASK-result-width'
+                    org.db.insert_task(TaskRecord(id=task_id, assigned_agent='worker', team='retiring',
+                        status='completed', brief='Synthetic unrelated result width'))
+                    for index in range(padding):
+                        org.db.insert_task_result(task_id=task_id, agent='worker',
+                            session_id='result-width-' + str(index), output_summary='Synthetic ordinary result',
+                            confidence_score=85)
+                result = await self.scenario(workflow=True, batches=batches, visit_fault=False,
+                    visit_producer=True, visit_callback=callback, visit_inspect=inspect, history_visits=visits,
+                    source_settled_inspect=fixed_result_width)
+                self.assertEqual(result.visit_errors, [])
+                self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+                measured.append(observed)
+            print('proof_cost_admitted ' + json.dumps(measured, sort_keys=True), flush=True)
+            measured_groups.append((padding, measured))
+        for padding, measured in measured_groups:
+            self.assertEqual(measured[0]['journal_entries'], 1)
+            self.assertEqual(measured[1]['journal_entries'], 1 if padding else 256)
+            if padding:
+                self.assertEqual([sample['result_id_digits'] for sample in measured], [3, 3])
+            for key in ('terminal', 'outer', 'evidence_bytes'):
+                for sample in measured[1:]:
+                    self.assertEqual(measured[0][key], sample[key], key + ' must not grow with prior visits/history/journal')
+
+    async def test_history_allowance_cannot_gate_original_proofs(self) -> None:
+        from scripts.workflow_history_allowance_cases import _meter
+        from runtime.workflows.sequential_proof import terminal_proof, outer_proof
+        callback = json.dumps(dict(format='workflow-sequential-callback@2', outcome='done',
+            content_base64='eyJ4IjoxfQ==', findings=[]), sort_keys=True, separators=(',', ':'))
+        calls = []
+        def proof(name: str, writer: Any, *args: Any, **kwargs: Any) -> Any:
+            with _meter(1), patch('runtime.workflows.sequential_history_allowance.require_room',
+                    side_effect=AssertionError('original proof consulted history allowance')):
+                result = writer(*args, **kwargs)
+            calls.append(name)
+            return result
+        def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+            if phase == 'before':
+                stack.enter_context(patch('runtime.workflows.sequential_proof.terminal_proof',
+                    side_effect=lambda *a, **kw: proof('terminal', terminal_proof, *a, **kw)))
+                stack.enter_context(patch('runtime.workflows.sequential_proof.outer_proof',
+                    side_effect=lambda *a, **kw: proof('outer', outer_proof, *a, **kw)))
+        result = await self.scenario(workflow=True, visit_fault=False, visit_producer=True,
+            visit_callback=callback, visit_inspect=inspect)
+        self.assertEqual(calls, ['terminal', 'outer'])
+        self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+        self.assertEqual(result.hook_errors, [])
+        self.assertEqual(result.producer_errors, [])
+        self.assertEqual(result.visit_errors, [])
+        self.assertEqual(result.callbacks, [True])
+        columns = result.visit_after['columns']['workflow_seq_runs']
+        run = dict(zip(columns, result.visit_after['workflow_seq_runs'][0], strict=True))
+        self.assertEqual((run['state'], run['terminal_outcome']), ('finished', 'completed'))
 
     async def test_refusal_diagnostics_preserve_handling_and_detail(self) -> None:
         """Actual original tail + sweep + ASGI detail, with safe temporary diagnostics."""
@@ -5183,9 +5296,19 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
             sort_keys=True, separators=(',', ':'))
         observed = {}
         def source_inspect(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+            from runtime.orchestrator.host_supervisor import AdmissionRequest
             from runtime.models import TaskRecord
             from runtime.workflows import sequential_cancellation_tail as tail
             from runtime.orchestrator import run_step
+            def fixed_width_request(**kwargs: Any) -> Any:
+                # Hold owned metadata width constant while sibling history grows.
+                # Round before construction so every original identity check
+                # still compares the same genuine request and receipt.
+                if kwargs.get('enqueued_at') is not None:
+                    kwargs['enqueued_at'] = float(int(kwargs['enqueued_at']))
+                return AdmissionRequest(**kwargs)
+            stack.enter_context(patch('runtime.orchestrator.host_supervisor.AdmissionRequest',
+                side_effect=fixed_width_request))
             for index in range(siblings):
                 org.db.insert_task(TaskRecord(id=f'TASK-finished-{index}', parent_task_id='TASK-terminal',
                     status='completed', completed_at='2026-12-03T00:00:00+00:00', brief='Unrelated finished sibling'))
@@ -5275,6 +5398,89 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         result = await self.scenario(workflow=True, batches=2, visit_fault=False, visit_producer=True,
             visit_callback=summary, source_inspect=source_inspect, visit_inspect=visit_inspect, visit_sweep=True)
         return result, observed
+
+    async def test_finished_notification_reaches_three_original_source_sessions(self) -> None:
+        import asyncio
+        import base64
+        from runtime.orchestrator.host_supervisor import AdmissionRequest, LaunchResult
+        from runtime.orchestrator.task_pause import TaskInvocation, release_live, settle_live
+        from runtime.orchestrator.team_move import _task_tail
+        from runtime.platform.session_backend import LaunchSpec
+        from runtime.workflows.sequential_initiator import delivered_page
+        summary = json.dumps(dict(format='workflow-sequential-callback@2', outcome='done',
+            content_base64=base64.b64encode(b'{"report":"original"}').decode('ascii'), findings=[]),
+            sort_keys=True, separators=(',', ':'))
+        observed = []
+
+        async def later_sessions(org: Any) -> None:
+            supervisor = org.orchestrator._host_supervisor
+            runs = [tuple(row) for row in org.db.execute('SELECT * FROM workflow_seq_runs ORDER BY id')]
+            self.assertEqual(org.db.execute("SELECT count(*) FROM workflow_seq_runs WHERE state='finished' "
+                "AND terminal_outcome='completed'").fetchone()[0], 1)
+            # start_source uses the real batch writer directly; supply the
+            # ordinary delegated state its native Start decision would set.
+            org.db.update_task('TASK-terminal', block_kind='delegated')
+            for ordinal in range(3):
+                source = org.db.get_task('TASK-terminal')
+                owner = TaskInvocation(org.orchestrator, source, source.assigned_agent,
+                    'notification-original-source-' + str(ordinal))
+                spec = LaunchSpec(('synthetic-never-executed',))
+                owner.final_prompt = lambda: spec
+                await asyncio.to_thread(owner.prepare)
+                request = AdmissionRequest(org=org.slug, agent_id=owner.agent, invocation_kind='task',
+                    logical_id=source.id, executor_profile='synthetic', on_started=owner.started)
+                decision = dict(action='workflow_wait', run_ids=[],
+                    **({'consume_notifications': []} if ordinal < 2 else {}))
+
+                def body(_: Any) -> Any:
+                    with org.db.coherent_read_view() as conn:
+                        page = delivered_page(conn, source.id, owner.agent, owner.session_id)
+                    self.assertEqual(len(page['notifications']), 1, 'genuine admission must snapshot the pending notification')
+                    observed.append((owner.session_id, page))
+                    self.assertTrue(org.db.admit_task_completion_callback(task_id=source.id, agent=owner.agent,
+                        session_id=owner.session_id, output_summary='Original source notification decision',
+                        confidence_score=85, decision_json=json.dumps(decision, sort_keys=True, separators=(',', ':'))))
+                    return LaunchResult(success=True, duration_seconds=0)
+
+                async with org.orchestrator._workflow_continuation.callback_admission(source.id, decision):
+                    await asyncio.to_thread(supervisor.run, request, launch_spec=spec, launch_body=body,
+                        final_prelaunch_validator=owner, on_terminal=owner.host_terminal)
+                self.assertEqual(len(observed), ordinal + 1,
+                    'genuine admission must snapshot the pending notification')
+
+                def close() -> None:
+                    pending: list = []
+                    token = _task_tail.set(pending)
+                    try:
+                        release_live(owner)
+                    finally:
+                        _task_tail.reset(token)
+                    settle_live(owner, cleanup=SimpleNamespace(kind='safe', processes=[]))
+                await asyncio.to_thread(close)
+                key = observed[-1][1]['notifications'][0]['notification_id']
+                self.assertEqual([tuple(row) for row in org.db.execute(
+                    'SELECT notification_id FROM workflow_seq_pending')], [] if ordinal == 2 else [(key,)])
+                self.assertEqual(org.db.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0],
+                    int(ordinal == 2))
+                self.assertEqual(owner.store.row_uncommitted(source.id)['journal']['entries'], [])
+                self.assertEqual([tuple(row) for row in org.db.execute('SELECT * FROM workflow_seq_runs ORDER BY id')], runs)
+
+        def inspect(phase: str, org: Any, *args: Any) -> Any:
+            if phase == 'settled':
+                return later_sessions(org)
+            return None
+
+        result = await self.scenario(workflow=True, batches=2, visit_fault=False, visit_producer=True,
+            visit_callback=summary, visit_sweep=True, visit_inspect=inspect)
+        self.assertEqual(result.visit_errors + result.producer_errors + result.hook_errors + result.source_errors, [])
+        self.assertEqual(len({sid for sid, _ in observed}), 3)
+        self.assertEqual(observed[0][1], observed[1][1])
+        self.assertEqual(observed[1][1], observed[2][1])
+        columns = result.visit_after['columns']['workflow_seq_consumption_receipts']
+        receipts = [dict(zip(columns, row, strict=True)) for row in result.visit_after['workflow_seq_consumption_receipts']]
+        receipt = json.loads(next(row['receipt_bytes'] for row in receipts if row['session_id'] == observed[-1][0]))
+        self.assertEqual(receipt['consume_notifications'],
+            [observed[0][1]['notifications'][0]['notification_id']])
 
     async def test_member_stop_keeps_original_proofs_and_other_members(self) -> None:
         counters = {}

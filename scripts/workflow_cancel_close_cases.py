@@ -269,8 +269,8 @@ async def run_cases(fixture: Callable[..., Any], start: Callable[..., Any], inve
 
 
 async def run_scope_cases(fixture: Callable[..., Any], start: Callable[..., Any],
-                          inventory: Callable[..., Any], legacy: Callable[..., Any]) -> None:
-    """C35: real human close/replay validates its whole affected source only."""
+                          inventory: Callable[..., Any], legacy: Callable[..., Any], *, classic: bool = False) -> None:
+    """C35: human close/replay authenticates the selected run; classic keeps source scope."""
     for defect in ('valid', 'unrelated', 'selected_event', 'sibling_event', 'native'):
         async with fixture() as f:
             runs = await start(f, ('release/happyranch/draft-review', 'release/happyranch/coding'))
@@ -308,7 +308,7 @@ async def run_scope_cases(fixture: Callable[..., Any], start: Callable[..., Any]
                 f.conn.execute('UPDATE tasks SET executor_pid=123 WHERE id=?', (tid,)); f.conn.commit()
             before = inventory(f)
             response = await f.client.post(PATH, json=command, headers=f.auth)
-            if defect in ('selected_event', 'sibling_event', 'native'):
+            if defect in ('selected_event', 'native') or (classic and defect == 'sibling_event'):
                 assert response.status_code == (409 if defect == 'native' else 503), (defect, response.text)
                 assert response.json()['detail']['code'] == ('executor_admission_present' if defect == 'native' else 'evidence_unavailable')
                 assert inventory(f) == before, (defect, 'refusal changed rows')

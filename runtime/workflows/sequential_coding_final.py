@@ -49,10 +49,13 @@ def _native_pause(conn: sqlite3.Connection, store: Any, task_id: str,
         'FROM task_pause_controls WHERE root_task_id=?', (root_id,)).fetchone()
     _require(sizes is not None and sizes[0] == 'text' and type(sizes[1]) is int
              and 0 < sizes[1] <= 1048576 and type(sizes[2]) is int and 0 <= sizes[2] <= 65536)
-    budget.reserve(48 * sizes[1] + 4 * sizes[2] + 4096)
+    from runtime.infrastructure.task_pause_journal import sharing_journal
+    shared = sharing_journal(conn, budget)
+    budget.reserve((0 if shared else 48 * sizes[1]) + 4 * sizes[2] + 4096)
     pause = store.row_uncommitted(root_id)
     _require(pause is not None and type(pause['held']) is int and pause['held'] == 0)
-    _decoded(pause, budget)
+    if not shared:
+        _decoded(pause, budget)
     return root_id, pause
 
 

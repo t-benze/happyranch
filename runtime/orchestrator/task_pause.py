@@ -1415,7 +1415,7 @@ def _discover_root_pause_work(org: Any, queue: Any, root_id: str, generation: in
                     release_failed = True
         with store.writer(root_id) as (_, current):
             if not release_failed and current["generation"] == generation and not current["held"]:
-                org.db._conn.execute("UPDATE task_pause_controls SET release_pending_generation=NULL WHERE root_task_id=?", (root_id,))
+                store.write_control_uncommitted("UPDATE task_pause_controls SET release_pending_generation=NULL WHERE root_task_id=?", (root_id,))
     return True
 
 

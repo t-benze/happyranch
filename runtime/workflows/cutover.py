@@ -212,9 +212,11 @@ class WorkflowCutoverStore:
 
     @staticmethod
     def _workflow_tables(conn: sqlite3.Connection) -> list[str]:
+        # Immutable inbox/consumption history already represents this derived
+        # key-only work list; it adds no cutover or downgrade obligation.
         return [row[0] for row in conn.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' "
-            "AND name LIKE 'workflow\\_%' ESCAPE '\\' ORDER BY name"
+            "AND name LIKE 'workflow\\_%' ESCAPE '\\' AND name!='workflow_seq_pending' ORDER BY name"
         )]
 
     def _integrity_blockers(self, conn: sqlite3.Connection) -> list[dict]:

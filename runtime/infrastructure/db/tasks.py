@@ -1044,6 +1044,53 @@ class TasksMixin:
     def _insert_task_owner_uncommitted(self, task_id: str, *, ownership: tuple[str, str] | None = None) -> None:
         from runtime.infrastructure.workflow_task_ownership import insert_owner_uncommitted
         insert_owner_uncommitted(self, task_id, ownership=ownership)
+        # Every native INSERT uses this primitive. A sequential carrier is
+        # structural, even before its run row is inserted later in this writer.
+        if ownership is None or ownership[0] != 'seq_carrier':
+            child = self._conn.execute('SELECT parent_task_id FROM tasks WHERE id=?', (task_id,)).fetchone()
+            if child is not None and child[0] is not None:
+                self._refresh_chain_child_uncommitted(child[0], candidate_id=task_id)
+
+    def _refresh_chain_child_uncommitted(self, parent_id: str, *, candidate_id: str | None = None) -> None:
+        """Keep the native join pointer with main's newest ordinary child.
+
+        Ordinary insertion, retries and recovery share this writer. Existing
+        pointers permit a point comparison; pre-version chains and the explicit
+        chain setter use main's historical selection once when written.
+        """
+        if not self._conn.in_transaction:
+            raise RuntimeError('chain child update requires an owned transaction')
+        parent = self._conn.execute('SELECT active_chain FROM tasks WHERE id=?', (parent_id,)).fetchone()
+        if parent is None or parent[0] is None:
+            return
+        try:
+            chain = json.loads(parent[0])
+        except (ValueError, TypeError):
+            return  # Preserve the native writer's historical malformed-state behavior.
+        if type(chain) is not dict:
+            return
+        has_runs = self._conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workflow_seq_runs'").fetchone() is not None
+        ordinary = (' AND NOT EXISTS (SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id)'
+                    if has_runs else '')
+        current = chain.get('current_child_id')
+        chosen = None
+        if candidate_id is not None and type(current) is str:
+            previous = self._conn.execute('SELECT id,created_at,rowid FROM tasks WHERE id=? AND parent_task_id=?' + ordinary,
+                (current, parent_id)).fetchone()
+            candidate = self._conn.execute('SELECT id,created_at,rowid FROM tasks WHERE id=? AND parent_task_id=?' + ordinary,
+                (candidate_id, parent_id)).fetchone()
+            if previous is not None and candidate is not None:
+                chosen = max((previous, candidate), key=lambda row: (row[1], row[2]))[0]
+        if chosen is None:
+            latest = self._conn.execute('SELECT id FROM tasks WHERE parent_task_id=?' + ordinary +
+                ' ORDER BY created_at DESC,rowid DESC LIMIT 1', (parent_id,)).fetchone()
+            chosen = latest[0] if latest else None
+        if chosen is None:
+            chain.pop('current_child_id', None)
+        else:
+            chain['current_child_id'] = chosen
+        if chain != json.loads(parent[0]):
+            self._conn.execute('UPDATE tasks SET active_chain=? WHERE id=?', (json.dumps(chain), parent_id))
 
     @_synchronized
     def get_task(self, task_id: str) -> TaskRecord | None:
@@ -2213,6 +2260,7 @@ class TasksMixin:
                 "UPDATE tasks SET active_chain = ?, updated_at = ? WHERE id = ?",
                 (active_chain, now, task_id),
             )
+            self._refresh_chain_child_uncommitted(task_id)
             self._conn.commit()
 
     @_synchronized
@@ -3020,7 +3068,7 @@ class TasksMixin:
                     cid = children[ci].id
                     self._conn.execute(
                         "UPDATE tasks SET active_chain = ? WHERE id = ?",
-                        (cc["active_chain_json"], cid),
+                        (json.dumps({**json.loads(cc["active_chain_json"]), "current_child_id": cc["first_leg"]["id"]}), cid),
                     )
                     fl = cc["first_leg"]
                     self._conn.execute(
@@ -3160,7 +3208,7 @@ class TasksMixin:
             if active_chain_json is not None:
                 self._conn.execute(
                     "UPDATE tasks SET active_chain = ? WHERE id = ?",
-                    (active_chain_json, parent_id),
+                    (json.dumps({**json.loads(active_chain_json), "current_child_id": child.id}), parent_id),
                 )
             now = datetime.now(timezone.utc).isoformat()
             self._conn.execute(
@@ -3673,7 +3721,7 @@ class TasksMixin:
                    WHERE id = ? AND status = ? AND block_kind = ?
                    AND cancelled_at IS NULL AND active_chain = ?""",
                 (
-                    active_chain_json, parent_id, TaskStatus.IN_PROGRESS.value,
+                    json.dumps({**json.loads(active_chain_json), "current_child_id": next_child.id}), parent_id, TaskStatus.IN_PROGRESS.value,
                     BlockKind.DELEGATED.value, expected_active_chain_json,
                 ),
             )

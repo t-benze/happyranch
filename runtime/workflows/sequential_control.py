@@ -231,6 +231,16 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
         disposition = reduce_generic_control(compiled, command, run=run, counters=counts, limits=limits)
         _require(run['cas'] == capture.prior_cas, 'control_cas_conflict')
         visit = next((row for row in data['workflow_seq_visits'] if row['id'] == run['active_visit_id']), None)
+        # Final replay rolls back any damaged history. These are the mutable
+        # columns a cancel can overwrite before that replay can observe them.
+        if run['state'] == 'running' and visit is not None:
+            terminal = _engine_rows(conn, 'workflow_seq_evidence', budget,
+                "run_id=? AND visit_id=? AND kind='terminal'", (run['id'], visit['id']), columns=('id',))
+            expected_progress = 'result_pending_settlement' if terminal else 'executing' if visit['session_id'] else 'queued'
+            _require(run['progress'] == expected_progress, 'generic_projection_conflict')
+            _require(visit['selected'] == 1, 'generic_outstanding_conflict')
+            if visit['session_id'] is None:
+                _require(visit['state'] == 'queued', 'generic_visit_conflict')
         immediate = disposition == 'cancel' and (visit is None or visit['session_id'] is None)
         # Defensive for invalid histories: a launched cancel needs fence + finish.
         # Valid non-cancel writers leave Running <=4094, so both always fit.
@@ -245,6 +255,12 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
         if disposition == 'replace':
             previous = max((row for row in data['workflow_seq_visits'] if row['node_id'] == run['held_node_id']),
                            key=lambda row: row['ordinal'])
+            # The replacement upsert overwrites this one counter. Other
+            # counters and all immutable evidence remain visible to final replay.
+            for row in data['workflow_seq_node_counters']:
+                if row['node_id'] == previous['node_id']:
+                    _require(row['visits'] == sum(item['node_id'] == row['node_id']
+                        for item in data['workflow_seq_visits']), 'control_counter_conflict')
             generic_closed_visit(conn, run=run, visit=previous, budget=budget)
             from runtime.workflows.sequential_run_validation import generic_selection
             node = next(item for item in compiled.definition.nodes if item.id == previous['node_id'])
@@ -382,11 +398,24 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
         return
     from runtime.workflows.sequential_task_history import read_write_history, read_cancellation_headroom
     selected = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
-        run_ids=run_ids, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids)
+        run_ids=run_ids, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
+        run_write=bool(run_ids))
     if reserve_cancellation:
+        from runtime.workflows.sequential_history_allowance import fresh_capacity, own_counters, require_room
+        own = own_counters(selected.budget)
+        capacity = fresh_capacity()
         headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
             metadata=selected.metadata, budget=selected.budget)
         _reserve_generic_cancellation(headroom, selected.budget)
+        # Keep org H unchanged; only allowance arithmetic can choose Held.
+        if selected.run_owned and len(run_ids) == 1:
+            require_room(selected.data, own, capacity, native=getattr(selected.budget, '_native_usage', None))
+        elif selected.run_owned:
+            for key in run_ids:
+                single = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
+                    run_ids=frozenset((key,)), run_write=True)
+                require_room(single.data, own_counters(single.budget), fresh_capacity(),
+                    native=getattr(single.budget, '_native_usage', None))
 
 
 def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str,
@@ -405,7 +434,7 @@ def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org
             authority=authority, capture=capture, budget=budget)
         _require(run['engine_version'] == 2 and origin in ('founder_cancel', 'source_terminal') and type(native_pending) is bool,
                  'native_cancel_origin_invalid')
-        source = _engine_rows(conn, 'tasks', budget, 'id=?', (run['source_task_id'],))
+        source = _engine_rows(conn, 'tasks', budget, 'id=?', (run['source_task_id'],), columns=('status',))
         _require(len(source) == 1 and (origin != 'source_terminal' or
             source[0]['status'] in ('failed', 'cancelled', 'superseded')), 'native_cancel_source_conflict')
         if run['state'] == 'finished' or run['progress'] == 'cancelling':
