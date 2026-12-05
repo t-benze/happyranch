@@ -3731,6 +3731,11 @@ SQLite's deferred run-to-event lookup when an event is inserted. The
 `workflow_seq_visits_predecessor(predecessor_event_id)` index bounds its visit-to-event
 lookup under the admission writer's deferred-foreign-key mode. Both change no
 foreign-key, row, or history check and follow the same offline installation rule.
+The pending-only `workflow_seq_headroom_runs(engine_version)` partial index
+for Running and Held rows supports the headroom reader's actual rowid keyset
+order, including the empty terminal page after the last unfinished run. Finished
+history is excluded by the index; the existing org-wide reservation and every
+selected-row validation remain unchanged. It follows the same installation rule.
 Native decision claims still compare all existing claim fields; legacy @1
 fingerprint/ownership checks retain the brief/note values they actually use.
 

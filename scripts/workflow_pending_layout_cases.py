@@ -361,7 +361,30 @@ def _plans(ns: dict[str, Any], f: Any) -> None:
     _finish(ns, f)
     run_id = f.ids.run_id
     ns['s5hold'](f, 1)
+    # Inspect the actual bounded H cursor, including its rowid keyset order.
+    # The org/id paging index does not support this order at long history.
+    from runtime.workflows.sequential_task_history import read_cancellation_headroom
+    traced: list[str] = []
+    f.conn.execute('SAVEPOINT headroom_plan')
+    try:
+        budget = _ReadBudget()
+        metadata = _selected_layout(f.conn, budget)
+        f.conn.set_trace_callback(traced.append)
+        try:
+            headroom = read_cancellation_headroom(f.conn, expected_org_slug=f.org.slug,
+                metadata=metadata, budget=budget)
+        finally:
+            f.conn.set_trace_callback(None)
+        assert len(headroom['workflow_seq_runs']) == 1
+        headroom_sql = [sql for sql in traced if sql.startswith('WITH candidate AS')
+            and 'FROM "workflow_seq_runs"' in sql and 'engine_version=2' in sql]
+        assert len(headroom_sql) == 2  # one retained run, then its empty terminal page
+    finally:
+        f.conn.execute('ROLLBACK TO headroom_plan')
+        f.conn.execute('RELEASE headroom_plan')
     queries = [
+        ('headroom_cursor_first', headroom_sql[0], (), 'workflow_seq_headroom_runs'),
+        ('headroom_cursor_end', headroom_sql[1], (), 'workflow_seq_headroom_runs'),
         ('unfinished_org', 'SELECT id FROM workflow_seq_runs WHERE org_slug=? AND state IN (\'running\',\'held\') ORDER BY id LIMIT 32', ('scratch',), 'workflow_seq_unfinished_org'),
         ('unfinished_source', "SELECT 1 FROM workflow_seq_runs WHERE source_task_id=? AND state IN ('running','held') LIMIT 1", (f.source.id,), 'workflow_seq_unfinished_source'),
         *[(table, 'SELECT * FROM workflow_seq_' + table + ' WHERE run_id=?', (run_id,), 'workflow_seq_' + table + '_run')
@@ -390,7 +413,7 @@ def _plans(ns: dict[str, Any], f: Any) -> None:
             f.conn.set_progress_handler(None, 0)
         print('PR2_PLAN ' + json.dumps(dict(query=name, plan=plan, sql=sql, steps=steps, rows=len(rows),
             provenance='real private two-run history; exact VM steps; query-only, not operation flatness')), flush=True)
-    _index_growth(ns, f, [query for query in queries if query[0] in ('engine1', 'retained')])
+    _index_growth(ns, f, [query for query in queries if query[0] in ('engine1', 'retained') or query[0].startswith('headroom_cursor')])
     _pending_growth(ns)
 
 
@@ -426,6 +449,8 @@ def _index_growth(ns: dict[str, Any], f: Any, queries: list[tuple]) -> None:
     run = dict(f.conn.execute("SELECT * FROM workflow_seq_runs WHERE state='finished' LIMIT 1").fetchone())
     event = dict(f.conn.execute('SELECT * FROM workflow_seq_events WHERE id=?', (run['last_event_id'],)).fetchone())
     totals: dict[str, list[tuple[int, int]]] = {}
+    headroom_expected = {name: [tuple(row) for row in f.conn.execute(sql, args)]
+        for name, sql, args, _ in queries if name.startswith('headroom_cursor')}
     f.conn.execute('SAVEPOINT query_index_corpus')
     try:
         previous = 0
@@ -461,10 +486,11 @@ def _index_growth(ns: dict[str, Any], f: Any, queries: list[tuple]) -> None:
                     for name, sql, args, index_name in queries:
                         plan = list(f.conn.execute('EXPLAIN QUERY PLAN ' + sql, args))
                         assert any(index_name in row[3] for row in plan), (name, plan)
-                        expected = [(run['source_result_id'],)] if name == 'engine1' else [('query-positive',)]
+                        expected = (headroom_expected[name] if name.startswith('headroom_cursor') else
+                            [(run['source_result_id'],)] if name == 'engine1' else [('query-positive',)])
                         label = name + ('_one' if positive else '_none')
                         totals.setdefault(label, []).append(_probe(f.conn, label, sql, args,
-                            size=size, expected=expected if positive else []))
+                            size=size, expected=expected if positive or name.startswith('headroom_cursor') else []))
                     assert not list(f.conn.execute('PRAGMA foreign_key_check'))
                 finally:
                     f.conn.execute('ROLLBACK TO index_answer')

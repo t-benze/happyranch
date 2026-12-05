@@ -383,7 +383,7 @@ SEQUENTIAL_PENDING_OBJECTS = frozenset((
     'workflow_seq_unfinished_source', 'workflow_seq_evidence_run',
     'workflow_seq_outputs_run', 'workflow_seq_outbox_run', 'workflow_seq_inbox_run',
     'workflow_seq_retained_owners', 'workflow_seq_live_children', 'workflow_seq_source_session_results',
-    'workflow_seq_runs_last_event', 'workflow_seq_visits_predecessor',
+    'workflow_seq_runs_last_event', 'workflow_seq_visits_predecessor', 'workflow_seq_headroom_runs',
 ))
 
 CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL = """\
@@ -414,6 +414,7 @@ CREATE INDEX workflow_seq_live_children ON tasks(parent_task_id,created_at) WHER
 CREATE INDEX workflow_seq_source_session_results ON task_results(task_id,agent,session_id);
 CREATE INDEX workflow_seq_runs_last_event ON workflow_seq_runs(last_event_id);
 CREATE INDEX workflow_seq_visits_predecessor ON workflow_seq_visits(predecessor_event_id);
+CREATE INDEX workflow_seq_headroom_runs ON workflow_seq_runs(engine_version) WHERE state IN ('running','held');
 """
 
 

@@ -124,6 +124,12 @@ carrier repeat keeps unchanged main's409 and exact storage. Source questions
 and the history allowance use their separate selectors below. Run the
 complete final selector union and local CI through the durable jobs contract.
 
+The existing `--pr2-layout=plans` keeper also captures the actual bounded
+cancellation-headroom cursor and checks its `workflow_seq_headroom_runs` index.
+It measures identical query answers and VM/byte counts across 100, 1,000 and
+10,000 query-only finished rows. This is query evidence; the real-writer
+`--pr2-run=acceptance-notifications` case owns the 100,000 notification operations.
+
 `--pr2-layout=plans` also inspects SQLite's actual event INSERT program: the
 run-to-last-event and visit-to-predecessor-event foreign keys must use their
 new-layout indexes without scanning earlier runs or visits. The case compiles

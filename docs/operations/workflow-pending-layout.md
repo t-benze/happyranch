@@ -6,7 +6,7 @@ script use private synthetic copies only. Startup never calls the script.
 
 The marker stays `2`. The classic and pending layouts are distinguished by their
 complete exact shapes. This migration adds the key-only WITHOUT ROWID pending
-table, two triggers and ten indexes; no existing table definition or row is
+table, two triggers and twelve indexes; no existing table definition or row is
 changed. The eighth index, `workflow_seq_live_children`, is a partial native
 `tasks(parent_task_id,created_at)` index excluding completed, failed, cancelled
 and superseded tasks. It belongs only to this complete pending shape and this
@@ -22,6 +22,10 @@ deferred foreign key. The eleventh index, `workflow_seq_visits_predecessor` on
 `workflow_seq_visits(predecessor_event_id)`, also bounds the event lookup from
 visits when the admission writer defers foreign keys. Both foreign keys and
 their validation remain unchanged.
+The twelfth index, `workflow_seq_headroom_runs` on `workflow_seq_runs(engine_version)`
+for Running and Held rows, supports the cancellation headroom reader's rowid
+keyset order. It excludes finished history without changing the org-wide
+reservation or any row validation.
 There is no intermediate pending shape to recognize. Migration preserves every
 existing row, engine-1/retained behavior, settings, roles, run cap and budget.
 After explicit migration, an engine-2-only org with no retained operational rows
