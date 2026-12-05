@@ -10,7 +10,8 @@ import { Button } from '@/design-system/primitives/Button';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n/catalog';
 import { getThreadFileCapabilities, type ThreadFileCapabilities } from '@/lib/api/threadFiles';
-import { useTargetGeneration } from '@/lib/native/hooks';
+import { useNativeAppStatus, useTargetGeneration, useTargetIdentity } from '@/lib/native/hooks';
+import { currentTargetIdentity } from '@/lib/native/target';
 import { cn } from '@/lib/utils';
 import {
   ThreadUploadController,
@@ -64,10 +65,17 @@ export function useThreadUploadController(
       setController(null);
       return undefined;
     }
+    // R2-F4: custody is keyed by the stable target identity captured with
+    // this generation; no identity (desktop without a target) = no queue.
+    const identity = currentTargetIdentity();
+    if (!identity) {
+      setController(null);
+      return undefined;
+    }
     // Created in the effect (not render) so StrictMode's mount/unmount/mount
     // never leaves a disposed instance in use.
     const next = new ThreadUploadController({
-      slug, scope, targetGeneration: generation, instanceId: `${key}:${crypto.randomUUID()}`,
+      slug, scope, targetGeneration: generation, targetIdentity: identity, instanceId: `${key}:${crypto.randomUUID()}`,
     });
     setController(next);
     return () => next.dispose();
@@ -80,11 +88,20 @@ export function useThreadUploadController(
   return { controller: live, state };
 }
 
-/** True while a detached send for this scope is unresolved (F2). */
+/**
+ * True while a detached send for this scope is unresolved on the current
+ * target identity, or a committed send's draft settlement is pending (F2,
+ * R2-F2, R2-F4). Independent of capabilities and of any live controller.
+ */
 export function useCustodyBlocksSend(slug: string | null | undefined, scope: string): boolean {
   useUnresolvedCustodyVersion();
-  const generation = useTargetGeneration();
-  return unresolvedCustody.blocksSend(generation, slug, scope);
+  const identity = useTargetIdentity();
+  return unresolvedCustody.blocksSend(identity, slug, scope);
+}
+
+/** Imperative check at a submission boundary (R2-F1). */
+export function custodyBlocksSendNow(slug: string | null | undefined, scope: string): boolean {
+  return unresolvedCustody.blocksSend(currentTargetIdentity(), slug, scope);
 }
 const noopSubscribe = () => () => undefined;
 const nullSnapshot = () => null;
@@ -156,6 +173,8 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
   const fmt = useMemo(() => new Intl.NumberFormat(locale), [locale]);
   const detached = controller.isDetached;
   const locked = !detached && controller.mutationsLocked();
+  // R2-F4: by-ID recovery needs the original generation or a verified repin.
+  const noRecovery = controller.recoveryGeneration() === null;
   const rows = state.rows;
   const accepted = rows.filter((r) => r.state !== 'refused');
   const notAdded = rows.filter((r) => r.state === 'refused');
@@ -233,13 +252,13 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
             </Button>
           )}
           {(row.state === 'unknown' || row.state === 'cancelUnknown') && (
-            <Button size="sm" variant="outline" disabled={row.busy} onClick={() => void controller.checkStatus(row.rowId)}>
+            <Button size="sm" variant="outline" disabled={row.busy || noRecovery} onClick={() => void controller.checkStatus(row.rowId)}>
               {t('threads.uploadQueue.action.checkStatus')}
             </Button>
           )}
           {detached && (row.state === 'unknown' || row.state === 'cancelUnknown') && !inSend(row) && (
             // Custody only: cancel is safe on the ORIGINAL operation ID.
-            <Button size="sm" variant="outline" disabled={row.busy} onClick={() => void controller.cancel(row.rowId)}>
+            <Button size="sm" variant="outline" disabled={row.busy || noRecovery} onClick={() => void controller.cancel(row.rowId)}>
               {t('threads.uploadQueue.action.cancel')}
             </Button>
           )}
@@ -319,6 +338,7 @@ function SendStatus({ controller, state, preparing, allReady }: {
   controller: ThreadUploadController; state: UploadControllerState; preparing: boolean; allReady: boolean;
 }): JSX.Element | null {
   const { t } = useTranslation();
+  const noRecovery = controller.recoveryGeneration() === null;
   let key: MessageKey | null = null;
   let tone: Tone = 'wait';
   switch (state.send) {
@@ -338,13 +358,13 @@ function SendStatus({ controller, state, preparing, allReady }: {
     <div className="flex flex-wrap items-center gap-2" data-testid="upload-send-status" data-send={state.send}>
       <span className="text-caption" role="status"><span className={TONE_TEXT[tone]}>{t(key)}</span></span>
       {state.send === 'unknown' && (
-        <Button size="sm" variant="outline" onClick={() => void controller.checkSendStatus()}>
+        <Button size="sm" variant="outline" disabled={noRecovery} onClick={() => void controller.checkSendStatus()}>
           {t('threads.uploadQueue.action.checkSendStatus')}
         </Button>
       )}
       {state.send === 'notStarted' && (
         // F7: the SAME send ID with the complete frozen payload.
-        <Button size="sm" variant="outline" onClick={() => void controller.resendNotStarted()}>
+        <Button size="sm" variant="outline" disabled={noRecovery} onClick={() => void controller.resendNotStarted()}>
           {t('threads.uploadQueue.action.sendAgain')}
         </Button>
       )}
@@ -354,9 +374,10 @@ function SendStatus({ controller, state, preparing, allReady }: {
 
 /**
  * F2: the separate unresolved-operations row, held above any composer. Lists
- * detached controllers for this org, native target generation and scope,
- * each with its original rows and Check status actions. Dismiss appears only
- * after positive resolution.
+ * detached controllers for this org, stable target identity and scope (any
+ * generation, R2-F4), each with its original rows and Check status actions.
+ * Rendered independently of capabilities and of a live controller (R2-F1).
+ * Dismiss appears only after positive resolution.
  */
 export function UnresolvedUploadsPanel({ slug, scopes, exclude, locale }: {
   slug: string | null | undefined;
@@ -367,8 +388,10 @@ export function UnresolvedUploadsPanel({ slug, scopes, exclude, locale }: {
 }): JSX.Element | null {
   const { t } = useTranslation();
   useUnresolvedCustodyVersion();
-  const generation = useTargetGeneration();
-  const entries = scopes.flatMap((scope) => unresolvedCustody.list(generation, slug, scope))
+  const identity = useTargetIdentity();
+  // Re-render when the app state changes (verified-repin availability).
+  useNativeAppStatus();
+  const entries = scopes.flatMap((scope) => unresolvedCustody.list(identity, slug, scope))
     .filter((c) => c !== exclude);
   if (entries.length === 0) return null;
   return (

@@ -25,7 +25,7 @@ import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { TopbarActions } from '@/design-system/layouts/AppShell/TopbarSlots';
 import { Input } from '@/design-system/primitives/Input';
 import { SegmentedControl } from '@/design-system/primitives/SegmentedControl';
-import { clearStoredThreadDraftIfUnchanged, Composer } from '@/design-system/patterns/Composer';
+import { Composer } from '@/design-system/patterns/Composer';
 import { CrescentMoonBadge } from '@/design-system/patterns/CrescentMoonBadge';
 import { EmptyState } from '@/design-system/patterns/EmptyState';
 import { InboxRow } from '@/design-system/patterns/InboxRow';
@@ -69,12 +69,14 @@ import { GuestInviteDialog } from './GuestInviteDialog';
 import { GuestSeats } from './GuestSeats';
 import { AttachmentViewer } from './AttachmentViewer';
 import {
+  custodyBlocksSendNow,
   ThreadUploadQueue,
   UnresolvedUploadsPanel,
   useCustodyBlocksSend,
   useLargeUploadsEnabled,
   useThreadUploadController,
 } from '@/shared/threads/ThreadUploadQueue';
+import { draftSettlement, useDraftSettlements } from '@/shared/threads/threadDraftSettlement';
 import { useTargetGeneration } from '@/lib/native/hooks';
 import {
   guestEndCauseLabel,
@@ -811,8 +813,16 @@ export function ThreadsPage(): JSX.Element {
   const { controller: uploadController, state: uploadState } = useThreadUploadController(
     slug, `${slug ?? ''}:${threadId ?? ''}`, uploadScope, queueActive,
   );
+  // R2-F1: the custody panel and its Send block apply to this scope
+  // independently of capability loading/failure and of a live controller.
   const custodyBlocksSend = useCustodyBlocksSend(slug, uploadScope);
-  const [draftClearRequest, setDraftClearRequest] = useState<{ seq: number; threadKey: string; text: string } | null>(null);
+  // R2-F2: committed sends settle against whichever composer is mounted now.
+  const settlements = useDraftSettlements(slug, uploadScope);
+  const composerSettlement = settlements.length > 0 && slug && threadId ? {
+    seq: settlements[settlements.length - 1].seq,
+    threadKey: `${slug}:${threadId}`,
+    texts: settlements.map((x) => x.body),
+  } : null;
 
   const onAttachmentsChange = useCallback((next: PendingAttachment[]) => {
     const keep = new Set(next.map((item) => item.id));
@@ -855,23 +865,21 @@ export function ThreadsPage(): JSX.Element {
     }
     // U17: the controller freezes one send ID over this exact payload. The
     // same continuation runs for a direct receipt and a recovered commit (F1).
+    // U20 + F1 + R2-F2: on commit (direct or recovered) the controller
+    // publishes a draft settlement; the mounted composer clears its draft only
+    // if it still equals the submitted text. R2-F3: the captured generation
+    // rides through the mutation into the request fence.
     const outcome = await controller.send({
       destination: { kind: 'thread', draft_id: controller.draftId, thread_id: capturedThreadId },
-      perform: async (fileCommit) => {
+      payload: { kind: 'thread', slug: capturedSlug, threadId: capturedThreadId, body_markdown: markdown },
+      perform: async (payload, fileCommit, pinnedTarget) => {
         const result = await sendFollowUp.mutateAsync({
-          body_markdown: markdown,
+          body_markdown: payload.body_markdown,
           file_commit: fileCommit,
           destination: { slug: capturedSlug, threadId: capturedThreadId },
+          pinnedTarget,
         } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
         return { threadId: result.thread_id, messageSeq: result.message_seq ?? result.seq };
-      },
-      onCommitted: () => {
-        // U20 + F1: clear only this thread's draft, and only if it still
-        // equals the submitted text (mounted composer and persisted copy).
-        clearStoredThreadDraftIfUnchanged(capturedSlug, capturedThreadId, markdown);
-        setDraftClearRequest((prev) => ({
-          seq: (prev?.seq ?? 0) + 1, threadKey: `${capturedSlug}:${capturedThreadId}`, text: markdown,
-        }));
       },
     });
     if (outcome.outcome === 'committed') return;
@@ -882,6 +890,9 @@ export function ThreadsPage(): JSX.Element {
   };
 
   const onSendFollowUp = async (markdown: string, attachments: PendingAttachment[]) => {
+    // R2-F1: refuse at the submission boundary (legacy path included) while
+    // unresolved custody or a pending settlement blocks this thread.
+    if (custodyBlocksSendNow(slug, uploadScope)) throw new Error('send_blocked');
     // F7: only a message with Ready files uses file_commit/send_id custody;
     // a text-only send keeps the existing legacy path.
     if (uploadController && uploadController.readyRows().length > 0) return onSendFollowUpQueued(markdown);
@@ -1244,25 +1255,29 @@ export function ThreadsPage(): JSX.Element {
               onSend={onSendFollowUp}
               attachments={pendingAttachments}
               onAttachmentsChange={onAttachmentsChange}
+              // R2-F1: custody panel + Send block do not depend on capabilities
+              // or on a live upload controller (legacy fallback included).
+              notice={(
+                <>
+                  <UnresolvedUploadsPanel slug={slug} scopes={[uploadScope, 'new']} exclude={uploadController} locale={locale} />
+                  {custodyBlocksSend && (
+                    <p className="text-caption text-attention-text font-semibold" role="status">
+                      {t('threads.uploadQueue.custody.blocked')}
+                    </p>
+                  )}
+                </>
+              )}
+              sendBlocked={custodyBlocksSend}
+              draftSettlement={composerSettlement}
+              onDraftSettlementApplied={(seq) => { if (slug) draftSettlement.ack(slug, uploadScope, seq); }}
               uploads={uploadController && uploadState ? {
-                panel: (
-                  <>
-                    <UnresolvedUploadsPanel slug={slug} scopes={[uploadScope, 'new']} exclude={uploadController} locale={locale} />
-                    {custodyBlocksSend && (
-                      <p className="text-caption text-attention-text font-semibold" role="status">
-                        {t('threads.uploadQueue.custody.blocked')}
-                      </p>
-                    )}
-                    <ThreadUploadQueue controller={uploadController} state={uploadState} locale={locale} />
-                  </>
-                ),
+                panel: <ThreadUploadQueue controller={uploadController} state={uploadState} locale={locale} />,
                 onFilesSelected: (files) => uploadController.addFiles(files, {
                   kind: 'thread', draft_id: uploadController.draftId, thread_id: threadId ?? '',
                 }),
                 hasFiles: uploadController.readyRows().length > 0,
-                sendBlocked: !uploadController.canSend() || custodyBlocksSend,
+                sendBlocked: !uploadController.canSend(),
                 frozen: uploadController.mutationsLocked(),
-                clearRequest: draftClearRequest,
               } : undefined}
               // "Stop" (abort replies) lives INSIDE the input box (THR-099 Phase A).
               // Renders only while replies are in flight; one click aborts EVERY

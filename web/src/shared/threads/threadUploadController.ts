@@ -18,16 +18,21 @@
  *   operation is reconciled by Status and cancelled before the row is shown
  *   as failed; unconfirmed reconciliation stays unresolved (review F3).
  * - The whole composer is pinned to the native target generation captured at
- *   creation; every continuation is fenced against it (review F6).
+ *   creation; every continuation, including the send/compose request itself,
+ *   is fenced against it (review F6, R2-F3). It also records the stable
+ *   target identity for custody (R2-F4).
  * - On dispose, anything uncertain is detached to `unresolvedCustody` with
- *   its original IDs instead of being dropped (review F2).
- * - The send is performed by the controller from a frozen payload closure;
- *   a direct receipt and a recovered commit run the SAME success
- *   continuation (review F1), and a `not_started` reissue resends that exact
- *   frozen payload under the original send ID (review F7).
+ *   its original IDs instead of being dropped (review F2); File objects and
+ *   page closures are released, the frozen send payload is kept (R2-F4).
+ * - The send is performed by the controller from a frozen payload; a direct
+ *   receipt and a recovered commit run the SAME settlement (review F1): the
+ *   draft settlement channel (R2-F2) plus the live page's continuation. A
+ *   `not_started` reissue resends that exact frozen payload under the
+ *   original send ID (review F7).
  */
 import { ApiError, NativeRecoveryError, NotSentError, ResultUnknownError } from '@/lib/api/client';
-import { isStaleTarget } from '@/lib/native/target';
+import { isStaleTarget, verifiedRepin } from '@/lib/native/target';
+import { composeThread, sendThreadFollowUp } from '@/lib/api/threads';
 import {
   beginThreadFile,
   cancelThreadFile,
@@ -51,6 +56,7 @@ import {
   type FileCommit,
 } from '@/lib/api/threadMessageOperations';
 import { Sha256 } from '@/lib/sha256';
+import { draftSettlement } from './threadDraftSettlement';
 import { unresolvedCustody } from './unresolvedUploadCustody';
 
 export type UploadDestination = ThreadFileComposeDestination | ThreadFileThreadDestination;
@@ -81,7 +87,8 @@ export type UploadFailureKind =
 
 export interface UploadRow {
   readonly rowId: string;
-  readonly file: File;
+  /** Released (null) once the row is detached to custody (R2-F4). */
+  readonly file: File | null;
   readonly name: string;
   readonly sizeBytes: number | null;
   readonly destination: UploadDestination;
@@ -117,13 +124,32 @@ export interface SendSnapshot {
   readonly destination: UploadDestination;
 }
 
-/** A frozen submission: the caller's payload is captured inside `perform`. */
+/** The complete frozen message payload (data only; kept in custody). */
+export type FrozenPayload =
+  | { readonly kind: 'thread'; readonly slug: string; readonly threadId: string; readonly body_markdown: string }
+  | {
+    readonly kind: 'compose'; readonly slug: string; readonly subject: string;
+    readonly recipients: readonly string[]; readonly body_markdown: string;
+  };
+
+/**
+ * Sends the frozen payload with this file_commit, pinned to `pinnedTarget`
+ * (a changed generation is Not sent, never forwarded; R2-F3).
+ */
+export type SendPerformer = (payload: FrozenPayload, fileCommit: FileCommit, pinnedTarget: string) => Promise<SendReceipt>;
+
+/** A frozen submission. */
 export interface SendRequest {
   readonly destination: UploadDestination;
-  /** Sends the complete frozen payload (subject/body/recipients) with this file_commit. */
-  readonly perform: (fileCommit: FileCommit) => Promise<SendReceipt>;
-  /** The single success continuation: direct receipt AND recovered commit (F1). */
-  readonly onCommitted: (receipt: SendReceipt) => void;
+  readonly payload: FrozenPayload;
+  /** The live page's performer (its TanStack mutation). Released on detach. */
+  readonly perform: SendPerformer;
+  /**
+   * Live-page continuation on commit (direct receipt AND recovered commit,
+   * F1), e.g. close the dialog. Released on detach; draft clearing goes
+   * through the settlement channel instead (R2-F2).
+   */
+  readonly onCommitted?: (receipt: SendReceipt) => void;
 }
 
 export type SendOutcome =
@@ -132,9 +158,26 @@ export type SendOutcome =
   | { outcome: 'blocked' };
 
 interface FrozenSend extends SendSnapshot {
-  readonly perform: SendRequest['perform'];
-  readonly onCommitted: SendRequest['onCommitted'];
+  readonly payload: FrozenPayload;
+  /** Null once detached: custody then performs the payload directly. */
+  readonly perform: SendPerformer | null;
+  readonly onCommitted: ((receipt: SendReceipt) => void) | null;
 }
+
+/** Detached performer: the frozen payload straight to the thread API (R2-F4). */
+const performDirect: SendPerformer = async (payload, fileCommit, pinnedTarget) => {
+  if (payload.kind === 'thread') {
+    const r = await sendThreadFollowUp(payload.slug, payload.threadId, {
+      body_markdown: payload.body_markdown, file_commit: fileCommit,
+    }, { pinnedTarget });
+    return { threadId: r.thread_id, messageSeq: r.message_seq ?? r.seq };
+  }
+  const r = await composeThread(payload.slug, {
+    subject: payload.subject, recipients: [...payload.recipients], body_markdown: payload.body_markdown,
+    file_commit: fileCommit,
+  }, { pinnedTarget });
+  return { threadId: r.thread_id, messageSeq: r.message_seq ?? null };
+};
 
 export interface UploadControllerState {
   readonly rows: readonly UploadRow[];
@@ -216,6 +259,8 @@ export interface UploadControllerOptions {
   instanceId: string;
   /** Native target generation captured when the composer was created (F6). */
   targetGeneration: string;
+  /** Stable target identity captured with that generation (R2-F4). */
+  targetIdentity: string;
   /** Custody scope: `thread:<thread_id>` or `new` (New thread drafts). */
   scope: string;
   uuid?: () => string;
@@ -246,6 +291,7 @@ export class ThreadUploadController {
   get slug(): string { return this.opts.slug; }
   get scope(): string { return this.opts.scope; }
   get targetGeneration(): string { return this.opts.targetGeneration; }
+  get targetIdentity(): string { return this.opts.targetIdentity; }
   get isDetached(): boolean { return this.detached; }
 
   // -- store plumbing (useSyncExternalStore) -------------------------------
@@ -279,6 +325,18 @@ export class ThreadUploadController {
 
   /** The original native target is no longer current (F6). */
   targetStale(): boolean { return isStaleTarget(this.opts.targetGeneration); }
+
+  /**
+   * Generation for an idempotent by-ID recovery call (status by original
+   * upload/send ID, cancel by original upload ID): the original one, or —
+   * when stale — the current one only after `verifiedRepin` confirms the
+   * same target identity and a ready app state (R2-F4). Null: nothing may
+   * be sent now. Never used for transfers (no chunk is re-uploaded).
+   */
+  recoveryGeneration(): string | null {
+    if (!this.targetStale()) return this.opts.targetGeneration;
+    return verifiedRepin(this.opts.targetIdentity);
+  }
 
   /** Keep the latest authoritative capacity (F8). */
   private note<T extends ThreadFileStatus>(s: T): T {
@@ -389,7 +447,8 @@ export class ThreadUploadController {
 
   private async transfer(rowId: string): Promise<void> {
     const row = this.row(rowId);
-    if (!row || row.state !== 'queued') return;
+    if (!row || row.state !== 'queued' || !row.file) return;
+    const file = row.file;
     const operationId = this.uuid();
     const abort = new AbortController();
     this.abort = abort;
@@ -420,17 +479,17 @@ export class ThreadUploadController {
       this.note(await this.withBusyRetry(() => beginThreadFile(slug, operationId, {
         destination: row.destination,
         display_name: row.name,
-        content_type: row.file.type || null,
+        content_type: file.type || null,
         size_bytes: size,
       }, undefined, abort.signal, gen)));
       phase = 'transfer';
       // Pass 1: check, hashing incrementally.
       const hasher = new Sha256();
-      const total = row.file.size;
+      const total = file.size;
       let index = 0;
       for (let off = 0; off < total; off += THREAD_FILE_CHUNK_BYTES, index++) {
         if (!alive()) return halt();
-        const chunk = row.file.slice(off, Math.min(off + THREAD_FILE_CHUNK_BYTES, total));
+        const chunk = file.slice(off, Math.min(off + THREAD_FILE_CHUNK_BYTES, total));
         hasher.update(new Uint8Array(await chunk.arrayBuffer()));
         const i = index;
         progress(await this.withBusyRetry(() => checkThreadFileChunk(slug, operationId, i, chunk, undefined, abort.signal, gen)), 1);
@@ -442,7 +501,7 @@ export class ThreadUploadController {
       index = 0;
       for (let off = 0; off < total; off += THREAD_FILE_CHUNK_BYTES, index++) {
         if (!alive()) return halt();
-        const chunk = row.file.slice(off, Math.min(off + THREAD_FILE_CHUNK_BYTES, total));
+        const chunk = file.slice(off, Math.min(off + THREAD_FILE_CHUNK_BYTES, total));
         const i = index;
         progress(await this.withBusyRetry(() => storeThreadFileChunk(slug, operationId, i, chunk, undefined, abort.signal, gen)), 2);
       }
@@ -504,8 +563,11 @@ export class ThreadUploadController {
    * null when it could not be confirmed (lost response, still cancelling,
    * target switched) — the caller keeps that row unresolved.
    */
-  private async cancelAndConfirm(operationId: string): Promise<ThreadFileStatus | 'notFound' | null> {
-    const { slug, targetGeneration: gen } = this.opts;
+  private async cancelAndConfirm(
+    operationId: string, gen: string | null = this.opts.targetGeneration,
+  ): Promise<ThreadFileStatus | 'notFound' | null> {
+    const { slug } = this.opts;
+    if (gen === null) return null;
     try {
       let s = this.note(await cancelThreadFile(slug, operationId, undefined, undefined, gen));
       for (let i = 0; s.state === 'cancelling' && i < 60; i++) {
@@ -603,9 +665,11 @@ export class ThreadUploadController {
       return;
     }
     const operationId = row.operationId;
+    const gen = this.recoveryGeneration();
+    if (gen === null) return; // R2-F4: not the original target / not ready
     if (row.state === 'uploading' || row.state === 'checking') this.abort?.abort();
     this.patchRow(rowId, operationId, { state: 'cancelling', pass: null });
-    const s = await this.cancelAndConfirm(operationId);
+    const s = await this.cancelAndConfirm(operationId, gen);
     if (s === null) this.patchRow(rowId, operationId, { state: 'cancelUnknown' });
     else if (s === 'notFound' || s.state === 'cancelled' || s.state === 'expired') {
       // Kept visible as U14 so the user can Retry at byte zero or dismiss;
@@ -634,10 +698,12 @@ export class ThreadUploadController {
   async checkStatus(rowId: string): Promise<void> {
     const row = this.row(rowId);
     if (!row?.operationId || row.busy) return;
+    const gen = this.recoveryGeneration();
+    if (gen === null) return; // R2-F4: not the original target / not ready
     const operationId = row.operationId;
     this.patchRow(rowId, operationId, { busy: true });
     try {
-      const s = this.note(await getThreadFileStatus(this.opts.slug, operationId, undefined, undefined, this.opts.targetGeneration));
+      const s = this.note(await getThreadFileStatus(this.opts.slug, operationId, undefined, undefined, gen));
       this.patchRow(rowId, operationId, { busy: false });
       if (LIVE.has(s.state)) {
         this.patchRow(rowId, operationId, { state: row.state === 'cancelUnknown' ? 'cancelUnknown' : 'unknown' });
@@ -769,36 +835,64 @@ export class ThreadUploadController {
       operationIds: ready.map((r) => r.operationId as string),
       rowIds: ready.map((r) => r.rowId),
       destination: request.destination,
+      payload: request.payload,
       perform: request.perform,
-      onCommitted: request.onCommitted,
+      onCommitted: request.onCommitted ?? null,
     };
     this.frozen = frozen;
-    const { perform: _p, onCommitted: _c, ...snapshot } = frozen;
-    this.set({ send: 'sending', snapshot, receipt: null });
-    return this.issue(frozen);
+    this.set({ send: 'sending', snapshot: snapshotOf(frozen), receipt: null });
+    return this.issue(frozen, this.opts.targetGeneration);
   }
 
   /**
    * Resend after `not_started`: the SAME send ID with the COMPLETE frozen
-   * payload. Edited content is never sent under this ID (F7).
+   * payload, user-initiated only. Edited content is never sent under this ID
+   * (F7). When the original generation is stale, the reissue first confirms
+   * `not_started` by the original send ID under a verified repin and then
+   * uses that same repin (R2-F4); anything else is applied as status.
    */
   async resendNotStarted(): Promise<SendOutcome> {
     const frozen = this.frozen;
-    if (!frozen || this.state.send !== 'notStarted' || this.targetStale()) return { outcome: 'blocked' };
-    this.set({ send: 'sending' });
-    return this.issue(frozen);
+    if (!frozen || this.state.send !== 'notStarted') return { outcome: 'blocked' };
+    if (!this.targetStale()) {
+      this.set({ send: 'sending' });
+      return this.issue(frozen, this.opts.targetGeneration);
+    }
+    const gen = this.recoveryGeneration();
+    if (gen === null) return { outcome: 'blocked' };
+    this.set({ send: 'checking' });
+    let s: Awaited<ReturnType<typeof getThreadMessageOperationStatus>>;
+    try {
+      s = await getThreadMessageOperationStatus(this.opts.slug, frozen.sendId, founderControl(), undefined, gen);
+    } catch (error) {
+      // No new answer: still never forwarded under this ID as far as we know.
+      if (this.frozen?.sendId === frozen.sendId) this.set({ send: 'notStarted' });
+      this.afterDetachedChange();
+      return { outcome: 'notStarted', error };
+    }
+    if (this.frozen?.sendId !== frozen.sendId) return { outcome: 'blocked' };
+    if (s.state === 'not_started') {
+      this.set({ send: 'sending' });
+      return this.issue(frozen, gen);
+    }
+    const outcome = this.applySendStatus(frozen, s);
+    this.afterDetachedChange();
+    return outcome;
   }
 
-  private async issue(frozen: FrozenSend): Promise<SendOutcome> {
+  private async issue(frozen: FrozenSend, pinnedTarget: string): Promise<SendOutcome> {
     const fileCommit: FileCommit = { version: 1, send_id: frozen.sendId, operation_ids: [...frozen.operationIds] };
     try {
-      const receipt = await frozen.perform(fileCommit);
-      this.commit(frozen, receipt);
+      const perform = frozen.perform ?? performDirect;
+      const receipt = await perform(frozen.payload, fileCommit, pinnedTarget);
+      this.commit(frozen.sendId, receipt);
       return { outcome: 'committed', receipt };
     } catch (error) {
-      if (this.frozen !== frozen) return { outcome: 'unknown', error };
+      if (this.frozen?.sendId !== frozen.sendId) return { outcome: 'unknown', error };
       let next: 'failed' | 'unknown' | 'notStarted';
-      if (error instanceof NotSentError) next = 'notStarted'; // never forwarded
+      // Never forwarded, including a paused mutation that resumed under a
+      // changed generation (R2-F3): not sent, the same ID stays in custody.
+      if (error instanceof NotSentError) next = 'notStarted';
       else if (isDefiniteRefusal(error) && error.code !== 'operation_conflict' && error.status < 500) next = 'failed';
       else next = 'unknown';
       if (next === 'failed') {
@@ -818,40 +912,49 @@ export class ThreadUploadController {
   async checkSendStatus(): Promise<SendOutcome> {
     const frozen = this.frozen;
     if (!frozen || this.state.send !== 'unknown') return { outcome: 'blocked' };
+    const gen = this.recoveryGeneration();
+    if (gen === null) return { outcome: 'blocked' }; // R2-F4: not the original target / not ready
     this.set({ send: 'checking' });
     try {
       const s = await getThreadMessageOperationStatus(
-        this.opts.slug, frozen.sendId, founderControl(), undefined, this.opts.targetGeneration,
+        this.opts.slug, frozen.sendId, founderControl(), undefined, gen,
       );
-      if (this.frozen !== frozen) return { outcome: 'blocked' };
-      if (s.state === 'committed' && s.thread_id) {
-        const receipt = { threadId: s.thread_id, messageSeq: s.message_seq };
-        this.commit(frozen, receipt);
-        return { outcome: 'committed', receipt };
-      }
-      if (s.state === 'not_started') {
-        // Linearized not_started under the ID lock: only the same ID with the
-        // same frozen payload may be issued (controls stay locked).
-        this.set({ send: 'notStarted' });
-        return { outcome: 'notStarted', error: null };
-      }
-      if (s.state === 'failed') {
-        this.frozen = null;
-        this.set({ send: 'failed', snapshot: null });
-        return { outcome: 'failed', error: s.error };
-      }
-      this.set({ send: 'unknown' });
-      return { outcome: 'unknown', error: null };
+      if (this.frozen?.sendId !== frozen.sendId) return { outcome: 'blocked' };
+      return this.applySendStatus(frozen, s);
     } catch (error) {
-      if (this.frozen === frozen) this.set({ send: 'unknown' });
+      if (this.frozen?.sendId === frozen.sendId) this.set({ send: 'unknown' });
       return { outcome: 'unknown', error };
     } finally {
       this.afterDetachedChange();
     }
   }
 
-  private commit(frozen: FrozenSend, receipt: SendReceipt): void {
-    if (this.frozen !== frozen) return;
+  private applySendStatus(
+    frozen: FrozenSend, s: Awaited<ReturnType<typeof getThreadMessageOperationStatus>>,
+  ): SendOutcome {
+    if (s.state === 'committed' && s.thread_id) {
+      const receipt = { threadId: s.thread_id, messageSeq: s.message_seq };
+      this.commit(frozen.sendId, receipt);
+      return { outcome: 'committed', receipt };
+    }
+    if (s.state === 'not_started') {
+      // Linearized not_started under the ID lock: only the same ID with the
+      // same frozen payload may be issued (controls stay locked).
+      this.set({ send: 'notStarted' });
+      return { outcome: 'notStarted', error: null };
+    }
+    if (s.state === 'failed') {
+      this.frozen = null;
+      this.set({ send: 'failed', snapshot: null });
+      return { outcome: 'failed', error: s.error };
+    }
+    this.set({ send: 'unknown' });
+    return { outcome: 'unknown', error: null };
+  }
+
+  private commit(sendId: string, receipt: SendReceipt): void {
+    const frozen = this.frozen;
+    if (!frozen || frozen.sendId !== sendId) return;
     this.frozen = null;
     const sent = new Set(frozen.rowIds);
     // U20: clear only the submitted snapshot rows in THIS composer instance.
@@ -860,8 +963,14 @@ export class ThreadUploadController {
       receipt,
       rows: this.state.rows.filter((r) => !sent.has(r.rowId)),
     });
-    // F1: the same continuation for a direct receipt and a recovered commit.
-    try { frozen.onCommitted(receipt); } catch { /* continuation owns its errors */ }
+    // F1 + R2-F2: one settlement for a direct receipt and a recovered commit,
+    // delivered to whichever draft owner is mounted for this org + scope.
+    const { payload } = frozen;
+    draftSettlement.publish(this.opts.slug, this.opts.scope, payload.body_markdown,
+      payload.kind === 'compose' ? payload.subject : null);
+    if (frozen.onCommitted) {
+      try { frozen.onCommitted(receipt); } catch { /* continuation owns its errors */ }
+    }
     this.afterDetachedChange();
   }
 
@@ -895,17 +1004,23 @@ export class ThreadUploadController {
    * unresolved send (with its snapshot rows) and any row whose release cannot
    * be confirmed are detached to `unresolvedCustody` with their ORIGINAL IDs
    * (review F2). Ready/preparing rows not in a send are cancelled and removed
-   * only on a confirmed terminal answer.
+   * only on a confirmed terminal answer. Resources are released (R2-F4): File
+   * objects, the transfer's hashing state (aborted) and the page's performer
+   * and continuation closures; only IDs, display metadata and the frozen send
+   * payload remain.
    */
   dispose(): void {
     if (this.detached) return;
     this.detached = true;
     this.abort?.abort();
+    this.abort = null;
     this.listeners.clear();
     const inSend = new Set(this.sendUnresolved() ? this.state.snapshot?.rowIds ?? [] : []);
     const keep = this.state.rows.filter((r) => inSend.has(r.rowId)
       || (r.operationId !== null && r.state !== 'failed' && r.state !== 'cancelled' && r.state !== 'refused'
-        && r.state !== 'committed' && r.state !== 'queued'));
+        && r.state !== 'committed' && r.state !== 'queued'))
+      .map((r) => ({ ...r, file: null }));
+    if (this.frozen) this.frozen = { ...this.frozen, perform: null, onCommitted: null };
     this.state = { ...this.state, rows: keep, overLimit: false, submissionPending: false };
     if (keep.length === 0 && !this.sendUnresolved()) return;
     unresolvedCustody.add(this);
@@ -920,13 +1035,23 @@ export class ThreadUploadController {
     const row = this.row(rowId);
     if (!row?.operationId) return;
     const operationId = row.operationId;
+    const gen = this.recoveryGeneration();
+    if (gen === null) {
+      // R2-F4: another target is current; keep it unresolved by original ID.
+      this.patchRow(rowId, operationId, { state: 'cancelUnknown', pass: null, busy: false });
+      return;
+    }
     this.patchRow(rowId, operationId, { state: 'cancelling', pass: null, busy: false });
-    const s = await this.cancelAndConfirm(operationId);
+    const s = await this.cancelAndConfirm(operationId, gen);
     if (s === 'notFound' || (s && TERMINAL.has(s.state))) this.removeRow(rowId);
     else if (s === null) this.patchRow(rowId, operationId, { state: 'cancelUnknown' });
     else this.applyStatus(rowId, operationId, s);
     this.afterDetachedChange();
   }
+}
+
+function snapshotOf(frozen: FrozenSend): SendSnapshot {
+  return { sendId: frozen.sendId, operationIds: frozen.operationIds, rowIds: frozen.rowIds, destination: frozen.destination };
 }
 
 export function sameDestination(a: UploadDestination, b: UploadDestination): boolean {

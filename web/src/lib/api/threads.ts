@@ -91,9 +91,19 @@ export interface ComposeThreadBody {
   file_commit?: FileCommit;
 }
 
+/**
+ * THR-413 P8: `pinnedTarget` pins the request to the native target generation
+ * captured by the upload/send controller; a changed generation is Not sent
+ * (client.ts `repinBeforeSend`), never forwarded to the replacement target.
+ */
+export interface ThreadSendOptions {
+  pinnedTarget?: string;
+}
+
 export const composeThread = (
   slug: string,
   body: ComposeThreadBody,
+  opts: ThreadSendOptions = {},
 ): Promise<{
   thread_id: string; started_at: string; pending_replies: string[];
   send_id?: string; message_seq?: number;
@@ -102,6 +112,7 @@ export const composeThread = (
   // send-ID status, never by a blind re-send.
   request(`/orgs/${slug}/threads`, {
     method: 'POST', body, ...(body.file_commit ? { replayOnUnauthorized: false } : {}),
+    ...(opts.pinnedTarget !== undefined ? { pinnedTarget: opts.pinnedTarget } : {}),
   });
 
 export function listThreads(
@@ -145,9 +156,11 @@ export const sendThreadFollowUp = (
   slug: string,
   threadId: string,
   body: { body_markdown: string; attachments?: ThreadAttachmentRef[]; file_commit?: FileCommit },
+  opts: ThreadSendOptions = {},
 ): Promise<{ seq: number; thread_id: string; send_id?: string; message_seq?: number }> =>
   request(`/orgs/${slug}/threads/${threadId}/send`, {
     method: 'POST', body, ...(body.file_commit ? { replayOnUnauthorized: false } : {}),
+    ...(opts.pinnedTarget !== undefined ? { pinnedTarget: opts.pinnedTarget } : {}),
   });
 
 export const inviteToThread = (

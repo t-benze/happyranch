@@ -28,6 +28,7 @@ import type { AgentSummary } from '@/lib/api/types';
 import type { PendingAttachment } from '@/design-system/patterns/Composer';
 import type { ThreadAttachmentRef } from '@/lib/api/types';
 import {
+  custodyBlocksSendNow,
   ThreadUploadQueue,
   UnresolvedUploadsPanel,
   useCustodyBlocksSend,
@@ -35,6 +36,7 @@ import {
   useThreadUploadController,
 } from './ThreadUploadQueue';
 import { sameDestination, type UploadDestination } from './threadUploadController';
+import { draftSettlement, useDraftSettlements } from './threadDraftSettlement';
 
 interface Prefill {
   subject?: string;
@@ -157,6 +159,26 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
   // Full unmount must also abandon any in-flight submission.
   useEffect(() => () => { dialogGenRef.current += 1; }, []);
 
+  // R2-F2: settle committed New thread sends against this dialog's draft.
+  // While open, clear subject/body only if both still equal the submitted
+  // ones (later edits kept); `draftOpen` waits for this open's reset. A
+  // closed dialog holds no draft (the next open starts fresh): acknowledge.
+  const settlements = useDraftSettlements(slug, 'new');
+  const [draftOpen, setDraftOpen] = useState(0);
+  useEffect(() => { if (open) setDraftOpen(dialogGenRef.current); }, [open, prefill, slug]);
+  const lastSettlement = settlements.length > 0 ? settlements[settlements.length - 1].seq : null;
+  useEffect(() => {
+    if (!slug || lastSettlement === null) return;
+    if (open && draftOpen !== dialogGenRef.current) return;
+    if (open && settlements.some((x) => x.subject === subject && x.body === body)) {
+      setSubject('');
+      setBody('');
+    }
+    draftSettlement.ack(slug, 'new', lastSettlement);
+    // One application per settlement sequence / loaded open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastSettlement, open, draftOpen, slug]);
+
   const removeAttachment = useCallback((id: string) => {
     attachmentRefsRef.current.delete(id);
     attachmentNamesRef.current.delete(id);
@@ -167,6 +189,9 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
     // Guard against double-submit (double-click, Enter+Send race).
     // The ref is synchronous — no React render needed to block re-entry.
     if (submittingRef.current) return;
+    // R2-F1: refuse at the submission boundary (legacy path included) while
+    // unresolved New thread custody or a pending settlement blocks it.
+    if (custodyBlocksSendNow(slug, 'new')) return;
     submittingRef.current = true;
     const generation = dialogGenRef.current;
     const isCurrent = () => dialogGenRef.current === generation;
@@ -189,7 +214,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
       const controller = uploadController;
       // F4: freeze every submitted field (subject/recipients/body/Ready rows)
       // from the first async boundary.
-      if (custodyBlocksSend || !controller.freeze()) {
+      if (!controller.freeze()) {
         submittingRef.current = false;
         return;
       }
@@ -217,15 +242,23 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
           if (isCurrent()) setUploadNotice('reselect');
           return;
         }
+        // R2-F3: the captured generation rides through the mutation into the
+        // request fence. R2-F2: the commit settles this draft via the channel.
         const outcome = await controller.send({
           destination,
-          perform: async (fileCommit) => {
+          payload: {
+            kind: 'compose', slug: capturedSlug, subject: frozenSubject,
+            recipients: resolved.recipients, body_markdown: frozenBody,
+          },
+          perform: async (payload, fileCommit, pinnedTarget) => {
+            if (payload.kind !== 'compose') throw new Error('invalid_payload');
             const result = await compose.mutateAsync({
-              subject: frozenSubject,
-              recipients: resolved.recipients,
-              body_markdown: frozenBody,
+              subject: payload.subject,
+              recipients: [...payload.recipients],
+              body_markdown: payload.body_markdown,
               file_commit: fileCommit,
               destination: { slug: capturedSlug },
+              pinnedTarget,
             } as Parameters<typeof compose.mutateAsync>[0]);
             return { threadId: result.thread_id, messageSeq: result.message_seq ?? null };
           },
@@ -327,7 +360,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
     } finally {
       if (isCurrent()) setUploading(false);
     }
-  }, [subject, recipientsRaw, body, pendingAttachments, compose, slug, onCreated, onClose, preflight, knownAgentIds, uploadController, custodyBlocksSend]);
+  }, [subject, recipientsRaw, body, pendingAttachments, compose, slug, onCreated, onClose, preflight, knownAgentIds, uploadController]);
 
   /** Queue selected files under the CURRENT resolved recipients (frozen per row). */
   const addQueuedFiles = useCallback(async (files: File[]) => {

@@ -42,6 +42,8 @@ interface DraftHandle {
   draft: string;
   setDraft: (next: string) => void;
   clearDraft: () => void;
+  /** True once `draft` holds the text loaded for the current key. */
+  loaded: boolean;
 }
 
 /**
@@ -75,14 +77,17 @@ export interface PendingAttachment {
 
 function useThreadDraft(orgSlug: string, threadId: string): DraftHandle {
   const key = `happyranch:draft:${orgSlug}:${threadId}`;
-  const [draft, setDraftState] = useState<string>(() => {
-    try { return localStorage.getItem(key) ?? ''; } catch { return ''; }
+  // The text is tagged with the key it was loaded for, so a draft settlement
+  // (THR-413 R2-F2) never compares against a previous thread's text.
+  const [draftState, setDraftEntry] = useState<{ key: string; text: string }>(() => {
+    try { return { key, text: localStorage.getItem(key) ?? '' }; } catch { return { key, text: '' }; }
   });
+  const draft = draftState.text;
   const timer = useRef<number | null>(null);
 
   // Re-read when key changes (org/thread switch).
   useEffect(() => {
-    try { setDraftState(localStorage.getItem(key) ?? ''); } catch { setDraftState(''); }
+    try { setDraftEntry({ key, text: localStorage.getItem(key) ?? '' }); } catch { setDraftEntry({ key, text: '' }); }
   }, [key]);
 
   // Cancel any pending debounce write on unmount.
@@ -91,7 +96,7 @@ function useThreadDraft(orgSlug: string, threadId: string): DraftHandle {
   }, []);
 
   const setDraft = useCallback((next: string) => {
-    setDraftState(next);
+    setDraftEntry({ key, text: next });
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       try {
@@ -107,10 +112,10 @@ function useThreadDraft(orgSlug: string, threadId: string): DraftHandle {
   const clearDraft = useCallback(() => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     try { localStorage.removeItem(key); } catch { /* ignore */ }
-    setDraftState('');
+    setDraftEntry({ key, text: '' });
   }, [key]);
 
-  return { draft, setDraft, clearDraft };
+  return { draft, setDraft, clearDraft, loaded: draftState.key === key };
 }
 
 /**
@@ -127,11 +132,18 @@ export interface ComposerUploads {
   sendBlocked: boolean;
   /** Frozen send snapshot (U17/U19) or pending submission: attach and text edits disabled. */
   frozen: boolean;
-  /**
-   * Recovered-commit continuation (review F1): clear this thread's draft only
-   * if it still equals the submitted text. A new `seq` requests one check.
-   */
-  clearRequest?: { seq: number; threadKey: string; text: string } | null;
+}
+
+/**
+ * THR-413 R2-F2: committed sends to settle against the mounted draft. The
+ * draft is cleared only if it still equals one of the submitted `texts`
+ * (later edits are kept); the caller is then told the settlement through
+ * `seq` was applied.
+ */
+export interface ComposerDraftSettlement {
+  seq: number;
+  threadKey: string;
+  texts: readonly string[];
 }
 
 /**
@@ -147,6 +159,15 @@ export function clearStoredThreadDraftIfUnchanged(orgSlug: string, threadId: str
 
 interface ComposerProps {
   uploads?: ComposerUploads;
+  /**
+   * THR-413 R2-F1: Send AND Enter blocked by an outside owner (unresolved
+   * upload/send custody), independent of `uploads`.
+   */
+  sendBlocked?: boolean;
+  /** Rendered above the input (e.g. the unresolved-uploads panel), independent of `uploads`. */
+  notice?: ReactNode;
+  draftSettlement?: ComposerDraftSettlement | null;
+  onDraftSettlementApplied?: (seq: number) => void;
   disabled?: boolean;
   pending?: boolean;
   /**
@@ -225,6 +246,10 @@ export function Composer({
   labels,
   locale,
   uploads,
+  sendBlocked,
+  notice,
+  draftSettlement,
+  onDraftSettlementApplied,
 }: ComposerProps): JSX.Element {
   const L = {
     closedPlaceholder: labels?.closedPlaceholder ?? 'Thread is closed.',
@@ -238,20 +263,23 @@ export function Composer({
     aborting: labels?.aborting ?? 'Aborting…',
     removeAttachment: labels?.removeAttachment ?? REMOVE_ATTACHMENT_LABEL,
   };
-  const { draft, setDraft, clearDraft } = useThreadDraft(orgSlug, threadId);
+  const { draft, setDraft, clearDraft, loaded: draftLoaded } = useThreadDraft(orgSlug, threadId);
   const canSend = Boolean(draft.trim() || (uploads ? uploads.hasFiles : attachments.length))
-    && !uploads?.sendBlocked;
+    && !uploads?.sendBlocked && !sendBlocked;
   const frozen = Boolean(uploads?.frozen);
   const draftRef = useRef(draft);
   draftRef.current = draft;
-  const clearRequest = uploads?.clearRequest ?? null;
-  const clearSeq = clearRequest?.seq ?? null;
+  const settlementSeq = draftSettlement?.seq ?? null;
+  const settlementKey = draftSettlement?.threadKey ?? null;
   useEffect(() => {
-    if (!clearRequest) return;
-    if (clearRequest.threadKey === `${orgSlug}:${threadId}` && draftRef.current === clearRequest.text) clearDraft();
-    // One check per request sequence.
+    // R2-F2: apply once the draft for this thread is loaded; clear only an
+    // unchanged draft, then acknowledge (Send stays blocked until then).
+    if (!draftSettlement || !draftLoaded || draftSettlement.threadKey !== `${orgSlug}:${threadId}`) return;
+    if (draftSettlement.texts.includes(draftRef.current)) clearDraft();
+    onDraftSettlementApplied?.(draftSettlement.seq);
+    // One application per settlement sequence and loaded thread.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clearSeq]);
+  }, [settlementSeq, settlementKey, draftLoaded, orgSlug, threadId]);
 
   // Synchronous in-flight latch — blocks a second same-tick submit (double
   // click, Enter+Send race) before the async `onSend` can set a re-render
@@ -328,6 +356,7 @@ export function Composer({
           18px line, padding 5/8/5/10, gap 7, max-width 240px → 30px tall.
           Name truncates; the File's size (already held client-side) follows in
           ink-2. Remove: 2px padding, 12px X, danger-soft/danger on hover. */}
+      {notice}
       {uploads?.panel}
       {!uploads && attachments.length > 0 && (
         <div className="flex flex-wrap gap-2">
