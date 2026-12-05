@@ -4617,6 +4617,9 @@ Dream, wake and schedule producer wrappers join their complete owner lookup,
 reservation and terminal settlement; job redelivery joins its owner lookup too.
 A cancelled reservation records its returned owner inside that same worker
 before delivering cancellation, so the original finalizer settles its ownership.
+Naming reconciliation joins its complete entry and terminal projections, and
+renames join the whole capture and naming transaction under the same roster
+and coroutine DB gates. Claims, revision checks and audit ordering are unchanged.
 
 See [the finite model](../specs/formal/queue-publication/README.md).
 

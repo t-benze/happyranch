@@ -82,6 +82,78 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_naming_native_batches_preserve_publication_and_claims(self) -> None:
+        from runtime.identities import registry
+        for phase in ('enter', 'exit', 'rename_capture', 'rename_transaction'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, _):
+                    queue = TaskQueue()
+                    queue.bind_loop(asyncio.get_running_loop())
+                    failures, holders = [], []
+                    entered, contending = threading.Event(), threading.Event()
+                    loop_thread = threading.current_thread()
+                    acquire, refresh, transaction = org.db._lock.acquire, registry.refresh_names, registry.transaction
+                    calls = 0
+                    def holder() -> None:
+                        try:
+                            with org.db._lock:
+                                entered.set()
+                                if not contending.wait(2):
+                                    raise AssertionError('naming operation never contended')
+                                queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                    def start_holder() -> None:
+                        thread = threading.Thread(target=holder, daemon=True)
+                        holders.append(thread)
+                        thread.start()
+                        self.assertTrue(entered.wait(2))
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if entered.is_set() and threading.current_thread() not in holders:
+                            contending.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('naming acquired Database lock on loop')
+                        return acquire(*args, **kwargs)
+                    def projected(*args: Any, **kwargs: Any) -> Any:
+                        nonlocal calls
+                        calls += 1
+                        if (phase in ('enter', 'rename_capture') and calls == 1) or (phase == 'exit' and calls == 2):
+                            start_holder()
+                        return refresh(*args, **kwargs)
+                    @contextmanager
+                    def rename_transaction(*args: Any, **kwargs: Any):
+                        if phase == 'rename_transaction' and sys._getframe(2).f_code.co_name in ('rename', 'rename_owner'):
+                            start_holder()
+                        with transaction(*args, **kwargs) as conn:
+                            yield conn
+                    with patch.object(registry, 'refresh_names', side_effect=projected), \
+                            patch.object(registry, 'transaction', new=rename_transaction), \
+                            patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        if phase.startswith('rename'):
+                            result = await registry.rename_owner(org, kind='agent', canonical_id='worker',
+                                label='Synthetic-Worker', expected_revision=1)
+                            self.assertEqual((result.canonical_id, result.current_label, result.revision),
+                                ('worker', 'Synthetic-Worker', 2))
+                        else:
+                            async with org.workflow_authority.async_writer_interval(publisher='naming-liveness') as interval:
+                                async with registry.naming_writer(org, interval):
+                                    self.assertEqual(org.naming_readiness, 'ready')
+                        for thread in holders:
+                            await asyncio.to_thread(thread.join, 2)
+                            self.assertFalse(thread.is_alive())
+                        self.assertEqual(failures, [])
+                        self.assertEqual(len(holders), 1)
+                        self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                    if phase.startswith('rename'):
+                        current = registry.classify(org, 'Synthetic-Worker')
+                        self.assertEqual((current.canonical_id, current.current_label, current.revision),
+                            ('worker', 'Synthetic-Worker', 2))
+                        rows = org.db.get_audit_logs_by_action('identity_name_changed')
+                        self.assertEqual(len(rows), 1)
+                        self.assertEqual(rows[0]['payload']['old_revision'], 1)
+                    self.assertFalse(org.db._conn.in_transaction)
+                    self.assertFalse(org.teams_lock.locked())
+
     async def test_producer_lifecycle_native_operations_leave_loop_live(self) -> None:
         from runtime.orchestrator import producer_move
         for phase in ('lookup', 'reserve', 'finish', 'redelivery'):

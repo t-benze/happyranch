@@ -18,6 +18,7 @@ import stat
 import time
 from typing import Any
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.thread_mentions import MessageAddresses
 
 from runtime.orchestrator.agent_def import parse_agent_text
@@ -492,13 +493,12 @@ def create_initial_agent_name(org: Any, canonical_id: str, label: str) -> None:
 @asynccontextmanager
 async def naming_writer(org, interval):
     """Inside the existing gate, outside its short canonical/profile leases."""
-    refresh_names(org, writer=interval.native_disposition)
+    await joined_thread(refresh_names, org, writer=interval.native_disposition)
     try:
         yield interval
     finally:
-        # Route cancellation has already drained _finish_consumer_write before
-        # this synchronous terminal projection. No await and no new lock.
-        refresh_names(org, writer=interval.native_disposition)
+        # Keep coroutine ownership until the same terminal projection retires.
+        await joined_thread(refresh_names, org, writer=interval.native_disposition)
 
 
 async def rename_owner(org, *, kind, canonical_id, label, expected_revision):
@@ -507,45 +507,50 @@ async def rename_owner(org, *, kind, canonical_id, label, expected_revision):
         raise NamingError('invalid_identity_revision')
     async with org.workflow_authority.async_writer_interval(publisher='identity_name_changed') as interval:
         async with org.teams_lock:
-            if not refresh_names(org, writer=interval.native_disposition):
-                raise NamingError('naming_unavailable')
-            with interval.validation():
-                snapshot = capture_namespace(org.root, org.teams)
+            def capture() -> Namespace:
+                if not refresh_names(org, writer=interval.native_disposition):
+                    raise NamingError('naming_unavailable')
+                with interval.validation():
+                    snapshot = capture_namespace(org.root, org.teams)
+                return snapshot
+            snapshot = await joined_thread(capture)
             async with org.db_lock:
-                with transaction(org.db) as conn:
-                    # Only this read-only segment may certify a refusal. The
-                    # transaction must still finish rollback before interval exit;
-                    # a rollback failure has a different exception identity.
-                    with interval.validation():
+                def rename() -> Subject:
+                    with transaction(org.db) as conn:
+                        # Only this read-only segment may certify a refusal. The
+                        # transaction must still finish rollback before interval exit;
+                        # a rollback failure has a different exception identity.
+                        with interval.validation():
+                            validate_names(conn, org_slug=org.slug)
+                            owners, claims = validate_rows(*read_rows(conn), snapshot)
+                            key = (kind, canonical_id)
+                            owner = owners.get(key)
+                            if owner is None or owner[2] == 'absent':
+                                raise NamingError('identity_owner_absent')
+                            if owner[4] != expected_revision:
+                                raise NamingError('stale_identity_revision')
+                            if owner[3] == label:
+                                return Subject(*owner, 'current')
+                            token = label.lower()
+                            claimed = claims.get(token)
+                            if claimed is not None and claimed[1:3] != key:
+                                raise NamingError('identity_name_unavailable')
+                        if claimed is None:
+                            conn.execute('INSERT INTO identity_name_claims VALUES (?,?,?,?,?)', (token, *key, 0, 1))
+                        else:
+                            conn.execute('UPDATE identity_name_claims SET permanent=1 WHERE normalized_name=?', (token,))
+                        conn.execute('UPDATE identity_name_claims SET permanent=1 WHERE normalized_name=?', (owner[3].lower(),))
+                        conn.execute('UPDATE identity_name_owners SET current_label=?,revision=revision+1 WHERE kind=? AND canonical_id=? AND revision=?',
+                                     (label, *key, expected_revision))
+                        payload = json.dumps({'org_slug': org.slug, 'kind': kind, 'canonical_id': canonical_id,
+                                              'old_label': owner[3], 'new_label': label,
+                                              'old_revision': expected_revision, 'new_revision': expected_revision + 1,
+                                              'source': 'founder', 'actor': 'founder'}, sort_keys=True)
+                        conn.execute('INSERT INTO audit_log(timestamp,task_id,agent,action,payload) VALUES (?,?,?,?,?)',
+                                     (datetime.now(timezone.utc).isoformat(), 'founder', 'founder', 'identity_name_changed', payload))
                         validate_names(conn, org_slug=org.slug)
-                        owners, claims = validate_rows(*read_rows(conn), snapshot)
-                        key = (kind, canonical_id)
-                        owner = owners.get(key)
-                        if owner is None or owner[2] == 'absent':
-                            raise NamingError('identity_owner_absent')
-                        if owner[4] != expected_revision:
-                            raise NamingError('stale_identity_revision')
-                        if owner[3] == label:
-                            return Subject(*owner, 'current')
-                        token = label.lower()
-                        claimed = claims.get(token)
-                        if claimed is not None and claimed[1:3] != key:
-                            raise NamingError('identity_name_unavailable')
-                    if claimed is None:
-                        conn.execute('INSERT INTO identity_name_claims VALUES (?,?,?,?,?)', (token, *key, 0, 1))
-                    else:
-                        conn.execute('UPDATE identity_name_claims SET permanent=1 WHERE normalized_name=?', (token,))
-                    conn.execute('UPDATE identity_name_claims SET permanent=1 WHERE normalized_name=?', (owner[3].lower(),))
-                    conn.execute('UPDATE identity_name_owners SET current_label=?,revision=revision+1 WHERE kind=? AND canonical_id=? AND revision=?',
-                                 (label, *key, expected_revision))
-                    payload = json.dumps({'org_slug': org.slug, 'kind': kind, 'canonical_id': canonical_id,
-                                          'old_label': owner[3], 'new_label': label,
-                                          'old_revision': expected_revision, 'new_revision': expected_revision + 1,
-                                          'source': 'founder', 'actor': 'founder'}, sort_keys=True)
-                    conn.execute('INSERT INTO audit_log(timestamp,task_id,agent,action,payload) VALUES (?,?,?,?,?)',
-                                 (datetime.now(timezone.utc).isoformat(), 'founder', 'founder', 'identity_name_changed', payload))
-                    validate_names(conn, org_slug=org.slug)
-                    return Subject(kind, canonical_id, owner[2], label, expected_revision + 1, 'current')
+                        return Subject(kind, canonical_id, owner[2], label, expected_revision + 1, 'current')
+                return await joined_thread(rename)
 
 
 def classify(org, token):
