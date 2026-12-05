@@ -31,6 +31,7 @@ logger = logging.getLogger("happyranch.daemon.queue")
 # liveness for long-running tasks, large enough that we don't flood the
 # audit DB with unrelated writes.
 HEARTBEAT_INTERVAL_SECONDS = 30
+PUBLICATION_TIMEOUT_SECONDS = 5.0
 
 
 class _Dispatcher(Protocol):
@@ -95,8 +96,9 @@ class _AttachmentNotificationQueue:
 
     The native caller waits for the SAME synchronous put result before its
     acknowledgement/failure bookkeeping. No DB/profile work runs in the loop
-    callback and no queue/map mutex is held while waiting. A lost loop never
-    supplies retirement: the attachment's native worker remains owned.
+    callback and no queue/map mutex is held while waiting. A timeout records a
+    definite refusal before insertion; a submission exception still retains its
+    original uncertain receipt and supplies no retirement.
     """
 
     def __init__(self, queue: TaskQueue, loop: asyncio.AbstractEventLoop, thread_queue: Any) -> None:
@@ -106,20 +108,9 @@ class _AttachmentNotificationQueue:
         self.thread_queue = _AttachmentThreadQueue(thread_queue)
 
     def enqueue(self, *args: object, **kwargs: object) -> None:
-        result: Future = Future()
-        self.task_puts.append(result)  # retain BEFORE the thread-safe submission
-        def put() -> None:
-            try:
-                self._queue.enqueue(*args, **kwargs)
-            except BaseException as exc:
-                result.set_exception(exc)
-            else:
-                result.set_result(None)
-        # A submission exception leaves this actual outcome pending. A known
-        # callback failure completes it with that error instead. Neither path
-        # substitutes or wraps the original publisher exception.
-        self._loop.call_soon_threadsafe(put)
-        result.result()
+        self._queue._publish_on_loop(
+            self._loop, lambda: self._queue.enqueue(*args, **kwargs), self.task_puts,
+        )
 
     def put_nowait(self, *args: object, **kwargs: object) -> None:
         self.enqueue(*args, **kwargs)
@@ -215,21 +206,10 @@ class TaskQueue:
         except RuntimeError:
             current = None
         if loop is not None and current is not loop:
-            # No DB work or queue mutex in this callback. Wait for the actual
-            # insertion outcome before the native publisher acknowledges it.
-            done: Future = Future()
-            puts = _native_publication_puts.get()
-            if puts is not None:
-                puts.append(done)  # retain BEFORE thread-safe submission
-            def put() -> None:
-                try:
-                    self.enqueue(slug, task_id, metadata=metadata)
-                except BaseException as exc:
-                    done.set_exception(exc)
-                else:
-                    done.set_result(None)
-            loop.call_soon_threadsafe(put)
-            done.result()
+            self._publish_on_loop(
+                loop, lambda: self.enqueue(slug, task_id, metadata=metadata),
+                _native_publication_puts.get(),
+            )
             return
         with self._admission_lock:
             if self._stopping:
@@ -241,6 +221,45 @@ class TaskQueue:
             self._pending_counts[(slug, task_id)] += 1
             if (slug, task_id) in self._native_publication_puts:
                 self._native_publication_puts[(slug, task_id)] = True
+
+    def _publish_on_loop(
+        self, loop: asyncio.AbstractEventLoop, publish: Callable[[], None],
+        outcomes: list[Future] | None,
+    ) -> None:
+        """Return the real raw-put outcome, or refuse before any insertion.
+
+        The admission mutex serializes timeout refusal with the entire raw put
+        and its receipt. It never covers DB work or an external publisher, and
+        is never held during the loop wait. Thus a DB writer can refuse a queued
+        callback without releasing its claim reservation or allowing a late put.
+        """
+        done: Future = Future()
+        if outcomes is not None:
+            outcomes.append(done)  # retain before even an uncertain submission
+
+        def put() -> None:
+            with self._admission_lock:
+                if done.done():
+                    return  # A timeout already positively refused this put.
+                try:
+                    publish()
+                except BaseException as exc:
+                    done.set_exception(exc)
+                else:
+                    done.set_result(None)
+
+        # If submission itself raises, preserve the original uncertain receipt:
+        # the callback might still run. Only this wait's timeout can refuse it.
+        loop.call_soon_threadsafe(put)
+        try:
+            done.result(timeout=PUBLICATION_TIMEOUT_SECONDS)
+        except TimeoutError:
+            with self._admission_lock:
+                if not done.done():
+                    done.set_exception(TimeoutError("task_queue_publication_timeout"))
+                # Raw put + receipt are one critical section. A concurrent put
+                # either completed with its real outcome, or cannot run later.
+                done.result(timeout=0)
 
     def put_nowait(self, slug: str, task_id: str, *, metadata: dict | None = None) -> None:
         self.enqueue(slug, task_id, metadata=metadata)

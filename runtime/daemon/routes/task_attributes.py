@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from runtime.org_secrets.content import admit, fields
 
-from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
+from collections.abc import Callable
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import sqlite3
 from typing import Annotated, Any
@@ -22,6 +23,7 @@ from runtime.daemon.routes.task_attribute_models import (
     ArchiveDefinition, AttributeErrorResponse, CreateDefinition, DefinitionRead, DefinitionsRead,
     SaveAttributes, TaskAttributesRead, TaskHistoryRead, UpdateDefinition, body_schema,
 )
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.db.task_attributes import AttributeStoreError
 from runtime.infrastructure.team_move_store import TeamMoveError
 from runtime.models import TaskStatus, ThreadInvocationPurpose
@@ -216,17 +218,17 @@ def _task_editability(request, org, task_id, session_id, context, thread_agent=N
     return _editability("not_task_owner_or_owning_manager")
 
 
-@asynccontextmanager
-async def _access(org, context):
-    # Async waits precede all synchronous leases. The existing publisher lock
-    # also excludes canonical writers on other threads. No await spans this
-    # short binding -> move -> SQLite interval or its final COMMIT.
+async def _access(org: Any, context: tuple | None, operation: Callable[[], Any]) -> Any:
+    # Coroutine gates precede the SAME native publisher/roster/binding/move/DB
+    # interval. Cancellation joins the worker before releasing those gates.
     authority = org.workflow_authority
-    async with authority._async_writer_lock, org.teams_lock, org.db_lock:
+    def protected() -> Any:
         lease = org.sessions.binding_lease(context[1], context[2]) if context else nullcontext()
         move = getattr(org.db, "_team_move_coordinator", None)
         with authority._publisher_lock, canonical_roster(org.root), lease, move.gate if move else nullcontext(), org.db._lock:
-            yield
+            return operation()
+    async with authority._async_writer_lock, org.teams_lock, org.db_lock:
+        return await joined_thread(protected)
 
 
 def _definition(value):
@@ -291,7 +293,7 @@ async def _discovery(request, org, session_id, *, definition_id=None, version=No
         _check_token(request.headers.get("authorization"))
     context = _context(org, session_id)
     try:
-        async with _access(org, context):
+        def protected_operation() -> dict:
             with org.db._attribute_reader():
                 if not human:
                     code = _session_reason(request, org, session_id, context)
@@ -303,6 +305,8 @@ async def _discovery(request, org, session_id, *, definition_id=None, version=No
                 else:
                     result = {"definitions": [_definition(d) for d in org.db.list_task_attribute_definitions(
                         include_archived=include_archived)], "editability": _definition_editability(human)}
+            return result
+        result = await _access(org, context, protected_operation)
         return JSONResponse(result, headers=_NO_STORE)
     except (ValueError, sqlite3.Error) as exc:
         _storage_error(exc)
@@ -330,7 +334,7 @@ async def _definition_write(request, org, model, operation, definition_id=None):
     command = await _body(request, model, human=True)
     admit(org.root, command)
     try:
-        async with _access(org, None):
+        def protected_operation() -> dict:
             try:
                 with org.db._attribute_writer():
                     before = None if definition_id is None else org.db.get_task_attribute_definition(definition_id)
@@ -359,6 +363,8 @@ async def _definition_write(request, org, model, operation, definition_id=None):
                     with org.db._attribute_reader():
                         _error(409, exc.code, current=_definition_read(org, definition_id, human=True))
                 raise
+            return result
+        result = await _access(org, None, protected_operation)
         return JSONResponse(result, status_code=201 if operation == "create" else 200, headers=_NO_STORE)
     except (ValueError, sqlite3.Error) as exc:
         _storage_error(exc)
@@ -403,7 +409,7 @@ async def _task_route(request, org, task_id, session_id, *, changes=None, histor
     try:
         # Name capture performs filesystem reads outside the DB transaction.
         names = _names(org)
-        async with _access(org, context):
+        def protected_operation() -> dict:
             if changes is not None:
                 try:
                     with org.db._attribute_writer():
@@ -451,6 +457,8 @@ async def _task_route(request, org, task_id, session_id, *, changes=None, histor
                             task_id, definition_id=definition_id), names)}
                     else:
                         result = _task_read(request, org, task_id, session_id, context, names, thread_agent)
+            return result
+        result = await _access(org, context, protected_operation)
         return JSONResponse(result, headers=_NO_STORE)
     except (ValueError, sqlite3.Error) as exc:
         _storage_error(exc)
