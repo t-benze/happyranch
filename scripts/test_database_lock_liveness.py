@@ -724,6 +724,93 @@ class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
+    async def test_completion_and_continuation_native_intervals_contend_off_loop(self) -> None:
+        from runtime.workflows import recovery
+        from runtime.orchestrator.workflow_continuation import _control_capture, _start_capture
+        for phase in ('completion', 'replaced', 'prepare', 'postcommit'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    queue = TaskQueue()
+                    queue.bind_loop(asyncio.get_running_loop())
+                    task = TaskRecord(id='TASK-2033', brief='synthetic callback', assigned_agent='worker',
+                        team='retiring', status=TaskStatus.IN_PROGRESS, current_session_id='sess-callback')
+                    org.db.insert_task(task)
+                    org.sessions.set_active(task.id, 'worker', 'sess-callback', org_slug=org.slug)
+                    held, contender = threading.Event(), threading.Event()
+                    failures, holders = [], []
+                    acquire = org.db._lock.acquire
+                    loop_thread = threading.current_thread()
+                    loop = asyncio.get_running_loop()
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('callback native interval never contended')
+                                if phase == 'replaced':
+                                    loop.call_soon_threadsafe(org.sessions.set_active,
+                                        task.id, 'worker', 'sess-replacement')
+                                queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            held.clear()
+                    def start_holder() -> None:
+                        holder = threading.Thread(target=publish, name='callback-db-holder', daemon=True)
+                        holders.append(holder)
+                        holder.start()
+                        self.assertTrue(held.wait(3))
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() not in holders:
+                            contender.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('callback acquired Database lock on loop')
+                        return acquire(*args, **kwargs)
+                    native = recovery.classify_task
+                    calls = 0
+                    def classify(*args: Any, **kwargs: Any) -> Any:
+                        nonlocal calls
+                        calls += 1
+                        if calls == 2:
+                            start_holder()
+                        return native(*args, **kwargs)
+                    prior = org.db.get_latest_task_result
+                    def read_prior(*args: Any, **kwargs: Any) -> Any:
+                        start_holder()
+                        return prior(*args, **kwargs)
+                    with patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        if phase in ('completion', 'replaced'):
+                            with patch.object(recovery, 'classify_task', side_effect=classify):
+                                response = await client.post('/api/v1/orgs/alpha/tasks/TASK-2033/completion',
+                                    json=dict(agent='worker', session_id='sess-callback', status='completed',
+                                        output_summary='Synthetic native callback', confidence=85))
+                            result = org.db.get_latest_task_result(task.id, 'worker', 'sess-callback')
+                            if phase == 'replaced':
+                                self.assertEqual(response.status_code, 409, response.text)
+                                self.assertEqual(response.json()['detail']['code'], 'session_mismatch')
+                                self.assertIsNone(result)
+                                self.assertEqual(org.sessions.get_active(task.id, 'worker'), 'sess-replacement')
+                            else:
+                                self.assertEqual(response.status_code, 200, response.text)
+                                self.assertEqual(result['output_summary'], 'Synthetic native callback')
+                                self.assertIsNone(org.sessions.get_active(task.id, 'worker'))
+                        else:
+                            with patch.object(org.db, 'get_latest_task_result',
+                                    side_effect=read_prior if phase == 'prepare' else prior):
+                                async with org.orchestrator._workflow_continuation.callback_admission(task.id, None):
+                                    self.assertIsNotNone(_control_capture.get())
+                                    if phase == 'postcommit':
+                                        start_holder()
+                            self.assertIsNone(_control_capture.get())
+                            self.assertIsNone(_start_capture.get())
+                        for holder in holders:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        self.assertEqual(failures, [])
+                        self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                    self.assertFalse(org.db._conn.in_transaction)
+                    self.assertFalse(org.db_lock.locked())
+
     """Private holders use events, never elapsed sleeps, to order contention."""
 
     async def test_origin_mutations_contend_off_loop_and_preserve_results(self) -> None:

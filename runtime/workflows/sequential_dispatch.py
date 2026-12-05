@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from typing import Any, get_args
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.database import completion_result_payload_matches
 from runtime.infrastructure.workflow_task_ownership import selected_owner
 from runtime.models import TaskRecord
@@ -362,19 +363,22 @@ class SequentialDispatcher:
 
     @asynccontextmanager
     async def callback_admission(self, task_id: str) -> AsyncIterator[Any]:
-        with self._reader() as conn:
-            _, visit, _ = self._entry(conn, task_id)
-            prior = _discover_result(conn, visit)
+        def discover() -> Any:
+            with self._reader() as conn:
+                _, visit, _ = self._entry(conn, task_id)
+                return _discover_result(conn, visit)
+        prior = await joined_thread(discover)
         if prior is not None:
             async with self.org.db_lock:
                 yield None
             return
-        capture = self.org.workflow_authority.capture_admission()
+        capture = await joined_thread(self.org.workflow_authority.capture_admission)
         async with self.org.workflow_authority._async_writer_lock:
             async with self.org.teams_lock:
                 async with self.org.db_lock:
-                    with self.org.workflow_authority._admission_ownership(capture):
-                        yield capture  # The route must not await inside this ownership.
+                    # The route enters native admission ownership in the SAME
+                    # worker as its validation/session lease/COMMIT batch.
+                    yield capture
 
     def queue_admission_allowed(self, task_id: str, *, invocation: Any = None) -> bool:
         try:

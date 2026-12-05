@@ -4588,6 +4588,14 @@ of synchronous DB work.
 Sequential settings likewise join authority capture and the whole existing
 replay/read/write operation under its original coroutine gates, deadline,
 native reservation and admission writer; saved receipt bytes remain replayable.
+
+Task completion joins its complete native revalidation, session binding lease and
+result COMMIT under the original coroutine gates. Sequential callbacks acquire
+their profile/publisher admission ownership inside that same worker; it never
+crosses the caller's await. Continuation start/control discovery and committed
+cancellation publication also join complete native batches, while callback
+ContextVar bindings remain local to the coroutine and propagate to its worker.
+
 See [the finite model](../specs/formal/queue-publication/README.md).
 
 

@@ -1749,65 +1749,70 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
             if continuation is not None else nullcontext(None))
         async with admission_context as coding_capture:
             async with org.db_lock if coding_owner is None else nullcontext():
-                current_ownership = classify_task(org.db, task_id, org_slug=getattr(org, "slug", None))
-                if current_ownership.kind != ownership.kind:
-                    raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
-                # The pre-await guards above give callers stable error ordering.  They
-                # are not admission authority: cancellation or a newer generation can
-                # land while this callback waits for the shared DB lock.
-                if not workflow_draft or org.db.get_latest_task_result(task_id, body.agent, body.session_id) is None:
-                    _require_task_active(task_id, org.db.get_task(task_id))
-                # Do not await under this lease.  It bridges get_active() and the
-                # synchronized SQLite transaction, closing the old post-get_active
-                # generation-replacement gap without inverting the DB RLock.
-                with (plural_start_lease() if plural_start else nullcontext()), \
-                        (continuation.writer_ownership(task_id) if continuation is not None else nullcontext()), \
-                        (nullcontext() if plural_start else org.sessions.binding_lease(task_id, body.agent)):
-                    current = org.sessions.get_active(task_id, body.agent)
-                    if current != body.session_id:
-                        raise HTTPException(
-                            status_code=status.HTTP_409_CONFLICT,
-                            detail={"code": "unknown_session" if current is None else "session_mismatch",
-                                    "task_id": task_id, "agent": body.agent},
-                        )
-                    recovery_deadline_monotonic = org.sessions.recovery_deadline_monotonic(
-                        task_id, body.agent, body.session_id,
-                    )
-                    # The recovery ledger is the durable authority for a callback after a
-                    # clean provider omission.  In particular, a late callback from the
-                    # origin invocation must not overwrite a recovery claim.
-                    if (ownership.kind == 'legacy' and decision_payload is not None
-                            and decision_payload.get('action') == 'workflow_start' and not plural_start):
-                        workflow = decision_payload['workflow']
-                        if workflow.get('format') == 'workflow-sequential-start@1':
-                            from runtime.workflows.sequential_start import precheck_completion
-                            try:
-                                precheck_completion(org, workflow, task_id=task_id,
-                                    principal=body.agent, session_id=current, status=body.status,
-                                    waiting_on_job_ids=body.waiting_on_job_ids)
-                            except (ValueError, OSError, sqlite3.Error):
-                                raise HTTPException(status_code=409, detail={'code': 'sequential_start_unavailable'}) from None
-                    if not org.db.admit_task_completion_callback(
-                        task_id=task_id,
-                        agent=body.agent,
-                        session_id=body.session_id,
-                        status=body.status,
-                        output_summary=body.output_summary,
-                        decision_json=decision_json,
-                        confidence_score=body.confidence,
-                        risks_flagged=body.risks_flagged,
-                        output_dir=body.output_dir,
-                        waiting_on_job_ids=body.waiting_on_job_ids or None,
-                        verdict=body.verdict,
-                        local_ci_json=local_ci_json,
-                        recovery_deadline_monotonic=recovery_deadline_monotonic,
-                        v2_admission=v2_admission,
-                        coding_admission=coding_capture,
-                    ):
-                        raise HTTPException(
-                            status_code=status.HTTP_409_CONFLICT,
-                            detail={"code": "recovery_callback_not_admissible"},
-                        )
+                def commit_callback() -> None:
+                    with (org.workflow_authority._admission_ownership(coding_capture)
+                            if coding_capture is not None else nullcontext()):
+                        current_ownership = classify_task(org.db, task_id, org_slug=getattr(org, "slug", None))
+                        if current_ownership.kind != ownership.kind:
+                            raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
+                        # The pre-await guards above give callers stable error ordering.  They
+                        # are not admission authority: cancellation or a newer generation can
+                        # land while this callback waits for the shared DB lock.
+                        if not workflow_draft or org.db.get_latest_task_result(task_id, body.agent, body.session_id) is None:
+                            _require_task_active(task_id, org.db.get_task(task_id))
+                        # Do not await under this lease.  It bridges get_active() and the
+                        # synchronized SQLite transaction, closing the old post-get_active
+                        # generation-replacement gap without inverting the DB RLock.
+                        with (plural_start_lease() if plural_start else nullcontext()), \
+                                (continuation.writer_ownership(task_id) if continuation is not None else nullcontext()), \
+                                (nullcontext() if plural_start else org.sessions.binding_lease(task_id, body.agent)):
+                            current = org.sessions.get_active(task_id, body.agent)
+                            if current != body.session_id:
+                                raise HTTPException(
+                                    status_code=status.HTTP_409_CONFLICT,
+                                    detail={"code": "unknown_session" if current is None else "session_mismatch",
+                                            "task_id": task_id, "agent": body.agent},
+                                )
+                            recovery_deadline_monotonic = org.sessions.recovery_deadline_monotonic(
+                                task_id, body.agent, body.session_id,
+                            )
+                            # The recovery ledger is the durable authority for a callback after a
+                            # clean provider omission.  In particular, a late callback from the
+                            # origin invocation must not overwrite a recovery claim.
+                            if (ownership.kind == 'legacy' and decision_payload is not None
+                                    and decision_payload.get('action') == 'workflow_start' and not plural_start):
+                                workflow = decision_payload['workflow']
+                                if workflow.get('format') == 'workflow-sequential-start@1':
+                                    from runtime.workflows.sequential_start import precheck_completion
+                                    try:
+                                        precheck_completion(org, workflow, task_id=task_id,
+                                            principal=body.agent, session_id=current, status=body.status,
+                                            waiting_on_job_ids=body.waiting_on_job_ids)
+                                    except (ValueError, OSError, sqlite3.Error):
+                                        raise HTTPException(status_code=409, detail={'code': 'sequential_start_unavailable'}) from None
+                            if not org.db.admit_task_completion_callback(
+                                task_id=task_id,
+                                agent=body.agent,
+                                session_id=body.session_id,
+                                status=body.status,
+                                output_summary=body.output_summary,
+                                decision_json=decision_json,
+                                confidence_score=body.confidence,
+                                risks_flagged=body.risks_flagged,
+                                output_dir=body.output_dir,
+                                waiting_on_job_ids=body.waiting_on_job_ids or None,
+                                verdict=body.verdict,
+                                local_ci_json=local_ci_json,
+                                recovery_deadline_monotonic=recovery_deadline_monotonic,
+                                v2_admission=v2_admission,
+                                coding_admission=coding_capture,
+                            ):
+                                raise HTTPException(
+                                    status_code=status.HTTP_409_CONFLICT,
+                                    detail={"code": "recovery_callback_not_admissible"},
+                                )
+                await joined_thread(commit_callback)
+
     except SequentialContractError as exc:
         if (continuation is not None and decision_payload is not None
                 and decision_payload.get('action') == 'workflow_control'
