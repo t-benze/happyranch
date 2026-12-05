@@ -137,6 +137,7 @@ class ThreadMessageOperations:
         self._attempts: dict[tuple[str, str], _Attempt] = {}
         self._slots = threading.BoundedSemaphore(2)
         self._recovery_lock = threading.Lock()
+        self.legacy_lock = threading.RLock()
         self._hashes: dict[tuple[str, str, str], tuple[AttachmentReader, Any]] = {}
         self._unpin_work: dict[tuple[str, str, str], Any] = {}
         self._unpin_proofs: dict[tuple[str, str, str], Any] = {}
@@ -597,7 +598,13 @@ class ThreadMessageOperations:
     def pending(self) -> int:
         """Read-only startup/attach gate; never borrows recovery authority."""
         with self.db._lock:
-            return self.db._conn.execute("SELECT COUNT(*) FROM thread_message_operations_v1 WHERE state IN ('checking','committing')").fetchone()[0]
+            sends = self.db._conn.execute("SELECT COUNT(*) FROM thread_message_operations_v1 WHERE state IN ('checking','committing')").fetchone()[0]
+            legacy = self.db._conn.execute("SELECT COUNT(*) FROM shared_artifact_operations WHERE operation='compose_private' "
+                "AND phase='reserved' AND json_extract(metadata_json,'$.p5_legacy')=1").fetchone()[0]
+            orphan = self.db._conn.execute("SELECT COUNT(*) FROM thread_file_usage_v1 u WHERE usage_id LIKE 'legacy:%' "
+                "AND settlement='active' AND materialized_bytes=0 AND device IS NULL AND released=0 AND NOT EXISTS "
+                "(SELECT 1 FROM shared_artifact_operations o WHERE u.usage_id='legacy:' || o.operation_id)").fetchone()[0]
+            return sends + legacy + orphan
 
     def settle(self, service: Any, proof: Any, *, max_seconds: float = 1.0) -> int:
         from runtime.daemon.lifetime_lock import LockProof
@@ -605,6 +612,7 @@ class ThreadMessageOperations:
             raise UploadError(UploadCode.HELD)
         deadline = time.monotonic() + min(max_seconds, 10.0)
         with self._recovery_lock:
+            self.db.recover_private_uploads(service, deadline=deadline)
             with self.db._lock:
                 rows = [dict(row) for row in self.db._conn.execute("SELECT * FROM thread_message_operations_v1 "
                     "WHERE state IN ('checking','committing') ORDER BY actor_id,send_id LIMIT 100")]

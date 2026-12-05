@@ -7,8 +7,10 @@ The four JSON compose, compose-as-agent, reply and send bodies accept the closed
 operation UUIDs. New operations plus existing private/shared references total
 at most five. Every operation must have the original actor/proof and exact
 thread or compose draft/recipient destination. Multipart and zero-file/legacy-only
-writers retain their existing path and response; P5-B owns their later
-reservation/publication conversion. Large uploads remain off by default.
+writers retain their limits and response shapes while P5-B joins their
+reservation, completed file allocation and private/message publication to the
+common capacity-fence-first transaction. Existing private references never
+reserve again; see the thread-file upload contract for custody/recovery. Large uploads remain off by default.
 
 A send freezes the request and all source descriptors under one fresh secret
 snapshot. It scans all selected bytes and authored metadata without writer
@@ -193,7 +195,14 @@ Thread attachments and linked shared-artifact generations retain existing
 availability/retention checks; artifact-name fetch and guest Shared Artifacts
 publication are forbidden. Read/wait/fetch have no guest audit and stamp read
 position/last seen. All file allowances are unmeasured starting values. Ended
-seat folders and unattached uploads are cleaned; posted bytes remain.
+seat folders and unattached uploads are cleaned; posted bytes remain. For a file
+with its own completed legacy allocation, cleanup journals private-row retirement,
+removes and syncs the owned file (or verified surviving parent for absence), then releases its
+completed usage exactly once. Failed/ambiguous removal or sync retains counted
+custody for the existing ended-seat sweep; repeated cleanup cannot release twice.
+Capacity fencing precedes DB locking; syncing stays outside publication. Cleanup
+of historical unaccounted rows remains ENOENT-tolerant even after an unrelated
+configured upload; a missing inode never authorizes a guessed allocation release.
 MCP/setup stay remotely denied. The Web UI is slice 4 (see
 [web-and-cli](../web-and-cli.md#thread-guest-web-ui-slice-4)); Claude and
 scheduled/remote pickup remain deferred. The founder's first product join/read/post/revoke passed via

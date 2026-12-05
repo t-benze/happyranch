@@ -7,7 +7,11 @@ JSON thread compose/compose-as-agent/reply/send may include closed
 uploads (1–5 distinct IDs; at most five total including existing refs).
 Successful opt-in sends retain the endpoint's ordinary result and add
 `send_id` and `message_seq`. Existing clients without this opt-in retain their
-ordinary behavior; multipart does not accept new operation commits.
+ordinary behavior; multipart does not accept new operation commits. Legacy
+private multipart/standalone and guest uploads reserve before writing and join
+accounting to publication; existing limits and response/error envelopes remain.
+Unconfigured legacy uploads continue without a reservation row. Shared artifact
+accounting is separate. See the thread-file upload contract for crash custody.
 
 After a lost response, POST Control `{version:1,proof}` to
 `/api/v1/orgs/{slug}/thread-message-operations/{send_id}/status` with the existing
