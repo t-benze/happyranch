@@ -1070,6 +1070,57 @@ class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sequential_bridge_progresses_with_one_default_worker(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from contextvars import ContextVar
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        marker = ContextVar('synthetic-worker-identity', default=None)
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, _):
+                org.orchestrator._main_loop = loop
+                source = TaskRecord(id='TASK-one-worker', brief='Synthetic non-workflow task',
+                    assigned_agent='worker', team='retiring')
+                org.db.insert_task(source)
+                async def on_loop() -> tuple[int, str]:
+                    async with org.db_lock:
+                        return await joined_thread(lambda: (threading.get_ident(), marker.get()))
+                def worker() -> tuple[int, int, str]:
+                    token = marker.set('original-worker-context')
+                    try:
+                        nested, value = org.workflow_sequential_dispatch._on_loop(on_loop())
+                        return threading.get_ident(), nested, value
+                    finally:
+                        marker.reset(token)
+                original, nested, value = await asyncio.to_thread(worker)
+                self.assertEqual(nested, original)
+                self.assertEqual(value, 'original-worker-context')
+                with self.assertRaises(SequentialRefusal) as refusal:
+                    await asyncio.to_thread(org.workflow_sequential_dispatch._advance_generic,
+                        'seq-run-missing', visit_id='seq-visit-missing')
+                self.assertEqual(refusal.exception.code, 'sequential_carrier_identity_conflict')
+                self.assertEqual(org.db.get_task(source.id), source)
+                self.assertFalse(org.db._conn.in_transaction)
+                self.assertFalse(org.db_lock.locked())
+                retired = threading.Event()
+                async def canceled_on_loop() -> None:
+                    async with org.db_lock:
+                        owner = asyncio.current_task()
+                        def persist() -> None:
+                            loop.call_soon_threadsafe(owner.cancel)
+                            org.db.update_task(source.id, note='native-retired')
+                            retired.set()
+                        try:
+                            await joined_thread(persist)
+                        finally:
+                            self.assertTrue(retired.is_set(), 'coroutine gate released before native retirement')
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.to_thread(org.workflow_sequential_dispatch._on_loop, canceled_on_loop())
+                self.assertEqual(org.db.get_task(source.id).note, 'native-retired')
+                self.assertFalse(org.db_lock.locked())
+                self.assertIsNone(marker.get())
+
     async def test_completion_and_continuation_native_intervals_contend_off_loop(self) -> None:
         from runtime.workflows import recovery
         from runtime.orchestrator.workflow_continuation import _control_capture, _start_capture

@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from typing import Any, get_args
 
-from runtime.infrastructure.async_work import joined_thread
+from runtime.infrastructure.async_work import joined_thread, run_coroutine_on_worker
 from runtime.infrastructure.database import completion_result_payload_matches
 from runtime.infrastructure.workflow_task_ownership import selected_owner
 from runtime.models import TaskRecord
@@ -312,7 +312,7 @@ class SequentialDispatcher:
         if loop is None or not loop.is_running():
             coroutine.close()
             raise SequentialRefusal('sequential_host_unavailable')
-        return asyncio.run_coroutine_threadsafe(coroutine, loop).result()
+        return run_coroutine_on_worker(coroutine, loop)
 
     def _entry(self, conn: sqlite3.Connection, task_id: str, *, budget: _ReadBudget | None = None) -> tuple[dict, dict, CompiledDefinition]:
         kind, visit_id, _ = selected_owner(conn, task_id, self.org.slug)

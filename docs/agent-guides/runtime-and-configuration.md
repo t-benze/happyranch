@@ -4570,7 +4570,10 @@ keeps loop registries on the loop and joins its timed native reads under the
 original 250ms allowance; snapshot drift remains unknown/BUSY. The sequential
 native-to-loop bridge refuses before scheduling when its caller owns Database._lock,
 including a caller-owned BEGIN IMMEDIATE writer; refusal cannot leave a late loop
-effect behind. Workspace cleanup and disk sweep join native reservation entry
+effect behind. The unheld sequential bridge returns joined native calls to its
+original waiting worker, keeping captured coroutine context and cancellation
+retirement without requesting another default-executor slot or increasing any
+worker/admission limit. This prevents nested default-pool starvation. Workspace cleanup and disk sweep join native reservation entry
 and exit off-loop, preserving reservation order, writer IDs and uncertainty;
 multi-org disk reservations unwind in reverse order after their owned worker.
 Both sequential projection versions and selected-task reads join authority
