@@ -1,6 +1,8 @@
 """Mixed business stop in one writer; native settlement keeps original owners."""
 from __future__ import annotations
 
+from runtime.infrastructure.async_work import joined_thread
+
 import hashlib
 import sqlite3
 from contextlib import ExitStack
@@ -119,9 +121,9 @@ async def cancel_mixed(org: Any, task_id: str, *, cascade: bool, actor: str,
                        rationale: str, transitions: Any) -> dict:
     """Fence a mixed closure; return controls only after COMMIT/outside locks."""
     budget = _ReadBudget()
-    capture = org.workflow_authority.capture_admission()
+    capture = await joined_thread(org.workflow_authority.capture_admission)
     async with org.workflow_authority._async_writer_lock, org.teams_lock, org.db_lock:
-        return _cancel_captured(org, task_id, cascade=cascade, actor=actor,
+        return await joined_thread(_cancel_captured, org, task_id, cascade=cascade, actor=actor,
             rationale=rationale, transitions=transitions, capture=capture, budget=budget)
 
 

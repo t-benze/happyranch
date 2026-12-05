@@ -1,6 +1,8 @@
 """Selected-run business stop; native containment remains with original owners."""
 from __future__ import annotations
 
+from runtime.infrastructure.async_work import joined_thread
+
 import hashlib
 import sqlite3
 from contextlib import ExitStack
@@ -181,45 +183,48 @@ async def cancel_selected(org: Any, task_id: str, *, cascade: bool, actor: str,
 
     authority = org.workflow_authority
     _check(authority is not None)
-    capture = authority.capture_admission()  # File/profile capture precedes writer locks.
+    capture = await joined_thread(authority.capture_admission)  # Before writer locks.
     async with authority._async_writer_lock:
         async with org.teams_lock:
             async with org.db_lock:
-                # Captures exit AFTER the admission writer commits or rolls back.
-                with ExitStack() as captures:
-                    with authority.admission_writer(capture) as conn:
-                        budget = _ReadBudget()
-                        with _sql_budget(conn, budget):
-                            run, visit, compiled, tasks = _selected(conn, org.slug, task_id, budget)
-                            key = 'seq-cancel-' + hashlib.sha256(_bytes(
-                                [run['id'], task_id, cascade, actor, rationale])).hexdigest()
-                            events = _engine_rows(conn, 'workflow_seq_events', budget,
-                                'run_id=? AND operation_key=?', (run['id'], key))
-                            live = {tid: task for tid, task in tasks.items() if task['status'] not in _TERMINAL}
-                            if events:
-                                _check(len(events) == 1 and events[0]['kind'] == 'cancelled'
-                                       and run['state'] == 'cancelled' and not live
-                                       and tasks[task_id]['status'] == 'cancelled')
-                                expected_cas = events[0]['sequence'] - 2
-                            else:
-                                _check(run['state'] in ('active', 'held') and task_id in live)
-                                _check(cascade or task_id == visit['task_id'] or set(live) == {task_id})
-                                expected_cas = run['cas']
-                            controls, incomplete = _controls(org, conn, run['source_task_id'], live, budget)
-                        # The unchanged validator independently checks pins/history.
-                        cancel_fence_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
-                            operation_key=key, expected_cas=expected_cas, compiled=compiled,
-                            authority=authority, capture=capture)
-                        now = datetime.now(timezone.utc).isoformat()
-                        note = f'cancelled by {actor}: {rationale}' if rationale else f'cancelled by {actor}'
-                        for tid in live:
-                            captures.enter_context(_capture_root_worktree_transition(
-                                org.orchestrator, tid, 'cancel_task', transitions))
-                            conn.execute("UPDATE tasks SET status='cancelled',block_kind=NULL,note=?,"
-                                'cancelled_at=?,completed_at=?,updated_at=? WHERE id=?', (note, now, now, now, tid))
-                            org.db.insert_audit_log_uncommitted(tid, actor, 'task_cancelled',
-                                                              dict(rationale=rationale, cascade=cascade))
-                        validate_selected_run_uncommitted(conn, org_slug=org.slug, run_id=run['id'], scope='cancel')
-                return dict(tasks=list(live), prior={tid: TaskStatus(t['status']) for tid, t in live.items()},
-                    block_kinds={tid: BlockKind(t['block_kind']) if t['block_kind'] else None for tid, t in live.items()},
-                    sequential_tasks=list(live), controls=controls, teardown_incomplete=incomplete)
+                def cancel() -> dict:
+                    # Captures exit AFTER the admission writer commits or rolls back.
+                    with ExitStack() as captures:
+                        with authority.admission_writer(capture) as conn:
+                            budget = _ReadBudget()
+                            with _sql_budget(conn, budget):
+                                run, visit, compiled, tasks = _selected(conn, org.slug, task_id, budget)
+                                key = 'seq-cancel-' + hashlib.sha256(_bytes(
+                                    [run['id'], task_id, cascade, actor, rationale])).hexdigest()
+                                events = _engine_rows(conn, 'workflow_seq_events', budget,
+                                    'run_id=? AND operation_key=?', (run['id'], key))
+                                live = {tid: task for tid, task in tasks.items() if task['status'] not in _TERMINAL}
+                                if events:
+                                    _check(len(events) == 1 and events[0]['kind'] == 'cancelled'
+                                           and run['state'] == 'cancelled' and not live
+                                           and tasks[task_id]['status'] == 'cancelled')
+                                    expected_cas = events[0]['sequence'] - 2
+                                else:
+                                    _check(run['state'] in ('active', 'held') and task_id in live)
+                                    _check(cascade or task_id == visit['task_id'] or set(live) == {task_id})
+                                    expected_cas = run['cas']
+                                controls, incomplete = _controls(org, conn, run['source_task_id'], live, budget)
+                            # The unchanged validator independently checks pins/history.
+                            cancel_fence_uncommitted(conn, org.db, org_slug=org.slug, run_id=run['id'],
+                                operation_key=key, expected_cas=expected_cas, compiled=compiled,
+                                authority=authority, capture=capture)
+                            now = datetime.now(timezone.utc).isoformat()
+                            note = f'cancelled by {actor}: {rationale}' if rationale else f'cancelled by {actor}'
+                            for tid in live:
+                                captures.enter_context(_capture_root_worktree_transition(
+                                    org.orchestrator, tid, 'cancel_task', transitions))
+                                conn.execute("UPDATE tasks SET status='cancelled',block_kind=NULL,note=?,"
+                                    'cancelled_at=?,completed_at=?,updated_at=? WHERE id=?', (note, now, now, now, tid))
+                                org.db.insert_audit_log_uncommitted(tid, actor, 'task_cancelled',
+                                                                  dict(rationale=rationale, cascade=cascade))
+                            validate_selected_run_uncommitted(conn, org_slug=org.slug, run_id=run['id'], scope='cancel')
+                    return dict(tasks=list(live), prior={tid: TaskStatus(t['status']) for tid, t in live.items()},
+                        block_kinds={tid: BlockKind(t['block_kind']) if t['block_kind'] else None for tid, t in live.items()},
+                        sequential_tasks=list(live), controls=controls, teardown_incomplete=incomplete)
+
+                return await joined_thread(cancel)

@@ -82,6 +82,82 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sequential_cancel_operations_contend_off_loop_and_keep_refusals(self) -> None:
+        from runtime.workflows import sequential_cancel, sequential_mixed_cancel, sequential_cancel_close
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        for service in ('selected', 'mixed', 'close'):
+            for phase in ('capture', 'writer'):
+                with self.subTest(service=service, phase=phase), tempfile.TemporaryDirectory() as temp:
+                    async with fixture(Path(temp) / 'org') as (org, _):
+                        queue = TaskQueue()
+                        queue.bind_loop(asyncio.get_running_loop())
+                        held, contender = threading.Event(), threading.Event()
+                        failures, holders = [], []
+                        acquire = org.db._lock.acquire
+                        capture = org.workflow_authority.capture_admission
+                        gate = org.db_lock
+                        take_gate = gate.acquire
+                        original = TaskRecord(id='TASK-ordinary', brief='Synthetic ordinary task',
+                            assigned_agent='worker', team='retiring')
+                        org.db.insert_task(original)
+                        loop_thread = threading.current_thread()
+                        def publish() -> None:
+                            try:
+                                with org.db._lock:
+                                    held.set()
+                                    if not contender.wait(3):
+                                        raise AssertionError('cancel operation never contended')
+                                    queue.enqueue(org.slug, 'TASK-holder')
+                            except BaseException as exc:
+                                failures.append(exc)
+                            finally:
+                                held.clear()
+                        def start_holder() -> None:
+                            holder = threading.Thread(target=publish, name='cancel-db-holder', daemon=True)
+                            holders.append(holder)
+                            holder.start()
+                            self.assertTrue(held.wait(3))
+                        def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                            if held.is_set() and threading.current_thread() not in holders:
+                                contender.set()
+                                if threading.current_thread() is loop_thread:
+                                    failures.append('cancel acquired Database lock on loop')
+                            return acquire(*args, **kwargs)
+                        def observed_capture() -> Any:
+                            if phase == 'capture':
+                                start_holder()
+                            return capture()
+                        async def observed_gate() -> bool:
+                            result = await take_gate()
+                            if phase == 'writer':
+                                start_holder()
+                            return result
+                        with patch.object(org.workflow_authority, 'capture_admission', side_effect=observed_capture), \
+                                patch.object(gate, 'acquire', new=observed_gate), \
+                                patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                            if service == 'close':
+                                with self.assertRaises(sequential_cancel_close.CancelCloseError) as refusal:
+                                    await sequential_cancel_close.operation(org, run_id='seq-run-' + 'a' * 64,
+                                        key='liveness-close', command=None, revalidate=lambda: None)
+                                self.assertEqual((refusal.exception.status, refusal.exception.code),
+                                    (503, 'control_unavailable') if phase == 'writer' else (404, 'run_not_found'))
+                            else:
+                                operation = (sequential_cancel.cancel_selected if service == 'selected'
+                                    else sequential_mixed_cancel.cancel_mixed)
+                                with self.assertRaises(SequentialRefusal):
+                                    await operation(org, original.id, cascade=True, actor='founder',
+                                        rationale='Synthetic missing task', transitions=[])
+                            for holder in holders:
+                                await asyncio.to_thread(holder.join, 3)
+                                self.assertFalse(holder.is_alive())
+                            self.assertEqual(failures, [])
+                            self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                        self.assertFalse(org.db._conn.in_transaction)
+                        self.assertFalse(gate.locked())
+                        self.assertFalse(org.teams_lock.locked())
+                        self.assertFalse(org.workflow_authority._async_writer_lock.locked())
+                        self.assertEqual(org.db.get_task(original.id), original)
+
     async def test_instill_operations_contend_off_loop_and_keep_memory_receipts(self) -> None:
         from scripts.verify_knowledge_instill import confirmation, fixture as knowledge_fixture
         for action in ('submit', 'retry', 'show', 'list', 'eligibility'):

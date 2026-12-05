@@ -4595,6 +4595,9 @@ their profile/publisher admission ownership inside that same worker; it never
 crosses the caller's await. Continuation start/control discovery and committed
 cancellation publication also join complete native batches, while callback
 ContextVar bindings remain local to the coroutine and propagate to its worker.
+Selected and mixed cancellation join complete native writers, and the explicit
+never-launched close operation joins its original profile/publisher/DB fence.
+Its five-second deadline and immediate busy refusal remain unchanged.
 
 See [the finite model](../specs/formal/queue-publication/README.md).
 

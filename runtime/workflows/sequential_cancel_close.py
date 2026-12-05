@@ -1,6 +1,8 @@
 """Explicit human business close; never repairs native ownership or journals."""
 from __future__ import annotations
 
+from runtime.infrastructure.async_work import joined_thread
+
 import asyncio
 from contextlib import AsyncExitStack, ExitStack
 import hashlib
@@ -247,7 +249,7 @@ async def operation(org: Any, *, run_id: str, key: str, command: CancelCloseComm
     require(re.fullmatch(RUN, run_id) is not None and re.fullmatch(KEY, key) is not None, 'invalid_request', 422)
     deadline = time.monotonic() + 5.0
     authority = org.workflow_authority
-    capture = authority.capture_admission()
+    capture = await joined_thread(authority.capture_admission)
     budget = _ReadBudget(deadline=deadline)
     async with AsyncExitStack() as async_stack:
         for lock in (authority._async_writer_lock, org.teams_lock, org.db_lock):
@@ -256,24 +258,27 @@ async def operation(org: Any, *, run_id: str, key: str, command: CancelCloseComm
             except TimeoutError:
                 raise CancelCloseError('control_unavailable', 503) from None
             async_stack.callback(lock.release)
-        with ExitStack() as fences:
-            for name in capture.profile_names:
-                fences.enter_context(authority._profile_coordinator.profile_read(name))
-                authority._profile_coordinator._assert_no_active_operation(name)
-            for lock in (authority._publisher_lock, org.db._lock):
-                require(time.monotonic() < deadline and lock.acquire(blocking=False), 'control_unavailable', 503)
-                fences.callback(lock.release)
-            require(not org.db._conn.in_transaction, 'control_unavailable', 503)
-            revalidate()
-            if command is None:
-                with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-                    return close_uncommitted(org, conn, capture, run_id=run_id, key=key, command=None, budget=budget)
-            owner = 'workflow-admission:' + uuid.uuid4().hex
-            authority._acquire_lease(owner)
-            try:
-                with authority._admission_transaction() as conn, _sql_budget(conn, budget):
-                    authority._validate_admission_uncommitted(conn, capture)
-                    revalidate()
-                    return close_uncommitted(org, conn, capture, run_id=run_id, key=key, command=command, budget=budget)
-            finally:
-                authority._release_lease(owner)
+        def close() -> dict:
+            with ExitStack() as fences:
+                for name in capture.profile_names:
+                    fences.enter_context(authority._profile_coordinator.profile_read(name))
+                    authority._profile_coordinator._assert_no_active_operation(name)
+                for lock in (authority._publisher_lock, org.db._lock):
+                    require(time.monotonic() < deadline and lock.acquire(blocking=False), 'control_unavailable', 503)
+                    fences.callback(lock.release)
+                require(not org.db._conn.in_transaction, 'control_unavailable', 503)
+                revalidate()
+                if command is None:
+                    with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+                        return close_uncommitted(org, conn, capture, run_id=run_id, key=key, command=None, budget=budget)
+                owner = 'workflow-admission:' + uuid.uuid4().hex
+                authority._acquire_lease(owner)
+                try:
+                    with authority._admission_transaction() as conn, _sql_budget(conn, budget):
+                        authority._validate_admission_uncommitted(conn, capture)
+                        revalidate()
+                        return close_uncommitted(org, conn, capture, run_id=run_id, key=key, command=command, budget=budget)
+                finally:
+                    authority._release_lease(owner)
+
+        return await joined_thread(close)
