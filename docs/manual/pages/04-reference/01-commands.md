@@ -249,6 +249,60 @@ happyranch threads abort-replies --org <slug> --thread-id THR-001
 happyranch threads attest-abort-predecessor --org <slug> --thread-id THR-001 --invocation-id 123 --reason "..."
 ```
 
+`compose`, `send` and `reply` accept repeated `--attach /absolute/file`.
+When capabilities report large uploads enabled and capacity configured, private
+files use two streaming passes (`checking`, then `storing`), in 2,097,152-byte
+chunks. Each file may be **exactly 1,000,000,000 bytes**, with at most five total
+attachment references per message. The CLI rewinds one captured regular-file
+descriptor and hashes it in each pass; a changed fstat identity/size/mtime,
+length or hash stops the upload. Ready files bind in one message
+using `file_commit={version:1,send_id,operation_ids}`. The send UUID is generated
+once per invocation. A timeout, lost response or server 5xx triggers operation
+and send status checks; the CLI never automatically sends under a new UUID.
+
+An old daemon without capabilities, a disabled switch or unconfigured capacity
+keeps the legacy private path for files up to 10 MiB (10,485,760 bytes), and
+refuses larger files. Explicit `--shared` keeps the existing 10 MiB Shared
+Artifacts path. A private refusal never falls back to shared storage.
+
+```bash
+happyranch threads attachments get --org <slug> --thread-id THR-001 ATT-001 --agent founder --output /tmp/file.bin
+happyranch threads attachments status <operation-uuid> --org <slug> --agent founder
+happyranch threads attachments cancel <operation-uuid> --org <slug> --agent founder
+happyranch threads send-status <send-uuid> --org <slug> --agent founder
+happyranch threads attachments upload --org <slug> --file /tmp/file.bin --from-file /tmp/upload.json
+```
+
+Agents use `--from-file /absolute/control.json` for operation/send status and
+cancel. Control JSON is `{"version":1,"proof":...}`; proof is the exact original
+task or invocation proof from the [upload contract](../../../agent-guides/contracts/thread-file-uploads.md#b2-http-routes-and-wire-types).
+Standalone `attachments upload` requires the enabled operation protocol and
+also a `destination` in that file, for example
+`{"kind":"thread","draft_id":"<uuid>","thread_id":"THR-001"}`. It returns a
+Ready operation; it does not send a message. Keep the same draft destination
+when uploading several files for one later explicit `file_commit` send.
+
+`attachments get` streams to a temporary file in the output directory, verifies
+the exact Content-Length and SHA-256 ETag, fsyncs, then atomically replaces the
+output. An interrupted, short or mismatched file is removed; an existing output
+is preserved on failure. Busy reads (429 `attachment_stream_busy` or 503
+`attachment_reads_busy`) get at most three retries. Transport retries restart
+from byte zero; there is no Range resume. New daemons receive read proofs in a
+header; old-daemon invocation reads retain their legacy query carrier.
+
+Transfer progress and original operation/send UUIDs go to stderr. Normal command
+results go to stdout; operation/upload/status/cancel results are JSON. A recovered
+committed send prints its status JSON (thread ID and message sequence). Transfer
+exit codes: **0** confirmed success (or successful status read, whose `state`
+must still be inspected), **1** server refusal or I/O/integrity failure, **2** local
+input/size error, **3** unresolved result requiring status reconciliation, **130**
+interrupted. Successful legacy command output remains unchanged. SIGINT during upload
+attempts cancel and reports confirmed versus unknown; during send it checks the
+original result first, and attempts cancel if the send is unconfirmed. A confirmed
+committed send remains success. Upload 429 `upload_busy` retries only after the
+server's Retry-After, at most three times; delays over 30 seconds require an
+explicit later retry.
+
 `remove-participant` accepts the permanent ID or current ASCII name of an active
 or terminated participant in an open thread and prints the JSON response.
 Pending agents are ineligible; unknown addresses refuse locally with

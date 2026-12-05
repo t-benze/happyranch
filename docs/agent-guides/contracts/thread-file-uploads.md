@@ -1125,7 +1125,77 @@ and T12/T13 accounting/disk fault cross remain owned by the retained service,
 recovery, binding, capacity and lifecycle scripts above. B2 adds HTTP seam risk
 coverage rather than duplicate filesystem crash campaigns. Generated TypeScript
 wire types/route descriptors are in `web/src/lib/api/threadFiles.generated.ts`;
-P6 owns browser transfer orchestration and UI, B3 connector forwarding, P8 CLI.
+P8 owns browser upload orchestration and UI, B3 connector forwarding, P6 CLI.
+
+### CLI client (P6)
+
+`cli/client/thread_files.py` consumes the closed P4 wire protocol and P5
+`file_commit` seam; it adds no daemon settings or server behavior. Private
+`threads compose/reply/send --attach` first preflight all file sizes and discover
+capabilities with the original actor proof. Enabled/configured daemons use P4
+for every attached private file, including small/empty files. Old daemons
+(capabilities 404/405), disabled or unconfigured daemons retain the legacy
+≤10 MiB path and refuse larger files. `--shared` bypasses capability discovery
+and keeps the existing ≤10 MiB Shared Artifacts path, with no private-to-shared
+fallback. At most five refs (existing refs plus new operations) may be sent.
+
+Each invocation generates one draft UUID and one stable send UUID. Each source
+gets its own operation UUID, a complete checking pass with incremental SHA-256,
+EndCheck, and a storing pass after rewinding the same regular-file descriptor,
+with an independent count/hash and fstat identity/size/mtime checks. Read buffers
+are bounded by 2 MiB, independent of source size. Both counts/hashes must
+match before finalize; local failures attempt cancellation of this invocation's
+operations. Source changes can also be refused earlier by the server's immutable
+chunk manifest. Progress names `checking`/`storing` and bytes on stderr, along
+with operation/send UUIDs; proofs and response bodies are never diagnostic text.
+
+Positive non-admission 429 `upload_busy` honors numeric Retry-After (up to
+30 seconds), with three retries. Longer/invalid delays stop for an explicit later
+retry. A transport failure, malformed success receipt or 5xx reconciles the
+original operation. A chunk may replay once only when status confirms the same
+phase and preceding index; the replay uses identical retained bytes. An already
+applied chunk continues from its receipt. Unconfirmed control effects stop for
+status rather than replaying. After Ready, exactly one JSON send carries all
+operation IDs in `file_commit`. An uncertain send checks every original
+operation and the original send ID, with no automatic resend. `committed`
+prints the immutable send status as success; `failed` exits 1; unresolved states
+exit 3. No state inferred only from 100% transfer claims a sent message.
+
+`threads attachments upload --file PATH --from-file FILE` accepts Control plus
+Destination and prints Ready JSON; it does not send. `attachments status UUID`,
+`attachments cancel UUID` and `threads send-status UUID` accept Control via
+`--from-file`, or `--agent founder`. Status reads never grant fresh authority.
+Upload SIGINT attempts cancellation, reports each confirmed terminal state or
+unknown result, and exits 130. Send SIGINT first reconciles the original send;
+if it cannot confirm commit, it attempts cancellation and reports uncertainty.
+
+`attachments get` uses the server's Content-Length and `"sha256-…"` ETag
+representation identity, a 64 KiB raw response iterator and a same-directory
+temporary file. Only exact count/hash, successful flush/fsync and atomic replace
+produce Saved. Partial/mismatched files are unlinked and existing output survives
+failure. Three retries handle read busy 429/503 and transport interruption,
+starting from zero each time. New daemons accept proof headers even with uploads
+off; a daemon lacking capabilities retains the legacy invocation-read query
+carrier. No new operation proof is placed in a URL. Error body reads are bounded
+to 64 KiB. Transfer exits and stdout/stderr are documented in `threads --help`
+and the manual; standalone status/cancel success means the JSON must be read,
+not that its state is Ready/committed/cancelled.
+
+Focused CLI evidence (outside retired suites; `--http` uses a durable job):
+
+```sh
+uv run --frozen python cli/tests/thread_files_cases.py
+uv run --frozen python cli/tests/thread_files_cases.py --http
+```
+
+The HTTP selection reuses P4's disposable lifetime-locked TCP fixture, synthetic
+principals, explicit fixture capacity and isolated HOME/runtime/port. It writes
+and counts a real 1 GB source, runs real CLI processes under `/usr/bin/time -v`,
+compares download bytes/SHA-256, asserts message count and no Shared Artifacts,
+checks +1 preflight/server 413, off/unconfigured paths, post-COMMIT 5xx/status
+and corrupt-download cleanup. It stops the fixture and deletes source/download
+in `finally`. It is maker evidence; root combined QA and mixed-load memory
+qualification remain separate.
 
 ## P5-A publication seam
 
