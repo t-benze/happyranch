@@ -299,6 +299,91 @@ class GTKTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(predicate(), "GTK/WebKit result did not arrive")
 
+    def test_native_attachment_media_interleaved_video_paused_seek(self):
+        """MP4 interleave must preroll both real sinks after every paused seek."""
+        import app_scheme_webkit as native
+        from test_app_scheme import AttachmentTests
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst
+        Gst.init(None)
+        peer = AttachmentTests()
+        peer.setUp()
+        self.addCleanup(peer.doCleanups)
+        handle_request = peer.server.RequestHandlerClass.handle_request
+        def delayed_request(handler):
+            if "/attachments/" in handler.path:
+                time.sleep(0.005)  # Expose ordering hidden by immediate loopback responses.
+            return handle_request(handler)
+        peer.server.RequestHandlerClass.handle_request = delayed_request
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            media = root / "tail.mp4"
+            encoder = Gst.parse_launch(
+                'mp4mux faststart=false interleave-time=2000000000 name=m ! filesink location="' + str(media) + '" '
+                'videotestsrc num-buffers=360 pattern=ball ! '
+                'video/x-raw,format=I420,width=1280,height=720,framerate=30/1 ! '
+                'vp9enc deadline=1 cpu-used=8 threads=2 keyframe-max-dist=30 ! '
+                'capssetter caps="video/x-vp9,chroma-format=(string)4:2:0" ! queue ! m.video_0 '
+                'audiotestsrc num-buffers=360 samplesperbuffer=1600 ! '
+                'audio/x-raw,rate=48000,channels=2 ! audioconvert ! opusenc ! queue ! m.audio_0')
+            try:
+                encoder.set_state(Gst.State.PLAYING)
+                message = encoder.get_bus().timed_pop_filtered(
+                    20 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+                self.assertIsNotNone(message, "private encoder must finish")
+                self.assertEqual(message.type, Gst.MessageType.EOS)
+            finally:
+                encoder.set_state(Gst.State.NULL)
+            peer.data = media.read_bytes()
+            self.assertGreater(peer.data.index(b"moov"), peer.data.index(b"mdat"))
+            bundle = root / "bundle"
+            bundle.mkdir()
+            (bundle / "index.html").write_text("<!doctype html><title>Paused video seeks</title>")
+            scheme = native.AppScheme(bundle, peer.server.server_port, root / "web", attachment_media=True)
+            window = Gtk.ApplicationWindow(application=self.app)
+            window.add(scheme.container)
+            window.show_all()
+            try:
+                def evaluate(source):
+                    values = []
+                    def done(view, result, _data):
+                        try:
+                            values.append(json.loads(view.call_async_javascript_function_finish(result).to_json(0)))
+                        except GLib.Error as exc:
+                            values.append(exc)
+                    scheme.view.call_async_javascript_function(source, -1, None, None, None, None, done, None)
+                    self.pump(lambda: bool(values))
+                    if isinstance(values[0], Exception):
+                        raise values[0]
+                    return values[0]
+                def call(action, **args):
+                    return evaluate("return JSON.parse(await happyranchConnection.call(" + json.dumps("attachment.media." + action)
+                        + "," + json.dumps(json.dumps(dict(version=1, handle=player.handle, **args))) + "));")
+                scheme.view.load_uri(native.ORIGIN + "/")
+                self.pump(lambda: scheme.bridge_token is not None)
+                args = dict(version=1, path="/api/v1/orgs/test/threads/THR-1/attachments/file", sizeBytes=len(peer.data),
+                    expectedETag='"sha256-' + hashlib.sha256(peer.data).hexdigest() + '"', targetGeneration=scheme.generation)
+                evaluate("return JSON.parse(await happyranchConnection.call('attachment.media.register',"
+                         + json.dumps(json.dumps(args)) + "));")
+                player = scheme.attachment_media.active
+                self.pump(lambda: not player.preparing or player.error is not None)
+                self.assertIsNone(player.error)
+                call("play")
+                self.pump(lambda: player.time > 0.9 or player.error is not None)
+                call("pause")
+                for seq, seconds in ((1, 1.2), (2, 6.0), (3, 10.8)):
+                    call("seek", seconds=seconds, seekSequence=seq)
+                    self.pump(lambda: not player.seeking or player.error is not None)
+                    self.assertIsNone(player.error)
+                    self.assertEqual(player.intent, "paused")
+                    self.assertAlmostEqual(player.time, seconds, delta=1.1)
+                self.assertLessEqual(player.application_peak, 8388608)
+            finally:
+                scheme.close()
+                if scheme.attachment_media.active is not None:
+                    self.assertTrue(scheme.attachment_media.active.done.wait(1), "no GTK callback needed to stop")
+                window.destroy()
+
     def test_native_attachment_media_controls_and_retirement(self):
         """Real facade, scheme, reader and Pulse output; use a PRIVATE audio bus."""
         import wave

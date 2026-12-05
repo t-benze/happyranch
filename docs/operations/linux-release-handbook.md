@@ -80,6 +80,7 @@ output is required for the GTK case; it must never use the operator's audio bus)
 ```sh
 GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_app_events.py EventTests.test_attachment_media_gate_and_closed_arguments -v
 GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_client_gtk.py GTKTests.test_native_attachment_media_controls_and_retirement -v
+GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_client_gtk.py GTKTests.test_native_attachment_media_interleaved_video_paused_seek -v
 ```
 
 Installed-parts STEP 0 (TASK-20612) used separately encoded real 30fps VP8/Opus
@@ -96,10 +97,13 @@ a need for `gstreamer1.0-gtk3`; the player uses installed gdkpixbufsink.
 
 Supported graphs: WAV PCM, MP3 (mpg123), WebM/MP4 containing VP8/VP9 and Opus,
 subject to the explicit track and dimension limits in the interface contract.
-H.264/AAC and subtitle tracks are unsupported and must offer Download. The
-30fps sink measurements do not qualify VBR MP3, large/tail-moov product seeks,
-the real connector, paused-minute/stall memory or 30+30 cleanup cycles. Those
-remain acceptance work until their exact-head receipts say otherwise.
+H.264/AAC and subtitle tracks are unsupported and must offer Download. Small
+VBR MP3 and VP9/Opus tail-moov fixtures additionally passed the real Main and
+connector controls, 10/50/90% paused seeks, end/replay and retirement. Tail-moov
+video showed changed frames. The focused GTK MP4 case uses a real encoder and
+two-second interleave, plus a delayed test-side upstream. These receipts do not
+qualify large per-format seeks, paused-minute/stall memory or 30+30 cleanup
+cycles; those remain acceptance work until their exact-head receipts say otherwise.
 
 Application buffers are capped at 8MiB with 64KiB reader slices, exact decoder
 pulls up to 2MiB, one process-wide player (retiring included), bounded appsrc and
