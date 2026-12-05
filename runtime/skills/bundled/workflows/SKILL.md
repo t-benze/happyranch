@@ -367,7 +367,7 @@ canonical reference projections include its required columns without changing
 org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
 classic generic reopen; migration equality, byte preservation and rollback
 keepers cover this same complete target. There is no supported intermediate
-pending shape before this unshipped index addition.
+pending shape that omits this index.
 
 
 PR2 flat source questions (D14–D17) apply only after exact pending-layout

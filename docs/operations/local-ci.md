@@ -6001,8 +6001,8 @@ layout readers include its DDL; missing/changed/extra shapes refuse. Native
 canonical reference projections include its required columns without changing
 org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
 classic generic reopen; migration equality, byte preservation and rollback
-keepers cover this same complete target. There is no supported intermediate
-pending shape before this unshipped index addition.
+keepers cover this same complete target. The index belongs to the complete
+pending layout; no intermediate pending shape is supported.
 
 
 PR2 flat source questions (D14–D17) apply only after exact pending-layout
@@ -6044,10 +6044,11 @@ makes each operation's prepared-VM tick phase independent of its setup. No
 meter, counter or limit changes. Bytes/work/rows are exact across sizes and
 SQL tolerance stays2000 charged steps. Bulk native rows are valid native query
 inputs; they do not claim full org replay. `unit-costs` measures one hold and
-one held-run native cancel separately on an empty shared journal; every ledger
-is retained separately for2C, never collapsed into an allowance. This adds no
-CI trigger or live host execution. Broader acceptance1/1a,9/10 and inventory
-closure remain outstanding until their final evidence is delivered.
+one held-run native cancel separately on an empty shared journal; each ledger
+is reported separately. The allowance selectors measure the required hold and
+cancel room. These unit-cost samples do not substitute for the dimensional
+acceptance and compatibility measurements. No CI trigger or live host execution
+is added.
 
 D11 admission-bound evidence uses the same venue with
 `--pr2-run=admission-shared-batch`, `--pr2-run=admission-distinct-batch`,
@@ -6060,9 +6061,9 @@ the identical pre-cancel database snapshot; siblings stay unchanged and each
 cancel adds one inbox row. Refused admission changes no row. Distinct cases
 reuse the mixed-pin fixture's exact synthetic definition/settings rows; product
 budgets and the reservation are unchanged. Meter records include every nested
-ledger, so their sum is an operation cost, never a2C allowance. These cases
-cover the D11 maxima; full acceptance1/1a,7b(1),9/10 and the complete D12
-operation table still need their own evidence.
+ledger, so their sum is an operation cost, not a run-owned allowance. These
+cases cover the D11 maxima; the dimensional, refusal-shape and compatibility
+selectors and the D12 table measure their respective contracts separately.
 
 The `flat` and `flat-source` cases also measure and assert hold→retry,
 initiator done-check and source settlement, alongside start, advance and
