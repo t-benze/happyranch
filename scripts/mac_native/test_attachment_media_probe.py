@@ -46,10 +46,13 @@ class AttachmentMediaReceiptTests(unittest.TestCase):
         body = source.split('let result = try await view.callAsyncJavaScript(#"""', 1)[1].split('"""#', 1)[0]
         script = r'''
 import assert from 'node:assert/strict';
-let clock=0, mode='pass', late, markers=[], observed=0;
+let clock=0, mode='pass', late, markers=[], observed=0, seekListener;
 globalThis.performance={now:()=>clock};
 globalThis.setTimeout=f=>{clock+=1000;queueMicrotask(f);};
-const m={paused:true,seeking:false,currentTime:0,duration:10,readyState:4,networkState:1,error:null,
+const m={paused:true,seeking:false,_time:0,duration:10,readyState:4,networkState:1,error:null,
+ get currentTime(){return this._time;},set currentTime(t){this._time=t;this.seeking=true;queueMicrotask(()=>{this.seeking=false;if(mode!=='no-seek-event')seekListener?.();});},
+ addEventListener(event,listener){assert.equal(event,'seeked');seekListener=listener;},
+ removeEventListener(event,listener){assert.equal(event,'seeked');if(seekListener===listener)seekListener=undefined;},
  pause(){this.paused=true;},load(){},canPlayType(t){return t==='video/mp4'?'maybe':'probably';},
  set src(s){this.currentTime=0;this.duration=mode==='load'?NaN:10;},
  play(){
@@ -65,16 +68,21 @@ globalThis.window={webkit:{messageHandlers:{mediaProbeIntent:{postMessage:async 
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
 const run=new AsyncFunction('source',BODY);
 const rows=[];
-for(mode of ['pass','load','reject','pending','pass','stall','pass']){
+for(mode of ['pass','load','reject','pending','pass','stall','pass','no-seek-event']){
  markers=[];const row=await run('synthetic');rows.push(row);
  assert.equal(row.muted,true);assert.equal(row.readyState,4);assert.equal(row.networkState,1);
  assert.deepEqual(row.canPlayType,{'audio/wav':'probably','audio/mpeg':'probably','video/mp4':'maybe',
   'video/mp4; codecs="avc1.42E01E, mp4a.40.2"':'probably'});
  if(mode==='pass'){assert.equal(row.status,'PASS');assert.equal(row.playPromise,'resolved');assert.equal(row.paused,true);assert.equal(row.errorName,'');assert.ok(row.playEndTime>row.playStartTime+1);
   const reached=markers.filter(r=>r.event==='reached');assert.equal(reached.length,2);assert.ok(reached.every(r=>r.paused&&r.readyState===4));
-  assert.equal(markers.filter(r=>r.event==='seek_end').length,2);assert.equal(markers.filter(r=>r.event==='play_after_seek').length,1);assert.equal(row.seekPlayPromise,'resolved');
-  assert.ok(markers.filter(r=>r.event==='observe').every(r=>r.seek===1||r.paused));}
- else {assert.equal(row.status,'FAIL');assert.equal(row.play,false);assert.equal(row.currentTime,0);}
+  assert.equal(markers.filter(r=>r.event==='seek_end').length,2);assert.deepEqual(markers.filter(r=>r.event==='play_after_seek').map(r=>r.seek),[1,2]);assert.equal(row.seekPlayPromise,'resolved');
+  assert.ok(reached.every(r=>r.seeked===true));
+  for(const number of [1,2]){const fallback=markers.findIndex(r=>r.event==='play_after_seek'&&r.seek===number);
+   assert.ok(markers.slice(0,fallback).filter(r=>r.event==='observe'&&r.seek===number).every(r=>r.paused));
+   const end=markers.find(r=>r.event==='seek_end'&&r.seek===number);assert.equal(end.paused,true);assert.equal(end.boundMs,5000);}
+  assert.equal(seekListener,undefined,'listeners retire before the next case');}
+ else {assert.equal(row.status,'FAIL');assert.equal(row.play,mode==='no-seek-event');if(mode!=='no-seek-event')assert.equal(row.currentTime,0);}
+ if(mode==='no-seek-event'){assert.equal(row.stage,'seek90');assert.equal(row.errorName,'TimeoutError');assert.equal(markers.filter(r=>r.event==='reached').length,0);assert.equal(seekListener,undefined);}
  if(mode==='load'){assert.equal(row.duration,null);assert.equal(row.durationState,'NaN');assert.equal(row.stage,'load');assert.equal(row.playPromise,'not-called');}
  if(mode==='reject'){assert.equal(row.errorName,'NotAllowedError');assert.equal(row.playErrorName,'NotAllowedError');assert.equal(row.playPromise,'rejected');assert.equal(row.errorMessage.length,512);assert.equal(row.playErrorMessage.length,512);}
  if(mode==='pending'){assert.equal(row.playPromise,'pending');assert.equal(row.stage,'playPromise');assert.equal(row.errorName,'TimeoutError');}
@@ -85,25 +93,32 @@ console.log(JSON.stringify(rows));
 '''.replace('BODY', json.dumps(body))
         result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
-        self.assertEqual(len(json.loads(result.stdout)), 7)
+        self.assertEqual(len(json.loads(result.stdout)), 8)
 
-    def test_run4_hidden_playback_is_observed_but_uncached_seeks_remain_missing(self) -> None:
-        receipt = json.loads((Path(__file__).with_name('fixtures') / 'attachment-media-run4.json').read_text())
-        result = assess(receipt['events'], receipt['samples'], receipt['exit_code'])
-        self.assertEqual(result['decision'], 'undecided')
-        self.assertEqual(result['status'], 'INCONCLUSIVE')
-        self.assertEqual(result['result'], 'MISSING_FACTS')
-        self.assertTrue(all(result['controls'].values()))
-        self.assertEqual(result['host_or_harness_failures'], [])
-        self.assertEqual(result['qualified_negatives'], [])
-        for phase in ('wav:large-a.wav', 'wav:large-b.wav'):
-            self.assertTrue(result['cases'][phase]['play_seek_pause'])
-            self.assertEqual(result['cases'][phase]['diagnostics']['visibilityState'], 'hidden')
-            self.assertIs(result['cases'][phase]['diagnostics']['windowOcclusionVisible'], False)
-            for seek in result['cases'][phase]['seeks']:
-                self.assertEqual(seek['status'], 'INCONCLUSIVE')
-                self.assertEqual(seek['requested_bytes_before_target'], 0)
-                self.assertIn(phase + ':' + seek['step'] + ' uncached seek', result['missing_facts'])
+    def test_run4_and_run5_replays_keep_unobserved_seeks_undecided(self) -> None:
+        for run in (4, 5):
+            with self.subTest(run=run):
+                receipt = json.loads((Path(__file__).with_name('fixtures') / f'attachment-media-run{run}.json').read_text())
+                result = assess(receipt['events'], receipt['samples'], receipt['exit_code'])
+                self.assertEqual(result['decision'], 'undecided')
+                self.assertEqual(result['status'], 'INCONCLUSIVE')
+                self.assertEqual(result['result'], 'MISSING_FACTS')
+                self.assertTrue(all(result['controls'].values()))
+                self.assertEqual(result['host_or_harness_failures'], [])
+                self.assertEqual(result['qualified_negatives'], [])
+                for phase in ('wav:large-a.wav', 'wav:large-b.wav'):
+                    self.assertTrue(result['cases'][phase]['play_seek_pause'])
+                    self.assertEqual(result['cases'][phase]['diagnostics']['visibilityState'], 'hidden')
+                    self.assertIs(result['cases'][phase]['diagnostics']['windowOcclusionVisible'], False)
+                    for seek in result['cases'][phase]['seeks']:
+                        if run == 5 and seek['step'] == 'seek90':
+                            self.assertEqual(seek['status'], 'PASS')
+                            self.assertGreater(seek['requested_bytes_before_target'], 0)
+                        else:
+                            self.assertEqual(seek['status'], 'INCONCLUSIVE')
+                            self.assertEqual(seek['requested_bytes_before_target'], 0)
+                            self.assertIn(phase + ':' + seek['step'] + ' uncached seek', result['missing_facts'])
+                self.assertEqual(len(result['missing_facts']), 4 if run == 4 else 2)
 
     def test_observed_hidden_playback_qualifies_and_hidden_failure_still_holds(self) -> None:
         events, samples = evidence()

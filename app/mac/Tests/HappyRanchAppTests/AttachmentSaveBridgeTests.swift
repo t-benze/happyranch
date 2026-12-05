@@ -189,6 +189,14 @@ final class AttachmentSaveBridgeTests: XCTestCase {
             try original.write(to: destination, options: .withoutOverwriting)
             let before = Set(try FileManager.default.contentsOfDirectory(atPath: path))
             let identity = try AttachmentDestination(url: destination).consent
+            if expected == .filesystemUnsupported {
+                let selected = try AttachmentDestination(url: destination)
+                XCTAssertThrowsError(try AttachmentFile(selected)) {
+                    XCTAssertEqual($0 as? AttachmentFailure, .filesystemUnsupported)
+                }
+                XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: path)), before,
+                               "Unsupported volume must be rejected before creating even a partial")
+            }
             let bridge = AttachmentSaveBridge(), panel = AttachmentFakePanel(), done = AttachmentDecision<String>()
             panel.destination = destination; bridge.makeUI = { _ in panel }
             let source = AttachmentGeneratedTransport(total: total)

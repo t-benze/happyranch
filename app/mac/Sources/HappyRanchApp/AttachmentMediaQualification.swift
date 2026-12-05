@@ -147,25 +147,37 @@ try {
  if(playPromise==='rejected')throw new DOMException(playErrorMessage,playErrorName||'Error');
  stage='play';await until(()=>m.currentTime>playStartTime+1);playEndTime=m.currentTime;played=true;m.pause();stage='seek90';
  await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'seek90',seek:1,target:.9});
- const duration=m.duration;m.currentTime=duration*.9;await until(()=>!m.seeking&&m.currentTime>=duration*.89);
- const seek=m.currentTime;
+ const duration=m.duration;
+ const seekTo=async(target,change)=>{
+  let seeked=false;
+  const completed=()=>{if(!m.seeking&&m.currentTime>=duration*(target-.01))seeked=true;};
+  m.addEventListener('seeked',completed);
+  try{change();await until(()=>seeked&&!m.seeking&&m.currentTime>=duration*(target-.01));}
+  finally{m.removeEventListener('seeked',completed);}
+ };
+ await seekTo(.9,()=>{m.currentTime=duration*.9;});const seek=m.currentTime;
  const marker=async(event,number,extra={})=>await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event,seek:number,paused:m.paused,readyState:m.readyState,...extra});
- // Each seek gets 2s paused observation. Only seek90 may then explicitly play
- // for up to 3s to obtain a fetch; rapid seeks remain paused throughout.
+ // Preserve the paused-seek result before a separately labelled fetch window:
+ // 2s paused, then at most 3s of explicit play if WebKit defers the fetch.
  const observe=async(number,ms)=>{const end=performance.now()+ms;do{if(await marker('observe',number))return true;await delay(25);}while(performance.now()<end);return false;};
- await marker('reached',1);m.preload='auto';
- let fetched=await observe(1,2000);
- if(!fetched){
-  await marker('play_after_seek',1);seekPlayPromise='pending';
-  const rejected=e=>{seekPlayPromise='rejected';seekPlayErrorName=bounded(e.name,128);seekPlayErrorMessage=bounded(e.message,512);};
-  try{Promise.resolve(m.play()).then(()=>{seekPlayPromise='resolved';},rejected);}catch(e){rejected(e);}
-  fetched=await observe(1,3000);m.pause();
- }
- await marker('seek_end',1,{fetchObserved:fetched,boundMs:5000});
- stage='rapidPausedSeek';await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'rapidPausedSeek',seek:2,target:.8});m.currentTime=duration*.1;m.currentTime=duration*.5;m.currentTime=duration*.8;
- await until(()=>!m.seeking&&m.currentTime>=duration*.79);await delay(250);
- const paused=m.paused;await marker('reached',2);await marker('seek_end',2,{fetchObserved:await observe(2,2000),boundMs:2000});
- const stayedPaused=paused&&m.paused;m.pause();return {status:'PASS',stage,play:true,seek:seek/duration,paused:stayedPaused,errorName:'',errorMessage:'',...diagnostics()};
+ const fetchAfterSeek=async(number)=>{
+  const initiallyPaused=m.paused;
+  let fetched=await observe(number,2000);
+  const remainedPaused=initiallyPaused&&m.paused;
+  if(!fetched){
+   await marker('play_after_seek',number);seekPlayPromise='pending';
+   const rejected=e=>{seekPlayPromise='rejected';seekPlayErrorName=bounded(e.name,128);seekPlayErrorMessage=bounded(e.message,512);};
+   try{Promise.resolve(m.play()).then(()=>{seekPlayPromise='resolved';},rejected);}catch(e){rejected(e);}
+   try{fetched=await observe(number,3000);}finally{m.pause();}
+  }
+  await marker('seek_end',number,{fetchObserved:fetched,boundMs:5000});
+  return remainedPaused;
+ };
+ await marker('reached',1,{seeked:true});m.preload='auto';await fetchAfterSeek(1);
+ stage='rapidPausedSeek';await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'rapidPausedSeek',seek:2,target:.8});
+ await seekTo(.8,()=>{m.currentTime=duration*.1;m.currentTime=duration*.5;m.currentTime=duration*.8;});await delay(250);
+ const paused=m.paused;await marker('reached',2,{seeked:true});const remainedPaused=await fetchAfterSeek(2);
+ const stayedPaused=paused&&remainedPaused&&m.paused;m.pause();return {status:'PASS',stage,play:true,seek:seek/duration,paused:stayedPaused,errorName:'',errorMessage:'',...diagnostics()};
 } catch(e) {const result={status:'FAIL',stage,play:played,seek:0,paused:m.paused,errorName:bounded(e.name,128),errorMessage:bounded(e.message,512),...diagnostics()};m.pause();return result;}
 """#, arguments: ["source": source], in: nil, contentWorld: .page)
             if let values = result as? [String: Any] {
@@ -218,7 +230,7 @@ try {
             seek = number; seekTarget = row["target"] as? Double ?? 0; seekFetched = false
         }
         var safe: [String: Any] = ["phase": phase, "seek": number]
-        for key in ["step", "target", "paused", "readyState", "fetchObserved", "boundMs"] { safe[key] = row[key] }
+        for key in ["step", "target", "paused", "readyState", "seeked", "fetchObserved", "boundMs"] { safe[key] = row[key] }
         log.write(event, safe)
         if event == "seek_end" { seek = 0 }
         replyHandler(true, nil) // JS awaits ordering before changing currentTime.

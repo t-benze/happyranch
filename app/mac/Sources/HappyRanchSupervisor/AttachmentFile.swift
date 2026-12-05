@@ -60,6 +60,8 @@ public final class AttachmentFile {
     public private(set) var published = false
     private var closed = false
     public init(_ destination: AttachmentDestination) throws {
+        // Refuse unstable volumes before allocating even the worker partial.
+        try Self.requireVolumeSupport(destination.directory)
         self.destination = destination
         partial = Self.fresh()
         descriptor = openat(destination.directory, partial, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -68,6 +70,27 @@ public final class AttachmentFile {
         catch { close(descriptor); throw error }
     }
     deinit { if !closed { close(descriptor) } }
+    private static func requireVolumeSupport(_ directory: Int32) throws {
+        var attributes = attrlist()
+        attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attributes.volattr = UInt32(ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES)
+        // sys/attr.h: a UInt32 result length, then vol_capabilities_attr_t's
+        // four UInt32 capabilities and four UInt32 valid masks (4-byte packing).
+        var words = [UInt32](repeating: 0, count: 9)
+        let result = words.withUnsafeMutableBytes {
+            fgetattrlist(directory, &attributes, $0.baseAddress!, $0.count, 0)
+        }
+        guard result == 0, words[0] == UInt32(9 * MemoryLayout<UInt32>.size) else {
+            throw AttachmentFailure.filesystemUnsupported
+        }
+        let format = Int(VOL_CAPABILITIES_FORMAT), interfaces = Int(VOL_CAPABILITIES_INTERFACES)
+        let identity = UInt32(VOL_CAP_FMT_PERSISTENTOBJECTIDS)
+        let rename = UInt32(VOL_CAP_INT_RENAME_SWAP | VOL_CAP_INT_RENAME_EXCL)
+        guard words[1 + format] & words[5 + format] & identity == identity,
+              words[1 + interfaces] & words[5 + interfaces] & rename == rename else {
+            throw AttachmentFailure.filesystemUnsupported
+        }
+    }
     private static func fresh() -> String { ".happyranch-save-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + ".part" }
     private static func diskError() -> AttachmentFailure { errno == ENOSPC ? .diskFull : .saveFailed }
     private static func descriptorIdentity(_ descriptor: Int32) throws -> AttachmentFileIdentity {
@@ -137,7 +160,8 @@ public final class AttachmentFile {
             try directorySync()
         } catch { failure = error }
         for (name, identity) in entries {
-            do { try dispose(name, identity) } catch { if failure == nil { failure = error } }
+            // Never hide an owned-file cleanup uncertainty behind the probe error.
+            do { try dispose(name, identity) } catch { failure = AttachmentFailure.cleanupUncertain }
         }
         if let failure { throw failure }
     }

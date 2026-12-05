@@ -1192,8 +1192,9 @@ WebContent/GPU/Networking XPC PIDs; and a cheap AVAsset resource-loader request.
 Each seek is acknowledged before it starts and has separate ordered request,
 capped-response, served-byte, reached (readyState/paused) and seek_end events.
 Reached no longer ends byte observation. Each seek gets at most two seconds
-paused observation with preload=auto; seek90 alone may explicitly play for up to
-three more seconds, then pauses before rapid seeks. Rapid seeks never play.
+paused observation with preload=auto; either seek may then explicitly play for
+up to three more seconds in a separately labelled fetch window, then pauses.
+Rapid-seek completion and passive observation must remain paused before that window.
 Metadata preload resets for each case. Raw requested bounds and bytes through
 the first target fetch are retained; later buffering is excluded. A prefix scan exceeding 8 MiB fails the
 uncached seek; a buffered/small/unobserved seek is inconclusive. The short codec
@@ -1219,7 +1220,14 @@ remain missing facts. Successful observed playback qualifies despite hidden or
 occluded window facts, which remain in diagnostics. play=true proves more than
 one second of advancing time; start/end times and bounded play-after-seek
 promise/errors are recorded. Policy rejection in that step remains a host limit. Run-4
-replay remains INCONCLUSIVE/undecided for absent uncached-seek fetches.
+replay remains INCONCLUSIVE/undecided for absent uncached-seek fetches. Exact
+run-5 replay also stays undecided: both large-WAV seek90 fetches pass, while both
+rapid paused seeks have no new fetch. All events/samples are retained with the
+run-5 source receipt digest. Reached now awaits the real seeked event (existing
+seven-second deadline), and each seek observes up to two seconds paused followed,
+only if needed, by a labelled play_after_seek of up to three seconds. The rapid
+paused state is captured before playback and through passive observation; the
+play window ends paused and cannot turn an unobserved fetch into PASS.
 Raw control and case diagnostics are retained by the classifier.
 
 Round 4 records exception name/message (128/512 characters), play-promise
@@ -1244,8 +1252,8 @@ Mac README. Shipping behavior and qualification decision rules are unchanged.
 Full rules, buffer accounting, Mac-specific replacement consent and the proposed
 three-run plan are in [the Mac README](../../../app/mac/README.md#p3-a-first-short-206-media-qualification).
 
-THR-413 seq45 authorizes at most six Mac runs across P3-A/P3-B. Runs 1/2/3/4
-(Jenkins #114/#115/#116/#117) used four; two remain for manager submission. Run 2 compiled
+THR-413 seq45 authorizes at most six Mac runs across P3-A/P3-B. Runs 1/2/3/4/5
+(Jenkins #114/#115/#116/#117/#118) used five; one remains for manager submission. Run 2 compiled
 both production targets but stopped at an async semaphore wait in the test
 target; no native case ran. Its file controls failed without recorded causes,
 so the media choice remains undecided. Owned HFS+/FAT32 images mounted,
@@ -1276,7 +1284,13 @@ After attach, `attachment_volumes` records euid/egid, mountpoint owner/mode,
 Darwin statfs filesystem/read-only flags/free space and create/remove probe errno.
 A read-only/wrong filesystem or failed write probe fails setup with these facts.
 Run 4's FAT EACCES is a fixture permission failure; old ownership facts are absent.
-The APFS image avoids run 4's HFS+ capability refusal before GET. Corrected native
+The APFS image avoids run 4's HFS+ capability refusal before GET. Run 5 passed
+that disk-full case; FAT exposed rename-unstable identity and an owned-file leak.
+Before allocating any file, Save now requires valid persistent-ID/exclusive/swap
+capabilities from the retained directory (Apple SDK declarations and APFS/HFS+/msdos
+assumptions are linked in the Mac README). The live probe still checks identity;
+cleanup uncertainty cannot be hidden by its original failure. The native FAT test
+also requires constructor refusal and an unchanged directory snapshot. Corrected native
 fixtures are NOT RUN. Each create/attach/info/detach receipt
 records argv, nullable exit code, 30-second timeout and at most 4096 stderr bytes;
 a failed first image does not prevent trying the second. Exact-image info plist

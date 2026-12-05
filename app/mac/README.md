@@ -2875,7 +2875,22 @@ Mac differences from Linux:
   empty siblings before the first GET. There is no weaker rename/overwrite
   fallback. Unsupported filesystems return `filesystemUnsupported`; uncertain
   random siblings may remain rather than deleting an unproven entry.
-  HFS+ (observed) and FAT (expected) destinations are refused before download with `filesystemUnsupported`.
+  HFS+ and FAT destinations are refused before download with `filesystemUnsupported`.
+  Before creating any file, `fgetattrlist` on the retained directory requires valid
+  persistent-object-ID, exclusive-rename and swap-rename capability bits. Missing,
+  unknown or unreadable capabilities refuse without a partial or probe file.
+  The existing live rename/identity probe remains a second check; any failure to
+  clean its owned files reports `cleanupUncertain` even if preflight already failed.
+  The [Apple SDK declarations](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/attr.h)
+  define the capability/valid arrays and these bits; Apple's
+  [APFS guide](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/ToolsandAPIs/ToolsandAPIs.html)
+  documents the safe-Save rename APIs. The
+  [LP64 libc declaration](https://github.com/apple-oss-distributions/Libc/blob/main/include/unistd.h)
+  takes the descriptor, attribute-list/buffer pointers, size and UInt32 options.
+  APFS is expected to advertise all
+  three requirements, HFS+ persistent IDs without swap, and msdos neither
+  persistent IDs nor swap. These are capability assumptions, not new-head Mac
+  observations; admission always uses actual valid bits and the live probe.
 - Completed bytes are checked against SHA-256 both during transfer and by a
   bounded reread of the destination descriptor. Full completed identity includes
   device, inode, type/mode, single link, size and mtime. It is retained before
@@ -2994,7 +3009,9 @@ less than the 64 MiB transfer while leaving room for preflight. The native test
 also asserts free space is below the transfer size. It requires `diskFull` (or truthful `saveUncertain`/`cleanupUncertain`), never Saved,
 an unchanged existing file and no owned partial. A second 64 MiB FAT32 image
 checks `filesystemUnsupported`, no GET and no overwrite. Run 4 exposed the old HFS+ preflight refusal and FAT EACCES fixture defects;
-the corrected APFS/FAT fixtures remain NOT RUN; missing fixtures fail the suite while
+run 5 passed the APFS disk-full case but FAT returned cleanupUncertain and left
+an owned file after rename changed its identity. The new capability preflight
+and strengthened no-allocation assertion remain NOT RUN on Mac; missing fixtures fail the suite while
 the ordinary test libraries still run. Outside this suite, that fixture test
 reports an explicit environmental skip. No sudo, Finder or install is used.
 Cleanup reconciles even a failed attach by exact image path, detaches only its
@@ -3104,10 +3121,14 @@ Linux parsing and stub typechecks do not establish macOS 14 SPI availability.
 Each large-WAV seek has an acknowledged intent, ordered requests/deliveries,
 `reached` (including readyState/paused) and `seek_end` marker. Reached alone
 never closes the fetch window. After each seek the probe waits up to two seconds
-while paused for a target fetch; seek90 alone then has an explicitly labelled
+while paused for a target fetch; either seek then has an explicitly labelled
 `play_after_seek` of at most three seconds before pausing again (five seconds
-maximum observation). Rapid seeks stay paused and get two seconds; `preload=auto`
-requests data while paused, with metadata preload restored for each new case.
+maximum fetch observation per seek). Each reached marker requires the real
+`seeked` event (within the existing seven-second seek deadline), records `seeked:true`
+and the actual paused state. Rapid seeks must remain paused through completion
+and the passive two-second window; the separate play window cannot erase a
+pause failure. `preload=auto` requests data while paused, with metadata preload
+restored for each new case. No fetch at an uncached target remains inconclusive.
 The first seek ends before rapid paused seeks begin. Count requested capped
 bytes through the first fetch covering or within 5% of the target, and retain
 served/raw requested bytes. More than 8 MiB scanned first is a qualified negative;
@@ -3137,7 +3158,11 @@ or a control that played but could not seek remain missing facts.
 Visibility/occlusion remain diagnostics and cannot invalidate actual playback.
 `play: true` requires currentTime to advance by more than one second; the receipt
 also records playStartTime/playEndTime and bounded play-after-seek promise/errors. Run-4 replay still stays undecided because
-its large-WAV seeks observed no new fetch, despite successful hidden playback. No failed
+its large-WAV seeks observed no new fetch, despite successful hidden playback.
+The exact run-5 event/sample replay also stays MISSING_FACTS/undecided: both
+large-WAV seek90 observations pass, but both rapid paused seeks have zero new
+requests. Both fixtures retain every original event and sample; the run-5 fixture
+also records the source receipt SHA-256. No failed
 control qualifies its codec's sliced-media negative.
 
 Portable receipt checks (Python and the existing Node runtime; no Mac evidence).
@@ -3150,7 +3175,7 @@ python3 -B -m unittest scripts.mac_native.test_attachment_media_probe scripts.ma
 ```
 
 Mac run plan: THR-413 seq45 authorizes at most six runs across P3-A/P3-B;
-runs 1/2/3/4 (Jenkins #114/#115/#116/#117) used four, leaving two. Run 2 compiled both
+runs 1/2/3/4/5 (Jenkins #114/#115/#116/#117/#118) used five, leaving one. Run 2 compiled both
 production targets but no test ran because an async test called semaphore wait.
 Its three file controls failed without diagnostic causes; the player is still
 undecided. Both owned images mounted, detached and were deleted. The manager
