@@ -723,11 +723,12 @@ async def _compose_thread_multipart(
         private_uploads = [(field.filename or 'attachment',content,getattr(field,'content_type',None))
                            for field,content in zip(file_fields,uploaded_contents)]
         return await _compose_shared(slug,org,body=body,speaker='founder',recipients=raw_recipients,
-            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads,file_service=org.thread_file_uploads)
+            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads)
 
     private_uploads = [(field.filename or 'attachment', content,
                         getattr(field, 'content_type', None) or mimetypes.guess_type(field.filename or 'attachment')[0])
                        for field, content in zip(file_fields, uploaded_contents)]
+    body.body_markdown = body.body_markdown if body.body_markdown and body.body_markdown.strip() else None
     result = await _compose_shared(slug, org, body=body, speaker='founder', recipients=raw_recipients,
         turn_cap=turn_cap, attachments=[], private_uploads=private_uploads)
     result.pop('composed_by')
@@ -1035,11 +1036,12 @@ async def _compose_agent_thread_multipart(
         private_uploads = [(field.filename or 'attachment',content,getattr(field,'content_type',None))
                            for field,content in zip(file_fields,uploaded_contents)]
         return await _compose_shared(slug,org,body=body,speaker=body.composer,recipients=raw_recipients,
-            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads,file_service=org.thread_file_uploads)
+            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads)
 
     private_uploads = [(field.filename or 'attachment', content,
                         getattr(field, 'content_type', None) or mimetypes.guess_type(field.filename or 'attachment')[0])
                        for field, content in zip(file_fields, uploaded_contents)]
+    body.body_markdown = body.body_markdown if body.body_markdown and body.body_markdown.strip() else None
     return await _compose_shared(slug, org, body=body, speaker=body.composer, recipients=raw_recipients,
         turn_cap=turn_cap, attachments=[], private_uploads=private_uploads)
 

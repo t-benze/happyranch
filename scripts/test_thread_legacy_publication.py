@@ -6,8 +6,13 @@ No live configuration, retired suite, provider or production daemon is used.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
+import signal
+import subprocess
+import sqlite3
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import sys
 import tempfile
@@ -19,9 +24,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_thread_file_lifecycle  # isolate HOME before any runtime imports
 from test_agent_retirement import fixture, PREFIX
 from test_thread_file_service import configuration, Fixture
-from test_thread_message_operations import SendFixture
 from runtime.infrastructure.thread_file_capacity import UploadConfiguration
-from runtime.models import ThreadRecord
+from runtime.infrastructure.thread_file_operations import UploadOwner, UploadDestination
+from runtime.infrastructure.thread_message_operations import ThreadMessageOperations, install_send_schema
+from runtime.infrastructure.shared_artifact_service import SharedArtifactService
+from runtime.infrastructure.artifact_store import ArtifactStore
+from test_thread_file_recovery import cold_proof, open_service
+from uuid import uuid4
+from runtime.models import ThreadRecord, TaskRecord, TaskStatus
 
 
 class LegacyChecks(unittest.IsolatedAsyncioTestCase):
@@ -52,6 +62,23 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
             data={'body': json.dumps(dict(subject='Synthetic legacy', recipients=['founder'], body_markdown='hello'))},
             files=[('files', ('compose.txt', data, 'text/plain'))])
 
+    async def mixed_compose(self) -> object:
+        from runtime.daemon.routes.artifacts import artifact_service
+        artifact_service(self.org).store.path_for('shared.txt').write_bytes(b'shared')
+        return await self.client.post(PREFIX + '/threads',
+            data={'body': json.dumps(dict(subject='Mixed legacy', recipients=['founder'], body_markdown='hello',
+                                          attachments=[dict(artifact_name='shared.txt')]))},
+            files=[('files', ('private.txt', b'abc', 'text/plain'))])
+
+    async def agent_compose(self) -> object:
+        self.db.insert_task(TaskRecord(id='TASK-legacy', assigned_agent='worker', team='retiring', brief='Synthetic',
+            status=TaskStatus.IN_PROGRESS, current_session_id='synthetic-legacy-session'))
+        self.org.sessions.set_active('TASK-legacy', 'worker', 'synthetic-legacy-session', org_slug='alpha')
+        return await self.client.post(PREFIX + '/threads/compose-as-agent',
+            data={'body': json.dumps(dict(subject='Agent legacy', recipients=['founder'], body_markdown='hello',
+                composer='worker',task_id='TASK-legacy',session_id='synthetic-legacy-session'))},
+            files=[('files', ('private.txt', b'abc', 'text/plain'))])
+
     async def guest(self) -> dict:
         invite = self.db.invite_thread_guest('THR-1', app_id='codex_desktop')
         return self.db.join_thread_guest(thread_id='THR-1', guest_id=invite['guest']['id'].removeprefix('guest:'),
@@ -64,16 +91,30 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         return result.json()['result']
 
     async def test_legacy_upload_and_compose_materialize_with_rows(self) -> None:
-        for action in (self.upload, self.compose):
-            with self.subTest(action=action.__name__):
-                response = await action()
-                self.assertEqual(response.status_code, 200, response.text)
+        observed = []
+        original = self.service.capacity.materialize
+        def materialize(conn: object, *args: object, **kwargs: object) -> None:
+            if not kwargs.get('complete'):
+                original(conn, *args, **kwargs)
+                return
+            with sqlite3.connect(self.db.db_path) as outside:
+                visible = outside.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0]
+            inside = conn.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0]
+            self.assertEqual(inside, visible + 1, 'private publication must still be uncommitted when accounting joins')
+            observed.append((inside, visible))
+            original(conn, *args, **kwargs)
+        with patch.object(self.service.capacity, 'materialize', materialize):
+            for action in (self.upload, self.compose, self.mixed_compose, self.agent_compose):
+                with self.subTest(action=action.__name__):
+                    response = await action()
+                    self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(observed, [(1,0), (2,1), (3,2), (4,3)])
         usage = self.usage()
-        self.assertEqual(len(usage), 2, 'each legacy writer must reserve before storing')
+        self.assertEqual(len(usage), 4, 'each legacy writer must reserve before storing')
         self.assertEqual([(u['reserved_bytes'], u['materialized_bytes'], u['settlement']) for u in usage],
-                         [(0, 3, 'complete')] * 2)
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0], 2)
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_message_attachments').fetchone()[0], 1)
+                         [(0, 3, 'complete')] * 4)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0], 4)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_message_attachments').fetchone()[0], 4)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM shared_artifact_operations WHERE operation='compose_private'").fetchone()[0], 0)
 
     async def test_guest_upload_post_and_source_consumption(self) -> None:
@@ -115,7 +156,8 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         original = self.service.capacity.materialize
         def fail(conn: object, *args: object, **kwargs: object) -> None:
             original(conn, *args, **kwargs)
-            raise OSError('synthetic publication rollback')
+            if kwargs.get('complete'):
+                raise OSError('synthetic publication rollback')
         with patch.object(self.service.capacity, 'materialize', fail):
             with self.assertRaises(OSError):
                 await self.compose()
@@ -128,12 +170,50 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM thread_messages WHERE kind='message'").fetchone()[0], 0)
         self.assertEqual([p for p in (self.org.root / 'threads').rglob('*') if p.is_file()], [])
 
+    async def test_failed_file_write_releases_legacy_and_guest(self) -> None:
+        joined = await self.guest()
+        source = Path(joined['out_dir']) / 'guest.txt'
+        source.write_bytes(b'guest')
+        original = os.fsync
+        failures = []
+        def fsync(fd: int) -> None:
+            info = os.fstat(fd)
+            if info.st_size in (3, 5):
+                failures.append(info.st_size)
+                raise OSError('synthetic file fsync failure')
+            original(fd)
+        with patch.object(os, 'fsync', fsync):
+            with self.assertRaises(OSError):
+                await self.compose()
+            result = await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name)
+            self.assertTrue(result['isError'])
+        self.assertEqual(failures, [3, 5])
+        self.assertTrue(source.exists())
+        self.assertEqual([(u['released'],u['reserved_bytes'],u['materialized_bytes']) for u in self.usage()], [(1,0,0)] * 2)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0], 0)
+        self.assertEqual([p for p in (self.org.root / 'threads').rglob('*') if p.is_file()], [])
+
     async def test_unconfigured_custody_zero_file_and_legacy_shapes(self) -> None:
         self.service.configuration = UploadConfiguration.from_mapping({})
+        original = self.db.private_thread_uploads
+        observed = []
+        @contextmanager
+        def custody(*args: object, **kwargs: object) -> object:
+            with original(*args, **kwargs) as batch:
+                fd = os.open(self.org.root / '.thread-file-writers.lock', os.O_RDWR | os.O_NOFOLLOW)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    observed.append(True)
+                finally:
+                    os.close(fd)
+                yield batch
+        self.enterContext(patch.object(self.db, 'private_thread_uploads', custody))
         result = await self.upload()
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(set(result.json()), {'attachment_id','thread_id','display_name','size_bytes','content_type','uploaded_by'})
         self.assertEqual(self.usage(), [])
+
         response = await self.compose()
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(set(response.json()), {'thread_id','started_at','pending_replies'})
@@ -141,7 +221,130 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(zero.status_code, 200, zero.text)
         self.assertNotIn('send_id', zero.json())
         self.assertEqual(self.usage(), [])
+        joined = await self.guest()
+        source = Path(joined['out_dir']) / 'fallback.txt'
+        source.write_bytes(b'guest')
+        guest = await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name)
+        self.assertFalse(guest['isError'], guest)
+        self.assertFalse(source.exists())
+        self.assertEqual(self.usage(), [])
+        self.assertEqual(observed, [True, True, True])
+        fd = os.open(self.org.root / '.thread-file-writers.lock', os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+
+
+    async def test_mixed_legacy_guest_and_ready_send_at_bound(self) -> None:
+        # Reuse the retained real two-pass upload fixture methods with this org.
+        upload = object.__new__(Fixture)
+        upload.a = self.service
+        upload.owner = UploadOwner(actor_id='founder', kind='founder')
+        upload.destination = UploadDestination(kind='thread', draft_id=str(uuid4()), thread_id='THR-1')
+        joined = await self.guest()
+        source = Path(joined['out_dir']) / 'race.txt'
+        for round_number in range(3):
+            with self.subTest(round=round_number):
+                self.service.configuration = configuration(limit=(round_number + 1) * 6)
+                op = await asyncio.to_thread(upload.ready, b'new')
+                source.write_bytes(b'new')
+                legacy, guest, ready = await asyncio.gather(
+                    self.compose(),
+                    self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name),
+                    self.client.post(PREFIX + '/threads/THR-1/send', json=dict(body_markdown='Ready publication',
+                        file_commit=dict(version=1,send_id=str(uuid4()),operation_ids=[op]))))
+                self.assertEqual(ready.status_code, 200, ready.text)
+                self.assertEqual(int(legacy.status_code == 200) + int(not guest['isError']), 1)
+                if legacy.status_code != 200:
+                    self.assertEqual((legacy.status_code,legacy.json()['detail']['code']), (413,'attachment_quota_exceeded'))
+                else:
+                    self.assertEqual(guest['content'][0]['text'], 'guest file operation refused')
+                usage = self.service.capacity.usage(self.service.configuration)
+                self.assertEqual((usage.used_bytes, usage.reserved_bytes), ((round_number + 1) * 6, 0))
+                self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0], (round_number + 1) * 2)
+                self.assertEqual(self.db.execute("SELECT COUNT(*) FROM shared_artifact_operations WHERE operation='compose_private'").fetchone()[0], 0)
+                self.assertEqual(len([p for p in (self.org.root / 'threads').rglob('*') if p.is_file()]), (round_number + 1) * 2)
+
+
+class CrashChecks(unittest.TestCase):
+    def test_kill_before_publication_and_after_commit(self) -> None:
+        for writer in ('compose', 'guest'):
+            for window in ('written', 'committed'):
+                with self.subTest(writer=writer, window=window), tempfile.TemporaryDirectory(prefix='legacy-crash-') as temporary, ExitStack() as stack:
+                    root = Path(temporary)
+                    result = subprocess.run([sys.executable, __file__, '--child', str(root), writer, window],
+                                            capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr.decode())
+                    lock = cold_proof(root)
+                    stack.callback(os.close, lock.fd)
+                    service = open_service(root, stack)
+                    stack.callback(service.close)
+                    owner = ThreadMessageOperations(service.db)
+                    service.db._thread_message_operations = owner
+                    stack.callback(owner.close)
+                    self.assertEqual(owner.settle(service, lock.proof), 0)
+                    self.assertEqual(owner.settle(service, lock.proof), 0, 'settlement must be replay-safe')
+                    rows = service.db.execute('SELECT * FROM thread_scoped_attachments').fetchall()
+                    self.assertEqual(len(rows), int(window == 'committed'))
+                    files = [p for p in (root/'orgs'/'alpha'/'threads').rglob('*') if p.is_file()]
+                    self.assertEqual(len(files), int(window == 'committed'))
+                    usages = service.db.execute("SELECT * FROM thread_file_usage_v1 WHERE usage_id LIKE 'legacy:%'").fetchall()
+                    self.assertEqual(len(usages), 1)
+                    self.assertEqual((usages[0]['reserved_bytes'], usages[0]['materialized_bytes'], usages[0]['released']),
+                                     (0,3,0) if window == 'committed' else (0,0,1))
+                    if files:
+                        self.assertEqual(files[0].read_bytes(), b'new')
+                    if writer == 'guest':
+                        self.assertEqual((root/'guest-source-path').read_text().strip(), str(next((root/'orgs'/'alpha'/'guests').rglob('crash.txt'))))
+
+
+def crash_child(root: Path, writer: str, window: str) -> None:
+    home = root / 'synthetic-home'
+    home.mkdir()
+    # Popen supplies a genuine exited PID for the existing native proof owner.
+    dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+    dead.wait(timeout=10)
+    (home / 'daemon.pid').write_text(str(dead.pid))
+    from runtime.daemon.lifetime_lock import acquire_daemon_lock
+    lock = acquire_daemon_lock(home)
+    assert lock.proof.proven
+    with ExitStack() as stack:
+        service = open_service(root, stack, initialize=True)
+        stack.callback(service.close)
+        Fixture.refresh(service)
+        db = service.db
+        install_send_schema(db)
+        db._thread_message_operations = ThreadMessageOperations(db)
+        shared = SharedArtifactService(db, ArtifactStore(root/'orgs'/'alpha'/'artifacts'))
+        if window == 'written':
+            def kill(*args: object, **kwargs: object) -> None:
+                os.kill(os.getpid(), signal.SIGKILL)
+            db.publish_private_uploads_in = kill
+        else:
+            original = db.private_thread_uploads
+            @contextmanager
+            def committed(*args: object, **kwargs: object) -> object:
+                with original(*args, **kwargs) as batch:
+                    yield batch
+                os.kill(os.getpid(), signal.SIGKILL)
+            db.private_thread_uploads = committed
+        if writer == 'guest':
+            db.insert_thread(ThreadRecord(id='THR-1', subject='Guest crash'))
+            invite = db.invite_thread_guest('THR-1', app_id='codex_desktop')
+            joined = db.join_thread_guest(thread_id='THR-1', guest_id='G-1', invite_code=invite['invite_code'], client_info={})
+            source = Path(joined['out_dir']) / 'crash.txt'
+            source.write_bytes(b'new')
+            (root/'guest-source-path').write_text(str(source))
+            db.upload_thread_guest_attachment(joined['guest_token'], source.name, file_service=service)
+        else:
+            db.compose_shared_thread(thread=ThreadRecord(id='',subject='Crash'),speaker='founder',participants=[],
+                recipients=[],initial_recipients=[],body_markdown='hello',attachments=[],service=shared,
+                private_uploads=[('crash.txt',b'new',None)],file_service=service)
 
 
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) > 1 and sys.argv[1] == '--child':
+        crash_child(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
+    else:
+        unittest.main()

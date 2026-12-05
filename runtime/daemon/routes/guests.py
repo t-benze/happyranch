@@ -19,7 +19,6 @@ from runtime.daemon.guest_setup import GUEST_RULES, setup_codex_guest
 from runtime.daemon.org_state import OrgState, _OrgBusyError
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.daemon.thread_queue import ThreadJob
-from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.db.thread_guests import ThreadGuestError
 from runtime.infrastructure.thread_file_capacity import UploadError
 from runtime.infrastructure.shared_artifact_service import SharedArtifactError
@@ -186,8 +185,8 @@ async def _call(request: Request, slug: str, name: str, args: dict) -> dict:
                             recipients=recipients, guest_token=token, _addresses=addresses)
                         conn.execute('UPDATE threads SET turns_used=turns_used+1 WHERE id=?', (tid,))
                         org.db.insert_audit_log_uncommitted(task_id=tid, agent=speaker, action='thread_message_sent',
-                            payload=dict(seq=result[0],kind='message',attachment_count=len(attachments),
-                                         attachment_names=[a.display_name for a in attachments]))
+                            payload=dict(seq=result[0],kind='message', **(dict(attachment_count=len(attachments),
+                                         attachment_names=[a.display_name for a in attachments]) if attachments else {})))
                     return result
                 from runtime.infrastructure.thread_message_operations import _observed_publication
                 seq, arrivals = await _joined(_observed_publication, org.db, thread_id=tid, write=post)

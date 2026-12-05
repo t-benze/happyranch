@@ -2,8 +2,8 @@
 
 Status: **P4 A1 foundations, A2 operation service, A3a restart recovery and A3b
 caller-transaction pin/unpin/bound, B1 daemon lifecycle, B2 HTTP ingress and P5-A
-send publication**. B3 connector and P5-B legacy/guest writer conversion remain
-separate slices.
+send publication and P5-B legacy/guest publication**. B3 connector remains
+a separate slice.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. B2 supplies daemon routes and generated wire types; B3
 owns connector admission. A2 remains the synchronous domain service. Existing 10 MiB writers retain their behavior. Large uploads
@@ -1160,7 +1160,8 @@ original fallback custody through the joined worker and COMMIT, and uses existin
 file custody records, not legacy send-idempotency receipts. Numeric attachment
 and compose ID allocation includes pending private receipts. Files have one
 exclusive name, are completely written/fsynced before the row becomes visible,
-and final allocations materialize in the same transaction as private/message,
+and a zero-byte create allocation records the owned inode before content writes.
+Final allocations materialize in the same transaction as private/message,
 reference, delivery and audit rows. No file hash, write or fsync runs inside
 message publication. Guest source consumption follows successful publication.
 

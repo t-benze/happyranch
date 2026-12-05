@@ -5,7 +5,6 @@ from runtime.infrastructure.thread_archive import after_thread_invocations_commi
 import base64
 import binascii
 import json
-import hashlib
 import re
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -314,18 +313,16 @@ class ThreadsMixin:
         """Legacy private compose joins private rows, routing and accounting."""
         from contextlib import ExitStack
         from runtime.infrastructure.thread_message_operations import _observed_publication
+        from runtime.org_secrets.content import snapshot_for
 
         addresses = self.prepare_thread_message(body_markdown)
         with ExitStack() as readers:
             selected = []
+            snapshot = snapshot_for(self.db_path.parent) if attachments else None
             for attachment in attachments:
                 frozen = service.select_for_bind(attachment.artifact_name, getattr(attachment, 'generation', None))
                 readers.callback(frozen.reader.close)
-                digest = hashlib.sha256()
-                for chunk in iter(lambda: frozen.reader.read(65_536), b''):
-                    digest.update(chunk)
-                frozen.reader.verify()
-                frozen.sha256 = digest.hexdigest()
+                frozen.sha256 = self._thread_message_operations._scan(frozen.reader, snapshot, lambda: None)
                 selected.append(frozen)
             with self.private_thread_uploads(file_service, uploads=uploads, speaker=speaker) as (tid, written, allocations):
                 thread.id = tid
@@ -351,8 +348,8 @@ class ThreadsMixin:
                                 composed_from_task_id=thread.composed_from_task_id,
                                 composed_from_dream_id=thread.composed_from_dream_id))
                         self.insert_audit_log_uncommitted(task_id=tid, agent=speaker, action='thread_message_sent',
-                            payload=dict(seq=seq, kind='message', attachment_count=len(all_attachments),
-                                attachment_names=[a.artifact_name or a.thread_attachment_id or '' for a in all_attachments]))
+                            payload=dict(seq=seq, kind='message', **(dict(attachment_count=len(all_attachments),
+                                attachment_names=[a.artifact_name or a.thread_attachment_id or '' for a in all_attachments]) if all_attachments else {})))
                         for frozen in selected:
                             service.validate_frozen_bind(conn, frozen)
                     attachments[:] = all_attachments

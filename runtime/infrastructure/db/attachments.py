@@ -21,7 +21,8 @@ class AttachmentsMixin:
     @_synchronized
     def next_thread_attachment_id(self) -> str:
         cursor = self._conn.execute(
-            "SELECT MAX(COALESCE(id,0), CASE WHEN SUBSTR(attachment_id,5) NOT GLOB '*[^0-9]*' THEN CAST(SUBSTR(attachment_id,5) AS INTEGER) ELSE 0 END) + 1 FROM thread_scoped_attachments ORDER BY 1 DESC LIMIT 1"
+            "SELECT COALESCE(MAX(MAX(id, CASE WHEN SUBSTR(attachment_id,5) NOT GLOB '*[^0-9]*' "
+            "THEN CAST(SUBSTR(attachment_id,5) AS INTEGER) ELSE 0 END)),0) + 1 FROM thread_scoped_attachments"
         )
         row = cursor.fetchone()
         n = row[0] if row else 1
@@ -93,6 +94,10 @@ class AttachmentsMixin:
                             with owner.publication(service) as conn:
                                 conn.execute('UPDATE shared_artifact_operations SET filesystem_identity=? WHERE operation_id=?',
                                     (json.dumps(dict(device=info.st_dev, inode=info.st_ino)), item['operation_id']))
+                                if item['result'].enforced:
+                                    # The zero-byte create receipt binds custody
+                                    # to this inode without consuming byte quota.
+                                    service.capacity.materialize(conn, item['usage_id'], FileAllocation.from_stat(info))
                             stream.write(item['content'])
                             stream.flush()
                             os.fsync(stream.fileno())
