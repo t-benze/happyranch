@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from collections.abc import Awaitable, Callable, Iterator
 import logging
 import sqlite3
@@ -80,6 +80,74 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sequential_readers_keep_native_snapshots_off_loop(self) -> None:
+        from runtime.workflows import sequential_task_transport, sequential_views
+        for reader in ('projection', 'projection_v2', 'selected'):
+            for phase in ('capture', 'snapshot'):
+                with self.subTest(reader=reader, phase=phase), tempfile.TemporaryDirectory() as temp:
+                    async with fixture(Path(temp) / 'org') as (org, _):
+                        queue = TaskQueue()
+                        queue.bind_loop(asyncio.get_running_loop())
+                        held, contender = threading.Event(), threading.Event()
+                        failures, holders = [], []
+                        acquire = org.db._lock.acquire
+                        capture = org.workflow_authority.capture_admission
+                        gate = org.db_lock
+
+                        def publish() -> None:
+                            try:
+                                with org.db._lock:
+                                    held.set()
+                                    if not contender.wait(3):
+                                        raise AssertionError('reader never contended')
+                                    queue.enqueue(org.slug, 'TASK-holder')
+                            except BaseException as exc:
+                                failures.append(exc)
+
+                        def start_holder() -> None:
+                            holder = threading.Thread(target=publish, name='projection-db-holder', daemon=True)
+                            holders.append(holder)
+                            holder.start()
+                            self.assertTrue(held.wait(3))
+
+                        def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                            if held.is_set() and threading.current_thread() not in holders:
+                                contender.set()
+                            return acquire(*args, **kwargs)
+
+                        def observed_capture() -> Any:
+                            if phase == 'capture':
+                                start_holder()
+                            return capture()
+
+                        @asynccontextmanager
+                        async def observed_gate():
+                            async with gate:
+                                if phase == 'snapshot':
+                                    start_holder()
+                                yield
+
+                        with patch.object(org.workflow_authority, 'capture_admission', side_effect=observed_capture), \
+                                patch.object(org, 'db_lock', new=observed_gate()), \
+                                patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                            with self.assertRaises(sequential_views.ProjectionRefusal) as refusal:
+                                if reader == 'selected':
+                                    await sequential_task_transport.selected_read(org, task_id='TASK-missing',
+                                        principal='worker', session_id='sess-synthetic', change=None, revalidate=lambda: None)
+                                else:
+                                    operation = (sequential_views.read_projection_v2 if reader == 'projection_v2'
+                                        else sequential_views.read_projection)
+                                    await operation(org, kind='task', selected='TASK-missing')
+                            self.assertEqual((refusal.exception.status, refusal.exception.code), (404, 'task_not_found'))
+                            for holder in holders:
+                                await asyncio.to_thread(holder.join, 3)
+                                self.assertFalse(holder.is_alive())
+                            self.assertEqual(failures, [])
+                            self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                        self.assertFalse(org.db._conn.in_transaction)
+                        self.assertFalse(gate.locked())
+                        self.assertIsNone(await asyncio.to_thread(org.db.get_task, 'TASK-missing'))
+
     async def test_cleanup_reservations_contend_off_loop_and_keep_receipts(self) -> None:
         from runtime.daemon import disk_sweeper, workspace_cleanup_scheduler
         from runtime.orchestrator import producer_move

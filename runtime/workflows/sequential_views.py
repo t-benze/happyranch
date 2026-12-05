@@ -8,6 +8,8 @@ import time
 from contextlib import ExitStack
 from typing import Any, Callable, Literal
 
+from runtime.infrastructure.async_work import joined_thread
+
 from runtime.workflows.sequential_contracts import (
     BindingClaim, Closed, Counters, DefinitionPin, InputValue, Limits, RoleRequirement,
     RequiredInput, SettingsPin, GenericDefinitionPin, effective_limits,
@@ -461,35 +463,37 @@ async def read_projection(org: Any, *, kind: str, selected: str | None = None) -
     deadline = time.monotonic() + 5.0
     budget = _ReadBudget(deadline=deadline)
     authority = org.workflow_authority
-    capture = authority.capture_admission()
+    capture = await joined_thread(authority.capture_admission)
     async with authority._async_writer_lock, org.teams_lock, org.db_lock:
-        with ExitStack() as fences:
-            for name in capture.profile_names:
-                fences.enter_context(authority._profile_coordinator.profile_read(name))
-            fences.enter_context(authority._publisher_lock)
-            fences.enter_context(org.db._lock)
-            conn = org.db._conn
-            if conn.in_transaction:
-                raise ProjectionRefusal('sequential_reader_transaction')
-            conn.execute('BEGIN')
-            try:
-                # Match native task API ordering even if the ownership is bad.
-                if kind == 'task' and conn.execute('SELECT 1 FROM tasks WHERE id=?', (selected,)).fetchone() is None:
-                    raise ProjectionRefusal('task_not_found', 404)
-                with _sql_budget(conn, budget):
-                    _current_authority(conn, authority, capture, budget)
-                history = read_sequential_history(conn, expected_org_slug=org.slug, deadline=deadline)
-                # Complete reader owns/clears its hook; restore the projection hook.
-                with _sql_budget(conn, budget):
-                    value = _project(conn, org, kind, selected, capture, budget, history)
-                    budget.reserve(96 * len(_bytes(value.model_dump(mode='json'))) + 4096)
-                    _current_authority(conn, authority, capture, budget)
-                    return value
-            except SequentialRefusal as exc:
-                raise ProjectionRefusal(exc.code, 403 if exc.code in
-                    ('role_unavailable', 'role_ineligible', 'sequential_authority_denied') else 409) from None
-            finally:
-                conn.rollback()
+        def read_native():
+            with ExitStack() as fences:
+                for name in capture.profile_names:
+                    fences.enter_context(authority._profile_coordinator.profile_read(name))
+                fences.enter_context(authority._publisher_lock)
+                fences.enter_context(org.db._lock)
+                conn = org.db._conn
+                if conn.in_transaction:
+                    raise ProjectionRefusal('sequential_reader_transaction')
+                conn.execute('BEGIN')
+                try:
+                    # Match native task API ordering even if the ownership is bad.
+                    if kind == 'task' and conn.execute('SELECT 1 FROM tasks WHERE id=?', (selected,)).fetchone() is None:
+                        raise ProjectionRefusal('task_not_found', 404)
+                    with _sql_budget(conn, budget):
+                        _current_authority(conn, authority, capture, budget)
+                    history = read_sequential_history(conn, expected_org_slug=org.slug, deadline=deadline)
+                    # Complete reader owns/clears its hook; restore the projection hook.
+                    with _sql_budget(conn, budget):
+                        value = _project(conn, org, kind, selected, capture, budget, history)
+                        budget.reserve(96 * len(_bytes(value.model_dump(mode='json'))) + 4096)
+                        _current_authority(conn, authority, capture, budget)
+                        return value
+                except SequentialRefusal as exc:
+                    raise ProjectionRefusal(exc.code, 403 if exc.code in
+                        ('role_unavailable', 'role_ineligible', 'sequential_authority_denied') else 409) from None
+                finally:
+                    conn.rollback()
+        return await joined_thread(read_native)
 
 
 # S7a: additive generic reads. @1 classes and entrypoints above stay unchanged.
@@ -852,38 +856,40 @@ async def read_projection_v2(org: Any, *, kind: str, selected: str | None = None
     """Bounded history + current authority, rollback-only; task reads scope data."""
     budget = _ReadBudget()
     authority = org.workflow_authority
-    capture = authority.capture_admission()
+    capture = await joined_thread(authority.capture_admission)
     budget.check()
     async with asyncio.timeout(max(0, budget.deadline - time.monotonic())), \
             authority._async_writer_lock, org.teams_lock, org.db_lock:
-        with ExitStack() as fences:
-            for name in capture.profile_names:
-                budget.step()
-                fences.enter_context(authority._profile_coordinator.profile_read(name))
-            fences.enter_context(authority._publisher_lock)
-            fences.enter_context(org.db._lock)
-            conn = org.db._conn
-            if conn.in_transaction:
-                raise ProjectionRefusal('sequential_reader_transaction')
-            conn.execute('BEGIN')
-            try:
-                with _sql_budget(conn, budget):
-                    if kind == 'task' and conn.execute('SELECT 1 FROM tasks WHERE id=?', (selected,)).fetchone() is None:
-                        raise ProjectionRefusal('task_not_found', 404)
-                    _projection_authority(conn, authority, capture, budget)
-                if kind == 'task':
-                    from runtime.workflows.sequential_task_history import read_task_history
-                    history = read_task_history(conn, expected_org_slug=org.slug,
-                        task_id=selected, deadline=budget.deadline)
-                else:
-                    history = read_sequential_history(conn, expected_org_slug=org.slug, deadline=budget.deadline)
-                with _sql_budget(conn, budget):
-                    if kind == 'task' and history.layout.sequential and not history.run_ids:
-                        value = TaskRunsView(org_slug=org.slug, task_id=selected, storage='readable', runs=())
+        def read_native():
+            with ExitStack() as fences:
+                for name in capture.profile_names:
+                    budget.step()
+                    fences.enter_context(authority._profile_coordinator.profile_read(name))
+                fences.enter_context(authority._publisher_lock)
+                fences.enter_context(org.db._lock)
+                conn = org.db._conn
+                if conn.in_transaction:
+                    raise ProjectionRefusal('sequential_reader_transaction')
+                conn.execute('BEGIN')
+                try:
+                    with _sql_budget(conn, budget):
+                        if kind == 'task' and conn.execute('SELECT 1 FROM tasks WHERE id=?', (selected,)).fetchone() is None:
+                            raise ProjectionRefusal('task_not_found', 404)
+                        _projection_authority(conn, authority, capture, budget)
+                    if kind == 'task':
+                        from runtime.workflows.sequential_task_history import read_task_history
+                        history = read_task_history(conn, expected_org_slug=org.slug,
+                            task_id=selected, deadline=budget.deadline)
                     else:
-                        value = _project_v2(conn, org, kind, selected, capture, budget, history)
-                    budget.reserve(96 * len(_bytes(value.model_dump(mode='json'))) + 4096)
-                    _projection_authority(conn, authority, capture, budget)
-                    return value
-            finally:
-                conn.rollback()
+                        history = read_sequential_history(conn, expected_org_slug=org.slug, deadline=budget.deadline)
+                    with _sql_budget(conn, budget):
+                        if kind == 'task' and history.layout.sequential and not history.run_ids:
+                            value = TaskRunsView(org_slug=org.slug, task_id=selected, storage='readable', runs=())
+                        else:
+                            value = _project_v2(conn, org, kind, selected, capture, budget, history)
+                        budget.reserve(96 * len(_bytes(value.model_dump(mode='json'))) + 4096)
+                        _projection_authority(conn, authority, capture, budget)
+                        return value
+                finally:
+                    conn.rollback()
+        return await joined_thread(read_native)

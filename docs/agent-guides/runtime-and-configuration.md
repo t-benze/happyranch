@@ -4573,6 +4573,9 @@ including a caller-owned BEGIN IMMEDIATE writer; refusal cannot leave a late loo
 effect behind. Workspace cleanup and disk sweep join native reservation entry
 and exit off-loop, preserving reservation order, writer IDs and uncertainty;
 multi-org disk reservations unwind in reverse order after their owned worker.
+Both sequential projection versions and selected-task reads join authority
+capture and the entire native snapshot under the original coroutine gates;
+their profile, publisher, DB and session leases stay within that worker.
 The remaining signaling/authority-wrapper loop audit stays open
 in the draft fix; this does not claim every route is free of synchronous DB work.
 See [the finite model](../specs/formal/queue-publication/README.md).

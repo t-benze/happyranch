@@ -5820,6 +5820,10 @@ audit evidence and no policy write. Cleanup reservation cases cover entry and
 exit for both workspace cleanup and disk sweep, requiring the holder's real
 publication and ACTIVE-to-SETTLED/UNKNOWN audit receipts. Only the destructive
 disk worker boundary is replaced; no deletion is authorized by these cases.
+Sequential-reader cases cover authority capture and the complete native read
+snapshot in both projection versions and selected-task reads. They preserve
+the missing-task refusal, rollback and coroutine gate release while the holder
+publishes; they do not certify positive selected-Coding history acceptance.
 Host health is supplied
 at its existing observation boundary;
 these cases do not certify real host cleanup readiness. Required checks stay
