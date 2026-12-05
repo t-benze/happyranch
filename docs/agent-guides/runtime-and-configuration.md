@@ -4620,6 +4620,10 @@ before delivering cancellation, so the original finalizer settles its ownership.
 Naming reconciliation joins its complete entry and terminal projections, and
 renames join the whole capture and naming transaction under the same roster
 and coroutine DB gates. Claims, revision checks and audit ordering are unchanged.
+Founder enrollment and approval join their whole canonical/profile/naming
+validation, mutation and compensation batches under the original roster gate.
+Cancellation after a successful canonical batch drains the original workspace
+bootstrap tail before releasing writer ownership.
 
 See [the finite model](../specs/formal/queue-publication/README.md).
 

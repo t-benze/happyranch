@@ -82,6 +82,122 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_enrollment_batches_keep_loop_live_and_original_identity(self) -> None:
+        from runtime.daemon.routes import agents
+        from runtime.orchestrator.context_builder import ContextBuilder
+        from runtime.workflows.profile_coordinator import _ConsumerWriterInterval
+        for phase in ('proposal', 'recheck', 'canonical', 'initial_name', 'approval'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org', pending=phase == 'approval') as (org, client):
+                    queue = TaskQueue()
+                    queue.bind_loop(asyncio.get_running_loop())
+                    failures, holders = [], []
+                    entered, contending = threading.Event(), threading.Event()
+                    loop_thread = threading.current_thread()
+                    acquire = org.db._lock.acquire
+                    prepare, initial = agents.prepare_initial_agent_name, agents.create_initial_agent_name
+                    canonical = _ConsumerWriterInterval.canonical_change
+                    calls = 0
+                    def holder() -> None:
+                        try:
+                            with org.db._lock:
+                                entered.set()
+                                if not contending.wait(2):
+                                    raise AssertionError('enrollment operation never contended')
+                                queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            entered.clear()
+                    def start_holder() -> None:
+                        thread = threading.Thread(target=holder, daemon=True)
+                        holders.append(thread)
+                        thread.start()
+                        self.assertTrue(entered.wait(2))
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if entered.is_set() and threading.current_thread() not in holders:
+                            contending.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('enrollment acquired Database lock on loop')
+                        return acquire(*args, **kwargs)
+                    def proposed(*args: Any, **kwargs: Any) -> Any:
+                        nonlocal calls
+                        calls += 1
+                        if (phase == 'proposal' and calls == 1) or (phase == 'recheck' and calls == 2):
+                            start_holder()
+                        return prepare(*args, **kwargs)
+                    def named(*args: Any, **kwargs: Any) -> Any:
+                        if phase == 'initial_name':
+                            start_holder()
+                        return initial(*args, **kwargs)
+                    @contextmanager
+                    def canonical_change(interval: Any):
+                        if phase in ('canonical', 'approval'):
+                            start_holder()
+                        with canonical(interval):
+                            yield
+                    with patch.object(agents, 'prepare_initial_agent_name', side_effect=proposed), \
+                            patch.object(agents, 'create_initial_agent_name', side_effect=named), \
+                            patch.object(_ConsumerWriterInterval, 'canonical_change', new=canonical_change), \
+                            patch.object(org.db._lock, 'acquire', side_effect=observed_acquire), \
+                            patch.object(ContextBuilder, 'ensure_workspace_ready'), \
+                            patch.object(ContextBuilder, 'create_agent_dirs'):
+                        if phase == 'approval':
+                            response = await client.post(f'/api/v1/orgs/{org.slug}/agents/worker/approve')
+                        else:
+                            response = await client.post(f'/api/v1/orgs/{org.slug}/agents', json={
+                                'display_name': 'Synthetic-Manager', 'role': 'manager', 'new_team': 'synthetic_team',
+                                'description': 'Synthetic description', 'system_prompt': 'Synthetic prompt'})
+                        self.assertEqual(response.status_code, 200, response.text)
+                        for thread in holders:
+                            await asyncio.to_thread(thread.join, 2)
+                            self.assertFalse(thread.is_alive())
+                        self.assertEqual(failures, [])
+                        self.assertEqual(len(holders), 1)
+                        self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                    if phase != 'approval':
+                        self.assertEqual(response.json()['canonical_id'], 'synthetic_manager')
+                        self.assertEqual(org.teams.manager_for_team('synthetic_team').name, 'synthetic_manager')
+                        self.assertEqual(org.db.execute('SELECT current_label FROM identity_name_owners '
+                            'WHERE canonical_id=?', ('synthetic_manager',)).fetchone()[0], 'Synthetic-Manager')
+                    else:
+                        self.assertTrue((org.root / 'org/agents/worker.md').is_file())
+                        self.assertFalse((org.root / 'org/agents/_pending/worker.md').exists())
+                    self.assertFalse(org.db._conn.in_transaction)
+                    org.workflow_authority.verify_admission_ready()
+
+    async def test_cancelled_enrollment_keeps_original_bootstrap_tail(self) -> None:
+        from runtime.daemon.routes import agents
+        from runtime.orchestrator.context_builder import ContextBuilder
+        from runtime.workflows.profile_coordinator import _ConsumerWriterInterval
+        for approval in (False, True):
+            with self.subTest(approval=approval), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org', pending=approval) as (org, _):
+                    loop = asyncio.get_running_loop()
+                    canonical = _ConsumerWriterInterval.canonical_change
+                    @contextmanager
+                    def cancel_after_canonical(interval: Any):
+                        with canonical(interval):
+                            yield
+                        loop.call_soon_threadsafe(work.cancel)
+                    with patch.object(_ConsumerWriterInterval, 'canonical_change', new=cancel_after_canonical), \
+                            patch.object(ContextBuilder, 'ensure_workspace_ready') as ready, \
+                            patch.object(ContextBuilder, 'create_agent_dirs') as directories:
+                        operation = (agents.approve_agent(org.slug, 'worker', org) if approval else
+                            agents.founder_create_agent(org.slug, agents.FounderCreateAgentBody(
+                                display_name='Synthetic-Worker', role='worker', team='retiring',
+                                description='Synthetic description', system_prompt='Synthetic prompt'), org))
+                        work = asyncio.create_task(operation)
+                        with self.assertRaises(asyncio.CancelledError):
+                            await work
+                        ready.assert_called_once()
+                        directories.assert_called_once()
+                    identity = 'worker' if approval else 'synthetic_worker'
+                    self.assertTrue((org.root / 'org/agents' / f'{identity}.md').is_file())
+                    self.assertFalse(org.teams_lock.locked())
+                    self.assertFalse(org.workflow_authority._async_writer_lock.locked())
+                    org.workflow_authority.verify_admission_ready()
+
     async def test_naming_native_batches_preserve_publication_and_claims(self) -> None:
         from runtime.identities import registry
         for phase in ('enter', 'exit', 'rename_capture', 'rename_transaction'):
