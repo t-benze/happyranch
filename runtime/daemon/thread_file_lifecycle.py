@@ -43,16 +43,17 @@ def read_configuration(path: Path) -> UploadConfiguration:
 
 
 def reference_check_for(org: OrgState) -> ReferenceCheck | None:
-    """P5 hook: supply the checker for BOTH send and move-intent tables here."""
-    return None
+    """Explicit org initialization, before upload recovery or request admission."""
+    from runtime.infrastructure.thread_message_operations import install_send_schema, ThreadMessageOperations
+    install_send_schema(org.db)
+    owner = ThreadMessageOperations(org.db)
+    org.db._thread_message_operations = owner
+    return owner.referenced
 
 
-def settle_sends_before_recovery(org: OrgState, proof: LockProof) -> None:
-    """P5 hook: settle durable sends/moves here, before upload recovery.
-
-    Called off-loop only with the original proven startup LockProof and the
-    org's lifetime reader. B1 has no send tables or send settlement to perform.
-    """
+def settle_sends_before_recovery(org: OrgState, proof: LockProof) -> int:
+    """One bounded, fenced startup slice; zero means upload recovery may start."""
+    return org.db._thread_message_operations.settle(org.thread_file_uploads, proof)
 
 
 async def _native(call: Any, *args: Any, **kwargs: Any) -> Any:
@@ -101,6 +102,7 @@ class ThreadFileLifecycle:
     def close_idle(self) -> None:
         self.assert_idle()
         self.stopping = True
+        self.org.db._thread_message_operations.close()
         if self.timer is not None:
             self.timer.cancel()
             self.timer = None
@@ -120,6 +122,7 @@ class ThreadFileLifecycle:
                 except asyncio.CancelledError:
                     continue
             task.result()
+        self.org.db._thread_message_operations.close()
 
     def _due(self) -> None:
         self.timer = None
@@ -163,8 +166,23 @@ class ThreadFileLifecycle:
                 if not self.settled_sends:
                     from runtime.daemon.lifetime_lock import LockProof
                     if type(self.proof) is LockProof and self.proof.proven is True:
-                        await _native(settle_sends_before_recovery, self.org, self.proof)
-                    self.settled_sends = True
+                        while not self.stopping:
+                            pending = await _native(settle_sends_before_recovery, self.org, self.proof)
+                            if not pending:
+                                self.settled_sends = True
+                                break
+                            await asyncio.sleep(0.05)
+                        if self.stopping:
+                            return
+                    else:
+                        pending = await _native(self.org.db._thread_message_operations.pending)
+                        if pending:
+                            self.recovery_allowed = False
+                            logger.warning("Thread send recovery deferred until daemon restart; counted sends=%d", pending)
+                            return
+                        # A later attach may observe an empty send journal,
+                        # but cannot settle a previous owner's unfinished send.
+                        self.settled_sends = True
                 previous = None
                 stalls = 0
                 while self.recovery_allowed and not self.stopping:
@@ -183,7 +201,6 @@ class ThreadFileLifecycle:
                     if stalls >= 3:
                         logger.warning("Thread upload recovery deferred after no progress")
                         return
-                    await self._expire()
                     # Busy operations and repeated no-progress slices cannot
                     # spin. Other orgs each have their own independent worker.
                     await asyncio.sleep(0.05)

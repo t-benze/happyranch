@@ -31,6 +31,7 @@ _BASE = r"/api/v1/orgs/[^/]+/thread-file-operations/[^/]+"
 _CHUNK = re.compile(_BASE + r"/(?:check|store)/[^/]+\Z")
 _CONTROL = re.compile(_BASE + r"/(?:checked|finalize|status|cancel)\Z")
 _BEGIN = re.compile(_BASE + r"\Z")
+_SEND_STATUS = re.compile(r"/api/v1/orgs/[^/]+/thread-message-operations/[^/]+/status\Z")
 _CAPABILITY = re.compile(r"/api/v1/orgs/[^/]+/thread-file-capabilities\Z")
 _body_slots = threading.BoundedSemaphore(2)
 _control_slots = threading.BoundedSemaphore(32)
@@ -41,6 +42,8 @@ def upload_route(method: str, path: str) -> str | None:
     if method == "PUT" and _CHUNK.fullmatch(path):
         return "chunk"
     if (method == "PUT" and _BEGIN.fullmatch(path)) or (method == "POST" and _CONTROL.fullmatch(path)):
+        return "control"
+    if method == "POST" and _SEND_STATUS.fullmatch(path):
         return "control"
     if method == "GET" and _CAPABILITY.fullmatch(path):
         return "capability"

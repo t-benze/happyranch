@@ -1,8 +1,9 @@
 # Private thread upload custody
 
 Status: **P4 A1 foundations, A2 operation service, A3a restart recovery and A3b
-caller-transaction pin/unpin/bound, B1 daemon lifecycle and B2 HTTP ingress**.
-B3 connector and P5 send publication remain separate slices.
+caller-transaction pin/unpin/bound, B1 daemon lifecycle, B2 HTTP ingress and P5-A
+send publication**. B3 connector and P5-B legacy/guest writer conversion remain
+separate slices.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. B2 supplies daemon routes and generated wire types; B3
 owns connector admission. A2 remains the synchronous domain service. Existing 10 MiB writers retain their behavior. Large uploads
@@ -658,16 +659,17 @@ Startup order:
    lifespan runtime wiring (and after dynamic add/swap). Startup never awaits
    upload recovery/inventory; another org gets its own worker.
 4. With a proven original startup lock, run
-   `settle_sends_before_recovery(org: OrgState, proof: LockProof) -> None` off-loop.
-   **P5 hook 1:** replace this named no-op with send/move-intent settlement first.
-   **P5 hook 2:** `reference_check_for(org: OrgState) -> ReferenceCheck | None`
-   supplies both-table checks at construction; B1 returns `None`, retaining
-   conservative holds. P5 also owns installation of its tables.
-5. Recover in <=100-operation, one-second cooperative slices, then immediately
-   refresh enabled usage in <=256-entry slices until complete. Hash/disk/SQLite
-   work runs on workers; each pass holds org reader custody until native return.
-6. Expire once a minute, including between long recovery/refresh slices, then
-   refresh. Incomplete cursor progress continues; an unsafe/invalidated epoch
+   `settle_sends_before_recovery(org: OrgState, proof: LockProof) -> int` off-loop.
+   It settles send/move intents and returns the pending send count; continue
+   until zero before upload recovery. `reference_check_for(org: OrgState) -> ReferenceCheck | None`
+   supplies the installed P5 owner's both-table checks at construction. P5 also
+   owns installation of its tables.
+5. Recover in <=100-operation, one-second cooperative slices until pending is
+   zero, then run the expiry/refresh tick. Refresh enabled usage in <=256-entry
+   slices until complete. Hash/disk/SQLite work runs on workers; each pass holds
+   org reader custody until native return.
+6. Expire once a minute after recovery completes, including between long refresh
+   slices, then refresh. Incomplete cursor progress continues; an unsafe/invalidated epoch
    gets one restart per pass, then minute backoff. Repeated errors/no-progress
    recovery defer instead of spinning or losing the loop. These cooperative
    budgets cannot interrupt one blocked filesystem call.
@@ -1124,3 +1126,47 @@ recovery, binding, capacity and lifecycle scripts above. B2 adds HTTP seam risk
 coverage rather than duplicate filesystem crash campaigns. Generated TypeScript
 wire types/route descriptors are in `web/src/lib/api/threadFiles.generated.ts`;
 P6 owns browser transfer orchestration and UI, B3 connector forwarding, P8 CLI.
+
+## P5-A publication seam
+
+`ThreadMessageOperations` in `runtime/infrastructure/thread_message_operations.py`
+owns explicit additive send/bind installation, send serialization, frozen-source
+scan, durable intents and atomic receipt publication. `reference_check_for` installs
+it during org initialization; startup settles send intents before upload recovery,
+expiry or usage refresh. No GET/status installs or publishes anything.
+
+A later org attach has no startup recovery proof. It may read an empty send
+journal and retain the existing upload lifecycle behavior; an unfinished
+checking/committing send instead defers the pass and new file sends until a
+proven startup can settle it. This read never settles a send or borrows the
+original startup proof. The reference checker remains installed with uploads off,
+without triggering inventory.
+
+P5-B's single joinable seam is `owner.publication(service,
+materializations=((usage_id, FileAllocation), ...))`: reserve before writing,
+retain the returned `LegacyWriterCustody`, and place message, private rows,
+refs and delivery writes inside the yielded connection. The context takes
+capacity fence → DB lock → BEGIN IMMEDIATE, materializes each original
+reservation, and commits once. No scan/hash/fsync belongs inside it. P5-A Ready
+operations are already accounted and use `bound_in`, never another reservation.
+P5-B conversion of legacy/guest writers remains separate.
+
+Supported focused commands (long selections use durable jobs):
+
+```sh
+uv run --frozen python scripts/test_thread_message_operations.py -v
+uv run --frozen python scripts/test_thread_message_operations.py --crashes
+uv run --frozen python scripts/test_thread_message_operations.py --http
+uv run --frozen python scripts/test_thread_message_operations.py --qualify
+```
+
+P5-A also extracts the existing return-proof preparation into
+`service.begin_unpin(operation_id, send_id) -> UnpinPreparation` and
+`service.step_unpin(work, max_seconds=1.0, max_bytes=2097152) -> UnpinProof | None`.
+Keep the cursor and call `work.close()` once when done. Hash progress survives
+between startup slices in RAM. Each slice permits one bounded read, then yields
+at its cooperative time/byte budget; individual OS calls remain nonpreemptible.
+Only a complete verified hash can yield the existing issuer-bound proof.
+`prepare_unpin` retains its original blocking digest/close behavior, and
+`unpin_in` retains every existing revision/stat/issuer predicate. This is a
+send-return owner extraction under EM ruling 2, with no upload/guest conversion.

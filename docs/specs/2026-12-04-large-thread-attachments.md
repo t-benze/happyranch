@@ -253,7 +253,7 @@ is renamed/reinterpreted, no overloaded audit task_id):
 | --- | --- |
 | `thread_file_operations_v1` | org-local UUID PK, actor/proof-origin IDs and verifiable historical task/session or invocation identity (never raw credentials), destination IDs, phase/CAS revision, lease/deadline, reserved size; after clean only: name/MIME, size, per-chunk hashes, whole hash, admission revision/availability, attachment ID, staging file identity, cleanup state, eventual send/thread/seq. Before clean contains control facts only. |
 | `thread_file_usage_v1` | Reconciled physical usage epoch, per-operation reservation, materialized bytes, holds; uniqueness by operation; no second independent quota owner. |
-| `thread_message_operations_v1` | unique `(actor_id,send_uuid)`, canonical request digest, destination/proof origin, state, original thread/seq/result and content-free failure; exact attachment-op list after successful content admission. A pre-admission in-progress row stores only routing/control IDs, not rejected authored text/digest. |
+| `thread_message_operations_v1` | unique `(actor_id,send_uuid)`, canonical request digest, destination/proof origin, state, original thread/seq/result and content-free failure; exact attachment-op list after successful content admission. A pre-admission in-progress row stores only routing/control IDs (including selected operation IDs and legacy reference identifiers), not rejected authored text/digest. |
 | `thread_file_bind_intents_v1` | send UUID, operation ID, generated source/destination, no-follow inode/device identity, size/hash, phase; durable before filesystem moves, settled by message transaction/recovery. |
 
 Keep standard `thread_scoped_attachments` / `thread_message_attachments` projections and old row
@@ -279,7 +279,17 @@ Algorithm for send:
    referenced file operations. Canonicalize/freeze submitted text, subject,
    explicit and body-derived recipients, legacy refs and file-op IDs. Same
    send ID + different payload/destination is 409 `operation_conflict`. Hold
-   unsent files against cleanup while the command scans. Validate all files Ready,
+   unsent files against cleanup while the command scans.
+   **Pre-admission replay clarification (EM TASK-20668):** before successful
+   content admission, persist only immutable actor/send/destination/proof-origin
+   and selected operation/legacy-reference control IDs. Different controls conflict.
+   The live daemon holds the frozen authored payload only in RAM: identical live
+   repeats join/replay; different authored input conflicts. Once a pre-admission
+   failure is confirmed (including a scan crash settled by recovery), matching
+   controls return its original content-free failure and HTTP status regardless
+   of authored text. Never rescan or compare rejected text after that terminal
+   failure; retry needs a new send ID. After admission, persist the canonical
+   request digest and compare the complete payload on every replay. Validate all files Ready,
    same draft/destination/owner; a pending upload cannot become an implicit send.
 2. Under one new current secret snapshot, stream-scan all selected bytes,
    including shared legacy refs, plus authored text/metadata. Select shared sources
@@ -356,7 +366,7 @@ recovery never deletes a sent file.
 | During pass 2, disk-full, network drop or cancel | Only checked chunks can be present. Serialize/stop owned writer, close descriptor, remove exact known inode under cleanup predicate. Truncated chunk never appended. Disk-full can also prevent receipt updates: durable prior intent/reservation stays held until recoverable; never announce cancellation without proof. |
 | Final fsync / rename / Ready metadata failure | Prepared receipt survives. Recovery stream-verifies recorded inode/length/hash and completes Ready only if commit outcome proves it safe; otherwise terminal cleanup/held. Status may say finalizing/held, never fabricate Ready. No re-upload to the same ID after restart. |
 | Ready, before send; expiry / explicit Remove | Remove is cancel of Ready staging. Only never-bound files qualify; ready files survive ordinary failed sends until explicit removal or their displayed deadline. |
-| Send scan / before bind intent | No message. Restart makes the attempt confirmed failed only after excluding a committed receipt; files still Ready, no pending send pin. |
+| Send scan / before bind intent | No message or persisted authored digest. Restart makes the attempt confirmed failed only after excluding a committed receipt; files still Ready, no pending send pin. Matching control IDs replay that original content-free failure/status regardless of authored text; different controls conflict. No rescan; retry needs a new send ID. |
 | Bind intent COMMIT / any subset of renames / before message COMMIT | Intent accounts for every source and destination. Exclusive recovery checks the message/receipt transaction first. If uncommitted, return matching files to Ready with same-filesystem reverse renames, or hold exact uncertainty; no automatic send. Staging expiry can then clean only under the predicate. |
 | Message COMMIT / response lost | All file refs, bound ownership, message identity and receipt committed together. Recover/send status yields same thread/seq; **never compensate/delete**. Original durable delivery work continues, no duplicate invocation/message. |
 | After committed cancel / response lost | Tombstone returns cancelled; no new allocation or unlink on replay. Retry starts fresh only after this proof. |

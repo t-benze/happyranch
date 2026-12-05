@@ -388,23 +388,37 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
 
     async def test_p5_hook_runs_off_loop_before_recovery_only_with_startup_proof(self) -> None:
+        from runtime.daemon.thread_file_lifecycle import settle_sends_before_recovery
         v = self.venue
+        await v.start()
+        await v.idle()
+        await ready(v)
+        await ready(v)
+        await v.stop()
         events = []
         loop_thread = threading.get_ident()
         original = service_module.ThreadFileUploads.recover
-        def settled(org: Any, proof: Any) -> None:
+        original_expire = service_module.ThreadFileUploads.expire_due
+        def settled(org: Any, proof: Any) -> int:
             self.assertIs(proof, v.lock.proof)
             self.assertNotEqual(threading.get_ident(), loop_thread)
             events.append("settle")
+            return settle_sends_before_recovery(org, proof)
         def recovered(service: Any, proof: Any, **kwargs: Any) -> Any:
             self.assertNotEqual(threading.get_ident(), loop_thread)
             events.append("recover")
+            kwargs['max_operations'] = 1  # real persisted rows require two native slices
             return original(service, proof, **kwargs)
+        def expired(service: Any, **kwargs: Any) -> Any:
+            self.assertNotEqual(threading.get_ident(), loop_thread)
+            events.append("expire")
+            return original_expire(service, **kwargs)
         with patch("runtime.daemon.thread_file_lifecycle.settle_sends_before_recovery", settled), patch.object(
-            service_module.ThreadFileUploads, "recover", recovered):
+            service_module.ThreadFileUploads, "recover", recovered), patch.object(
+            service_module.ThreadFileUploads, "expire_due", expired):
             await v.start()
             await v.idle()
-            self.assertEqual(events[:2], ["settle", "recover"])
+            self.assertEqual(events[:4], ["settle", "recover", "recover", "expire"])
             self.assertEqual(events.count("settle"), 1)
             await v.state.remove_org("alpha")
             await v.state.add_org("alpha")
@@ -446,7 +460,10 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await self.venue.start()
                 org = await self.venue.idle()
                 self.assertEqual(inventory.call_count, 0)
-                self.assertIsNone(org.thread_file_uploads.reference_check)
+                self.assertIsNotNone(org.thread_file_uploads.reference_check)
+                self.assertIs(org.thread_file_uploads.reference_check.__self__, org.db._thread_message_operations)
+                with org.db._lock:
+                    self.assertFalse(org.thread_file_uploads.reference_check(org.db._conn, str(uuid4()), None))
                 await self.venue.stop()
         path.unlink()
         with patch.object(ThreadFileCapacity, "inventory", side_effect=AssertionError("missing config walks disk")) as inventory:
@@ -518,6 +535,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(new, alpha)
         self.assertIn("counted rows=1", " ".join(logs.output))
         self.assertIsNone(new._thread_file_startup_proof)
+        self.assertTrue(new._thread_file_lifecycle.settled_sends, "empty send journal must not block a later attach")
         self.assertFalse(new.thread_file_uploads._ops[a["operation_id"]].local)
         self.assertEqual(slots(new), (1, 0, 0))
         with self.assertRaises(UploadError) as refused:

@@ -1,5 +1,42 @@
 # Threads, routing and naming contracts
 
+## Private-file message publication (P5-A)
+
+The four JSON compose, compose-as-agent, reply and send bodies accept the closed
+`file_commit={version:1,send_id,operation_ids}` opt-in for 1–5 distinct Ready
+operation UUIDs. New operations plus existing private/shared references total
+at most five. Every operation must have the original actor/proof and exact
+thread or compose draft/recipient destination. Multipart and zero-file/legacy-only
+writers retain their existing path and response; P5-B owns their later
+reservation/publication conversion. Large uploads remain off by default.
+
+A send freezes the request and all source descriptors under one fresh secret
+snapshot. It scans all selected bytes and authored metadata without writer
+custody, then compares shared generation/hash/identity/lifecycle both before
+intent publication and immediately before message COMMIT. Private projection,
+message refs, bound operations, receipt, invocation settlement and durable
+arrival work share one transaction. Only its COMMIT permits normal delivery
+observation and upload `after_commit` bookkeeping.
+
+Before admission, durable rows contain only control IDs. Different controls
+conflict. The live attempt compares authored input in RAM; different input
+conflicts, identical input joins. A confirmed terminal pre-admission failure
+replays the original content-free error/status for matching controls regardless
+of authored text, including after recovery. It never rescans. After admission,
+the persisted canonical digest enforces complete payload equality. Retry after
+terminal failure requires a fresh send UUID; committed IDs remain tombstones
+while their messages exist. This is EM TASK-20668's clarification of THR-413.
+
+`POST /thread-message-operations/{send_id}/status` takes Control and its matching
+`X-HappyRanch-File-Proof` header, returning only version, send_id, state,
+thread_id, message_seq and error. States are not_started/checking/committing/
+committed/failed/held. Receipt-only access validates the original proof and
+participation even after a task ends or invocation is consumed; wrong ownership
+returns 404. Status never sends, retries, renews, scans or installs tables.
+Startup settles sends before upload recovery and then expiry/usage refresh.
+See [the publication seam](thread-file-uploads.md#p5-a-publication-seam).
+
+
 ## Attachment reader floor (THR-413 P1)
 
 Private attachment GET and HEAD share the existing bearer-protected URL

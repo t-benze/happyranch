@@ -231,7 +231,8 @@ class SharedArtifactsMixin:
 
     def _append_thread_message_uncommitted(self, **kwargs: object) -> int:
         """Join every existing attachment writer's transaction without committing."""
-        service = getattr(self, '_shared_artifact_service', None)
+        from runtime.infrastructure.shared_artifact_service import binding_service
+        service = binding_service(self, getattr(self, '_shared_artifact_service', None))
         links = []
         if service:
             for ordinal, attachment in enumerate(kwargs.get('attachments') or []):
