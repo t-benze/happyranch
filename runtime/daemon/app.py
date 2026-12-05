@@ -119,6 +119,7 @@ async def _lifespan(app: FastAPI):
         import asyncio
         import logging
         from datetime import datetime, timezone
+        from runtime.infrastructure.async_work import joined_thread
 
         from runtime.daemon.thread_queue import thread_worker_loop
 
@@ -260,7 +261,6 @@ async def _lifespan(app: FastAPI):
             # audits enqueue_unavailable and the thread loses its task-completed
             # message.
             from runtime.orchestrator.run_step import _maybe_resume_blocked_task
-            from runtime.infrastructure.async_work import joined_thread
             def resume_waiters(org):
                 for _task_id in org.db.list_tasks_blocked_on_jobs():
                     _maybe_resume_blocked_task(
@@ -409,8 +409,9 @@ async def _lifespan(app: FastAPI):
         # attachment before the first shutdown await. Native owners remain live
         # through worker completion, effects unwind and their final settlement.
         state._stop_runner_admission()
-        from runtime.daemon.jobs_runner import begin_job_shutdown
-        begin_job_shutdown()
+        from runtime.daemon.jobs_runner import begin_job_shutdown, fence_job_shutdown
+        fence_job_shutdown()
+        await joined_thread(begin_job_shutdown, clock=_main_loop.time)
         await state._drain_attachments()
         # C native work/outer retirement must be positively idle before host
         # shutdown. Revoke or drain failure forbids every close fallthrough.

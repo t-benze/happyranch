@@ -755,28 +755,30 @@ async def stop_job(
             raise
         return await _stop_dead_retained_job(org, record, refusal=exc)
     from runtime.daemon.jobs_runner import _signal_registered_job
-    try:
-        issued = _signal_registered_job(r, f'{stopped_by}_stop')
-    except DeferredTeamMove:
-        await joined_thread(_stop_disposition, org, job_id, signal_missed=True)
-        raise  # unavailable ownership never signals
-    except OSError as exc:
-        logging.getLogger(__name__).exception('Job Stop signal unavailable')
-        raise HTTPException(503, detail=dict(code='job_stop_unavailable', job_id=job_id,
-            request_issued=False, unavailable_code='signal_failed')) from exc
-    except Exception as exc:
-        logging.getLogger(__name__).exception('Job Stop signal outcome unknown')
-        raise HTTPException(503, detail=dict(code='job_stop_unavailable', job_id=job_id,
-            request_issued=None, unavailable_code='signal_failed')) from exc
-    if not issued:
-        await joined_thread(_stop_disposition, org, job_id, signal_missed=True)
-    try:
-        AuditLogger(org.db).log_job_stopped(job_id=job_id, task_id=record.task_id, stopped_by=stopped_by)
-    except Exception as exc:
-        logging.getLogger(__name__).exception('Job Stop request audit unavailable after signal')
-        raise HTTPException(503, detail=dict(code='job_stop_unavailable', job_id=job_id,
-            request_issued=True, unavailable_code='request_audit_failed')) from exc
-    return {'ok': True, 'id': job_id}
+    def request_stop():
+        try:
+            issued = _signal_registered_job(r, f'{stopped_by}_stop')
+        except DeferredTeamMove:
+            _stop_disposition(org, job_id, signal_missed=True)
+            raise  # unavailable ownership never signals
+        except OSError as exc:
+            logging.getLogger(__name__).exception('Job Stop signal unavailable')
+            raise HTTPException(503, detail=dict(code='job_stop_unavailable', job_id=job_id,
+                request_issued=False, unavailable_code='signal_failed')) from exc
+        except Exception as exc:
+            logging.getLogger(__name__).exception('Job Stop signal outcome unknown')
+            raise HTTPException(503, detail=dict(code='job_stop_unavailable', job_id=job_id,
+                request_issued=None, unavailable_code='signal_failed')) from exc
+        if not issued:
+            _stop_disposition(org, job_id, signal_missed=True)
+        try:
+            AuditLogger(org.db).log_job_stopped(job_id=job_id, task_id=record.task_id, stopped_by=stopped_by)
+        except Exception as exc:
+            logging.getLogger(__name__).exception('Job Stop request audit unavailable after signal')
+            raise HTTPException(503, detail=dict(code='job_stop_unavailable', job_id=job_id,
+                request_issued=True, unavailable_code='request_audit_failed')) from exc
+        return {'ok': True, 'id': job_id}
+    return await joined_thread(request_stop)
 
 
 async def _stop_dead_retained_job(org: OrgDep, record: JobRecord, *, refusal: HTTPException) -> dict:

@@ -5,6 +5,8 @@ import asyncio
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from collections.abc import Awaitable, Callable, Iterator
 import logging
+import os
+import signal
 import sqlite3
 from pathlib import Path
 import sys
@@ -80,6 +82,80 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_job_stop_signaling_contends_off_loop_and_keeps_cause(self) -> None:
+        from runtime.daemon import jobs_runner
+        from runtime.daemon.routes import jobs
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, client):
+                org.db.insert_task(TaskRecord(id='TASK-901', brief='synthetic stop', assigned_agent='worker',
+                    team='retiring', status=TaskStatus.IN_PROGRESS, current_session_id='sess-synthetic'))
+                org.db.insert_job(JobRecord(id='JOB-901', task_id='TASK-901', agent_name='worker',
+                    title='synthetic stop', rationale='synthetic',
+                    script_text="import time\nprint('stop-ready',flush=True)\ntime.sleep(30)\n",
+                    interpreter=JobInterpreter.PYTHON3, created_at='2026-11-30T00:00:00+00:00'))
+                ready = asyncio.Event()
+                publish_event = org.event_bus.publish
+                async def observe(topic: str, event: dict) -> None:
+                    if 'stop-ready' in str(event):
+                        ready.set()
+                    await publish_event(topic, event)
+                queue = TaskQueue()
+                queue.bind_loop(asyncio.get_running_loop())
+                held, contender = threading.Event(), threading.Event()
+                holders, failures = [], []
+                acquire = org.db._lock.acquire
+                native_signal = jobs_runner._signal_registered_job
+                def publish() -> None:
+                    try:
+                        with org.db._lock:
+                            held.set()
+                            if not contender.wait(3):
+                                raise AssertionError('signal validation never contended')
+                            queue.enqueue(org.slug, 'TASK-holder')
+                    except BaseException as exc:
+                        failures.append(exc)
+                def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                    if held.is_set() and threading.current_thread() not in holders:
+                        contender.set()
+                    return acquire(*args, **kwargs)
+                def contended_signal(*args: Any, **kwargs: Any) -> bool:
+                    if not holders:
+                        holder = threading.Thread(target=publish, name='job-stop-db-holder', daemon=True)
+                        holders.append(holder)
+                        holder.start()
+                        self.assertTrue(held.wait(3))
+                    return native_signal(*args, **kwargs)
+                with patch.object(jobs_runner, '_ORCH_RESOLVER', None), \
+                        patch.object(jobs_runner, '_JOBS_SHUTTING_DOWN', False), \
+                        patch.object(org.event_bus, 'publish', side_effect=observe):
+                    await jobs._run_job_core(org, job_id='JOB-901', cwd_override=None, timeout_override=None)
+                    registration = jobs_runner._RUNNER_TASKS[(org.db, 'JOB-901')]
+                    try:
+                        await asyncio.wait_for(ready.wait(), 5)
+                        with patch.object(jobs_runner, '_signal_registered_job', side_effect=contended_signal), \
+                                patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                            response = await client.post('/api/v1/orgs/alpha/jobs/JOB-901/stop')
+                            self.assertEqual(response.status_code, 200, response.text)
+                            await asyncio.wait_for(asyncio.shield(registration.task), 5)
+                            for holder in holders:
+                                await asyncio.to_thread(holder.join, 3)
+                                self.assertFalse(holder.is_alive())
+                            self.assertEqual(failures, [])
+                            self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                        record = org.db.get_job('JOB-901')
+                        self.assertEqual((record.status.value, record.reason, record.exit_code),
+                            ('failed', 'founder_stop', -signal.SIGTERM))
+                        self.assertEqual(len(org.db.get_audit_logs_by_action('job_stopped')), 1)
+                    finally:
+                        if registration.process is not None and registration.process.returncode is None:
+                            os.killpg(registration.process.pid, signal.SIGKILL)
+                            await registration.process.wait()
+                        if not registration.task.done():
+                            registration.task.cancel()
+                        await asyncio.gather(registration.task, return_exceptions=True)
+                        for holder in holders:
+                            await asyncio.to_thread(holder.join, 3)
+
     async def test_sequential_readers_keep_native_snapshots_off_loop(self) -> None:
         from runtime.workflows import sequential_start_discovery, sequential_task_transport, sequential_views
         for reader in ('projection', 'projection_v2', 'selected', 'start', 'start_v2'):

@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.org_secrets.matching import BLOCK_BYTES, StreamingMasker
 from runtime.org_secrets.output import current_snapshot
 
@@ -350,54 +351,69 @@ def _capture_registration(db, job_id, owner, *, current_task=None):
     return _validate_registration(r, running_task=True, current_task=current_task)
 
 
-def _signal_registered_job(r, reason, sig=signal.SIGTERM):
-    """No await between exact ownership/cause comparison and signal issuance."""
+def _signal_registered_job(r, reason, sig=signal.SIGTERM, *, shutdown_clock=None):
+    """Native validation, then atomic registration/cause comparison and signal.
+
+    The registry gate never spans a DB acquisition or timeout-file observation.
+    Loop-side cap observations and retirement use the same short gate.
+    """
     if r.released or _RUNNER_TASKS.get(r.key) is not r:
         return False
     _validate_registration(r)
     proc = r.process
     if proc is None or _INFLIGHT.get(r.key) is not r or proc.returncode is not None:
         return False
-    # A guardian can exhaust before this daemon's next event-loop turn.
-    if r.cause is None and timeout_observed(str(r.process_stderr_path)):
-        r.cause = _JobCause(r, proc, 'timeout', r.attempt)
-    # The pump may already have detected its cap before its watcher runs.
-    if r.cause is None and r.cap_event is not None and r.cap_event.is_set():
-        r.cause = _JobCause(r, proc, 'output_cap', r.attempt)
-    provisional = None
-    if r.cause is None:
-        provisional = _JobCause(r, proc, reason, r.attempt, external=True)
-        r.cause = provisional
-        _KILL_REASON_OVERRIDE[r.key] = provisional
-    try:
-        os.killpg(proc.pid, sig)
-    except ProcessLookupError:
-        if provisional is not None and r.cause is provisional:
-            r.cause = None
-            if _KILL_REASON_OVERRIDE.get(r.key) is provisional:
-                del _KILL_REASON_OVERRIDE[r.key]
-        return False
-    except BaseException:
-        if provisional is not None and r.cause is provisional:
-            r.cause = None
-            if _KILL_REASON_OVERRIDE.get(r.key) is provisional:
-                del _KILL_REASON_OVERRIDE[r.key]
-        raise
-    return True
+    timeout_seen = r.cause is None and timeout_observed(str(r.process_stderr_path))
+    with _REGISTRATION_LOCK:
+        # Native validation may have waited while the loop retired the process.
+        if (r.released or r.task.done() or _RUNNER_TASKS.get(r.key) is not r or r.process is not proc
+                or _INFLIGHT.get(r.key) is not r or proc.returncode is not None):
+            return False
+        if shutdown_clock is not None and r.shutdown_term_at is not None:
+            return False
+        # A guardian can exhaust before this daemon's next event-loop turn.
+        if r.cause is None and timeout_seen:
+            r.cause = _JobCause(r, proc, 'timeout', r.attempt)
+        # The pump may already have detected its cap before its watcher runs.
+        if r.cause is None and r.cap_event is not None and r.cap_event.is_set():
+            r.cause = _JobCause(r, proc, 'output_cap', r.attempt)
+        provisional = None
+        if r.cause is None:
+            provisional = _JobCause(r, proc, reason, r.attempt, external=True)
+            r.cause = provisional
+            _KILL_REASON_OVERRIDE[r.key] = provisional
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            if provisional is not None and r.cause is provisional:
+                r.cause = None
+                if _KILL_REASON_OVERRIDE.get(r.key) is provisional:
+                    del _KILL_REASON_OVERRIDE[r.key]
+            return False
+        except BaseException:
+            if provisional is not None and r.cause is provisional:
+                r.cause = None
+                if _KILL_REASON_OVERRIDE.get(r.key) is provisional:
+                    del _KILL_REASON_OVERRIDE[r.key]
+            raise
+        if shutdown_clock is not None and r.shutdown_term_at is None:
+            r.shutdown_term_at = shutdown_clock()
+        return True
 
 
 def _release_registration(r, *, current_task=None):
     from runtime.orchestrator.team_move import DeferredTeamMove
     _validate_registration(r, running_task=True, current_task=current_task)
-    if r.tail_failed or any(not pump.done() for pump in r.output_tasks):
-        raise DeferredTeamMove('job_output_tail_unfinished')
-    r.released = True
-    if _INFLIGHT.get(r.key) is r:
-        del _INFLIGHT[r.key]
-    cause = _KILL_REASON_OVERRIDE.get(r.key)
-    if (cause is not None and cause is r.cause and cause.registration is r
-            and cause.process is r.process and cause.attempt == r.attempt):
-        del _KILL_REASON_OVERRIDE[r.key]
+    with _REGISTRATION_LOCK:
+        if r.tail_failed or any(not pump.done() for pump in r.output_tasks):
+            raise DeferredTeamMove('job_output_tail_unfinished')
+        r.released = True
+        if _INFLIGHT.get(r.key) is r:
+            del _INFLIGHT[r.key]
+        cause = _KILL_REASON_OVERRIDE.get(r.key)
+        if (cause is not None and cause is r.cause and cause.registration is r
+                and cause.process is r.process and cause.attempt == r.attempt):
+            del _KILL_REASON_OVERRIDE[r.key]
 
 
 _HEAD_CAP_BYTES = 65536  # spec §3.1, §6.2
@@ -555,11 +571,15 @@ def _install_runner_task(job_id: str, task: asyncio.Task, *, db: Any, org_slug: 
         def finished(done):
             error = None if done.cancelled() else done.exception()
             # Failed/ambiguous persistence keeps the actual uncertain registration.
-            if r.released and done is r.task and _RUNNER_TASKS.get(key) is r:
-                del _RUNNER_TASKS[key]
+            with _REGISTRATION_LOCK:
+                released = r.released and done is r.task and _RUNNER_TASKS.get(key) is r
+                retained = _RUNNER_TASKS.get(key) is r
+                if released:
+                    del _RUNNER_TASKS[key]
+            if released:
                 if error is not None:
                     logging.getLogger(__name__).error('Released job postcommit tail failed: %r', error)
-            elif _RUNNER_TASKS.get(key) is r:
+            elif retained:
                 logging.getLogger(__name__).error(
                     'job_liveness_unknown: retaining original job owner %s/%s after unfinished tail: %r',
                     r.org_slug, r.job_id, error)
@@ -580,8 +600,9 @@ def register_runner_task(job_id: str, task: asyncio.Task, *, db, org_slug, move_
         return r
     except BaseException:
         task.cancel()
-        if r is not None and _RUNNER_TASKS.get(r.key) is r:
-            del _RUNNER_TASKS[r.key]
+        with _REGISTRATION_LOCK:
+            if r is not None and _RUNNER_TASKS.get(r.key) is r:
+                del _RUNNER_TASKS[r.key]
         raise
 
 
@@ -608,8 +629,9 @@ async def start_registered_job(job_id: str, operation: Callable[[Any], Awaitable
         # The gate was never opened. No unregistered launch can escape even
         # when cancellation lands while native registration validation retires.
         task.cancel()
-        if r is not None and _RUNNER_TASKS.get(r.key) is r:
-            del _RUNNER_TASKS[r.key]
+        with _REGISTRATION_LOCK:
+            if r is not None and _RUNNER_TASKS.get(r.key) is r:
+                del _RUNNER_TASKS[r.key]
         await asyncio.gather(task, return_exceptions=True)
         raise
 
@@ -904,7 +926,8 @@ async def run_job(
         registration.original_group_session = (proc.pid, proc.pid)
         await admission_work(_validate_registration, registration,
             running_task=True, current_task=current_task)
-        _INFLIGHT[registration.key] = registration
+        with _REGISTRATION_LOCK:
+            _INFLIGHT[registration.key] = registration
     if max_runtime_seconds is None:
         # Keep the direct/unbounded launch; only add read-only identity evidence.
         try:
@@ -920,7 +943,7 @@ async def run_job(
     if registration is not None and _JOBS_SHUTTING_DOWN:
         # A spawn already awaiting its Process at the early fence still owns
         # its original registration; signal it as soon as it binds.
-        _term_for_shutdown(registration)
+        await admission_work(_term_for_shutdown, registration, clock=asyncio.get_running_loop().time)
 
     stdout_head: list[bytes] = []
     stderr_head: list[bytes] = []
@@ -935,14 +958,15 @@ async def run_job(
     if registration is not None:
         registration.cap_event = cap_event
 
-    def signal_child(sig):
+    async def signal_child(sig):
         if registration is None:
             try:
                 os.killpg(proc.pid, sig)
             except ProcessLookupError:
                 pass
         else:
-            _signal_registered_job(registration, 'timeout' if sig == signal.SIGTERM else 'output_cap', sig)
+            await admission_work(_signal_registered_job, registration,
+                'timeout' if sig == signal.SIGTERM else 'output_cap', sig)
 
     pump_out = asyncio.create_task(_pump_stream(
         proc.stdout, "stdout", stdout_path, publish, stdout_head, stdout_capped, stdout_bytes,
@@ -960,9 +984,11 @@ async def run_job(
 
     async def _watch_cap() -> None:
         await cap_event.wait()
-        if registration is not None and registration.cause is None:
+        if registration is not None:
             cause = 'timeout' if timeout_observed(stderr_path) else 'output_cap'
-            registration.cause = _JobCause(registration, proc, cause, registration.attempt)
+            with _REGISTRATION_LOCK:
+                if registration.cause is None:
+                    registration.cause = _JobCause(registration, proc, cause, registration.attempt)
         # Close the stdout/stderr read transports BEFORE SIGKILL. Two reasons:
         # 1. The writer gets SIGPIPE on its next write — stops pumping data
         #    into the pipe between our cap-detection and SIGKILL. Without
@@ -982,7 +1008,7 @@ async def run_job(
             except Exception:
                 pass
         try:
-            signal_child(signal.SIGKILL)
+            await signal_child(signal.SIGKILL)
         except ProcessLookupError:
             pass
 
@@ -1015,17 +1041,19 @@ async def run_job(
         exit_code = proc.returncode
     except asyncio.TimeoutError:
         reason = "timeout"
-        if registration is not None and registration.cause is None:
-            registration.cause = _JobCause(registration, proc, "timeout", registration.attempt)
+        if registration is not None:
+            with _REGISTRATION_LOCK:
+                if registration.cause is None:
+                    registration.cause = _JobCause(registration, proc, "timeout", registration.attempt)
         try:
-            signal_child(signal.SIGTERM)
+            await signal_child(signal.SIGTERM)
         except ProcessLookupError:
             pass
         try:
             await asyncio.wait_for(proc.wait(), timeout=5)
         except asyncio.TimeoutError:
             try:
-                signal_child(signal.SIGKILL)
+                await signal_child(signal.SIGKILL)
             except ProcessLookupError:
                 pass
             try:
@@ -1067,9 +1095,10 @@ async def run_job(
                 if registration is not None:
                     registration.tail_failed = True
                 raise
-        if (registration is not None and _INFLIGHT.get(registration.key) is registration
-                and registration.process is proc):
-            del _INFLIGHT[registration.key]
+        with _REGISTRATION_LOCK:
+            if (registration is not None and _INFLIGHT.get(registration.key) is registration
+                    and registration.process is proc):
+                del _INFLIGHT[registration.key]
 
     finished = datetime.now(timezone.utc)
     duration_ms = int((finished - started).total_seconds() * 1000)
@@ -1082,15 +1111,16 @@ async def run_job(
     if registration is not None:
         await admission_work(_validate_registration, registration,
             running_task=True, current_task=current_task)
-        cause = registration.cause
-        if cause is not None:
-            if (cause.registration is not registration or cause.process is not proc
-                    or cause.attempt != registration.attempt
-                    or cause.external and _KILL_REASON_OVERRIDE.get(registration.key) is not cause):
-                from runtime.orchestrator.team_move import DeferredTeamMove
-                raise DeferredTeamMove('job_registration_unavailable')
-            status, reason = "failed", cause.reason
-        registration.observed = proc.returncode is not None
+        with _REGISTRATION_LOCK:
+            cause = registration.cause
+            if cause is not None:
+                if (cause.registration is not registration or cause.process is not proc
+                        or cause.attempt != registration.attempt
+                        or cause.external and _KILL_REASON_OVERRIDE.get(registration.key) is not cause):
+                    from runtime.orchestrator.team_move import DeferredTeamMove
+                    raise DeferredTeamMove('job_registration_unavailable')
+                status, reason = "failed", cause.reason
+            registration.observed = proc.returncode is not None
 
     result = JobRunResult(
         status=status,
@@ -1124,35 +1154,42 @@ async def terminate_jobs_for_task(
                and candidates.get(r.job_id) == task_id]
     signalled = []
     for r in targets:
-        if _signal_registered_job(r, 'task_ended'):
+        if await joined_thread(_signal_registered_job, r, 'task_ended'):
             signalled.append(r)
     if signalled:
         await asyncio.sleep(grace_seconds)
     for r in signalled:
-        _signal_registered_job(r, 'task_ended', signal.SIGKILL)
+        await joined_thread(_signal_registered_job, r, 'task_ended', signal.SIGKILL)
     return [r.job_id for r in signalled]
 
 
-def _term_for_shutdown(registration: _JobRegistration) -> None:
+def _term_for_shutdown(registration: _JobRegistration, *, clock=None) -> None:
     if registration.shutdown_term_at is not None:
         return
     try:
-        if _signal_registered_job(registration, 'daemon_shutdown'):
-            registration.shutdown_term_at = asyncio.get_running_loop().time()
+        _signal_registered_job(registration, 'daemon_shutdown',
+            shutdown_clock=asyncio.get_running_loop().time if clock is None else clock)
     except Exception:
         logging.getLogger(__name__).exception('Retaining unattributable job shutdown ownership')
 
 
-def begin_job_shutdown() -> None:
-    """Fence terminal-job resumes and send TERM without delaying runner drain.
-
-    Called after DaemonState's admission fence, before its first shutdown await.
-    Repeated calls retain the original TERM time and first actual signal cause.
-    """
+def fence_job_shutdown() -> None:
+    """Fence terminal-job resumes synchronously before the first shutdown await."""
     global _JOBS_SHUTTING_DOWN
     _JOBS_SHUTTING_DOWN = True
-    for registration in tuple(_INFLIGHT.values()):
-        _term_for_shutdown(registration)
+
+
+def begin_job_shutdown(*, clock=None) -> None:
+    """Fence terminal-job resumes and send TERM before runner drain.
+
+    Native callers pass the original loop clock after its admission fence.
+    Repeated calls retain the original TERM time and first actual signal cause.
+    """
+    fence_job_shutdown()
+    with _REGISTRATION_LOCK:
+        registrations = tuple(_INFLIGHT.values())
+    for registration in registrations:
+        _term_for_shutdown(registration, clock=clock)
 
 
 async def terminate_all_inflight(
@@ -1161,7 +1198,8 @@ async def terminate_all_inflight(
     # Also covers callers without the early phase and any Process that bound
     # during the runner drain. Grace is measured from each actual TERM, so a
     # slow drain spends that grace rather than adding another 30 seconds.
-    begin_job_shutdown()
+    fence_job_shutdown()
+    await joined_thread(begin_job_shutdown, clock=asyncio.get_running_loop().time)
     signalled = [r for r in tuple(_INFLIGHT.values()) if r.shutdown_term_at is not None]
     now = asyncio.get_running_loop().time()
     remaining = max((r.shutdown_term_at + grace_seconds - now for r in signalled
@@ -1170,7 +1208,7 @@ async def terminate_all_inflight(
         await asyncio.sleep(remaining)
     for r in signalled:
         try:
-            _signal_registered_job(r, 'daemon_shutdown', signal.SIGKILL)
+            await joined_thread(_signal_registered_job, r, 'daemon_shutdown', signal.SIGKILL)
         except Exception:
             logging.getLogger(__name__).exception('Retaining changed job shutdown ownership')
     runners = [r.task for r in tuple(_RUNNER_TASKS.values()) if not r.task.done()]

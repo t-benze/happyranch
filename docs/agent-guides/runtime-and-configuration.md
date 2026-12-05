@@ -4578,7 +4578,9 @@ capture and the entire native snapshot under the original coroutine gates;
 their profile, publisher, DB and session leases stay within that worker.
 Start-context source/definition discovery and final snapshots likewise join
 complete read operations on the same original allowance and deadline.
-The remaining signaling/authority-wrapper loop audit stays open
+Job signal validation and complete signal/cause operations also run in joined
+workers, with short registry serialization and synchronous shutdown admission
+fencing before its first await. The remaining authority-wrapper loop audit stays open
 in the draft fix; this does not claim every route is free of synchronous DB work.
 See [the finite model](../specs/formal/queue-publication/README.md).
 

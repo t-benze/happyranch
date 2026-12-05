@@ -5827,6 +5827,10 @@ publishes; they do not certify positive selected-Coding history acceptance.
 The same table covers both Start-context versions with an ordinary manager
 source, disabled settings, unchanged source rows and real publication during
 source discovery, authority capture and the final snapshot.
+The Stop case launches only its own synthetic job and checks real TERM, the
+persisted first cause, the request audit and holder publication while native
+signal validation contends. Existing focused shutdown/guardian cases own the
+single-TERM, late binding, grace and teardown-order checks.
 Host health is supplied
 at its existing observation boundary;
 these cases do not certify real host cleanup readiness. Required checks stay

@@ -25,8 +25,10 @@ for exact limits and interpretation.
 
 ## Graceful job shutdown (THR-357 Fix 3)
 
-After the existing runner/producer admission fence, `begin_job_shutdown()`
-suppresses job-terminal task resumes and sends TERM before runner drain. A
+After the existing runner/producer admission fence, `fence_job_shutdown()`
+suppresses job-terminal task resumes before the first await. The native
+`begin_job_shutdown()` is joined before runner drain and records the first
+actual TERM using the original loop clock. A
 spawn already awaiting its Process receives TERM on binding. After the
 unchanged queue consumer/native drain, `terminate_all_inflight()` waits the
 remainder of the 30-second grace, sends KILL and awaits finalizers before
@@ -34,6 +36,14 @@ cleanup diagnostics and DB close. Shutdown never claims a parked task; startup
 recovery owns the next resume. Signal ownership and first-cause rules are
 unchanged. Daemon wrappers allow 60 seconds; task-terminal and runtime-timeout
 job grace remain 5 seconds. The full #1276 fix remains on hold.
+
+Stop, cap, timeout, task termination and shutdown join complete native signal
+operations. Durable DB validation and timeout-file observation precede the
+short registry mutex; exact process/registration checks, first-cause selection,
+signal issuance and provisional-cause rollback are serialized with cap/timeout
+observations and registration retirement. That mutex holds no DB lock or
+await. Stop's signal/reclassification/request-audit interval stays in the same
+worker; cancellation waits for its actual outcome.
 
 ## Jobs — automatic admission (THR309seq1)
 
