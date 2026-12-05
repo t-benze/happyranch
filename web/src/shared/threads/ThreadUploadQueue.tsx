@@ -248,7 +248,7 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
               {t('threads.uploadQueue.action.retry')}
             </Button>
           )}
-          {row.state === 'ready' && (
+          {row.state === 'ready' && !(detached && inSend(row)) && (
             <Button size="sm" variant="ghost" disabled={locked} onClick={() => void controller.cancel(row.rowId)}>
               {t('threads.uploadQueue.action.remove')}
             </Button>

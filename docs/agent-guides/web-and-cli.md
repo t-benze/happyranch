@@ -366,6 +366,18 @@ Frontend acceptance mapping (states from the spec's *Web state mapping*):
 | U19 send unknown | `checkSendStatus` | `U19-send-unknown.png`, `U19-check-status-committed.png` |
 | Capability off | `useLargeUploadsEnabled` | `cap-off-small-file-chip.png`, `cap-off-after-send.png` |
 
+Fix round (review TASK-20742 F1–F8), evidence in TASK-20743 output (Chrome unless noted):
+
+| State | Where | Evidence (TASK-20743 output) |
+| --- | --- | --- |
+| U19 recovered commit clears the draft (F1) | `checkSendStatus` → `commit` → `onCommitted` | `chrome/shots/U19-recovered-committed-draft-cleared.png` |
+| Unknown upload / unknown send kept after leaving the thread (F2) | `dispose` → `unresolvedCustody`, `UnresolvedUploadsPanel` | `chrome/shots/F2-custody-*.png` |
+| Exhausted 429 reconciled before failed (F3) | `reconcileRefused` | `chrome/shots/F3-busy-exhausted-reconciled.png` (server op cancelled) |
+| Late capabilities keep a legacy chip (F5) | ThreadsPage queue latch | `chrome-nt/shots` + `F5_late` result (0 new file ops) |
+| Text-only send uses the legacy path (F7) | `onSendFollowUp` | `chrome/shots/F7-text-only-legacy.png` (request has no `file_commit`) |
+| Capacity warning en/zh-CN (F8) | `ThreadUploadQueue` | `chrome/shots/F8-capacity-warning-*.png` |
+| Firefox five files | controller pump | `firefox/shots/FF-5-files*.png` (0 Begin 429) |
+
 ## Native recovery states and compatibility page (THR-387 S1b-A)
 
 In the desktop app the native shell answers API/stream requests it does not
