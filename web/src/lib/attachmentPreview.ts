@@ -444,3 +444,57 @@ export function accessFailureOf(error: unknown): AccessFailure | null {
       return null;
   }
 }
+
+/**
+ * Files above this size (the pre-feature 10 MiB attachment limit) play and
+ * download through the attachment transport (THR-413 P9): bounded Range reads,
+ * never a whole-file Blob. Files at or below it keep the Phase 1 paths.
+ */
+export const STREAM_THRESHOLD_BYTES = 10_485_760;
+
+/** True when a file must use the attachment transport instead of a Blob. */
+export function usesStreamTransport(sizeBytes: number | null | undefined): boolean {
+  return typeof sizeBytes === 'number' && sizeBytes > STREAM_THRESHOLD_BYTES;
+}
+
+/** Which copy explains a transport failure. `retired` (the user left) shows nothing. */
+export type StreamReason =
+  | 'insecureOrigin' | 'unavailable' | 'reload' | 'busy' | 'tooLarge' | 'accessDenied' | 'notFound'
+  | 'changed' | 'destinationFailed' | 'connection';
+
+/** Map an attachment transport error code (P7 key table) to its copy. */
+export function streamReasonOf(code: string | null): StreamReason {
+  switch (code) {
+    case 'insecure_origin':
+      return 'insecureOrigin';
+    case 'worker_unsupported':
+    case 'worker_failed':
+    case 'worker_not_controlling':
+    case 'native_adapter_missing':
+      return 'unavailable';
+    case 'worker_version':
+    case 'worker_updating':
+      return 'reload';
+    case 'busy':
+    case 'attachment_reads_busy':
+      return 'busy';
+    case 'attachment_response_too_large':
+      return 'tooLarge';
+    case 'unauthorized':
+    case 'access_denied':
+      return 'accessDenied';
+    case 'not_found':
+      return 'notFound';
+    case 'source_changed':
+      return 'changed';
+    case 'destination_failed':
+      return 'destinationFailed';
+    default:
+      return 'connection';
+  }
+}
+
+/** Reasons where an immediate Try again cannot help (no retry button). */
+export function streamReasonRetryable(reason: StreamReason): boolean {
+  return reason !== 'insecureOrigin' && reason !== 'unavailable' && reason !== 'tooLarge' && reason !== 'reload';
+}

@@ -3,7 +3,7 @@
 How the loopback web app plays or downloads a thread attachment of up to
 1,000,000,000 bytes without holding the file in memory. Design:
 [large thread attachments](../specs/2026-12-04-large-thread-attachments.md#browser-authentication-playback-and-download).
-No screen uses this yet; the attachment viewer keeps its existing Blob path until P9.
+The thread attachment viewer uses it for files over 10 MiB (P9, see [The viewer](#the-viewer-p9)).
 
 | File | Owns |
 | --- | --- |
@@ -90,6 +90,44 @@ A new version waits. Before each use the page asks the running worker to step as
 only when no tab has anything registered or open; then the new version takes over. A Download in
 progress finishes on the old version. When page and worker protocol numbers differ the transport
 reports `worker_version`; reload, or finish the transfers in the other tabs.
+
+## The viewer (P9)
+
+`web/src/features/threads/AttachmentViewer.tsx` is the only screen that calls the transport. It
+imports only `attachmentTransport.ts`.
+
+- **Which files.** Files over 10,485,760 bytes (`STREAM_THRESHOLD_BYTES` in
+  `web/src/lib/attachmentPreview.ts`) play and download through the transport. Smaller files, and
+  files whose size is unknown, keep the Phase 1 Blob paths and preview budgets unchanged. Large
+  text, images and PDFs keep their Phase 1 bounded preview or "too large" notice with Download.
+- **Media.** `availability()`, then `identify()` (the viewer shows "Preparing playback" while the
+  daemon hashes a first read), then `registerMedia()`. The element gets the registered address
+  with `preload="metadata"`; the viewer never calls `play()`, so seeks and Try again while paused
+  stay paused. The address is retired on close, a source change and Retry. A failed read shows the
+  reason with Try again, which reloads the element at the same position; the transport returns to
+  `ready` after the next good read. A busy identity read is retried twice more by the viewer
+  (2 s, 4 s) after the transport's own 429 retries, then shows Try again.
+- **Download.** `startDownload()` runs in the click. The handle is kept in a page-level store
+  keyed by org, thread and attachment, outside the viewer, so closing or reopening the viewer
+  keeps and shows it. Switching org calls `retireAll()`. Copy by state:
+
+| State | Viewer copy |
+| --- | --- |
+| `preparing` | Preparing download, with Cancel |
+| `started` | Download started, bytes of size, with Cancel |
+| `delivered` | Handed to your browser; check its download list. Never "Saved" |
+| `saved` | Saved (only a native adapter reports it) |
+| `failed` | Did not start, with the reason and Try again (no button for 502 `attachment_response_too_large`, unavailable or reload reasons) |
+| `interrupted` | Stopped part-way: the file is incomplete even if the browser lists it as finished; delete it and download again |
+| `cancelled` | Download cancelled |
+| `unknown` | Could not confirm; check that the saved file has the exact byte size |
+| `failed` with `retired` | Nothing: the user left |
+
+Reason copy: `insecure_origin` asks to open HappyRanch at 127.0.0.1 or localhost; `worker_version`
+and `worker_updating` ask to let other tabs finish and reload; `busy` and `attachment_reads_busy`
+say too many files are being read; `unauthorized`/`access_denied`, `not_found` and
+`source_changed` have their own copy; everything else says the connection broke. The keys are
+`threads.attachmentViewer.{stream,transfer,media}.*` in the en and zh-CN catalogs.
 
 ## Checking a change
 
