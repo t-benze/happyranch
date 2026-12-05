@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator
 
-from scripts.mac_native import attachment_media_probe
+from scripts.mac_native import attachment_media_probe, attachment_volume_probe
 from scripts.mac_native.app_scheme_diagnostics import archive_stream, sample_stalled_processes, write_diagnostics
 from scripts.mac_native.app_scheme_test_evidence import TEST_OUTPUT_CAP, archive_events, assess_native, source_inventory, terminal_results
 from scripts.mac_native.suite_supervisor import CommandTimeout, ROOT, _build_environment, _command, _prepare_keychain
@@ -667,7 +667,7 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
     if not tmp.is_absolute() or not tmp.is_dir() or tmp == Path('/tmp') or tmp.is_relative_to('/tmp'):
         raise RuntimeError('requires existing private non-/tmp TMPDIR')
     deadline = time.monotonic() + 2100
-    with tempfile.TemporaryDirectory(prefix='app-scheme-', dir=tmp) as folder:
+    with attachment_volume_probe.scratch(tmp) as folder:
         scratch = Path(folder).resolve()
         env = _build_environment(scratch)
 
@@ -765,6 +765,15 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
         def keychain_row(name: str, status: str, expected: Any, actual: Any) -> None:
             section['keychain_fixture'].append(dict(name=name, status=status, expected=expected, actual=actual))
         with ExitStack() as cleanup:
+            section['attachment_volumes'] = {'disk_full': {}, 'unsupported': {}}
+            try:
+                full = cleanup.enter_context(attachment_volume_probe.volume(scratch, 'attachment-full-volume', 'HFS+', '32m', section['attachment_volumes']['disk_full']))
+                env['HAPPYRANCH_ATTACHMENT_FULL_VOLUME'] = str(full)
+                unsupported = cleanup.enter_context(attachment_volume_probe.volume(scratch, 'attachment-unsupported-volume', 'MS-DOS FAT32', '64m', section['attachment_volumes']['unsupported']))
+                env['HAPPYRANCH_ATTACHMENT_UNSUPPORTED_VOLUME'] = str(unsupported)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                section['attachment_volumes']['error'] = type(error).__name__
+                # Missing fixture never suppresses the ordinary native workload.
             _prepare_keychain(cleanup, env, scratch, deadline, keychain_row, section['keychain_fixture'])
             captures = {}
             native = section['native_tests']
@@ -875,5 +884,7 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
             raise RuntimeError('live-switch qualification failed; retain separate capture evidence')
         if section['qualification']['status'] != 'PASS':
             raise RuntimeError('app-scheme qualification failed; retain partial event evidence')
+        if 'error' in section['attachment_volumes']:
+            raise RuntimeError('attachment volume fixture failed; retain cleanup receipt')
         if section['native_tests']['status'] != 'PASS':
             raise RuntimeError('full native test workload failed or evidence incomplete')

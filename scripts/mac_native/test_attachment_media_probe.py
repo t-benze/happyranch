@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
+import plistlib
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from scripts.mac_native.attachment_media_probe import assess, fixtures, run
+from scripts.mac_native.attachment_media_probe import assess, fixtures, run, memory_tree, finish_memory
+from scripts.mac_native import attachment_volume_probe
 
 
 def evidence() -> tuple[list[dict], list[dict]]:
@@ -17,13 +20,18 @@ def evidence() -> tuple[list[dict], list[dict]]:
         events.append({'event': 'case', 'phase': codec + ':control', 'status': 'PASS'})
     for phase in ('wav:short', 'mp3:short', 'h264-aac:short', 'wav:large-a.wav', 'wav:large-b.wav'):
         total = 160 * 1024 * 1024
-        events.extend([{'event': 'slice', 'phase': phase, 'offset': 0, 'end': 65535, 'total': total},
-                       {'event': 'slice', 'phase': phase, 'offset': 65536, 'end': 131071, 'total': total},
-                       {'event': 'intent', 'phase': phase, 'step': 'seek90'},
-                       {'event': 'slice', 'phase': phase, 'offset': int(total * .9), 'end': int(total * .9) + 65535, 'total': total},
-                       {'event': 'case', 'phase': phase, 'status': 'PASS', 'play': True, 'seek': .9, 'paused': True}])
+        def piece(offset: int, seek: int = 0) -> list[dict]:
+            fields = dict(phase=phase, offset=offset, end=offset + 65535, total=total, seek=seek)
+            return [dict(fields, event='request', requestedEnd=offset + 65535),
+                    dict(fields, event='slice'), dict(fields, event='served', bytes=65536)]
+        events += piece(0) + piece(65536)
+        for number, step, target in ((1, 'seek90', .9), (2, 'rapidPausedSeek', .8)):
+            events += [dict(event='intent', phase=phase, seek=number, step=step, target=target)]
+            events += piece(int(total * target), number)
+            events += [dict(event='reached', phase=phase, seek=number, paused=True)]
+        events += [dict(event='case', phase=phase, status='PASS', play=True, seek=.9, paused=True)]
     events += [{'event': 'stalled'}, {'event': 'stop'}, {'event': 'abandoned', 'pending': 0}, {'event': 'complete'}]
-    samples = [dict(phase=phase, observed=True, rss_kib=200000, webkit_children=2)
+    samples = [dict(phase=phase, observed=True, rss_kib=200000, webkit_children=3, webkit_roles=['WebContent', 'GPU', 'Networking'])
                for phase in ('wav:large-a.wav', 'wav:large-b.wav') for _ in range(2)]
     return events, samples
 
@@ -57,7 +65,9 @@ class AttachmentMediaReceiptTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 result = assess(changed, memory, None if fault == 'timeout' else 0)
                 self.assertNotEqual(result['status'], 'PASS')
-                self.assertEqual(result['decision'], 'AVPlayer with AVAssetResourceLoaderDelegate')
+                self.assertEqual(result['decision'], 'AVPlayer with AVAssetResourceLoaderDelegate' if result['status'] == 'FAIL' else 'undecided')
+                if result['status'] == 'INCONCLUSIVE':
+                    self.assertTrue(result['missing_facts'])
 
     def test_failed_codec_control_is_inconclusive_about_slices(self) -> None:
         events, samples = evidence()
@@ -69,6 +79,74 @@ class AttachmentMediaReceiptTests(unittest.TestCase):
             if row.get('phase') == 'wav:control':
                 row['status'] = 'PASS'
         self.assertEqual(assess(events, samples, 0)['status'], 'FAIL')
+
+    def test_sequential_scan_to_90_percent_is_a_qualified_negative(self) -> None:
+        events, samples = evidence()
+        phase = 'wav:large-b.wav'
+        start = next(i for i, row in enumerate(events) if row.get('phase') == phase and row.get('event') == 'intent')
+        end = next(i for i in range(start + 1, len(events)) if events[i].get('event') == 'reached')
+        total = 160 * 1024 * 1024
+        scan = []
+        for offset in range(131072, int(total * .9) + 1, 2 * 1024 * 1024):
+            fields = dict(phase=phase, offset=offset, end=min(offset + 2 * 1024 * 1024 - 1, total - 1), total=total, seek=1)
+            scan += [dict(fields, event='request', requestedEnd=fields['end']), dict(fields, event='slice'),
+                     dict(fields, event='served', bytes=fields['end'] - offset + 1)]
+        events[start + 1:end] = scan
+        result = assess(events, samples, 0)
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertEqual(result['decision'], 'AVPlayer with AVAssetResourceLoaderDelegate')
+        self.assertGreater(result['cases'][phase]['seeks'][0]['requested_bytes_before_target'], 8 * 1024 * 1024)
+
+    def test_buffered_small_mp3_proves_playback_without_false_negative(self) -> None:
+        events, samples = evidence()
+        phase = 'mp3:short'
+        events = [row for row in events if row.get('phase') != phase or row.get('event') not in ('request', 'slice', 'served')]
+        total = 3416064
+        pieces = []
+        for offset in range(0, total, 2 * 1024 * 1024):
+            fields = dict(phase=phase, offset=offset, end=min(offset + 2 * 1024 * 1024 - 1, total - 1), total=total, seek=0)
+            pieces += [dict(fields, event='request', requestedEnd=fields['end']), dict(fields, event='slice'),
+                       dict(fields, event='served', bytes=fields['end'] - offset + 1)]
+        at = next(i for i, row in enumerate(events) if row.get('phase') == phase)
+        events[at:at] = pieces
+        result = assess(events, samples, 0)
+        self.assertEqual(result['status'], 'PASS') # large WAVs independently prove uncached seeking
+        self.assertEqual(result['cases'][phase]['seeks'][0]['status'], 'INCONCLUSIVE')
+        self.assertTrue(result['cases'][phase]['play_seek_pause'])
+
+    def test_rapid_seek_cannot_supply_first_seek_evidence(self) -> None:
+        events, samples = evidence()
+        phase = 'wav:large-b.wav'
+        events = [row for row in events if not (row.get('phase') == phase and row.get('seek') == 1
+                  and row.get('event') in ('request', 'slice', 'served'))]
+        result = assess(events, samples, 0)
+        self.assertEqual(result['status'], 'INCONCLUSIVE')
+        self.assertEqual(result['decision'], 'undecided')
+        self.assertIn(phase + ':seek90 uncached seek', result['missing_facts'])
+
+    def test_xpc_attribution_requires_own_new_pids_and_verified_exit(self) -> None:
+        def process(pid: int, name: str, parent: int = 1) -> dict:
+            return dict(pid=pid, parent=parent, uid=os.getuid(), rss_kib=100, start='synthetic start', name=name)
+        rows = {10: process(10, 'probe'), 20: process(20, 'com.apple.WebKit.WebContent'),
+                21: process(21, 'com.apple.WebKit.GPU'), 22: process(22, 'com.apple.WebKit.Networking'),
+                23: process(23, 'com.apple.WebKit.WebContent')}
+        reported = dict(WebContent=20, GPU=21, Networking=22)
+        with patch('scripts.mac_native.attachment_media_probe.process_snapshot', return_value=rows):
+            sample = memory_tree(10, reported, {})
+            self.assertEqual([row['pid'] for row in sample['webkit_candidates']], [20, 21, 22])
+            self.assertEqual(sample['webkit_children'], 0, 'must wait for teardown cross-check')
+            finish_memory([sample], rows)
+            self.assertEqual(sample['webkit_children'], 0, 'surviving XPC is unqualified')
+            finish_memory([sample], {})
+            self.assertEqual(sample['rss_kib'], 400)
+            self.assertEqual(sample['webkit_children'], 3)
+            self.assertEqual(sample['webkit_roles'], ['WebContent', 'GPU', 'Networking'])
+            self.assertEqual(memory_tree(10, reported, rows)['webkit_candidates'], [], 'pre-existing PIDs never count')
+            self.assertEqual(memory_tree(10, {}, {})['webkit_candidates'], [], 'missing SPI is not observed')
+            self.assertEqual(memory_tree(10, reported, None)['webkit_candidates'], [], 'unknown baseline never qualifies')
+            # Raw candidates survive reassessment; an unrelated same-user XPC
+            # is never included just because it appeared during the run.
+            self.assertNotIn(23, [row['pid'] for row in sample['webkit_candidates']])
 
     def test_generated_fixtures_have_real_lengths_and_no_external_input(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -91,9 +169,10 @@ class AttachmentMediaReceiptTests(unittest.TestCase):
             (root / 'attachment-media.jsonl').write_text(json.dumps(rows[0]) + '\n')
             child = MagicMock()
             child.__enter__.return_value = child
-            child.poll.return_value = None
+            child.poll.side_effect = [None, 0, 0]
             child.pid = 12345
-            with patch('scripts.mac_native.attachment_media_probe.subprocess.Popen', return_value=child), patch(
+            child.returncode = 0
+            with patch('scripts.mac_native.attachment_media_probe.process_snapshot', return_value={}), patch('scripts.mac_native.attachment_media_probe.subprocess.Popen', return_value=child), patch(
                 'scripts.mac_native.attachment_media_probe.memory_tree', side_effect=OSError('synthetic sampling failure')
             ):
                 result = run(root / 'product', {}, root, root, time.monotonic() + 10)
@@ -101,3 +180,44 @@ class AttachmentMediaReceiptTests(unittest.TestCase):
             self.assertEqual(receipt['events'], rows)
             self.assertEqual(result['status'], 'INCONCLUSIVE')
             self.assertFalse(result['qualification']['complete'])
+
+
+class AttachmentVolumeFixtureTests(unittest.TestCase):
+    def test_owned_images_detach_after_success_attach_failure_and_workload_failure(self) -> None:
+        for fault in ('none', 'attach', 'workload', 'detach'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                image = root / 'attachment-full-volume/disk.dmg'
+                attached = False
+                calls = []
+                def hdiutil(arguments: list[str]) -> bytes:
+                    nonlocal attached
+                    calls.append(arguments[0])
+                    if arguments[0] == 'create':
+                        image.write_bytes(b'synthetic image')
+                    elif arguments[0] == 'attach':
+                        attached = True
+                        if fault == 'attach':
+                            raise RuntimeError('synthetic partial attach')
+                    elif arguments[0] == 'info':
+                        return plistlib.dumps({'images': [{'image-path': str(image), 'system-entities': [{'dev-entry': '/dev/disk999'}]}] if attached else []})
+                    elif arguments[0] == 'detach':
+                        if fault == 'detach':
+                            raise RuntimeError('synthetic detach refused')
+                        attached = False
+                    return b''
+                receipt = {}
+                with patch.object(attachment_volume_probe, '_hdiutil', side_effect=hdiutil), patch.object(
+                    attachment_volume_probe.os.path, 'ismount', side_effect=lambda _: attached
+                ):
+                    try:
+                        with attachment_volume_probe.volume(root, 'attachment-full-volume', 'HFS+', '32m', receipt):
+                            if fault == 'workload':
+                                raise RuntimeError('synthetic native failure')
+                    except RuntimeError:
+                        self.assertNotEqual(fault, 'none')
+                self.assertIn('detach', calls)
+                self.assertEqual(image.exists(), fault == 'detach')
+                self.assertEqual(attached, fault == 'detach')
+                self.assertEqual(receipt['cleanup'], 'uncertain; image and scratch preserved' if fault == 'detach' else 'detached and image deleted')
+                self.assertEqual((root / 'attachment-cleanup-uncertain').exists(), fault == 'detach')

@@ -1172,14 +1172,39 @@ No job configuration, trigger, signing, dependency or execution grant changes.
 The receipt covers WAV, MP3 and system-generated H.264/AAC MP4 with independent
 file-URL controls; short 206 continuation, play, direct 90% seek, rapid paused
 seeks, stalled/abandoned loads; 16/160 MiB process-tree RSS including observed
-WebKit descendants; and a cheap AVAsset custom-scheme resource-loader request.
+WebContent/GPU/Networking XPC PIDs; and a cheap AVAsset resource-loader request.
+Each seek is acknowledged before it starts and has separate ordered request,
+capped-response, served-byte and reached events. Raw requested bounds and bytes
+before target delivery are retained. A prefix scan exceeding 8 MiB fails the
+uncached seek; a buffered/small/unobserved seek is inconclusive. The short codec
+cases can prove playback, while both large WAVs must prove uncached seeks.
+
+PID attribution uses checked, compile-gated `pid_t` SPI getters from the probe's
+own view/data store, as in WebKit MiniBrowser, plus exact same-user/new/lifetime
+process cross-checks. It includes GPU decoding. Missing getters or surviving/
+unattributed processes give not observed; no private KVC exception can crash the
+probe. Baseline, candidate PIDs/start identities, teardown snapshot and every
+ordered event remain in the receipt for reassessment. Shipping builds contain
+none of this private code.
 Only complete positive codec/control/seek/pause/bound/memory/abandonment evidence
 selects the bounded scheme. A qualified negative is FAIL; absent controls or
-unattributed WebKit XPC memory is INCONCLUSIVE. Both choose the named AVPlayer
-fallback for P3-B implementation/qualification, never an assumed working player.
+unattributed WebKit XPC memory is INCONCLUSIVE. INCONCLUSIVE leaves the choice undecided and lists missing facts. Only a
+qualified negative chooses AVPlayer for P3-B implementation/qualification.
 Full rules, buffer accounting, Mac-specific replacement consent and the proposed
 three-run plan are in [the Mac README](../../../app/mac/README.md#p3-a-first-short-206-media-qualification).
 
 No Mac/Jenkins/GitHub macOS run was authorized or submitted in TASK-20607.
 Native compilation, tests, fixture decoding, process-tree plateau and real Save
 are NOT RUN. Portable receipt tests do not qualify any of them.
+
+The native workload also creates two small job-owned images with system
+`/usr/bin/hdiutil`: 32 MiB HFS+ for a 64 MiB Save that must fail with `diskFull`
+(or truthful uncertainty), and 64 MiB FAT32 for `filesystemUnsupported` before
+GET. Both preserve an existing sentinel and require no owned partial/overwrite.
+Images and mountpoints live only under suite scratch; attach uses `-nobrowse
+-noautoopen -mountpoint` with no sudo/install/Finder. Both test libraries receive
+the fixture paths. Fixture setup failure is recorded and cannot suppress the
+ordinary native workload. Cleanup reconciles partial attach by exact image path,
+detaches only owned devices, verifies absence then deletes the image even after
+workload failure. Failed detach fails cleanup and preserves scratch rather than
+recursing through a mount. These cases and all macOS behavior remain NOT RUN.

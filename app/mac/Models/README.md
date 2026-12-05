@@ -25,3 +25,17 @@ From this directory, using that verified jar in task scratch:
 ```sh
 /usr/bin/java -XX:+UseParallelGC -Xmx512m -Djava.io.tmpdir="$TASK_TMP" -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states" -config AttachmentSave.cfg AttachmentSave
 ```
+
+## Round 2 bridge identity model (TASK-20616)
+
+`AttachmentBridge.tla` bounds three operations, two request IDs and two documents.
+It explores cancel/target retirement, document retirement, publication and late
+completion with ID reuse across documents. It checks one live operation, a
+findable active operation, per-document ID uniqueness and retention of a
+publishing winner. Target retirement never clears the document ID set.
+It abstracts native decisions/file/network work; it does not prove their runtime.
+Use the same pinned command with `AttachmentBridge.cfg AttachmentBridge`.
+
+Pinned TLC 2.19, one worker/fp 0/seed 1/512 MiB: exit 0, all four
+invariants checked, 2678 generated / 1292 distinct states, depth 10.
+Receipt: dev_agent `output/TASK-20616/tlc-bridge.txt`. Logical model only.

@@ -217,12 +217,20 @@ public final class LocalAppAPITransport: AppAPITransport, @unchecked Sendable {
         return PinnedAttachmentTransport { [self] target, headers, empty, admission in
             let transfer = AppAPITransfer(attachment: true, admission: admission)
             guard admission(), let captured else { transfer.finish(AttachmentFailure.ownerChanged); return transfer }
-            do {
-                guard try credential.credential() == captured else { throw AttachmentFailure.targetChanged }
-                guard admission() else { transfer.cancel(); return transfer }
-                return AttachmentLocalHTTP.request(port: port, target: target, headers: headers, token: captured, empty: empty, admission: admission)
-            } catch let failure as AttachmentFailure { transfer.finish(failure); return transfer }
-            catch { transfer.finish(AttachmentFailure.authenticationRequired); return transfer }
+            // Return custody before touching the token file. A blocked lookup
+            // owns no reader slot or Save worker after cancellation/timeout.
+            DispatchQueue.global(qos: .utility).async { [self] in
+                guard !transfer.isCancelled, admission() else { transfer.cancel(); return }
+                do {
+                    let token = try credential.credential()
+                    guard !transfer.isCancelled, admission() else { transfer.cancel(); return }
+                    guard token == captured else { throw AttachmentFailure.targetChanged }
+                    _ = AttachmentLocalHTTP.request(port: port, target: target, headers: headers, token: captured,
+                        empty: empty, admission: admission, transfer: transfer)
+                } catch let failure as AttachmentFailure { transfer.finish(failure) }
+                catch { transfer.finish(AttachmentFailure.authenticationRequired) }
+            }
+            return transfer
         }
     }
     public func attachmentRequest(target: String, headers: [String: String], empty: Bool, admission: @escaping @Sendable () -> Bool) -> AppAPITransfer {

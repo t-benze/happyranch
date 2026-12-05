@@ -129,14 +129,19 @@ final class AttachmentSaveBridge {
     private var seen: Set<String> = []
     var makeUI: (NSWindow?) -> any AttachmentSaveUI = { AttachmentSavePanel(window: $0) }
     func retire(_ reason: AttachmentFailure) {
-        let operation = active; active = nil; seen.removeAll()
-        operation?.1.cancel(reason) // Native wake happens before optional dismissal.
-        operation?.2.dismiss()
+        if reason == .documentChanged || reason == .appClosed { seen.removeAll() }
+        guard let operation = active else { return }
+        operation.1.cancel(reason) // Native wake happens before optional dismissal.
+        // cancel() and beginPublish() arbitrate under the state's lock. A
+        // publishing winner retains the bridge until its disk reconciliation.
+        if operation.1.reason != nil { active = nil }
+        operation.2.dismiss()
     }
     func cancel(_ id: String) {
         guard let operation = active, operation.0 == id else { return }
-        if operation.1.phase != .publishing { active = nil }
-        operation.1.cancel(); operation.2.dismiss()
+        operation.1.cancel()
+        if operation.1.reason != nil { active = nil }
+        operation.2.dismiss()
     }
     func start(_ request: AttachmentSaveRequest, transport: any AppAPITransport, window: NSWindow?, chinese: Bool,
                current: @escaping @MainActor @Sendable () -> Bool,
@@ -206,7 +211,7 @@ final class AttachmentSaveBridge {
                 "code": failure.map { $0.rawValue as Any } ?? NSNull(), "bytes": count,
                 "total": reader.identity.map { $0.total as Any } ?? NSNull()])
             Task { @MainActor in
-                if let self, self.active?.0 == request.id { self.active = nil; ui.dismiss() }
+                if let self, self.active?.1 === state { self.active = nil; ui.dismiss() }
                 if current(), state.reason != .appClosed { reply(result, nil) }
             }
         }

@@ -5,9 +5,8 @@ import Network
 /// hides bytes after Content-Length, so it cannot certify this wire contract.
 /// Ordinary local API traffic keeps its existing URLSession path.
 enum AttachmentLocalHTTP {
-    static func request(port: UInt16, target: String, headers: [String: String], token: String, empty: Bool, admission: @escaping @Sendable () -> Bool) -> AppAPITransfer {
-        let transfer = AppAPITransfer(attachment: true, admission: admission)
-        guard admission() else { transfer.cancel(); return transfer }
+    static func request(port: UInt16, target: String, headers: [String: String], token: String, empty: Bool, admission: @escaping @Sendable () -> Bool, transfer: AppAPITransfer) -> AppAPITransfer {
+        guard !transfer.isCancelled, admission() else { transfer.cancel(); return transfer }
         let path = String(target.split(separator: "?", maxSplits: 1)[0])
         guard AttachmentPolicy.privatePath(path), target == path + "?agent=founder" else {
             transfer.finish(AppAPIError.notSent); return transfer
@@ -33,6 +32,7 @@ enum AttachmentLocalHTTP {
             default: break
             }
         }
+        guard !transfer.isCancelled, admission() else { transfer.cancel(); return transfer }
         connection.start(queue: DispatchQueue(label: "com.happyranch.attachment-local"))
         return transfer
     }

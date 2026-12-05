@@ -33,79 +33,155 @@ def fixtures(root: Path) -> None:
             stream.write(frame)
 
 
-def memory_tree(pid: int) -> dict[str, Any]:
-    result = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid=,rss=,comm='], capture_output=True, timeout=2, check=False)
+def process_snapshot() -> dict[int, dict[str, Any]]:
+    result = subprocess.run(['/bin/ps', '-axo', 'pid=,ppid=,uid=,rss=,lstart=,comm='], capture_output=True, timeout=2, check=False)
     if result.returncode or len(result.stdout) > 2 * 1024 * 1024:
-        return {'observed': False}
+        raise OSError('process snapshot unavailable')
     rows = {}
     for line in result.stdout.decode(errors='replace').splitlines():
-        fields = line.strip().split(None, 3)
-        if len(fields) == 4 and all(item.isdigit() for item in fields[:3]):
-            child, parent, rss = map(int, fields[:3])
-            rows[child] = (parent, rss, 'WebKit' in fields[3])
+        fields = line.strip().split(None, 9)
+        if len(fields) == 10 and all(item.isdigit() for item in fields[:4]):
+            pid, parent, uid, rss = map(int, fields[:4])
+            rows[pid] = dict(pid=pid, parent=parent, uid=uid, rss_kib=rss,
+                             start=' '.join(fields[4:9]), name=Path(fields[9]).name)
+    return rows
+
+
+def memory_tree(pid: int, reported: dict[str, int], baseline: dict[int, dict[str, Any]] | None) -> dict[str, Any]:
+    rows = process_snapshot()
     members = {pid}
     for _ in range(32):
-        added = {child for child, (parent, _, _) in rows.items() if parent in members}
+        added = {child for child, row in rows.items() if row['parent'] in members and row['uid'] == os.getuid()}
         if added <= members:
             break
         members |= added
-    return {'observed': pid in rows, 'rss_kib': sum(rows[child][1] for child in members if child in rows),
-            'processes': len(members), 'webkit_children': sum(rows[child][2] for child in members if child in rows)}
+    # Do not count an arbitrary same-user WebKit process, even as a descendant.
+    base = [rows[child] for child in members if child in rows and not rows[child]['name'].startswith('com.apple.WebKit.')]
+    candidates = []
+    for role in ('WebContent', 'GPU', 'Networking'):
+        child = reported.get(role)
+        row = rows.get(child, {})
+        if row.get('uid') == os.getuid() and row.get('name') == 'com.apple.WebKit.' + role and baseline is not None and child not in baseline:
+            candidates.append(dict(row, role=role))
+    return dict(observed=pid in rows, base_rss_kib=sum(row['rss_kib'] for row in base),
+                rss_kib=sum(row['rss_kib'] for row in base), processes=len(base),
+                webkit_candidates=candidates, webkit_children=0, webkit_roles=[])
+
+
+def finish_memory(samples: list[dict[str, Any]], after: dict[int, dict[str, Any]] | None) -> None:
+    for sample in samples:
+        # Only exact own reported identities, new since launch AND gone after
+        # exit, contribute. Surviving/reused/unknown processes stay raw evidence.
+        good = [row for row in sample.get('webkit_candidates', []) if after is not None
+                and (row['pid'] not in after or after[row['pid']]['start'] != row['start'])]
+        sample.update(rss_kib=sample.get('base_rss_kib', 0) + sum(row['rss_kib'] for row in good),
+                      webkit_children=len(good), webkit_roles=[row['role'] for row in good])
+
+
+def seek_observations(rows: list[dict[str, Any]], total: int) -> list[dict[str, Any]]:
+    observations = []
+    for index, marker in enumerate(rows):
+        if marker.get('event') != 'intent':
+            continue
+        number, target = marker.get('seek'), marker.get('target', 0) * total
+        stop = next((i for i in range(index + 1, len(rows))
+                     if rows[i].get('event') in ('intent', 'case', 'reached')), len(rows))
+        window = rows[index + 1:stop]
+        reached = stop < len(rows) and rows[stop].get('event') == 'reached' and rows[stop].get('seek') == number
+        cached = any(row.get('event') == 'served' and row['offset'] <= target <= row['end'] for row in rows[:index])
+        requested = served = raw_requested = 0
+        hit = False
+        for row in window:
+            if row.get('event') == 'request':
+                requested += row['end'] - row['offset'] + 1
+                raw_requested += row.get('requestedEnd', row['end']) - row['offset'] + 1
+            if row.get('event') == 'served':
+                served += row['bytes']
+                # WAV fixture byte/time offsets are linear. Allow 5% for decoder
+                # alignment, but count ALL work before this target delivery.
+                if row.get('seek') == number and row['offset'] >= target - total * .05:
+                    hit = True
+                    break
+        over_budget = requested > 8 * 1024 * 1024 or served > 8 * 1024 * 1024
+        observed = total > 8 * 1024 * 1024 and not cached and requested > 0
+        status = 'FAIL' if observed and over_budget else 'PASS' if observed and reached and hit else 'INCONCLUSIVE'
+        observations.append(dict(step=marker.get('step'), seek=number, target=target, cached=cached, reached=reached,
+            requested_bytes_before_target=requested, served_bytes_before_target=served,
+            raw_requested_bytes_before_target=raw_requested, status=status))
+    return observations
 
 
 def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: int | None) -> dict[str, Any]:
-    """Negative engine evidence chooses fallback; missing evidence is inconclusive.
-
-    A codec/control failure cannot establish failure of short 206. Bounded scheme
-    requires positive controls, continuation, direct seek, pause, abandonment AND
-    memory evidence. AVPlayer remains an unqualified P3-B implementation choice.
-    """
+    """Only observed codec-qualified negatives choose fallback; gaps stay undecided."""
     complete = code == 0 and any(row.get('event') == 'complete' for row in events)
     cases = {row['phase']: row for row in events if row.get('event') == 'case'}
     controls = {codec: cases.get(codec + ':control', {}).get('status') == 'PASS' for codec in ('wav', 'mp3', 'h264-aac')}
-    outcomes = {}
+    outcomes, missing = {}, []
+    negatives = []
     for phase in ('wav:short', 'mp3:short', 'h264-aac:short', 'wav:large-a.wav', 'wav:large-b.wav'):
         rows = [row for row in events if row.get('phase') == phase]
         slices = [row for row in rows if row.get('event') == 'slice']
-        markers = [index for index, row in enumerate(rows) if row.get('event') == 'intent' and row.get('step') == 'seek90']
-        before = rows[:markers[0]] if markers else rows
-        after = rows[markers[0]:] if markers else []
+        first = next((i for i, row in enumerate(rows) if row.get('event') == 'intent'), len(rows))
         total = slices[0]['total'] if slices else 0
-        initial = sum(row['end'] - row['offset'] + 1 for row in before if row.get('event') == 'slice')
-        direct = total <= 2 * 1024 * 1024 or any(row.get('event') == 'slice' and row['offset'] >= total * .85 for row in after)
-        continuation = any(row['offset'] >= 65536 for row in before if row.get('event') == 'slice')
+        initial = sum(row['bytes'] for row in rows[:first] if row.get('event') == 'served')
+        continuation = any(row['offset'] >= 65536 and any(part.get('event') == 'slice' and part.get('offset') == row['offset'] and part.get('end') == row['end'] for part in rows[:first]) for row in rows[:first] if row.get('event') == 'served')
+        seeks = seek_observations(rows, total)
         case = cases.get(phase, {})
-        outcomes[phase] = {'play_seek_pause': case.get('status') == 'PASS' and case.get('play') is True
-                          and case.get('seek', 0) >= .89 and case.get('paused') is True,
-                          'initial_bytes': initial, 'direct_seek': direct, 'continuation': continuation,
-                          'slices_bounded': bool(slices) and all(0 < row['end'] - row['offset'] + 1 <= 2 * 1024 * 1024 for row in slices)}
+        playback = case.get('status') == 'PASS' and case.get('play') is True and case.get('seek', 0) >= .89 and case.get('paused') is True
+        bounded = bool(slices) and all(0 < row['end'] - row['offset'] + 1 <= 2 * 1024 * 1024 for row in slices)
+        large = phase.startswith('wav:large')
+        direct = len(seeks) == 2 and all(row['status'] == 'PASS' for row in seeks)
+        outcomes[phase] = dict(play_seek_pause=playback, initial_bytes=initial, direct_seek=direct,
+                               continuation=continuation, slices_bounded=bounded, seeks=seeks)
+        if not playback:
+            if case.get('status') in ('PASS', 'FAIL') and controls[phase.split(':')[0]]:
+                negatives.append(phase + ':play/seek/pause')
+            else:
+                missing.append(phase + ':play/seek/pause')
+        if not slices:
+            missing.append(phase + ':slice observations')
+        elif controls[phase.split(':')[0]] and (not bounded or initial > 8 * 1024 * 1024 or large and not continuation):
+            negatives.append(phase + ':slice/initial/continuation bound')
+        if large:
+            for step in ('seek90', 'rapidPausedSeek'):
+                observation = next((row for row in seeks if row['step'] == step), {})
+                if observation.get('status') == 'FAIL' and controls['wav']:
+                    negatives.append(phase + ':' + step + ' scanned prefix')
+                elif observation.get('status') != 'PASS':
+                    missing.append(phase + ':' + step + ' uncached seek')
     abandoned = any(row.get('event') == 'stalled' for row in events) and any(row.get('event') == 'stop' for row in events)
     abandoned &= any(row.get('event') == 'abandoned' and row.get('pending') == 0 for row in events)
+    if not abandoned:
+        if complete and controls['wav'] and any(row.get('event') == 'abandoned' for row in events):
+            negatives.append('abandonment')
+        else:
+            missing.append('abandonment')
     memory = {}
     for phase in ('wav:large-a.wav', 'wav:large-b.wav'):
         group = [row for row in samples if row.get('phase') == phase and row.get('observed')]
         values = [row['rss_kib'] for row in group]
-        memory[phase] = {'samples': len(values), 'peak_kib': max(values, default=0),
-                         'webkit_observed': any(row['webkit_children'] > 0 for row in group)}
+        attributed = [row for row in group if row.get('webkit_children', 0) > 0
+                      and set(row.get('webkit_roles', [])) >= {'WebContent', 'GPU', 'Networking'}]
+        memory[phase] = dict(samples=len(values), peak_kib=max(values, default=0), webkit_observed=len(attributed) >= 2)
     a, b = memory.values()
     measured = all(row['samples'] >= 2 and row['webkit_observed'] for row in (a, b))
     plateau = measured and b['peak_kib'] <= a['peak_kib'] + 32 * 1024
     memory.update(plateau=plateau, delta_limit_kib=32 * 1024,
-                  limitation='PPID descendants only; XPC WebKit outside this tree makes memory inconclusive, never PASS')
-    scheme = complete and all(controls.values()) and abandoned and plateau
-    scheme &= all(row['play_seek_pause'] and row['direct_seek'] and row['slices_bounded'] and row['initial_bytes'] <= 8 * 1024 * 1024
-                  for row in outcomes.values())
-    scheme &= all(outcomes[phase]['continuation'] for phase in ('wav:large-a.wav', 'wav:large-b.wav'))
-    qualified_negative = complete and any(controls[phase.split(':')[0]] and (
-        not row['play_seek_pause'] or not row['direct_seek'] or not row['slices_bounded']
-        or row['initial_bytes'] > 8 * 1024 * 1024
-        or phase.startswith('wav:large') and not row['continuation']) for phase, row in outcomes.items())
-    qualified_negative |= complete and controls['wav'] and (measured and not plateau or not abandoned)
-    return {'status': 'PASS' if scheme else 'FAIL' if qualified_negative else 'INCONCLUSIVE',
-            'decision': 'bounded scheme' if scheme else 'AVPlayer with AVAssetResourceLoaderDelegate',
-            'decision_limit': 'Only positive complete evidence selects scheme. Fallback implementation and qualification belong to P3-B.',
-            'complete': complete, 'controls': controls, 'cases': outcomes, 'abandoned': abandoned, 'memory': memory,
-            'av_loader': [row for row in events if row.get('event') == 'av_loader']}
+                  limitation='Own reported PIDs only; same-user/new/lifetime cross-check required, including GPU and Networking.')
+    if not measured:
+        missing.append('attributed WebContent/GPU/Networking memory at both sizes')
+    elif not plateau and controls['wav']:
+        negatives.append('measured memory growth')
+    missing += [codec + ':codec control' for codec, good in controls.items() if not good]
+    if not complete:
+        missing.append('successful child completion')
+    qualified_negative = complete and bool(negatives)
+    scheme = complete and not missing and not negatives
+    return dict(status='PASS' if scheme else 'FAIL' if qualified_negative else 'INCONCLUSIVE',
+        decision='bounded scheme' if scheme else 'AVPlayer with AVAssetResourceLoaderDelegate' if qualified_negative else 'undecided',
+        decision_limit='Only a qualified negative selects AVPlayer; P3-B must implement and qualify the selected player.',
+        missing_facts=missing, qualified_negatives=negatives, complete=complete, controls=controls, cases=outcomes,
+        abandoned=abandoned, memory=memory, av_loader=[row for row in events if row.get('event') == 'av_loader'])
 
 
 def run(binary: Path, env: dict[str, str], scratch: Path, artifact_dir: Path, deadline: float) -> dict[str, Any]:
@@ -121,14 +197,25 @@ def run(binary: Path, env: dict[str, str], scratch: Path, artifact_dir: Path, de
     fixtures(root)
     event_path = scratch / 'attachment-media.jsonl'
     end = min(deadline, time.monotonic() + 180)
+    baseline: dict[int, dict[str, Any]] | None = None
     try:
+        try:
+            baseline = process_snapshot()
+            section['webkit_baseline'] = [row for row in baseline.values() if row['uid'] == os.getuid() and row['name'].startswith('com.apple.WebKit.')]
+        except (OSError, subprocess.SubprocessError):
+            section['memory_baseline_error'] = 'pre-launch snapshot unavailable'
         with subprocess.Popen([str(binary), '--qualify-attachment-media', str(root), str(event_path)], env=env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True) as child:
             while child.poll() is None and time.monotonic() < end:
-                if event_path.is_file() and event_path.stat().st_size <= 512 * 1024:
+                if event_path.is_file() and event_path.stat().st_size <= 4 * 1024 * 1024:
                     section['events'] = [json.loads(line) for line in event_path.read_text().splitlines() if line.endswith('}')]
                 phase = next((row['phase'] for row in reversed(section['events']) if row.get('event') == 'phase'), 'startup')
-                section['samples'].append(dict(time=time.monotonic(), phase=phase, **memory_tree(child.pid)))
+                reported = next((row.get('pids', {}) for row in reversed(section['events']) if row.get('event') == 'processes'), {})
+                try:
+                    measurement = memory_tree(child.pid, reported, baseline)
+                except (OSError, subprocess.SubprocessError):
+                    measurement = {'observed': False}
+                section['samples'].append(dict(time=time.monotonic(), phase=phase, **measurement))
                 persist()
                 time.sleep(.1)
             if child.poll() is None:
@@ -144,8 +231,21 @@ def run(binary: Path, env: dict[str, str], scratch: Path, artifact_dir: Path, de
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         section['error'] = type(error).__name__
     finally:
-        if event_path.is_file() and event_path.stat().st_size <= 512 * 1024:
+        if event_path.is_file() and event_path.stat().st_size <= 4 * 1024 * 1024:
             section['events'] = [json.loads(line) for line in event_path.read_text().splitlines() if line.endswith('}')]
+        after = None
+        try:
+            # XPC teardown can trail the probe by a small bounded interval.
+            for _ in range(20):
+                after = process_snapshot()
+                candidates = [row for sample in section['samples'] for row in sample.get('webkit_candidates', [])]
+                if not any(row['pid'] in after and after[row['pid']]['start'] == row['start'] for row in candidates):
+                    break
+                time.sleep(.1)
+            section['webkit_after'] = [row for row in after.values() if row['uid'] == os.getuid() and row['name'].startswith('com.apple.WebKit.')]
+        except (OSError, subprocess.SubprocessError):
+            section['memory_crosscheck_error'] = 'post-exit snapshot unavailable'
+        finish_memory(section['samples'], after)
         section['qualification'] = assess(section['events'], section['samples'], section['exit_code'])
         section['status'] = section['qualification']['status']
         persist()  # Independent file survives later XCTest, web build, or suite timeout.

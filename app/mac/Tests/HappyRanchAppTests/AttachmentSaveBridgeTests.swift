@@ -9,6 +9,7 @@ import HappyRanchSupervisor
 private final class AttachmentFakePanel: AttachmentSaveUI {
     var destination: URL?
     var chooseCount = 0
+    var dismissCount = 0
     var consent = true
     var hold = false
     var holdQuestion = false
@@ -23,7 +24,7 @@ private final class AttachmentFakePanel: AttachmentSaveUI {
         questionCount += 1
         if !holdQuestion { let accepted = consent; afterQuestion?(); reply(accepted) }
     }
-    func dismiss() { chooseReply = nil }
+    func dismiss() { dismissCount += 1; chooseReply = nil }
 }
 
 private final class AttachmentGeneratedTransport: AppAPITransport, @unchecked Sendable {
@@ -132,6 +133,79 @@ final class AttachmentSaveBridgeTests: XCTestCase {
             XCTAssertEqual(object["result"] as? String, "cancelled")
         }
         XCTAssertEqual(transport.count, 0)
+    }
+
+    @MainActor
+    func testRetiredCompletionCannotClearOrDismissNewSaveAndIDsBelongToDocument() async throws {
+        for reason in [AttachmentFailure.targetChanged, .connectionLost, .documentChanged] {
+            let bridge = AttachmentSaveBridge(), oldUI = AttachmentFakePanel(), newUI = AttachmentFakePanel()
+            oldUI.hold = true; newUI.hold = true
+            bridge.makeUI = { _ in oldUI }
+            let source = AttachmentGeneratedTransport(total: 0), first = try request(size: 0)
+            let oldDone = AttachmentDecision<String>(), newDone = AttachmentDecision<String>()
+            try bridge.start(first, transport: source, window: nil, chinese: false, current: { true }, progress: { _ in },
+                reply: { value, _ in oldDone.settle(.success(value as? String ?? "")) })
+            bridge.retire(reason)
+            let second: AttachmentSaveRequest
+            if reason == .documentChanged { second = first }
+            else {
+                XCTAssertThrowsError(try bridge.start(first, transport: source, window: nil, chinese: false,
+                    current: { true }, progress: { _ in }, reply: { _, _ in })) {
+                    XCTAssertEqual($0 as? AttachmentFailure, .invalidRequest)
+                }
+                second = try request(size: 0)
+            }
+            bridge.makeUI = { _ in newUI }
+            // No await before replacement admission: old completion is still
+            // queued, then drains while the replacement is active.
+            try bridge.start(second, transport: source, window: nil, chinese: false, current: { true }, progress: { _ in },
+                reply: { value, _ in newDone.settle(.success(value as? String ?? "")) })
+            let old = try await oldDone.wait()
+            XCTAssertTrue(old.contains(reason.rawValue))
+            XCTAssertEqual(newUI.dismissCount, 0)
+            bridge.cancel(second.id)
+            let result = try await newDone.wait()
+            XCTAssertTrue(result.contains("cancelled"))
+            XCTAssertEqual(newUI.dismissCount, 1)
+            XCTAssertEqual(source.count, 0)
+        }
+    }
+
+    @MainActor
+    func testSuiteOwnedFullAndUnsupportedVolumesNeverSaveOrOverwrite() async throws {
+        for (key, expected, total) in [("HAPPYRANCH_ATTACHMENT_FULL_VOLUME", AttachmentFailure.diskFull, 64 * 1024 * 1024),
+                                      ("HAPPYRANCH_ATTACHMENT_UNSUPPORTED_VOLUME", .filesystemUnsupported, 1)] {
+            guard let path = ProcessInfo.processInfo.environment[key] else {
+                throw XCTSkip("Requires suite-owned hdiutil fixture: " + key)
+            }
+            let root = URL(fileURLWithPath: path), destination = root.appendingPathComponent("existing.txt")
+            let original = Data("synthetic existing file".utf8)
+            try original.write(to: destination, options: .withoutOverwriting)
+            let before = Set(try FileManager.default.contentsOfDirectory(atPath: path))
+            let identity = try AttachmentDestination(url: destination).consent
+            let bridge = AttachmentSaveBridge(), panel = AttachmentFakePanel(), done = AttachmentDecision<String>()
+            panel.destination = destination; bridge.makeUI = { _ in panel }
+            let source = AttachmentGeneratedTransport(total: total)
+            try bridge.start(request(size: total), transport: source, window: nil, chinese: false, current: { true }, progress: { _ in },
+                reply: { value, _ in done.settle(.success(value as? String ?? "")) })
+            let result = try await done.wait()
+            let object = try JSONSerialization.jsonObject(with: Data(result.utf8)) as! [String: Any]
+            XCTAssertEqual(object["result"] as? String, "failed")
+            let code = object["code"] as? String
+            if expected == .diskFull {
+                XCTAssertTrue(["diskFull", "saveUncertain", "cleanupUncertain"].contains(code ?? ""), result)
+                XCTAssertGreaterThan(source.count, 0, "Must reach the write, not fail preflight")
+            } else {
+                XCTAssertEqual(code, expected.rawValue)
+                XCTAssertEqual(source.count, 0, "Unsupported filesystem must fail before GET")
+            }
+            XCTAssertEqual(try Data(contentsOf: destination), original)
+            XCTAssertEqual(try AttachmentDestination(url: destination).consent, identity)
+            let after = Set(try FileManager.default.contentsOfDirectory(atPath: path))
+            XCTAssertFalse(after.contains { $0.hasPrefix(".happyranch-save-") }, "Our own partial must be gone")
+            XCTAssertTrue(before.isSubset(of: after), "Existing entries must remain untouched")
+            try FileManager.default.removeItem(at: destination) // own fixture, second test library reuses volume
+        }
     }
 
     @MainActor

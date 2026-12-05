@@ -117,12 +117,12 @@ public final class AttachmentRangeReader: @unchecked Sendable {
             defer { slot.release() }
             var headers = empty ? [:] : ["Range": "bytes=\(offset)-\(offset + size - 1)"]
             if let identity { headers["If-Range"] = identity.etag }
-            let readDeadline = retryDeadline
+            let readDeadline = retryDeadline ?? (now() + 120)
             let transfer = transport.attachmentRequest(target: path + "?agent=founder", headers: headers, empty: empty) { [state] in
-                state.reason == nil && (readDeadline.map { ProcessInfo.processInfo.systemUptime < $0 } ?? true)
+                state.reason == nil && ProcessInfo.processInfo.systemUptime < readDeadline
             }
             state.install(transfer)
-            let seconds = max(0.001, retryDeadline.map { $0 - now() } ?? 120)
+            let seconds = max(0.001, readDeadline - now())
             let timeout = Task.detached { try? await Task.sleep(for: .seconds(seconds)); if !Task.isCancelled { transfer.cancel() } }
             var status = 0, fields: [String: String] = [:], slice: AttachmentSlice?, data = Data()
             do {
