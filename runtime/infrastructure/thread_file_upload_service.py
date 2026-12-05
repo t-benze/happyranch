@@ -514,9 +514,14 @@ class ThreadFileUploads:
     @_admitted
     def after_commit(self, operation_ids: Iterable[str]) -> None:
         """Idempotent stored-row bookkeeping after COMMIT, never transaction authority."""
-        if (getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned()
-                or self.db._conn.in_transaction):
+        if getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned():
             raise UploadError(UploadCode.CONFLICT)
+        # The connection is shared. Let another thread finish its transaction
+        # before inspecting it; that writer is not this caller's custody.
+        # Drop the DB lock before any operation lock/bookkeeping below.
+        with self.db._lock:
+            if self.db._conn.in_transaction:
+                raise UploadError(UploadCode.CONFLICT)
         for operation_id in operation_ids:
             try:
                 row = self._row(operation_id)

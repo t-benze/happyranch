@@ -340,6 +340,53 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(slots(org), (0, 0, 0))
         self.assertEqual(org.thread_file_uploads._row(operation_id)["state"], "cancelled")
 
+    async def test_initial_expiry_waits_for_other_db_writer_before_refresh(self) -> None:
+        v = self.venue
+        entered, release, expiry = threading.Event(), threading.Event(), threading.Event()
+        original = service_module.ThreadFileUploads.after_commit
+        writers = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            def before_bookkeeping(service: Any, ids: Any) -> None:
+                if not writers:
+                    def writer() -> None:
+                        with service.db._lock:
+                            service.db._conn.execute("BEGIN IMMEDIATE")
+                            try:
+                                entered.set()
+                                if not release.wait(10):
+                                    raise AssertionError("startup writer barrier timed out")
+                                service.db._conn.commit()
+                            finally:
+                                service.db._conn.rollback()
+                    writers.append(pool.submit(writer))
+                    if not entered.wait(5):
+                        raise AssertionError("startup writer did not acquire DB")
+                    expiry.set()
+                return original(service, ids)
+            try:
+                with patch.object(service_module.ThreadFileUploads, "after_commit", before_bookkeeping):
+                    await v.start()
+                    self.assertTrue(await asyncio.to_thread(expiry.wait, 5))
+                    response = await asyncio.wait_for(v.client.get("/api/v1/orgs"), 1)
+                    self.assertEqual(response.status_code, 200)
+                    # Allow the unguarded implementation to observe the other
+                    # writer's transaction before releasing it. The final
+                    # capacity oracle still detects a skipped initial refresh.
+                    await asyncio.sleep(0.03)
+                    release.set()
+                    org = await v.idle()
+                for writer in writers:
+                    await asyncio.wrap_future(writer)
+                try:
+                    capacity = await asyncio.to_thread(org.thread_file_uploads.capacity.usage,
+                                                      org.thread_file_uploads.configuration)
+                except UploadError as error:
+                    self.fail("initial refresh skipped behind unrelated DB writer: " + str(error.code))
+                self.assertEqual(capacity.used_bytes, 0)
+                await ready(v)
+            finally:
+                release.set()
+
     async def test_p5_hook_runs_off_loop_before_recovery_only_with_startup_proof(self) -> None:
         v = self.venue
         events = []

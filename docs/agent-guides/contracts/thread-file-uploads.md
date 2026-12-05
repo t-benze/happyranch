@@ -629,6 +629,9 @@ journals; it never inventories historical files. The first enabled usage refresh
 starts immediately after recovery, beginning a fresh epoch rather than trusting
 a complete epoch from an earlier attachment. Each minute starts another fresh
 bounded epoch, covering cancellation/release and invalidated observations.
+Expiry's post-COMMIT bookkeeping waits for an unrelated DB writer before
+checking transaction state, then releases the DB lock before operation locks.
+It still refuses callers holding their own fence, DB lock or transaction.
 
 B2 uses the exact admission interface below, retaining it through ingress and
 all joined worker returns (including disconnect/cancellation):
