@@ -61,6 +61,175 @@ Remote attachment GETs normalize the connector's repeated identical `Connection:
 conflicting close/framing and duplicate representation headers are refused. Ordinary routes
 keep their existing parser and 128 MiB response cap.
 
+### Gated native attachment media (P2-B)
+
+The [attachment bridge v1 media contract](../specs/linux-attachment-bridge-v1.md#media-v1--opt-in-native-gstreamer-player)
+contains exact commands, state, placement and error schemas. The independent
+`AppScheme(..., attachment_media=True)` capability defaults false; no launcher
+enables it. `scheme.container` is the native overlay only when enabled. No web
+viewer or media controls ship in this slice. Save stays independently gated.
+Missing Gst bindings/typelibs/elements report unavailable without importing Gst
+on the disabled path. Runtime audio output failure is a closed unavailable state.
+
+Use private displays, buses, profiles and audio runtimes only. The supported
+venue remains the direct GTK/WebKit suite with a controlled attachment upstream,
+plus the scheme/adapter/events/window suites. Do not use the retired Python unit
+suite or Product E2E for this work. New focused commands (private Pulse-compatible
+output is required for the GTK case; it must never use the operator's audio bus):
+
+```sh
+GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_app_events.py EventTests.test_attachment_media_gate_and_closed_arguments -v
+GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_client_gtk.py GTKTests.test_native_attachment_media_controls_and_retirement -v
+GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_client_gtk.py GTKTests.test_native_attachment_media_interleaved_video_paused_seek -v
+```
+
+Installed-parts STEP 0 (TASK-20612) used separately encoded real 30fps VP8/Opus
+WebM and VP9/Opus MP4, twelve seconds each at 720p and 1080p. Gdkpixbufsink/GTK
+showed 359–360 of 360 decoded frames, 29.94–30.03fps, 2.37–12.39ms p95 GTK
+callback latency. App CPU was 38–51% of one core; Broadway 26–52%; the private
+headless Firefox frontend 33–45%. Peak app RSS was 132–175MiB. Whole-tree RSS
+was 2.2–2.3GiB, mostly the Broadway frontend; it must not be presented as the
+native preview's incremental memory. Xvfb is absent. These synthetic ball
+fixtures/GTK callbacks establish a scoped sink result, not arbitrary-complexity
+video or full product interaction/memory acceptance. The installed appsink
+alternative also worked in the preceding 720p smoke. No measurement establishes
+a need for `gstreamer1.0-gtk3`; the player uses installed gdkpixbufsink.
+
+Supported graphs: WAV PCM, MP3 (mpg123), WebM/MP4 containing VP8/VP9 and Opus,
+subject to the explicit track and dimension limits in the interface contract.
+H.264/AAC and subtitle tracks are unsupported and must offer Download. Small
+VBR MP3 and VP9/Opus tail-moov fixtures additionally passed the real Main and
+connector controls, 10/50/90% paused seeks, end/replay and retirement. Tail-moov
+video showed changed frames. The focused GTK MP4 case uses a real encoder and
+two-second interleave, plus a delayed test-side upstream. These small fixtures
+do not qualify large per-format seeks or video decoder/raw-frame memory.
+
+Application buffers are capped at 8MiB with 64KiB reader slices, exact decoder
+pulls up to 2MiB, one process-wide player (retiring included), bounded appsrc and
+compressed queues, no byte-bearing JS and no HEAD. Raw/decoder/GTK memory is
+separate and bounded by the supported geometry, not covered by that counter.
+The private PipeWire/null-sink smoke reaches EOS through real pulsesink; it
+proves the output route, **not audible sound**.
+
+Gst seeks can synchronously wait for an in-flight pull. The control worker
+cancels/replaces the obsolete pinned reader before entering that call, then
+seek-data may reposition it again. The existing GTK controls case holds a real
+read, requests a newer seek and verifies the replacement offset arrives before
+the old response is released; completing it preserves paused intent.
+
+TASK-20622 JOB-11037–11041 qualify runtime head
+`3bb76cb646e9c777003893faaf8bba8d2faeb917`, including the held-read seek fix.
+The six-format real-Main/connector matrix, local/connector sequences and faults,
+48 local plus 42 remote retirement state/cause cases, and 30 normal plus 30
+interrupted cycles per path completed successfully. PCM WAV memory at
+10MB/100MB/1,000,000,000 bytes includes a paused minute and a stalled sink:
+zero subsequent reads in either steady state, 2,428,928 counted application
+bytes, median sample intervals 100.1–100.4ms and p95 106.4–106.8ms. App/children/
+connector RSS peaks were 405–443MiB, PSS 191–216MiB, without file-size growth.
+The separate Broadway display/frontend processes are excluded from those
+process trees; STEP 0 above records their cost. Request offsets and bytes,
+source/runtime identities, commands and exits remain in the task output.
+
+Cycles returned every read/player slot and removed the widgets and attachment
+Python workers. After five seconds settling, process fd/thread counts were
+37/27 versus 29/18 at baseline on both paths; settled PSS increased about
+4.4–4.6MiB. These counts do not establish a leak-free native resource inventory.
+The final long same-process 48-case retirement diagnostic passed, but the
+earlier abort after 40 cases remains unexplained and its failed receipt is
+retained. The existing lifecycle/remote-runtime/window suite failures also
+remain failures. Large video raw-frame/decoder memory, physical HiDPI/input
+and reference-machine interaction remain unqualified. The PR and task handoff
+list all remaining acceptance gaps; no shipping gate is enabled by these
+scoped measurements.
+
+Review round 2 (TASK-20636) extends the same controls/video keepers with
+accepted-before-consumed EOS Play/Seek/Pause, playing EOS seeks, rapid paused
+EOS seeks, paused hide/show, repeated toggles, unmap/remap and hidden seeks.
+Both defects fail on the old helper and pass on the corrected helper. An actual
+hidden Gst typelib still reports unavailable while native Save succeeds.
+
+Large synthetic compressed fixtures repeat the earlier Gst-encoded frames with
+continuous timestamps and fresh container indexes; PCM uses a real-length sparse
+WAV. These are seek/transport measurements, not arbitrary video complexity.
+The table counts requested bytes from seek acceptance through the first
+**observed** pulsesink rendered-count increase (a conservative observation
+boundary, potentially several buffers after the first). All output uses a
+private null sink, which does not prove audible sound.
+
+| Fixture | File bytes | First request after 90% seek | Bytes through observed playback |
+| --- | ---: | ---: | ---: |
+| PCM WAV | 100,000,000 | 90,000,004 | 16,384 |
+| MP3 CBR, Xing | 100,136,040 | 89,965,973 | 131,072 |
+| MP3 VBR, Xing | 100,078,248 | 89,914,050 | 393,216 |
+| MP3 CBR, no TOC | 100,135,872 | 90,122,284 | 262,144 |
+| MP3 VBR, no TOC | 100,078,080 | 90,070,272 | 524,288 |
+| VP8/Opus WebM, local and real connector | 104,264,045 | 93,675,472 | 65,536 |
+| VP9/Opus MP4 fast-start, local and real connector | 104,098,325 | 93,484,292 | 84,557 |
+| VP9/Opus MP4 tail-moov, local and real connector | 104,098,333 | 93,413,871 | 84,557 |
+
+The no-TOC MP3s expose duration only after playing enough frames for parser
+estimation. VBR without a TOC has an estimated timeline: this fixture's reported
+90% target was 6,997.94 seconds versus 7,185.54 seconds from its known frame
+count. Near-offset reading does not qualify precise VBR time without an index.
+Appsrc reports the full file size, random-access stream type and byte format.
+The earlier small VBR MP3's first 90% request at byte 75,576/150,888 is explained
+by GstBaseParse's automatic accurate-seek path within 20 seconds of an existing
+index entry, despite KEY_UNIT without ACCURATE. Native parser debug confirms
+that it resumes at the prior six-second entry and scans forward. This is a
+GStreamer short-file optimization, not a RangeReader size/offset defect; the
+large Xing cases use near-target conversion.
+
+The large MP4s repeat a synthetic 12-second VP9/Opus encoding with continuous
+timestamps and fresh indexes (192 seconds, 640×360). Both local and connector
+paths play changing native frames and resume after a paused 90% seek, landing at
+the preceding keyframe (172 seconds for a 172.8-second request). Initial reads
+are 644,549 bytes for fast-start and 685,525 for tail-moov. Each index is 70,429
+bytes. A different 103 MB, 6,132-second encoding has a 2,200,921-byte moov atom;
+qtdemux requests that atom in one pull, exceeding the existing 2 MiB pull limit.
+It correctly reports unsupported and is not qualified by the successful cases.
+The limit remains unchanged. These measurements do not establish video decoder
+or raw-frame memory plateaus.
+
+Task-only probe failures are retained: an initial remux negotiation failure;
+an unbounded GLib event-drain timeout and periodic-frame sampling collision;
+and a concurrent native run whose synthetic upstream could not start a thread.
+Bounding each probe pump's event drain retains every playback assertion and
+allows the measurement to proceed; the isolated connector rerun passes. No
+production workaround or test assertion was removed. Private-process cleanup
+reports zero survivors; this does not explain the earlier historical abort.
+
+A fresh 30 normal plus 30 interrupted cycle inventory returned all reader/player
+slots and attachment workers. Warm baseline was 29 fds/18 threads; after five
+seconds it was 36/27, after 21 seconds 33/13. Added transient thread names include
+Gst task-pool workers and WebKit collector/HeapHelper workers, which disappear.
+Extra descriptors include six proc/cgroup memory-monitor files and timers.
+A separate idle Main control, with media disabled and Gst never imported, also
+added those six files and a timer (28 to 35 fds). This attributes the observed
+descriptor growth to the native webview's monitoring rather than retained
+media handles; exact timer ownership and native memory qualification remain
+unverified. These bounded observations do not establish leak-free operation or
+explain the predecessor's historical abort.
+
+The bounded lifecycle model is kept beside the helper to honor this slice's
+explicit packaging/two-doc scope: `packaging/linux/desktop/AttachmentMedia.tla`
+and `.cfg`. Register/retiring/release map to the process slot, Cancel/Wake/Null
+to reader cancellation and the control worker, and Complete to observations that
+never change intent. Pinned TLC2.19 checks 438 generated / 129 distinct states
+(exit 0), including paused completion and cancellation-before-wake/NULL. This is
+a finite design model, not proof of Gst/GTK execution.
+
+**Package contract (Founder THR-413 seq45):** `build-deb.sh` adds exactly
+`gir1.2-gstreamer-1.0` to Depends. No package was installed during qualification.
+The base/good plugins used for appsrc/conversion/Opus and parsers/VPx/MP3/Pulse/
+pixbuf arrive through the WebKit dependency (`libwebkit2gtk-4.1-0`). They are
+not added explicitly. STEP 0 supports retaining gdkpixbufsink; no
+`gstreamer1.0-gtk3` package is needed. No GstApp/GstVideo typelib is needed.
+Missing GI bindings or essential elements still report unavailable; the web
+viewer must offer Download. A Pulse-compatible desktop audio
+server must also be available; this player never starts or installs one.
+Shipping activation belongs to the root after combined QA and remains off.
+Static CI is not product acceptance.
+
 Focused checks use the existing direct desktop venues, not retired pytest:
 
 ```sh
@@ -1992,6 +2161,7 @@ updates/security and universe enabled) and Bookworm (12, with security updates):
 | `gir1.2-gtk-3.0` | GTK3 namespace and transitive shared libraries | [Jammy](https://packages.ubuntu.com/jammy/gir1.2-gtk-3.0), [Bookworm](https://packages.debian.org/bookworm/gir1.2-gtk-3.0) |
 | `gir1.2-webkit2-4.1 (>= 2.40)` | WebKit2 4.1 namespace/engine and transitive libraries | [Jammy](https://packages.ubuntu.com/jammy/gir1.2-webkit2-4.1), [Bookworm](https://packages.debian.org/bookworm/gir1.2-webkit2-4.1) |
 | `gir1.2-secret-1` | Secret Service GI 1 and transitive libsecret runtime; a user-session provider is separately required | Package prerequisite declared for slice 8b; stock distro/package acceptance pending |
+| `gir1.2-gstreamer-1.0` | Gst GI for the separately gated native media player | Founder THR-413 seq45; base/good plugins remain transitive WebKit dependencies; no install acceptance in this slice |
 | `git` | Runtime repository/worktree operations | [Jammy](https://packages.ubuntu.com/jammy/git), [Bookworm](https://packages.debian.org/bookworm/git) |
 | `ca-certificates` | HTTPS trust for runtime clients and git | [Jammy](https://packages.ubuntu.com/jammy/ca-certificates), [Bookworm](https://packages.debian.org/bookworm/ca-certificates) |
 | `libc6 (>= 2.35)` | Explicit supported Linux ABI floor (Jammy 2.35, Bookworm 2.36) | [Jammy](https://packages.ubuntu.com/jammy/libc6), [Bookworm](https://packages.debian.org/bookworm/libc6) |

@@ -43,6 +43,34 @@ class EventTests(unittest.TestCase):
                                 get_context=lambda: None)
         self.app.bridge_message(self.app.controller, value, self.reply)
 
+    def test_attachment_media_gate_and_closed_arguments(self):
+        replies = []
+        self.reply.return_value = replies.append
+        def call(command, data):
+            item = {"token": self.app.bridge_token, "command": command, "data": data}
+            value = SimpleNamespace(is_string=lambda: True, to_string=lambda: json.dumps(item), get_context=lambda: None)
+            self.app.bridge_message(self.app.controller, value, self.reply)
+        self.assertNotIn("attachment_media", self.app.status())
+        for action in ("register", "play", "pause", "seek", "volume", "surface", "retire"):
+            call("attachment.media." + action, "{}")
+            self.assertEqual(json.loads(self.errors[-1])["code"], "unsupportedCommand")
+        self.app.attachment_media_enabled = True
+        args = dict(version=1, path="/api/v1/orgs/test/threads/THR-1/attachments/file",
+                    sizeBytes=1, expectedETag=None, targetGeneration=self.app.generation)
+        for data in ("{}", "[]", '{"version":1,"version":1}',
+                     json.dumps({**args, "version": True}), json.dumps({**args, "sizeBytes": True}),
+                     json.dumps({**args, "path": "https://example.invalid/file"}),
+                     json.dumps({**args, "expectedETag": 'W/"weak"'}),
+                     json.dumps({**args, "extra": "refused"})):
+            call("attachment.media.register", data)
+            self.assertEqual(json.loads(self.errors[-1])["code"], "invalidRequest")
+        self.assertEqual(replies, [])
+        self.assertIsNone(self.app.attachment_media.active)
+        self.subscribe("attachment.media.state")
+        self.assertTrue(self.app.attachment_media.subscribed)
+        self.app.invalidate_document()
+        self.assertFalse(self.app.attachment_media.subscribed)
+
     def test_attachment_save_gate_and_closed_arguments(self):
         replies = []
         self.reply.return_value = replies.append

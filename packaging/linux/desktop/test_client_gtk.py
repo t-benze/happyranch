@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 import hashlib
+import errno
 import io
 import importlib.util
 import json
@@ -299,6 +300,299 @@ class GTKTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(predicate(), "GTK/WebKit result did not arrive")
 
+    def test_native_attachment_media_interleaved_video_paused_seek(self):
+        """MP4 interleave must preroll both real sinks after every paused seek."""
+        import app_scheme_webkit as native
+        from test_app_scheme import AttachmentTests
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst
+        Gst.init(None)
+        peer = AttachmentTests()
+        peer.setUp()
+        self.addCleanup(peer.doCleanups)
+        handle_request = peer.server.RequestHandlerClass.handle_request
+        def delayed_request(handler):
+            if "/attachments/" in handler.path:
+                time.sleep(0.005)  # Expose ordering hidden by immediate loopback responses.
+            return handle_request(handler)
+        peer.server.RequestHandlerClass.handle_request = delayed_request
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            media = root / "tail.mp4"
+            encoder = Gst.parse_launch(
+                'mp4mux faststart=false interleave-time=2000000000 name=m ! filesink location="' + str(media) + '" '
+                'videotestsrc num-buffers=360 pattern=ball ! '
+                'video/x-raw,format=I420,width=1280,height=720,framerate=30/1 ! '
+                'vp9enc deadline=1 cpu-used=8 threads=2 keyframe-max-dist=30 ! '
+                'capssetter caps="video/x-vp9,chroma-format=(string)4:2:0" ! queue ! m.video_0 '
+                'audiotestsrc num-buffers=360 samplesperbuffer=1600 ! '
+                'audio/x-raw,rate=48000,channels=2 ! audioconvert ! opusenc ! queue ! m.audio_0')
+            try:
+                encoder.set_state(Gst.State.PLAYING)
+                message = encoder.get_bus().timed_pop_filtered(
+                    20 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+                self.assertIsNotNone(message, "private encoder must finish")
+                self.assertEqual(message.type, Gst.MessageType.EOS)
+            finally:
+                encoder.set_state(Gst.State.NULL)
+            peer.data = media.read_bytes()
+            self.assertGreater(peer.data.index(b"moov"), peer.data.index(b"mdat"))
+            bundle = root / "bundle"
+            bundle.mkdir()
+            (bundle / "index.html").write_text("<!doctype html><title>Paused video seeks</title>")
+            scheme = native.AppScheme(bundle, peer.server.server_port, root / "web", attachment_media=True)
+            window = Gtk.ApplicationWindow(application=self.app)
+            window.set_default_size(900, 650)
+            window.add(scheme.container)
+            window.show_all()
+            try:
+                def evaluate(source):
+                    values = []
+                    def done(view, result, _data):
+                        try:
+                            values.append(json.loads(view.call_async_javascript_function_finish(result).to_json(0)))
+                        except GLib.Error as exc:
+                            values.append(exc)
+                    scheme.view.call_async_javascript_function(source, -1, None, None, None, None, done, None)
+                    self.pump(lambda: bool(values))
+                    if isinstance(values[0], Exception):
+                        raise values[0]
+                    return values[0]
+                def call(action, **args):
+                    return evaluate("return JSON.parse(await happyranchConnection.call(" + json.dumps("attachment.media." + action)
+                        + "," + json.dumps(json.dumps(dict(version=1, handle=player.handle, **args))) + "));")
+                scheme.view.load_uri(native.ORIGIN + "/")
+                self.pump(lambda: scheme.bridge_token is not None)
+                args = dict(version=1, path="/api/v1/orgs/test/threads/THR-1/attachments/file", sizeBytes=len(peer.data),
+                    expectedETag='"sha256-' + hashlib.sha256(peer.data).hexdigest() + '"', targetGeneration=scheme.generation)
+                evaluate("return JSON.parse(await happyranchConnection.call('attachment.media.register',"
+                         + json.dumps(json.dumps(args)) + "));")
+                player = scheme.attachment_media.active
+                self.pump(lambda: not player.preparing or player.error is not None)
+                self.assertIsNone(player.error)
+                rect = dict(x=10, y=20, width=640, height=360)
+                call("surface", **rect, visible=True)
+                self.pump(lambda: player.image.get_visible())
+                for _ in range(2):
+                    call("surface", **rect, visible=False)
+                    self.assertFalse(player.image.get_visible())
+                    call("surface", **rect, visible=True)
+                    self.assertTrue(player.image.get_visible(), "paused unchanged frame must reappear")
+                scheme.view.hide()
+                self.pump(lambda: not scheme.view.get_mapped())
+                self.pump(lambda: not player.image.get_visible())
+                scheme.view.show()
+                self.pump(lambda: scheme.view.get_mapped())
+                self.pump(lambda: player.image.get_visible())
+                call("surface", **rect, visible=False)
+                call("seek", seconds=3.0, seekSequence=0)
+                self.pump(lambda: not player.seeking or player.error is not None)
+                self.assertFalse(player.image.get_visible())
+                call("surface", **rect, visible=True)
+                self.assertTrue(player.image.get_visible(), "seek while hidden must show its new frame")
+                self.assertEqual(player.intent, "paused")
+                call("play")
+                self.pump(lambda: player.time > 0.9 or player.error is not None)
+                call("pause")
+                for seq, seconds in ((1, 1.2), (2, 6.0), (3, 10.8)):
+                    call("seek", seconds=seconds, seekSequence=seq)
+                    self.pump(lambda: not player.seeking or player.error is not None)
+                    self.assertIsNone(player.error)
+                    self.assertEqual(player.intent, "paused")
+                    self.assertAlmostEqual(player.time, seconds, delta=1.1)
+                self.assertLessEqual(player.application_peak, 8388608)
+            finally:
+                scheme.close()
+                if scheme.attachment_media.active is not None:
+                    self.assertTrue(scheme.attachment_media.active.done.wait(1), "no GTK callback needed to stop")
+                window.destroy()
+
+    def test_native_attachment_media_controls_and_retirement(self):
+        """Real facade, scheme, reader and Pulse output; use a PRIVATE audio bus."""
+        import wave
+        import app_scheme_webkit as native
+        from test_app_scheme import AttachmentTests
+        peer = AttachmentTests()
+        peer.setUp()
+        self.addCleanup(peer.doCleanups)
+        content = io.BytesIO()
+        with wave.open(content, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\x00\x10" * 48000)
+        peer.data = content.getvalue()
+        peer.mode = "wait"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / "bundle"
+            bundle.mkdir()
+            (bundle / "index.html").write_text("<!doctype html><title>Native media</title><p>Private player</p>")
+            scheme = native.AppScheme(bundle, peer.server.server_port, root / "web", attachment_media=True)
+            window = Gtk.ApplicationWindow(application=self.app)
+            window.add(scheme.container)
+            window.show_all()
+            try:
+                def evaluate(source):
+                    values = []
+                    def done(view, result, _data):
+                        try:
+                            values.append(json.loads(view.call_async_javascript_function_finish(result).to_json(0)))
+                        except GLib.Error as exc:
+                            values.append(exc)
+                    scheme.view.call_async_javascript_function(source, -1, None, None, None, None, done, None)
+                    self.pump(lambda: bool(values))
+                    if isinstance(values[0], Exception):
+                        raise values[0]
+                    return values[0]
+                def call(action, **args):
+                    data = dict(version=1, handle=player.handle, **args)
+                    return evaluate("return JSON.parse(await happyranchConnection.call(" + json.dumps("attachment.media." + action)
+                                    + "," + json.dumps(json.dumps(data)) + ")); ")
+                scheme.view.load_uri(native.ORIGIN + "/")
+                self.pump(lambda: scheme.bridge_token is not None)
+                self.assertTrue(scheme.status()["attachment_media"]["available"])
+                args = dict(version=1, path="/api/v1/orgs/test/threads/THR-1/attachments/file", sizeBytes=len(peer.data),
+                            expectedETag='"sha256-' + hashlib.sha256(peer.data).hexdigest() + '"', targetGeneration=scheme.generation)
+                registered = evaluate("window.states=[];window.readyState=new Promise(resolve=>window.resolveReady=resolve);"
+                    "happyranchConnection.on('attachment.media.state',raw=>{const s=JSON.parse(raw);states.push(s);if(!s.preparing)resolveReady(s);});"
+                    "return JSON.parse(await happyranchConnection.call('attachment.media.register'," + json.dumps(json.dumps(args)) + "));")
+                player = scheme.attachment_media.active
+                self.assertEqual(registered["handle"], player.handle)
+                self.assertEqual(registered["intent"], "paused")
+                self.pump(peer.arrived.is_set)
+                self.pump(lambda: player.published is not None)
+                self.assertTrue(evaluate("return states.some(s=>s.preparing);"))
+                peer.mode = "normal"
+                peer.release.set()
+                ready = evaluate("return await readyState;")
+                self.assertGreater(ready["sequence"], registered["sequence"], "metadata advances state sequence")
+                call("volume", level=0.25, muted=True)
+                self.pump(lambda: player.error is not None or not player.preparing)
+                self.assertIsNone(player.error)
+                self.assertAlmostEqual(player.duration, 3, places=1)
+                self.assertEqual(player.intent, "paused")
+                for seq, seconds in ((1, 0.3), (2, 1.5), (3, 2.7)):
+                    call("seek", seconds=seconds, seekSequence=seq)
+                    self.pump(lambda: player.error is not None or not player.seeking)
+                    self.assertIsNone(player.error)
+                    self.assertEqual(player.intent, "paused")
+                    self.assertAlmostEqual(player.time, seconds, delta=0.15)
+                # Overlapping seek/seek/pause in one page turn, plus a stale ID.
+                evaluate("await Promise.all(["
+                    "happyranchConnection.call('attachment.media.seek',JSON.stringify({version:1,handle:" + json.dumps(player.handle) + ",seconds:0.6,seekSequence:4})),"
+                    "happyranchConnection.call('attachment.media.seek',JSON.stringify({version:1,handle:" + json.dumps(player.handle) + ",seconds:2.1,seekSequence:5})),"
+                    "happyranchConnection.call('attachment.media.pause',JSON.stringify({version:1,handle:" + json.dumps(player.handle) + "}))]);return true;")
+                self.pump(lambda: not player.seeking)
+                self.assertEqual(player.intent, "paused")
+                self.assertAlmostEqual(player.time, 2.1, delta=0.15)
+                call("seek", seconds=0, seekSequence=4)
+                self.assertEqual(player.seek_sequence, 5)
+                call("volume", level=0.5, muted=False)
+                call("play")
+                self.pump(lambda: player.error is not None or player.ended)
+                self.assertIsNone(player.error)
+                call("play")
+                self.pump(lambda: not player.ended and player.time < 1)
+                call("pause")
+                self.assertEqual(player.intent, "paused")
+                # A second seek must interrupt an older held read before Gst's
+                # synchronous seek waits for that streaming callback to return.
+                peer.mode = "wait"
+                peer.release.clear()
+                peer.arrived.clear()
+                call("seek", seconds=0.6, seekSequence=6)
+                self.pump(peer.arrived.is_set)
+                before = len(peer.requests)
+                call("seek", seconds=1.5, seekSequence=7)
+                def replacement_requested() -> bool:
+                    return any(headers.get("range", "").startswith("bytes=48044-")
+                               for _, headers, _ in peer.requests[before:])
+                deadline = time.monotonic() + 1
+                self.pump(lambda: replacement_requested() or time.monotonic() >= deadline)
+                self.assertTrue(replacement_requested(), "newest seek must cancel the held obsolete read")
+                call("pause")
+                peer.mode = "normal"
+                peer.release.set()
+                self.pump(lambda: not player.seeking or player.error is not None)
+                self.assertIsNone(player.error)
+                self.assertEqual(player.intent, "paused")
+                self.assertAlmostEqual(player.time, 1.5, delta=0.15)
+                # Reach EOS, then force all ordinary facade calls to be accepted
+                # before the worker consumes them, just as the reviewer did.
+                Gst = scheme.attachment_media.Gst
+                playing_transitions = []
+                def observe_state(_bus, message, _data):
+                    if message.type == Gst.MessageType.STATE_CHANGED and message.src == player.pipeline:
+                        if message.parse_state_changed()[1] == Gst.State.PLAYING:
+                            playing_transitions.append(True)
+                    return Gst.BusSyncReply.PASS
+                bus = player.pipeline.get_bus()
+                bus.set_sync_handler(observe_state, None)
+                try:
+                    def reach_eos(seq):
+                        call("seek", seconds=player.duration, seekSequence=seq)
+                        self.pump(lambda: not player.seeking)
+                        call("play")
+                        self.pump(lambda: player.ended or player.error is not None)
+                        self.assertIsNone(player.error)
+                    reach_eos(101)
+                    # Move Gst to PAUSED before the queued batch so the bus
+                    # observer detects any accidental restart, even transient.
+                    call("pause")
+                    self.pump(lambda: player.pipeline.get_state(0)[1] == Gst.State.PAUSED)
+                    playing_transitions.clear()
+                    with player.lock:
+                        call("play")
+                        call("seek", seconds=0.75, seekSequence=102)
+                        call("pause")
+                        self.assertEqual(player.pending_seek, (102, 0.75))
+                    self.pump(lambda: not player.seeking or player.error is not None)
+                    with self.subTest(sequence="EOS Play/Seek(102,0.75)/Pause accepted before consumption"):
+                        self.assertIsNone(player.error)
+                        self.assertEqual(player.snapshot()["seekSequence"], 102)
+                        self.assertAlmostEqual(player.time, 0.75, delta=0.15)
+                        self.assertEqual(player.intent, "paused")
+                        self.assertFalse(playing_transitions, "queued Play/Seek/Pause must never start playback")
+                    reach_eos(103)
+                    with player.lock:
+                        call("play")
+                        call("seek", seconds=0.75, seekSequence=104)
+                    self.pump(lambda: not player.seeking or player.error is not None)
+                    with self.subTest(sequence="EOS Play/Seek while playing"):
+                        self.assertIsNone(player.error)
+                        self.assertEqual(player.snapshot()["seekSequence"], 104)
+                        self.assertAlmostEqual(player.time, 0.75, delta=0.15)
+                    self.pump(lambda: player.time > 0.8 or player.error is not None)
+                    call("pause")
+                    reach_eos(105)
+                    call("pause")
+                    with player.lock:
+                        call("seek", seconds=0.3, seekSequence=106)
+                        call("seek", seconds=1.5, seekSequence=107)
+                    self.pump(lambda: not player.seeking or player.error is not None)
+                    with self.subTest(sequence="rapid paused EOS seeks"):
+                        self.assertIsNone(player.error)
+                        self.assertEqual(player.snapshot()["seekSequence"], 107)
+                        self.assertAlmostEqual(player.time, 1.5, delta=0.15)
+                        self.assertEqual(player.intent, "paused")
+                finally:
+                    bus.set_sync_handler(None, None)
+                before = len(peer.requests)
+                call("retire")
+                call("retire")
+                self.pump(player.done.is_set)
+                self.assertIsNone(player.image)
+                self.assertEqual(len(peer.requests), before)
+                self.assertLessEqual(player.application_peak, 8388608)
+                self.assertLessEqual(player.metadata_bytes, 8388608)
+                self.assertTrue(evaluate("return states.length > 0 && states.every(s=>s.handle===" + json.dumps(player.handle) + ");"))
+            finally:
+                scheme.close()
+                if scheme.attachment_media.active is not None:
+                    self.assertTrue(scheme.attachment_media.active.done.wait(2), "worker ends without GTK callbacks")
+                window.destroy()
+
     def test_native_attachment_save_dialog_bridge_and_retirement(self):
         from app_scheme_webkit import AppScheme, LocalDaemon, ORIGIN
         from test_app_scheme import AttachmentTests
@@ -520,6 +814,17 @@ class GTKTests(unittest.TestCase):
                     entered, release = threading.Event(), threading.Event()
                     workers, handles = [], []
                     identity, save = transfer.destination_identity, transfer.save
+                    def assert_folder_closed(handle, message):
+                        fd, opened = handle
+                        try:
+                            current = os.fstat(fd)
+                        except OSError as error:
+                            self.assertEqual(error.errno, errno.EBADF)
+                        else:
+                            # GTK/WebKit threads may reuse a closed fd number.
+                            # A leaked snapshot still refers to its original folder.
+                            self.assertNotEqual((current.st_dev, current.st_ino),
+                                                (opened.st_dev, opened.st_ino), message)
                     before = len([r for r in peer.requests if "/attachments/" in r[0]])
                     def shutdown(_application=None):
                         scheme.close()
@@ -531,9 +836,8 @@ class GTKTests(unittest.TestCase):
                         worker.join(2)
                         self.assertFalse(worker.daemon)
                         self.assertFalse(worker.is_alive(), "Save worker must end after GTK quits without another callback")
-                        for fd in handles:
-                            with self.assertRaises(OSError, msg="snapshot folder must close before GTK resumes"):
-                                os.fstat(fd)
+                        for handle in handles:
+                            assert_folder_closed(handle, "snapshot folder must close before GTK resumes")
                         self.assertEqual(len([r for r in peer.requests if "/attachments/" in r[0]]), before)
                         self.assertEqual(destination.read_bytes(), b"consented")
                         self.assertFalse(list(folder.glob(".happyranch-save-*.part")))
@@ -571,7 +875,8 @@ class GTKTests(unittest.TestCase):
                     def snapshot(path, **kwargs):
                         self.assertIsNot(threading.current_thread(), threading.main_thread())
                         if kwargs.get("directory") is not None:
-                            handles.append(kwargs["directory"])
+                            fd = kwargs["directory"]
+                            handles.append((fd, os.fstat(fd)))
                         if Path(path).name != destination.name:
                             return identity(path, **kwargs)
                         if kind == "arrival":
@@ -775,9 +1080,8 @@ class GTKTests(unittest.TestCase):
                         context = GLib.MainContext.default()
                         while context.pending():
                             context.iteration(False)
-                        for fd in handles:
-                            with self.assertRaises(OSError, msg="late/declined snapshot folder handle must close"):
-                                os.fstat(fd)
+                        for handle in handles:
+                            assert_folder_closed(handle, "late/declined snapshot folder handle must close")
                         window.destroy()
                         scheme = window = None
                         if closing:
