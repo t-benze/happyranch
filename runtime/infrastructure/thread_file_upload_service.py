@@ -92,6 +92,10 @@ def _closed(call: Callable[..., Any]) -> Callable[..., Any]:
             if body is not None:
                 if owns_body:
                     body.operation.body_received_at = None
+                    if body.consumed:
+                        # New chunks committed their arrival; exact replays
+                        # must not renew the previous accepted-byte deadline.
+                        body.operation.last_ingress_at = None
                 body.guard.release()
     return _admitted(bounded)
 
@@ -170,6 +174,7 @@ class _Operation:
     retirement_pending: bool = False
     begin_uncertain: bool = False
     body_received_at: float | None = None
+    last_ingress_at: float | None = None
     body: BodyAdmission | None = None
     ready_committed: bool = False
     recovery_cleanup: bool = False
@@ -233,6 +238,14 @@ class BoundReceipt:
     send_id: str
     thread_id: str
     message_seq: int
+
+
+class BeginStatus(dict):
+    """Status mapping with an atomic, transport-only creation result."""
+
+    def __init__(self, status: dict[str, Any]) -> None:
+        super().__init__(status)
+        self.created = True
 
 
 class ThreadFileUploads:
@@ -812,11 +825,13 @@ class ThreadFileUploads:
             op = _Operation(operation_id, owner, local=False)
         return op
 
-    def _expired(self, row: dict[str, Any], received_at: float | None = None) -> bool:
+    def _expired(self, row: dict[str, Any], received_at: float | None = None,
+                 last_ingress_at: float | None = None) -> bool:
         now = self.clock()
+        last_byte = max(row["last_byte_at"], last_ingress_at or row["last_byte_at"])
         return (now >= row["expires_at"] or
                 (row["state"] not in ("finalizing", "ready", "bound") and
-                 (now if received_at is None else received_at) >= row["last_byte_at"] + INACTIVITY_SECONDS))
+                 (now if received_at is None else received_at) >= last_byte + INACTIVITY_SECONDS))
 
     def _checkpoint(self, op: _Operation, revalidate: Revalidate,
                     received_at: float | None = None) -> None:
@@ -827,7 +842,7 @@ class ThreadFileUploads:
                 raise _Draining()
             if row["state"] in _TERMINAL or row["state"] == "held":
                 raise UploadError(UploadCode.HELD if row["state"] == "held" else UploadCode.EXPIRED)
-            if self._expired(row, received_at):
+            if self._expired(row, received_at, op.last_ingress_at):
                 op.terminal_target = "expired"
                 op.cancel.set()
                 raise _Draining()
@@ -839,7 +854,7 @@ class ThreadFileUploads:
             self._live(op.owner, revalidate)
             if op.cancel.is_set() or row["cancel_requested"]:
                 raise _Draining()
-            if self._expired(row, received_at):
+            if self._expired(row, received_at, op.last_ingress_at):
                 op.terminal_target = "expired"
                 op.cancel.set()
                 raise _Draining()
@@ -997,7 +1012,7 @@ class ThreadFileUploads:
                 with self._map_lock:
                     self._ops.pop(operation_id, None)
             op.lock.release()
-        return self._status(self._row(operation_id), capacity=True)
+        return BeginStatus(self._status(self._row(operation_id), capacity=True))
 
     @contextmanager
     def _worker(self, op: _Operation, revalidate: Revalidate, *, phases: tuple[str, ...],
@@ -1122,6 +1137,21 @@ class ThreadFileUploads:
             body.active = False
             with _SLOTS.lock:
                 _SLOTS.bodies.discard(key)
+
+    @_admitted
+    def body_progress(self, body: BodyAdmission) -> None:
+        """Record actual ingress, never status polls or CPU scan progress.
+
+        RAM-only until a chunk receipt; restart already expires checking rows.
+        The adapter calls only for nonempty frames, before chunk consumption.
+        """
+        with body.guard:
+            if (not body.active or body.consumed or body.service is not self
+                    or body.operation.body is not body):
+                raise UploadError(UploadCode.INVALID_ORDER)
+            now = self.clock()
+            self._checkpoint(body.operation, body.revalidate, now)
+            body.operation.last_ingress_at = now
 
     def _body(self, body: BodyAdmission, phase: str, received_at: float) -> _Operation:
         if (not body.active or body.service is not self or body.phase != phase
@@ -1569,13 +1599,13 @@ class ThreadFileUploads:
                 continue
             row = self._row(op.operation_id)
             if (row["state"] in _TERMINAL or row["state"] == "held"
-                    or (row["state"] != "cancelling" and not self._expired(row, op.body_received_at))):
+                    or (row["state"] != "cancelling" and not self._expired(row, op.body_received_at, op.last_ingress_at))):
                 continue
             visited += 1
             with self._transaction() as conn:
                 current = self._read(conn, op.operation_id)
                 if (current["state"] in _TERMINAL | {"held"} or current["pinned_send_id"] is not None
-                        or (current["state"] != "cancelling" and not self._expired(current, op.body_received_at))):
+                        or (current["state"] != "cancelling" and not self._expired(current, op.body_received_at, op.last_ingress_at))):
                     continue
                 if not current["cancel_requested"]:
                     if not op.cancel.is_set():

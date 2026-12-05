@@ -4484,6 +4484,300 @@
         ]
       }
     },
+    "/api/v1/orgs/{slug}/thread-file-capabilities": {
+      "GET": {
+        "params": [
+          [
+            "Authorization",
+            "header"
+          ],
+          [
+            "X-HappyRanch-File-Proof",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "409",
+          "410",
+          "413",
+          "422",
+          "429",
+          "503",
+          "507"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}": {
+      "PUT": {
+        "params": [
+          [
+            "Authorization",
+            "header"
+          ],
+          [
+            "X-HappyRanch-File-Proof",
+            "header"
+          ],
+          [
+            "operation_id",
+            "path"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "201",
+          "400",
+          "401",
+          "403",
+          "404",
+          "409",
+          "410",
+          "413",
+          "422",
+          "429",
+          "503",
+          "507"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/cancel": {
+      "POST": {
+        "params": [
+          [
+            "Authorization",
+            "header"
+          ],
+          [
+            "X-HappyRanch-File-Proof",
+            "header"
+          ],
+          [
+            "operation_id",
+            "path"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "202",
+          "400",
+          "401",
+          "403",
+          "404",
+          "409",
+          "410",
+          "413",
+          "422",
+          "429",
+          "503",
+          "507"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/check/{index}": {
+      "PUT": {
+        "params": [
+          [
+            "Authorization",
+            "header"
+          ],
+          [
+            "X-HappyRanch-File-Proof",
+            "header"
+          ],
+          [
+            "index",
+            "path"
+          ],
+          [
+            "operation_id",
+            "path"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "409",
+          "410",
+          "413",
+          "422",
+          "429",
+          "503",
+          "507"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/checked": {
+      "POST": {
+        "params": [
+          [
+            "Authorization",
+            "header"
+          ],
+          [
+            "X-HappyRanch-File-Proof",
+            "header"
+          ],
+          [
+            "operation_id",
+            "path"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "409",
+          "410",
+          "413",
+          "422",
+          "429",
+          "503",
+          "507"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/finalize": {
+      "POST": {
+        "params": [
+          [
+            "Authorization",
+            "header"
+          ],
+          [
+            "X-HappyRanch-File-Proof",
+            "header"
+          ],
+          [
+            "operation_id",
+            "path"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "409",
+          "410",
+          "413",
+          "422",
+          "429",
+          "503",
+          "507"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/status": {
+      "POST": {
+        "params": [
+          [
+            "Authorization",
+            "header"
+          ],
+          [
+            "X-HappyRanch-File-Proof",
+            "header"
+          ],
+          [
+            "operation_id",
+            "path"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "409",
+          "410",
+          "413",
+          "422",
+          "429",
+          "503",
+          "507"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/store/{index}": {
+      "PUT": {
+        "params": [
+          [
+            "Authorization",
+            "header"
+          ],
+          [
+            "X-HappyRanch-File-Proof",
+            "header"
+          ],
+          [
+            "index",
+            "path"
+          ],
+          [
+            "operation_id",
+            "path"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "400",
+          "401",
+          "403",
+          "404",
+          "409",
+          "410",
+          "413",
+          "422",
+          "429",
+          "503",
+          "507"
+        ]
+      }
+    },
     "/api/v1/orgs/{slug}/threads": {
       "GET": {
         "params": [

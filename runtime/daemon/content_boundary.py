@@ -17,6 +17,14 @@ from runtime.org_secrets.names import SecretError
 
 _FILE_BYTES = 10 * 1024 * 1024
 
+# These request-only routes authenticate before reading and own their strict
+# parser/error protocol. Never feed them to the legacy multipart/422 wrapper.
+_UPLOAD_OPERATIONS = frozenset({
+    'begin_thread_file', 'check_thread_file', 'checked_thread_file',
+    'store_thread_file', 'finalize_thread_file', 'status_thread_file',
+    'cancel_thread_file', 'thread_file_capabilities',
+})
+
 _GUARDED_OPERATIONS = frozenset({
     'accept_candidate',
     'activate_workflow',
@@ -166,7 +174,7 @@ def _boundary(handler):
 def install_content_boundaries(app) -> None:
     for route in app.routes:
         if isinstance(route, APIRoute) and 'org-secrets' not in route.tags:
-            if route.name in _GUARDED_OPERATIONS:
+            if route.name in _GUARDED_OPERATIONS | _UPLOAD_OPERATIONS:
                 refusal = route.responses.setdefault(409, {})
                 prior = refusal.get('description', '')
                 refusal['description'] = (prior + '; ' if prior else '') + 'org_secret_content_refused: whole-command content refusal; no-store'
@@ -175,7 +183,9 @@ def install_content_boundaries(app) -> None:
                 unavailable = route.responses.setdefault(503, {})
                 unavailable.setdefault('description', 'Closed org-secret store_unavailable; no-store')
                 unavailable.setdefault('content', {}).setdefault('application/json', {})['example'] = {
-                    'detail': {'code': 'store_unavailable', 'message': 'store_unavailable'}}
+                    'detail': ({'code': 'store_unavailable', 'max_bytes': None, 'retryable': False}
+                               if route.name in _UPLOAD_OPERATIONS else
+                               {'code': 'store_unavailable', 'message': 'store_unavailable'})}
             # Guest MCP has its own JSON-RPC protocol, explicitly out of scope.
-            if 'guests' not in route.tags:
+            if 'guests' not in route.tags and route.name not in _UPLOAD_OPERATIONS:
                 route.app = request_response(_boundary(route.get_route_handler()))
