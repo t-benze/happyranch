@@ -6657,3 +6657,8 @@ DB gate stays on the loop while the complete origin check/mutation interval runs
 in a joined worker. Revisit performs the same content admission synchronously
 inside that worker before allocating its successor; no native origin gate spans
 an await. Cancellation retains the coroutine gate until native retirement.
+
+Thread continuation dispatch joins its complete origin/continuation transaction
+on a worker too, including token/replay, predecessor and dispatch checks. The
+retired manual job-run endpoint is a synchronous FastAPI handler: its existing
+origin refusal remains ahead of the unchanged pending/410 tombstone checks.

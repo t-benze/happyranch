@@ -2127,7 +2127,7 @@ async def dispatch_from_thread_endpoint(
             if not _task_in_thread_lineage(org, resolves, thread_id):
                 raise HTTPException(status_code=409, detail={"code": "task_not_in_thread_lineage"})
             from runtime.orchestrator.task_pause import assert_origin_unheld
-            assert_origin_unheld(org, resolves)
+            await joined_thread(assert_origin_unheld, org, resolves)
         from runtime.daemon.routes.tasks import _validated_task_overrides, _task_selection_view
 
         await admit_async(org.root, body.brief, brief, body.model)
@@ -2193,7 +2193,9 @@ async def dispatch_from_thread_endpoint(
             sys_seq = result["system_message_seq"]
             task_id = result["task_id"]
         else:
-            async with org.db_lock:
+            def persist_dispatch():
+                nonlocal predecessor, pred_block_kind, definitions
+                task_id = sys_seq = None
                 # Load outside synchronous DB ownership; validation stays after
                 # the locked token/replay and predecessor/origin refusals.
                 definitions = {effective_target: prompt_loader.load_agent(org_paths, effective_target)}
@@ -2256,6 +2258,11 @@ async def dispatch_from_thread_endpoint(
                                 close_revisit_family=True,
                                 root_transitions=root_transitions, uncommitted=True,
                             )
+
+                return result, task_id, sys_seq
+
+            async with org.db_lock:
+                result, task_id, sys_seq = await joined_thread(persist_dispatch)
 
             if result["replayed"]:
                 from runtime.daemon.routes.tasks import _enqueue_pending_thread_successor

@@ -246,7 +246,7 @@ async def submit_job(slug: str, body: SubmitBody, org: OrgDep) -> dict:
     if org.sessions.is_recovery_session(body.task_id, agent, body.session_id):
         raise HTTPException(status_code=403, detail={"code": "recovery_purpose_forbidden"})
     from runtime.workflows.recovery import classify_task
-    if classify_task(org.db, body.task_id, org_slug=org.slug).kind != "legacy":
+    if (await joined_thread(classify_task, org.db, body.task_id, org_slug=org.slug)).kind != "legacy":
         raise HTTPException(status_code=403, detail={"code": "workflow_document_only"})
     await admit_async(org.root, *fields(body, "title", "rationale", "script", "cwd_hint"))
     scope_id = body.task_id
@@ -1373,7 +1373,7 @@ async def _run_job_core_impl(
     404: {"description": "Unknown job"}, 409: {"description": "Held root or nonpending job"},
     410: {"description": "job_manual_run_removed: manual execution is retired; no job was run"},
 })
-async def run_job_route(
+def run_job_route(
     slug: str, job_id: str, body: RunBody, org: OrgDep,
 ) -> dict:
     """Nonexecuting compatibility tombstone; reject legacy pending IDs explicitly."""

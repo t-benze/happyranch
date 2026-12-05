@@ -4603,3 +4603,9 @@ Raw reason strings, shared/ambiguous mapping, generic tree/root uncertainty,
 org/discovery holds and post-effect partial/unknown outcomes still block. This
 finding never feeds deletion admission. Details and reporting limits are in the
 maintained nightly disk sweeper spec; supervisor closure remains mandatory.
+
+TaskQueue runs the complete dispatcher admission check through its existing
+joined native-work lifetime. The captured attachment/native obligation stays
+registered through that read. After admission returns, Stop or abandoned-consumer
+state is checked before starting preparation; shutdown still joins the same
+owned task before allowing attachment close.

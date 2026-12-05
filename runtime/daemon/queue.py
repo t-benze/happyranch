@@ -408,9 +408,15 @@ class TaskQueue:
             if self._stopping or work.abandoned:
                 return
             admission = getattr(work.dispatcher, "task_admission_allowed", None)
-            if admission is not None and not work.call(
-                "task_admission_allowed", slug, task_id, metadata,
-            )():
+            if admission is not None:
+                # Admission includes native ownership/schema readers. The
+                # registered work/attachment owns this future through return.
+                allowed = await self._join_native(work, loop.run_in_executor(
+                    None, work.call("task_admission_allowed", slug, task_id, metadata),
+                ))
+                if not allowed:
+                    return
+            if self._stopping or work.abandoned:
                 return
             if getattr(work.dispatcher, "worker_started", None) is not None:
                 work.preparation = loop.run_in_executor(

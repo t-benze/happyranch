@@ -361,14 +361,23 @@ class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_origin_mutations_contend_off_loop_and_preserve_results(self) -> None:
         from runtime.daemon.routes import tasks
-        for action in ('continue', 'supersede', 'revisit'):
+        from runtime.models import ThreadRecord, ThreadMessageKind, ThreadInvocationPurpose
+        for action in ('continue', 'supersede', 'revisit', 'thread'):
             with self.subTest(action=action), tempfile.TemporaryDirectory() as temp:
                 async with fixture(Path(temp) / 'org') as (org, client):
                     state = client._transport.app.state.daemon
                     state.queue.bind_loop(asyncio.get_running_loop())
                     task = TaskRecord(id='TASK-2033', brief='synthetic origin', team='retiring',
                         assigned_agent='worker', status=TaskStatus.COMPLETED if action == 'revisit'
-                        else TaskStatus.ESCALATED)
+                        else TaskStatus.ESCALATED,
+                        dispatched_from_thread_id='THR-origin' if action == 'thread' else None)
+                    if action == 'thread':
+                        org.db.insert_thread(ThreadRecord(id='THR-origin', subject='Synthetic origin'))
+                        org.db.add_thread_participant('THR-origin', 'manager', added_by='founder')
+                        seq = org.db.append_thread_message(thread_id='THR-origin', speaker='founder',
+                            kind=ThreadMessageKind.MESSAGE, body_markdown='Synthetic resolve')
+                        token = org.db.mint_thread_invocation(thread_id='THR-origin', agent_name='manager',
+                            triggering_seq=seq, purpose=ThreadInvocationPurpose.REPLY).invocation_token
                     org.db.insert_task(task)
                     held, contender = threading.Event(), threading.Event()
                     failures = []
@@ -404,8 +413,16 @@ class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
                                 raise AssertionError('holder did not enter its Database lock')
                         native(*args, **kwargs)
                     with patch.object(tasks, 'assert_origin_unheld', side_effect=ordered_check), \
+                            patch('runtime.orchestrator.task_pause.assert_origin_unheld', side_effect=ordered_check), \
                             patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
-                        if action == 'revisit':
+                        if action == 'thread':
+                            response = await client.post('/api/v1/orgs/alpha/threads/THR-origin/dispatch', json={
+                                'thread_id': 'THR-origin', 'invocation_token': token, 'dispatcher': 'manager',
+                                'brief': 'synthetic successor', 'target_agent': 'manager', 'team': 'retiring',
+                                'resolves': task.id})
+                            self.assertEqual(response.status_code, 200, response.text)
+                            self.assertEqual(response.json()['superseded_task_id'], task.id)
+                        elif action == 'revisit':
                             result = await tasks.revisit_from_notification(org, state,
                                 task_id=task.id, founder_note='synthetic revisit', actor='founder')
                             new_id = result.new_root_id
@@ -430,6 +447,72 @@ class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
                         queued.append(state.queue._queue.get_nowait()[1])
                     self.assertIn('TASK-holder', queued)
                     self.assertEqual(len(queued), 2)
+
+    async def test_dispatcher_admission_contends_and_joins_before_launch(self) -> None:
+        from runtime.daemon.dispatcher import Dispatcher
+        for abandon in (False, True):
+            with self.subTest(abandon=abandon), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    state = client._transport.app.state.daemon
+                    queue = state.queue
+                    loop = asyncio.get_running_loop()
+                    queue.bind_loop(loop)
+                    org.db.insert_task(TaskRecord(id='TASK-2033', brief='synthetic admission',
+                        assigned_agent='worker', team='retiring'))
+                    dispatcher = Dispatcher(state)
+                    native = dispatcher.task_admission_allowed
+                    acquire = org.db._lock.acquire
+                    held, contender = threading.Event(), threading.Event()
+                    failures, runs = [], []
+                    holder = None
+                    consumer = None
+                    loop_thread = threading.current_thread()
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() is not holder:
+                            contender.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('dispatcher admission blocked its loop on Database._lock')
+                        return acquire(*args, **kwargs)
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('dispatcher admission did not contend')
+                                if abandon:
+                                    loop.call_soon_threadsafe(consumer.cancel)
+                                queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            held.clear()
+                    def ordered_admission(*args: Any, **kwargs: Any) -> bool:
+                        nonlocal holder
+                        holder = threading.Thread(target=publish, name='admission-db-holder', daemon=True)
+                        holder.start()
+                        if not held.wait(3):
+                            raise AssertionError('holder did not acquire Database lock')
+                        return native(*args, **kwargs)
+                    with patch.object(dispatcher, 'task_admission_allowed', side_effect=ordered_admission), \
+                            patch.object(dispatcher, 'run_step', side_effect=lambda *a, **k: runs.append(a[1])), \
+                            patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        queue.enqueue(org.slug, 'TASK-2033')
+                        item = await queue._queue.get()
+                        consumer = asyncio.create_task(queue._consume(dispatcher, item))
+                        if abandon:
+                            with self.assertRaises(asyncio.CancelledError):
+                                await consumer
+                        else:
+                            await consumer
+                        await queue.stop()
+                        if holder is not None:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        self.assertEqual(failures, [])
+                        self.assertEqual(runs, [] if abandon else ['TASK-2033'])
+                        queue.assert_native_idle()
+                        org._assert_runners_idle()
+                        self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
 
     async def test_health_reads_native_counts_off_loop_and_preserves_idle(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

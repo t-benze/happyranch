@@ -30,6 +30,7 @@ from runtime.daemon.routes._org_dep import OrgDep
 from runtime.daemon.state import DaemonState
 from runtime.daemon.zombie_reaper import _consume_zombie_fingerprint, _pid_is_dead
 from runtime.infrastructure.audit_logger import AuditLogger
+from runtime.infrastructure.async_work import joined_thread
 from runtime.models import TaskStatus
 from runtime.orchestrator.run_step import _enqueue_parent_if_waiting
 from runtime.portability.eligibility import (
@@ -286,7 +287,7 @@ async def reconcile_portability(
         now = datetime.now(timezone.utc)
 
         from runtime.workflows.recovery import classify_task
-        ownership = classify_task(org.db, task_id, org_slug=org.slug)
+        ownership = await joined_thread(classify_task, org.db, task_id, org_slug=org.slug)
         if ownership.kind != "legacy":
             raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
 

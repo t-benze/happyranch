@@ -5810,7 +5810,11 @@ idle health observations while keeping timed native reads off-loop, and verify
 sequential bridge refusal under a caller-owned BEGIN IMMEDIATE writer without
 a late SQL effect. Origin-mutation cases exercise continue, supersede and revisit
 against an event-ordered native DB holder publishing through TaskQueue; persisted
-status/successor and queue outcomes must remain intact. Host health is supplied
+status/successor and queue outcomes must remain intact, including the thread
+continuation dispatch route. Dispatcher admission cases use the real classifier
+and existing queue lifetime, with only provider execution replaced by a recorder;
+normal admission launches once and canceled admission joins without launching.
+Host health is supplied
 at its existing observation boundary;
 these cases do not certify real host cleanup readiness. Required checks stay
 lint and static only. General integration remains SKIPPED (THR-243); no retired Python

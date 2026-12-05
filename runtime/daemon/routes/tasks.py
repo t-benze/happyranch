@@ -1373,7 +1373,7 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
             detail={"code": "unknown_task", "task_id": task_id},
         )
     from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
-    ownership = classify_task(org.db, task_id, org_slug=getattr(org, "slug", None))
+    ownership = await joined_thread(classify_task, org.db, task_id, org_slug=getattr(org, "slug", None))
     workflow_draft = ownership.kind == "seq_visit"
     workflow_owner = org.workflow_sequential_dispatch if workflow_draft else None
     if (ownership.kind in SEQUENTIAL_HELD_KINDS - {"seq_visit", "seq_source_waiting"}
@@ -2830,7 +2830,7 @@ async def cancel_task(
         if root is None:
             raise HTTPException(status_code=404, detail=f"task {task_id} not found")
         from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
-        ownership = classify_task(org.db, task_id, org_slug=getattr(org, "slug", None))
+        ownership = await joined_thread(classify_task, org.db, task_id, org_slug=getattr(org, "slug", None))
         sequential = ownership.kind in SEQUENTIAL_HELD_KINDS or ownership.kind == 'seq_source_wait_set'
         if not sequential and ownership.kind != "legacy":
             raise HTTPException(status_code=409, detail={"code": "workflow_reconciliation_required"})
