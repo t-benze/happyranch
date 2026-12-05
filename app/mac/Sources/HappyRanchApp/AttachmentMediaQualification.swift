@@ -1,0 +1,165 @@
+#if ATTACHMENT_MEDIA_QUALIFICATION
+import AppKit
+import WebKit
+@preconcurrency import AVFoundation
+
+private final class AttachmentProbeLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private let file: FileHandle
+    init(_ url: URL) throws {
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        file = try FileHandle(forWritingTo: url)
+    }
+    func write(_ event: String, _ fields: [String: Any] = [:]) {
+        lock.withLock {
+            var row = fields; row["event"] = event; row["time"] = ProcessInfo.processInfo.systemUptime
+            if var data = try? JSONSerialization.data(withJSONObject: row), data.count <= 8192 {
+                data.append(10); try? file.write(contentsOf: data); try? file.synchronize()
+            }
+        }
+    }
+}
+
+/// Probe-only resource loader fact, not a player implementation. Deliberately
+/// refuses after recording the first request so no unbounded fulfillment exists.
+private final class AttachmentLoaderFact: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
+    let log: AttachmentProbeLog
+    init(_ log: AttachmentProbeLog) { self.log = log }
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        if let data = request.dataRequest {
+            log.write("av_loader", ["offset": data.requestedOffset, "currentOffset": data.currentOffset,
+                "length": data.requestedLength, "allToEnd": data.requestsAllDataToEndOfResource])
+        } else { log.write("av_loader", ["informationOnly": true]) }
+        request.finishLoading(with: NSError(domain: "SyntheticProbe", code: 1)); return true
+    }
+}
+
+@MainActor
+final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMessageHandler {
+    private let log: AttachmentProbeLog
+    private let root: URL
+    private var view: WKWebView!
+    private var window: NSWindow!
+    private var fixture: URL?
+    private var phase = "initial"
+    private var requests = 0
+    private var pending: Set<ObjectIdentifier> = []
+    private var navigation: CheckedContinuation<Void, Error>?
+    private init(root: URL, log: AttachmentProbeLog) { self.root = root; self.log = log }
+    static func run(_ arguments: [String]) {
+        guard arguments.count == 3 else { exit(2) }
+        do {
+            let log = try AttachmentProbeLog(URL(fileURLWithPath: arguments[2]))
+            let probe = AttachmentMediaQualification(root: URL(fileURLWithPath: arguments[1]), log: log)
+            _ = NSApplication.shared; NSApp.setActivationPolicy(.accessory)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 170) { log.write("watchdog"); _exit(124) }
+            Task { @MainActor in
+                do { try await probe.qualify(); log.write("complete"); _exit(0) }
+                catch { log.write("failed"); _exit(1) }
+            }
+            withExtendedLifetime(probe) { NSApp.run() }
+        } catch { exit(2) }
+    }
+    private func qualify() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(self, forURLScheme: "attachment-probe")
+        configuration.mediaTypesRequiringUserActionForPlayback = []
+        configuration.userContentController.add(self, name: "mediaProbeIntent")
+        configuration.websiteDataStore = .nonPersistent()
+        view = WKWebView(frame: NSRect(x: 0, y: 0, width: 320, height: 200), configuration: configuration)
+        view.navigationDelegate = self
+        window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = view; window.orderFront(nil)
+        do { _ = try await AttachmentMediaFixtures.mp4(in: root); log.write("fixture", ["codec": "h264-aac", "available": true]) }
+        catch { log.write("fixture", ["codec": "h264-aac", "available": false]) }
+        let loader = AttachmentLoaderFact(log)
+        let asset = AVURLAsset(url: URL(string: "attachment-probe-asset://fixture/silence.wav")!)
+        asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "com.happyranch.media-probe-loader"))
+        let load = Task { try? await asset.load(.isPlayable) }
+        try await Task.sleep(for: .milliseconds(300)); load.cancel(); asset.cancelLoading()
+        let html = root.appendingPathComponent("probe.html")
+        try "<meta charset='utf-8'><video id='media' muted preload='metadata' style='width:300px'></video>".write(to: html, atomically: false, encoding: .utf8)
+        try await withCheckedThrowingContinuation { continuation in
+            navigation = continuation; view.loadFileURL(html, allowingReadAccessTo: root)
+        }
+        for (codec, name) in [("wav", "small.wav"), ("mp3", "silence.mp3"), ("h264-aac", "h264-aac.mp4")] {
+            let file = root.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: file.path) else { log.write("codec_missing", ["codec": codec]); continue }
+            fixture = file
+            try await mediaCase(codec: codec, mode: "control", source: file.absoluteString)
+            try await mediaCase(codec: codec, mode: "short", source: "attachment-probe://media/slice")
+        }
+        for name in ["large-a.wav", "large-b.wav"] {
+            fixture = root.appendingPathComponent(name)
+            try await mediaCase(codec: "wav", mode: name, source: "attachment-probe://media/slice")
+        }
+        fixture = root.appendingPathComponent("large-b.wav")
+        phase = "abandon"; log.write("phase", ["phase": phase])
+        _ = try await view.callAsyncJavaScript("const m=document.getElementById('media');m.src='attachment-probe://media/stall';m.load();await new Promise(r=>setTimeout(r,300));m.removeAttribute('src');m.load();await new Promise(r=>setTimeout(r,500));return true;", arguments: [:], in: nil, contentWorld: .page)
+        log.write("abandoned", ["pending": pending.count])
+        _ = loader // Keep its delegate alive through the bounded observation.
+    }
+    private func mediaCase(codec: String, mode: String, source: String) async throws {
+        phase = codec + ":" + mode; requests = 0
+        log.write("phase", ["phase": phase])
+        do {
+            let result = try await view.callAsyncJavaScript(#"""
+const m=document.getElementById('media');m.pause();m.src=source;m.load();
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+const until=async f=>{const end=performance.now()+7000;while(!f()){if(m.error)throw Error('codec');if(performance.now()>end)throw Error('deadline');await delay(25);}};
+try {
+ await until(()=>Number.isFinite(m.duration)&&m.duration>0);
+ await m.play();await until(()=>m.currentTime>1);m.pause();
+ window.webkit.messageHandlers.mediaProbeIntent.postMessage('seek90');
+ const duration=m.duration;m.currentTime=duration*.9;await until(()=>!m.seeking&&m.currentTime>=duration*.89);
+ const seek=m.currentTime;window.webkit.messageHandlers.mediaProbeIntent.postMessage('rapidPausedSeek');m.currentTime=duration*.1;m.currentTime=duration*.5;m.currentTime=duration*.8;
+ await until(()=>!m.seeking&&m.currentTime>=duration*.79);await delay(250);
+ const paused=m.paused;m.pause();return {status:'PASS',play:true,seek:seek/duration,paused};
+} catch(e) {m.pause();return {status:'FAIL',play:false,seek:0,paused:m.paused,mediaError:m.error?.code||0};}
+"""#, arguments: ["source": source], in: nil, contentWorld: .page)
+            if let values = result as? [String: Any] {
+                var safe: [String: Any] = ["phase": phase, "requests": requests]
+                for key in ["status", "play", "seek", "paused", "mediaError"] { safe[key] = values[key] }
+                log.write("case", safe)
+            } else { log.write("case", ["phase": phase, "status": "INCONCLUSIVE"]) }
+        } catch { log.write("case", ["phase": phase, "status": "INCONCLUSIVE"]) }
+        _ = try? await view.callAsyncJavaScript("const m=document.getElementById('media');m.pause();m.removeAttribute('src');m.load();", arguments: [:], in: nil, contentWorld: .page)
+    }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let intent = message.body as? String, ["seek90", "rapidPausedSeek"].contains(intent) else { return }
+        log.write("intent", ["phase": phase, "step": intent])
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { self.navigation?.resume(); self.navigation = nil }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { self.navigation?.resume(throwing: error); self.navigation = nil }
+    func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+        guard let fixture, requests < 2048 else { task.didFailWithError(CocoaError(.fileReadUnknown)); return }
+        do {
+            let file = try FileHandle(forReadingFrom: fixture); defer { try? file.close() }
+            let total = try file.seekToEnd()
+            let range = task.request.value(forHTTPHeaderField: "Range") ?? "bytes=0-"
+            guard range.range(of: #"^bytes=[0-9]+-[0-9]*$"#, options: .regularExpression) != nil,
+                  let offset = UInt64(range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)[0]), offset < total else {
+                task.didFailWithError(CocoaError(.fileReadUnknown)); return
+            }
+            let upper = range.split(separator: "-", omittingEmptySubsequences: false).last.flatMap { UInt64($0) } ?? (total - 1)
+            let cap: UInt64 = offset < 65536 ? 65536 : 2 * 1024 * 1024
+            let end = min(total - 1, min(offset + cap - 1, upper))
+            guard end >= offset else { task.didFailWithError(CocoaError(.fileReadUnknown)); return }
+            requests += 1
+            let key = ObjectIdentifier(task); pending.insert(key)
+            let mime = fixture.pathExtension == "mp4" ? "video/mp4" : fixture.pathExtension == "mp3" ? "audio/mpeg" : "audio/wav"
+            task.didReceive(HTTPURLResponse(url: task.request.url!, statusCode: 206, httpVersion: "HTTP/1.1", headerFields:
+                ["Content-Type": mime, "Content-Length": String(end - offset + 1), "Content-Range": "bytes \(offset)-\(end)/\(total)",
+                 "Accept-Ranges": "bytes", "ETag": "\"synthetic-media-probe-v1\""])!)
+            log.write("slice", ["phase": phase, "offset": offset, "end": end, "total": total])
+            if task.request.url?.path == "/stall" { log.write("stalled", ["phase": phase]); return }
+            try file.seek(toOffset: offset)
+            guard let data = try file.read(upToCount: Int(end - offset + 1)), data.count == Int(end - offset + 1) else { throw CocoaError(.fileReadUnknown) }
+            task.didReceive(data); task.didFinish(); pending.remove(key)
+        } catch { task.didFailWithError(CocoaError(.fileReadUnknown)) }
+    }
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        pending.remove(ObjectIdentifier(task)); log.write("stop", ["phase": phase])
+    }
+}
+#endif

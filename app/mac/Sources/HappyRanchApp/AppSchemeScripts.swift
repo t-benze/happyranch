@@ -29,7 +29,7 @@ enum AppSchemeScripts {
     admit(); return true;
   }});
   const listeners = new Map();
-  const events = ['app.stateChanged', 'app.dialogRequested', 'app.lifecycleRequested', 'client.stateChanged'];
+  const events = ['app.stateChanged', 'app.dialogRequested', 'app.lifecycleRequested', 'client.stateChanged', 'attachment.saveProgress'];
   let active = true, subscriptions = Promise.resolve();
   const subscribe = event => {
     subscriptions = subscriptions.then(async () => {
@@ -58,6 +58,7 @@ enum AppSchemeScripts {
             ? error.message : JSON.stringify({code:'outcomeUnknown', effect:'unknown', recovery:'nativeRecovery'});
         }
       }
+      if (['attachment.save','attachment.cancelSave'].includes(command)) return native.postMessage({context, command, data});
       if (['client.commitSwitch','client.disconnect'].includes(command) && data === '{}') {
         return native.postMessage({context, command, data});
       }

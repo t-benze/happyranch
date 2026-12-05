@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator
 
+from scripts.mac_native import attachment_media_probe
 from scripts.mac_native.app_scheme_diagnostics import archive_stream, sample_stalled_processes, write_diagnostics
 from scripts.mac_native.app_scheme_test_evidence import TEST_OUTPUT_CAP, archive_events, assess_native, source_inventory, terminal_results
 from scripts.mac_native.suite_supervisor import CommandTimeout, ROOT, _build_environment, _command, _prepare_keychain
@@ -737,7 +738,26 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
         swift = ['/usr/bin/xcrun', 'swift', 'test', '--package-path', str(ROOT / 'app/mac'),
                  '--scratch-path', str(scratch / 'build'), '--cache-path', str(scratch / 'swiftpm-cache'),
                  '--config-path', str(scratch / 'swiftpm-config'), '--security-path', str(scratch / 'swiftpm-security'),
-                 '-c', 'release', '-j', '2', '-Xswiftc', '-gnone']
+                 '-c', 'release', '-j', '2', '-Xswiftc', '-gnone',
+                 '-Xswiftc', '-DATTACHMENT_MEDIA_QUALIFICATION']
+        # FIRST qualification case. Build product independently of test
+        # compilation, then preserve media evidence before either test library.
+        media_receipt = artifact_dir / 'attachment-media-receipt.json'
+        section['attachment_media'] = {'status': 'NOT RUN', 'receipt': str(media_receipt)}
+        media_receipt.write_text(json.dumps(section['attachment_media']) + '\n')
+        try:
+            media_build = list(swift); media_build[2] = 'build'
+            command('media_product_build', media_build, seconds=360)
+            media_binary = Path(command('media_bin_path', media_build + ['--show-bin-path']).decode().strip()) / 'HappyRanchApp'
+            if not media_binary.is_file() or not media_binary.resolve().is_relative_to(scratch):
+                raise RuntimeError('media product binary not in scratch')
+            section['attachment_media'] = attachment_media_probe.run(media_binary, env, scratch, artifact_dir, deadline)
+        except (OSError, ValueError, TimeoutError, RuntimeError, subprocess.TimeoutExpired) as error:
+            if media_receipt.is_file() and media_receipt.stat().st_size <= 1024 * 1024:
+                section['attachment_media'] = json.loads(media_receipt.read_text())
+            section['attachment_media'].update(status='INCONCLUSIVE', error=type(error).__name__)
+            media_receipt.write_text(json.dumps(section['attachment_media']) + '\n')
+        # A media/build failure never suppresses the full native workload.
         inventory = source_inventory(ROOT / 'app/mac/Tests')
         section['native_tests'] = {'status': 'FAIL', 'capture': 'incomplete', 'inventory': inventory}
         swift_events = scratch / 'swift-testing.jsonl'

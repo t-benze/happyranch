@@ -15,37 +15,100 @@ public enum AppAPIError: Error, Equatable, Sendable {
 }
 
 public protocol AppAPITransport: Sendable {
+    func attachmentTarget() -> any AppAPITransport
     func appRequest(method: String, target: String, headers: [String: String], body: Data) -> AppAPITransfer
+    func attachmentRequest(target: String, headers: [String: String], empty: Bool, admission: @escaping @Sendable () -> Bool) -> AppAPITransfer
+}
+
+public extension AppAPITransport {
+    func attachmentTarget() -> any AppAPITransport { self }
+    func attachmentRequest(target: String, headers: [String: String], empty: Bool, admission: @escaping @Sendable () -> Bool) -> AppAPITransfer {
+        guard admission() else { let transfer = AppAPITransfer(); transfer.cancel(); return transfer }
+        return appRequest(method: "GET", target: target, headers: headers, body: Data())
+    }
+}
+
+/// Credit follows queued events and the current consumer event, rather than
+/// merely counting yields. A stopped consumer cannot accumulate large Data.
+private final class AppAPIByteCredit: @unchecked Sendable {
+    let lock = NSLock()
+    var bytes = 0
+    var peak = 0
+    func reserve(_ count: Int) -> Bool {
+        lock.withLock {
+            guard count <= 65536, count <= AppAPITransfer.maximumQueuedBytes - bytes else { return false }
+            bytes += count; peak = max(peak, bytes); return true
+        }
+    }
+    func release(_ count: Int) { lock.withLock { bytes -= count } }
+}
+private final class AppAPILease: @unchecked Sendable {
+    let event: AppAPIEvent
+    let count: Int
+    let credit: AppAPIByteCredit
+    init(_ event: AppAPIEvent, count: Int, credit: AppAPIByteCredit) {
+        self.event = event; self.count = count; self.credit = credit
+    }
+    deinit { credit.release(count) }
+}
+public struct AppAPIEvents: AsyncSequence, Sendable {
+    public typealias Element = AppAPIEvent
+    fileprivate let stream: AsyncThrowingStream<AppAPILease, Error>
+    public struct AsyncIterator: AsyncIteratorProtocol, @unchecked Sendable {
+        fileprivate var inner: AsyncThrowingStream<AppAPILease, Error>.Iterator
+        private var current: AppAPILease?
+        fileprivate init(_ inner: AsyncThrowingStream<AppAPILease, Error>.Iterator) { self.inner = inner }
+        public mutating func next() async throws -> AppAPIEvent? {
+            current = nil
+            current = try await inner.next()
+            return current?.event
+        }
+    }
+    public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(stream.makeAsyncIterator()) }
 }
 
 public final class AppAPITransfer: @unchecked Sendable {
-    public let events: AsyncThrowingStream<AppAPIEvent, Error>
-    private let continuation: AsyncThrowingStream<AppAPIEvent, Error>.Continuation
+    public static let maximumQueuedBytes = 1024 * 1024
+    public let events: AppAPIEvents
+    private let continuation: AsyncThrowingStream<AppAPILease, Error>.Continuation
+    private let credit = AppAPIByteCredit()
     private let lock = NSLock()
     private var ended = false
     private var requestStarted = false
     private var cancellation: (@Sendable () -> Void)?
-
-    public init() {
-        let pair = AsyncThrowingStream<AppAPIEvent, Error>.makeStream(bufferingPolicy: .bufferingOldest(32))
-        events = pair.stream; continuation = pair.continuation
+    private let admission: @Sendable () -> Bool
+    public init(admission: @escaping @Sendable () -> Bool = { true }) {
+        self.admission = admission
+        let pair = AsyncThrowingStream<AppAPILease, Error>.makeStream(bufferingPolicy: .bufferingOldest(32))
+        events = AppAPIEvents(stream: pair.stream); continuation = pair.continuation
         continuation.onTermination = { [weak self] _ in self?.cancel() }
     }
+    public var peakQueuedBytes: Int { credit.lock.withLock { credit.peak } }
     public func onCancel(_ action: @escaping @Sendable () -> Void) {
         let run = lock.withLock { if ended { return true }; cancellation = action; return false }
         if run { action() }
     }
     public var isCancelled: Bool { lock.withLock { ended } }
-    /// Fence immediately BEFORE handing any request bytes to the network.
-    /// Returning false prevents a cancelled transfer from starting a send.
     public func beginRequest() -> Bool {
-        lock.withLock { guard !ended, !requestStarted else { return false }; requestStarted = true; return true }
+        lock.withLock { guard !ended, !requestStarted, admission() else { return false }; requestStarted = true; return true }
     }
-    public func connectionFailed() {
-        finish(lock.withLock { requestStarted ? AppAPIError.unavailable : .notSent })
-    }
+    public func connectionFailed() { finish(lock.withLock { requestStarted ? AppAPIError.unavailable : .notSent }) }
     public func emit(_ event: AppAPIEvent) {
-        if case .dropped = continuation.yield(event) { finish(AppAPIError.slowReader) }
+        let count: Int
+        switch event {
+        case .bytes(let data): count = data.count
+        case .response(_, let fields): count = fields.reduce(64) { $0 + $1.key.utf8.count + $1.value.utf8.count }
+        }
+        guard !isCancelled else { return }
+        guard credit.reserve(count) else { finish(AppAPIError.slowReader); return }
+        let owned: AppAPIEvent
+        if case .bytes(let data) = event {
+            // Data slices can retain a much larger backing allocation. Force a
+            // bounded owned copy so byte credit counts the retained storage.
+            owned = .bytes(data.withUnsafeBytes { Data(bytes: $0.baseAddress, count: $0.count) })
+        } else { owned = event }
+        let lease = AppAPILease(owned, count: count, credit: credit)
+        if case .dropped = continuation.yield(lease) { finish(AppAPIError.slowReader) }
     }
     public func finish(_ error: Error? = nil) {
         let action: (@Sendable () -> Void)? = lock.withLock {
@@ -64,6 +127,19 @@ public enum AppAPIHeaders {
         "if-none-match", "if-modified-since", "range", "last-event-id"]
     public static let response: Set<String> = ["content-type", "content-disposition", "content-range",
         "accept-ranges", "etag", "last-modified", "retry-after"]
+    public static let attachmentResponse = response.union(["content-length", "content-encoding", "transfer-encoding"])
+    public static func request(_ headers: [String: String], method: String, target: String) -> [String: String] {
+        let path = String(target.split(separator: "?", maxSplits: 1)[0])
+        var allowed: Set<String> = Self.request
+        if method == "GET", AttachmentPolicy.privatePath(path) { allowed.insert("if-range") }
+        let component = #"[A-Za-z0-9_-]+"#
+        let capability = path.range(of: "^/api/v1/orgs/" + component + "/thread-file-capabilities$", options: .regularExpression) != nil
+        let chunk = path.range(of: "^/api/v1/orgs/" + component + "/thread-file-operations/" + component + "/(check|store)/[0-9]+$", options: .regularExpression) != nil
+        if method == "GET" && (AttachmentPolicy.privatePath(path) || capability) || method == "PUT" && chunk {
+            allowed.insert("x-happyranch-file-proof")
+        }
+        return filtered(headers, allowed: allowed)
+    }
     public static func filtered(_ headers: [String: String], allowed: Set<String>) -> [String: String] {
         let connection = Set((headers.first { $0.key.lowercased() == "connection" }?.value ?? "")
             .lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
@@ -80,8 +156,26 @@ public enum AppAPIHeaders {
 public final class LocalAppAPITransport: AppAPITransport, @unchecked Sendable {
     private let port: UInt16
     private let credential: any DaemonCredentialProvider
+    private let pinLock = NSLock()
+    private var firstCredential: String?
     public init(port: UInt16, credential: any DaemonCredentialProvider) {
         self.port = port; self.credential = credential
+    }
+    public func attachmentTarget() -> any AppAPITransport {
+        let captured = pinLock.withLock { firstCredential }
+        return PinnedAttachmentTransport { [self] target, headers, empty, admission in
+            let transfer = AppAPITransfer(admission: admission)
+            guard admission(), let captured else { transfer.finish(AttachmentFailure.ownerChanged); return transfer }
+            do {
+                guard try credential.credential() == captured else { throw AttachmentFailure.targetChanged }
+                guard admission() else { transfer.cancel(); return transfer }
+                return AttachmentLocalHTTP.request(port: port, target: target, headers: headers, token: captured, empty: empty, admission: admission)
+            } catch let failure as AttachmentFailure { transfer.finish(failure); return transfer }
+            catch { transfer.finish(AttachmentFailure.authenticationRequired); return transfer }
+        }
+    }
+    public func attachmentRequest(target: String, headers: [String: String], empty: Bool, admission: @escaping @Sendable () -> Bool) -> AppAPITransfer {
+        attachmentTarget().attachmentRequest(target: target, headers: headers, empty: empty, admission: admission)
     }
     public func appRequest(method: String, target: String, headers: [String: String], body: Data) -> AppAPITransfer {
         let transfer = AppAPITransfer()
@@ -93,7 +187,7 @@ public final class LocalAppAPITransport: AppAPITransport, @unchecked Sendable {
         do {
             var request = URLRequest(url: url)
             request.httpMethod = method; request.httpBody = body.isEmpty ? nil : body
-            request.allHTTPHeaderFields = AppAPIHeaders.filtered(headers, allowed: AppAPIHeaders.request)
+            request.allHTTPHeaderFields = AppAPIHeaders.request(headers, method: method, target: target)
             let token = try credential.credential()
             guard !token.isEmpty, token.utf8.count <= 4096,
                   token.utf8.allSatisfy({ (33...126).contains($0) }) else { throw AppAPIError.unavailable }
@@ -103,7 +197,11 @@ public final class LocalAppAPITransport: AppAPITransport, @unchecked Sendable {
             configuration.connectionProxyDictionary = [:]; configuration.httpCookieStorage = nil
             configuration.urlCredentialStorage = nil; configuration.urlCache = nil
             configuration.timeoutIntervalForRequest = 3600; configuration.timeoutIntervalForResource = 3600
-            let delegate = AppAPIDelegate(transfer)
+            let delegate = AppAPIDelegate(transfer) { [self] status in
+                if target == "/api/v1/health", status == 200 {
+                    pinLock.withLock { if firstCredential == nil { firstCredential = token } }
+                }
+            }
             let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
             let task = session.dataTask(with: request)
             transfer.onCancel { task.cancel(); session.invalidateAndCancel() }
@@ -115,7 +213,12 @@ public final class LocalAppAPITransport: AppAPITransport, @unchecked Sendable {
 
 private final class AppAPIDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let transfer: AppAPITransfer
-    init(_ transfer: AppAPITransfer) { self.transfer = transfer }
+    private var bodyBytes = 0
+    private var events = false
+    private let acceptedResponse: @Sendable (Int) -> Void
+    init(_ transfer: AppAPITransfer, acceptedResponse: @escaping @Sendable (Int) -> Void) {
+        self.transfer = transfer; self.acceptedResponse = acceptedResponse
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil); transfer.finish(AppAPIError.invalidResponse)
@@ -126,10 +229,19 @@ private final class AppAPIDelegate: NSObject, URLSessionDataDelegate, @unchecked
         let fields = http.allHeaderFields.reduce(into: [String: String]()) { out, pair in
             if let key = pair.key as? String, let value = pair.value as? String { out[key] = value }
         }
+        events = http.value(forHTTPHeaderField: "Content-Type")?.split(separator: ";").first?.lowercased() == "text/event-stream"
+        guard events || response.expectedContentLength <= 128 * 1024 * 1024 else {
+            completionHandler(.cancel); transfer.finish(AppAPIError.invalidResponse); return
+        }
+        acceptedResponse(http.statusCode)
         transfer.emit(.response(http.statusCode, AppAPIHeaders.filtered(fields, allowed: AppAPIHeaders.response)))
         completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard data.count <= 65536, events || data.count <= 128 * 1024 * 1024 - bodyBytes else {
+            transfer.finish(AppAPIError.slowReader); return
+        }
+        if !events { bodyBytes += data.count }
         transfer.emit(.bytes(data))
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -204,7 +316,8 @@ public struct AppHTTPResponseParser {
     private let bodyLimit = 128 * 1024 * 1024
     public private(set) var complete = false
     private let head: Bool
-    public init(head: Bool = false) { self.head = head }
+    private let attachmentEmpty: Bool?
+    public init(head: Bool = false, attachmentEmpty: Bool? = nil) { self.head = head; self.attachmentEmpty = attachmentEmpty }
 
     private mutating func admitBody(_ count: Int) throws {
         guard events || count <= bodyLimit - bodyBytes else { throw AppAPIError.invalidResponse }
@@ -234,9 +347,17 @@ public struct AppHTTPResponseParser {
                 guard name.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "!#$%&'*+-.^_`|~".utf8.contains($0) }),
                       value.utf8.allSatisfy({ $0 >= 32 && $0 <= 126 }) else { throw AppAPIError.invalidResponse }
                 if let previous = fields[name] {
+                    if attachmentEmpty != nil, name == "connection", previous.lowercased() == "close", value.lowercased() == "close" { continue }
+                    guard attachmentEmpty == nil || !["etag", "content-range", "content-encoding"].contains(name) else { throw AppAPIError.invalidResponse }
                     guard !["content-length", "transfer-encoding", "content-type", "connection", "upgrade"].contains(name) else { throw AppAPIError.invalidResponse }
                     fields[name] = previous + ", " + value
                 } else { fields[name] = value }
+            }
+            if let empty = attachmentEmpty, status == 200 || status == 206 {
+                guard status == (empty ? 200 : 206), fields["transfer-encoding"] == nil,
+                      fields["content-encoding", default: "identity"] == "identity",
+                      let rawLength = fields["content-length"], let count = Int(rawLength),
+                      count >= 0, count <= (empty ? 0 : AttachmentPolicy.sliceBytes) else { throw AppAPIError.invalidResponse }
             }
             if let encoding = fields["transfer-encoding"] {
                 guard encoding.lowercased() == "chunked", fields["content-length"] == nil else { throw AppAPIError.invalidResponse }
@@ -249,14 +370,14 @@ public struct AppHTTPResponseParser {
                 remaining = count
             }
             pending.removeSubrange(..<end.upperBound); headersRead = true
-            events.append(.response(status, AppAPIHeaders.filtered(fields, allowed: AppAPIHeaders.response)))
+            events.append(.response(status, AppAPIHeaders.filtered(fields, allowed: attachmentEmpty == nil ? AppAPIHeaders.response : AppAPIHeaders.attachmentResponse)))
             if head || status == 204 || status == 304 { complete = true; pending.removeAll(); return events }
         }
         while !pending.isEmpty && !complete {
             if !chunked {
                 let count = min(remaining ?? pending.count, pending.count)
                 if count > 0 { try admitBody(count); events.append(.bytes(Data(pending.prefix(count)))); pending.removeFirst(count) }
-                if let left = remaining { remaining = left - count; if remaining == 0 { complete = true } }
+                if let left = remaining { remaining = left - count; if remaining == 0 && attachmentEmpty == nil { complete = true } }
                 break
             }
             if trailers {
@@ -288,12 +409,29 @@ public struct AppHTTPResponseParser {
                 if chunkRemaining == 0 { chunkRemaining = nil; chunkCRLF = true }
             }
         }
-        if !chunked && remaining == 0 { complete = true }
+        if attachmentEmpty != nil, remaining == 0, !pending.isEmpty { throw AppAPIError.invalidResponse }
+        if !chunked && remaining == 0 && attachmentEmpty == nil { complete = true }
         if eof {
+            if attachmentEmpty != nil, headersRead, !chunked, let remaining, remaining != 0 {
+                throw AttachmentFailure.incompleteBody
+            }
             guard headersRead, chunked ? complete : (remaining == nil || remaining == 0) else { throw AppAPIError.invalidResponse }
             complete = true
         }
         guard !complete || pending.isEmpty else { throw AppAPIError.invalidResponse }
         return events
+    }
+}
+
+/// Immutable native selected-target closure shared by local and remote readers.
+/// Authority remains native; this type never exposes its closure to JavaScript.
+final class PinnedAttachmentTransport: AppAPITransport, @unchecked Sendable {
+    let read: @Sendable (String, [String: String], Bool, @escaping @Sendable () -> Bool) -> AppAPITransfer
+    init(_ read: @escaping @Sendable (String, [String: String], Bool, @escaping @Sendable () -> Bool) -> AppAPITransfer) { self.read = read }
+    func appRequest(method: String, target: String, headers: [String: String], body: Data) -> AppAPITransfer {
+        let transfer = AppAPITransfer(); transfer.finish(AppAPIError.notSent); return transfer
+    }
+    func attachmentRequest(target: String, headers: [String: String], empty: Bool, admission: @escaping @Sendable () -> Bool) -> AppAPITransfer {
+        read(target, headers, empty, admission)
     }
 }

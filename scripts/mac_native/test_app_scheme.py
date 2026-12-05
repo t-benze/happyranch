@@ -825,6 +825,9 @@ class NativeWorkloadEvidenceTests(unittest.TestCase):
                 ):
                     with self.assertRaisesRegex(RuntimeError, 'bin_path failed'):
                         run(report, Path(folder))
+                names = [row['name'] for row in report['app_scheme']['commands']]
+                self.assertLess(names.index('media_product_build'), names.index('product_xctest'))
+                self.assertTrue((Path(folder) / 'attachment-media-receipt.json').is_file())
                 test_calls = [(argv, kwargs) for argv, kwargs in calls if 'test' in argv]
                 self.assertEqual(len(test_calls), 2, 'separate full-package library invocations, even after timeout')
                 for index, (argv, kwargs) in enumerate(test_calls):

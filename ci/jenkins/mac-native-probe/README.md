@@ -1140,8 +1140,10 @@ python -B -m unittest scripts.mac_native.test_connector_managed scripts.mac_nati
 
 The existing `SUITE` string accepts dispatcher-registered **`app-scheme`** at
 the reviewed source head; no Jenkins definition change is needed. It compiles
-the real SwiftPM product and all tests in both native test targets once, builds the one
-main SPA, and launches the product's explicit synthetic qualification entry.
+the real SwiftPM product, runs the P3-A media qualifier immediately, then runs all
+tests in both native test targets, builds the one main SPA, and launches the
+product's explicit synthetic qualification entry. A unit-test failure cannot suppress
+the earlier media receipt.
 It preserves fsynced individual page receipts and cancellation evidence even
 on timeout. The report's `app_scheme.qualification` must be assessed, including
 all per-event latency measurements; Jenkins process completion alone is not
@@ -1156,3 +1158,28 @@ assigned to that PR; its body carries the current ledger including failures.
 Prior exact-head code_reviewer APPROVE, an intent before
 one POST, queue-to-executable build selection and the PR ledger remain required.
 The maker performs no Mac build. No S0 allowance is renewed.
+
+
+### P3-A attachment media first case (not yet run)
+
+`SUITE=app-scheme` now builds its scratch product with
+`-DATTACHMENT_MEDIA_QUALIFICATION` and runs `--qualify-attachment-media` before
+XCTest/Swift Testing. It refreshes a separate `attachment-media-receipt.json`
+in the existing artifact directory, so later failure/timeout preserves the media
+decision. The shipping build has no probe scheme/classes and rejects that entry.
+No job configuration, trigger, signing, dependency or execution grant changes.
+
+The receipt covers WAV, MP3 and system-generated H.264/AAC MP4 with independent
+file-URL controls; short 206 continuation, play, direct 90% seek, rapid paused
+seeks, stalled/abandoned loads; 16/160 MiB process-tree RSS including observed
+WebKit descendants; and a cheap AVAsset custom-scheme resource-loader request.
+Only complete positive codec/control/seek/pause/bound/memory/abandonment evidence
+selects the bounded scheme. A qualified negative is FAIL; absent controls or
+unattributed WebKit XPC memory is INCONCLUSIVE. Both choose the named AVPlayer
+fallback for P3-B implementation/qualification, never an assumed working player.
+Full rules, buffer accounting, Mac-specific replacement consent and the proposed
+three-run plan are in [the Mac README](../../../app/mac/README.md#p3-a-first-short-206-media-qualification).
+
+No Mac/Jenkins/GitHub macOS run was authorized or submitted in TASK-20607.
+Native compilation, tests, fixture decoding, process-tree plateau and real Save
+are NOT RUN. Portable receipt tests do not qualify any of them.
