@@ -82,6 +82,60 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_instill_operations_contend_off_loop_and_keep_memory_receipts(self) -> None:
+        from scripts.verify_knowledge_instill import confirmation, fixture as knowledge_fixture
+        for action in ('submit', 'retry', 'show', 'list', 'eligibility'):
+            with self.subTest(action=action), knowledge_fixture() as f:
+                original = None
+                if action in ('retry', 'show', 'list'):
+                    original = await f.owner.submit('recipient', confirmation(f))
+                queue = TaskQueue()
+                queue.bind_loop(asyncio.get_running_loop())
+                held, contender = threading.Event(), threading.Event()
+                holders, failures = [], []
+                acquire = f.db._lock.acquire
+                def publish() -> None:
+                    try:
+                        with f.db._lock:
+                            held.set()
+                            if not contender.wait(3):
+                                raise AssertionError('Instill operation never contended')
+                            queue.enqueue(f.org.slug, 'TASK-holder')
+                    except BaseException as exc:
+                        failures.append(exc)
+                def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                    if held.is_set() and threading.current_thread() not in holders:
+                        contender.set()
+                    return acquire(*args, **kwargs)
+                with patch.object(f.db._lock, 'acquire', side_effect=observed_acquire):
+                    holder = threading.Thread(target=publish, name='instill-db-holder', daemon=True)
+                    holders.append(holder)
+                    holder.start()
+                    self.assertTrue(await asyncio.to_thread(held.wait, 3))
+                    if action == 'submit':
+                        result = await f.owner.submit('recipient', confirmation(f))
+                    elif action in ('retry', 'show'):
+                        result = await getattr(f.owner, action)(original.operation_id)
+                    elif action == 'list':
+                        result, = await f.owner.list('recipient')
+                    else:
+                        result = await f.owner.eligibility('recipient', f.archive['archive_id'])
+                    await asyncio.to_thread(holder.join, 3)
+                    self.assertFalse(holder.is_alive())
+                    self.assertEqual(failures, [])
+                    self.assertEqual(queue._queue.get_nowait(), (f.org.slug, 'TASK-holder', None))
+                if action == 'eligibility':
+                    self.assertTrue(result.recipient_eligible)
+                    self.assertEqual(len(f.memory.list_entries()), 0)
+                else:
+                    self.assertEqual((result.state, result.imported, result.failed, result.pending), ('Succeeded', 2, 0, 0))
+                    self.assertEqual(len(f.memory.list_entries()), 2)
+                    if original is not None:
+                        self.assertEqual(result, original)
+                self.assertFalse(f.org.teams_lock.locked())
+                self.assertFalse(f.org.db_lock.locked())
+                self.assertFalse(f.db._conn.in_transaction)
+
     async def test_settings_native_read_and_write_preserve_receipt_and_replay(self) -> None:
         from runtime.workflows import sequential_release, sequential_settings
         from runtime.workflows.sequential_views import ProjectionRefusal

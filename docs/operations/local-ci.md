@@ -5831,6 +5831,11 @@ The Stop case launches only its own synthetic job and checks real TERM, the
 persisted first cause, the request audit and holder publication while native
 signal validation contends. Existing focused shutdown/guardian cases own the
 single-TERM, late binding, grace and teardown-order checks.
+Settings cases exercise missing-operation reads and fresh generic Save under
+native contention, then exact replay/readback with one persisted generation.
+Instill cases use the existing real archive/MemoryStore fixture for confirmation,
+retry, show, list and eligibility, retaining memory counts, original receipts
+and real holder publication.
 Host health is supplied
 at its existing observation boundary;
 these cases do not certify real host cleanup readiness. Required checks stay

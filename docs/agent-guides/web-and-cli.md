@@ -5916,6 +5916,11 @@ an audit proves process cleanup. New arrivals retain their own native identities
 The bearer-authenticated same-org knowledge router delegates confirmation and
 retry to `InstillLifecycle`; it adds no identity or permission model:
 
+Confirmation, retry and eligibility retain their original coroutine gates while
+joined workers own the complete native lock interval. History reads also join
+their native store operations. Cancellation waits for native retirement;
+recipient checks, memory bytes, per-item reconciliation and receipts are unchanged.
+
 - `POST /agents/{recipient_id}/knowledge/imports`: exact JSON `{submission_id, archive_id, archive_version, item_ids, confirmed:true}`. Reuse the same key/body after an uncertain response; a changed selection with that key is refused.
 - `GET /agents/{recipient_id}/knowledge/imports`: `{operations:[...]}` learned-source history with archive/source/version, counts, item mappings and operation links, including failed attempts. History remains readable for known retired/pending recipients; it grants no write eligibility.
 - `GET /knowledge/imports/{operation_id}`: original receipt and per-item outcomes, target MEM IDs, pending counts, timestamps and held/retryable causes.

@@ -172,13 +172,14 @@ mounted by S3a; S3b retains ownership of authenticated Founder confirmation,
 public memory projections, imports routes and mirrors. These owner capabilities
 do not establish deployed support or the S6 fresh-session journey.
 
-The owner acquires `teams_lock`, then `org.db_lock`, then the SAME database
-RLock. There is no await after acquiring that RLock until the entire confirmed
+The owner acquires `teams_lock`, then `org.db_lock`, then joins one native
+callback that owns the SAME database RLock. There is no await inside that
+callback after acquiring the RLock until the entire confirmed
 batch has been accounted for. Each item rechecks current native executable
 owner/team/role admission, initialized writable memory and all six categories.
 Ordinary task submission/memory routes share `org.db_lock`; dream admission and
-roster retirement share `teams_lock`; synchronous event-loop producers cannot
-interleave the no-await segment, and DB worker-thread starts block on the RLock.
+roster retirement share `teams_lock`; those coroutine gates remain owned until
+native retirement, and DB producers on either thread block on the RLock.
 This is the existing single-daemon coordination boundary, not a fence against
 external same-UID/multiprocess filesystem writers. Eligibility/completeness loss
 stops the remaining selected items with explicit non-success causes.
