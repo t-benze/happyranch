@@ -4602,6 +4602,10 @@ Sequential launch admission, result advance/hold/refusal writers and node
 rendering join their complete native operation under the original coroutine
 gates. Final selection, repository selection and start callback/replay reads
 retain their original session leases, shared allowances and admission COMMIT.
+Terminal-task job drain joins its original owner validation and backstop batch;
+the human-recovery drain joins its complete publisher/DB preflight, then schedules
+retry or delivers the native control on its original loop. Cancellation waits
+for native validation to retire before the existing incomplete root tail runs.
 
 See [the finite model](../specs/formal/queue-publication/README.md).
 

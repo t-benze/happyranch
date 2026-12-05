@@ -82,6 +82,90 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_terminal_job_drain_native_intervals_contend_off_loop(self) -> None:
+        from runtime.daemon import jobs_runner
+        from runtime.orchestrator.run_step import _kill_jobs_for_terminating_task, _HumanFailedRecoveryOperation
+        for phase in ('owner', 'backstop', 'owner_cancel', 'human'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, _):
+                    org.db.insert_task(TaskRecord(id='TASK-901', brief='Synthetic terminal task',
+                        assigned_agent='worker', team='retiring', status=TaskStatus.COMPLETED))
+                    org.db.insert_job(JobRecord(id='JOB-901', task_id='TASK-901', agent_name='worker',
+                        title='Synthetic stranded job', rationale='Native backstop liveness', script_text='pass',
+                        interpreter=JobInterpreter.PYTHON3, status='running', created_at='2026-12-05T00:00:00Z'))
+                    queue = TaskQueue()
+                    queue.bind_loop(asyncio.get_running_loop())
+                    held, contender = threading.Event(), threading.Event()
+                    failures, holders = [], []
+                    acquire = org.db._lock.acquire
+                    terminate = jobs_runner.terminate_jobs_for_task
+                    loop_thread = threading.current_thread()
+                    loop = asyncio.get_running_loop()
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('job drain native interval never contended')
+                                queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            held.clear()
+                    def start_holder() -> None:
+                        holder = threading.Thread(target=publish, name='job-drain-db-holder', daemon=True)
+                        holders.append(holder)
+                        holder.start()
+                        self.assertTrue(held.wait(3))
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() not in holders:
+                            contender.set()
+                            if phase == 'owner_cancel':
+                                loop.call_soon_threadsafe(drain.cancel)
+                            if threading.current_thread() is loop_thread:
+                                failures.append('job drain acquired Database lock on loop')
+                        return acquire(*args, **kwargs)
+                    async def stop(*args: Any, **kwargs: Any) -> None:
+                        await terminate(*args, **kwargs)
+                        if phase == 'backstop':
+                            start_holder()
+                    with patch.object(org.db._lock, 'acquire', side_effect=observed_acquire), \
+                            patch.object(jobs_runner, 'terminate_jobs_for_task', side_effect=stop), \
+                            patch('runtime.orchestrator.run_step._await_root_worktree_batch', new_callable=AsyncMock) as batch:
+                        roots = [object()] if phase == 'owner_cancel' else None
+                        human = (_HumanFailedRecoveryOperation('TASK-901', 'worker', 'sess-synthetic', 1,
+                            phase='drain_jobs') if phase == 'human' else None)
+                        drain = _kill_jobs_for_terminating_task(org.orchestrator, 'TASK-901',
+                            current_owner=lambda: True, root_transitions=roots, human_recovery_operation=human)
+                        self.assertIsNotNone(drain)
+                        if phase in ('owner', 'owner_cancel', 'human'):
+                            start_holder()
+                        if phase == 'owner_cancel':
+                            with self.assertRaises(asyncio.CancelledError):
+                                await drain
+                        else:
+                            await drain
+                        for holder in holders:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        if human is not None:
+                            self.assertEqual(await asyncio.wait_for(asyncio.wrap_future(human.completion), 3),
+                                'not_applicable')
+                        self.assertEqual(failures, [])
+                        self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                        if phase == 'owner_cancel':
+                            batch.assert_awaited_once_with(org.orchestrator, roots, teardown_incomplete=True)
+                        else:
+                            batch.assert_not_awaited()
+                    job = org.db.get_job('JOB-901')
+                    if phase in ('owner_cancel', 'human'):
+                        self.assertEqual(job.status.value, 'running')
+                        self.assertIsNone(job.finished_at)
+                    else:
+                        self.assertEqual((job.status.value, job.reason), ('failed', 'task_ended'))
+                        self.assertIsNotNone(job.finished_at)
+                    self.assertFalse(org.db._conn.in_transaction)
+
     async def test_dispatcher_native_blocks_contend_off_loop_and_keep_refusals(self) -> None:
         from runtime.workflows.sequential_engine import SequentialRefusal
         for service in ('callback', 'launch', 'advance', 'generic', 'generic_capture', 'record', 'render',

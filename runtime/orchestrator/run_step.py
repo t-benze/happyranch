@@ -39,6 +39,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.database import (
     AttachmentCorrectionStopped, Committed, InvalidLineage, LostClaim, PendingRetry, RetryClaim, SpawnOutcome,
 )
@@ -5099,36 +5100,43 @@ def _kill_jobs_for_terminating_task(
                 operation.finish("recovery_required")
                 return
             authority = org.workflow_authority
-            # This task may start after a writer/cancellation won. Admit the
-            # actual opaque-control action on its owning loop immediately
-            # before entering the native drain, without awaiting under locks.
-            if authority._async_writer_lock.locked() or not authority._publisher_lock.acquire(blocking=False):
-                operation.drain = None
-                _retry_human_failed_recovery(orch, operation)
-                return
-            acquired_db = False
+            # Retain the complete publisher -> DB admission check on one
+            # worker; retry scheduling and opaque delivery stay on this loop.
+            def admit_drain() -> tuple[str, str | None]:
+                if authority._async_writer_lock.locked() or not authority._publisher_lock.acquire(blocking=False):
+                    return "retry", None
+                acquired_db = False
+                try:
+                    if authority._async_writer_lock.locked() or not db._lock.acquire(blocking=False):
+                        return "retry", None
+                    acquired_db = True
+                    disposition, context = db.human_failed_recovery_context(
+                        task_id=task_id, agent=operation.agent, session_id=operation.session_id,
+                        result_row_id=operation.result_id,
+                    )
+                    if (disposition != "eligible" or context["episode"]["state"] != "callback_consumed"
+                            or not operation.matches_context(context)):
+                        return "finish", disposition if disposition != "eligible" else "lost_owner"
+                    return "drain", None
+                except Exception:
+                    logger.exception("human failed recovery native drain admission failed")
+                    return "finish", "recovery_required"
+                finally:
+                    if acquired_db:
+                        db._lock.release()
+                    authority._publisher_lock.release()
             try:
-                if authority._async_writer_lock.locked() or not db._lock.acquire(blocking=False):
-                    operation.drain = None
-                    _retry_human_failed_recovery(orch, operation)
-                    return
-                acquired_db = True
-                disposition, context = db.human_failed_recovery_context(
-                    task_id=task_id, agent=operation.agent, session_id=operation.session_id,
-                    result_row_id=operation.result_id,
-                )
-                if (disposition != "eligible" or context["episode"]["state"] != "callback_consumed"
-                        or not operation.matches_context(context)):
-                    operation.finish(disposition if disposition != "eligible" else "lost_owner")
-                    return
-            except Exception:
-                logger.exception("human failed recovery native drain admission failed")
+                admission, disposition = await joined_thread(admit_drain)
+            except asyncio.CancelledError:
                 operation.finish("recovery_required")
                 return
-            finally:
-                if acquired_db:
-                    db._lock.release()
-                authority._publisher_lock.release()
+            if admission != "drain":
+                if admission == "retry":
+                    operation.drain = None
+                    _retry_human_failed_recovery(orch, operation)
+                else:
+                    operation.finish(disposition)
+                return
             try:
                 await terminate_jobs_for_task(task_id, db=orch._db, org_slug=orch._slug, inflight_to_task=inflight_map)
             except asyncio.CancelledError:
@@ -5143,39 +5151,46 @@ def _kill_jobs_for_terminating_task(
             operation.phase = "parent_handoff"
             _drive_human_failed_recovery(orch, operation)
             return
-        with db._lock:
-            if current_owner is not None and not current_owner():
-                return
+        owns_root_tail = False
+        def still_owned() -> bool:
+            nonlocal owns_root_tail
+            with db._lock:
+                owns_root_tail = current_owner is None or bool(current_owner())
+                return owns_root_tail
         drain_failed = False
         try:
+            if not await joined_thread(still_owned):
+                return
             await terminate_jobs_for_task(task_id, db=orch._db, org_slug=orch._slug, inflight_to_task=inflight_map)
             # Backstop DB update — guarded by status='running' so we don't trample
             # the runner's own terminal write if it got there first.  The database
             # helper owns only this short transaction; never hold its lock across
             # termination, signals, or the runner's grace-period wait above.
-            now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-            if recovery_owner is None:
-                if current_owner is None:
-                    db.backstop_terminated_task_jobs(task_id, finished_at=now)
+            def backstop() -> None:
+                now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                if recovery_owner is None:
+                    if current_owner is None:
+                        db.backstop_terminated_task_jobs(task_id, finished_at=now)
+                    else:
+                        _attachment_owned_effect(orch, current_owner, lambda: db.backstop_terminated_task_jobs(task_id, finished_at=now))
                 else:
-                    _attachment_owned_effect(orch, current_owner, lambda: db.backstop_terminated_task_jobs(task_id, finished_at=now))
-            else:
-                agent, session_id, result_row_id, terminal_status = recovery_owner
-                handed_off = False
-                if after_recovery_cleanup is not None:
-                    handed_off = db.handoff_consumed_task_completion_recovery_parent_effect(
-                        task_id=task_id, agent=agent,
-                        recovery_session_id=session_id, result_row_id=result_row_id,
-                        terminal_status=terminal_status,
-                        effect=after_recovery_cleanup,
-                    )
-                if handed_off and after_recovery_parent_effect is not None:
-                    after_recovery_parent_effect()
+                    agent, session_id, result_row_id, terminal_status = recovery_owner
+                    handed_off = False
+                    if after_recovery_cleanup is not None:
+                        handed_off = db.handoff_consumed_task_completion_recovery_parent_effect(
+                            task_id=task_id, agent=agent,
+                            recovery_session_id=session_id, result_row_id=result_row_id,
+                            terminal_status=terminal_status,
+                            effect=after_recovery_cleanup,
+                        )
+                    if handed_off and after_recovery_parent_effect is not None:
+                        after_recovery_parent_effect()
+            await joined_thread(backstop)
         except BaseException:
             drain_failed = True
             raise
         finally:
-            if root_transitions:
+            if root_transitions and owns_root_tail:
                 recovery_owner_current = False
                 if recovery_owner is not None:
                     agent, session_id, result_row_id, terminal_status = recovery_owner
