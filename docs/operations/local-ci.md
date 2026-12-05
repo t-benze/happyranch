@@ -1701,8 +1701,11 @@ that same table: a missing entry after an unindexed update, and a surplus entry
 after an unindexed delete. Private fixture preparation restores the exact index
 schema entry before reading. In all four phases the explicit I1 full checker
 refuses both with failed/full_integrity_not_ok, while logical wrapper and public
-complete readers agree on the retained result and preserve native transaction
-custody. This records I2's loss of load-time physical-only defect detection.
+complete readers agree on the exact retained result, including its budget, and
+preserve native transaction custody. The independent complete oracle uses
+startup record settlement for the three fresh load phases and ordinary runtime
+accounting for the caller-owned uncommitted transaction. This records I2's loss
+of load-time physical-only defect detection.
 Uncommitted rollback restores the index/table relationship and requires a fresh
 complete check. Full, `--sequential-reuse` and `--sequential-corruption` include
 these cases. No live database, raw page write or production hook is involved.

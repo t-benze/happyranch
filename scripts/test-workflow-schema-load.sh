@@ -16208,8 +16208,12 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                                 connection.execute('PRAGMA foreign_keys=ON')
                         if phase not in ('between local', 'between uncommitted'):
                             assert db._conn.total_changes == before, 'external fixture changed local counter'
+                        # The load settles transient startup work; an unknown
+                        # caller-owned transaction uses the ordinary fallback.
+                        # Keep the complete retained tuple and budget in equality.
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            db._conn, expected_org_slug='scratch').retained)
+                            db._conn, expected_org_slug='scratch',
+                            startup=phase != 'between uncommitted').retained)
                         if name in physical_names:
                             # I2 moves physical-only detection to the real I1 checker.
                             # Keep both corruptions and all four timing phases.
