@@ -81,11 +81,16 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
     async def test_sequential_readers_keep_native_snapshots_off_loop(self) -> None:
-        from runtime.workflows import sequential_task_transport, sequential_views
-        for reader in ('projection', 'projection_v2', 'selected'):
-            for phase in ('capture', 'snapshot'):
+        from runtime.workflows import sequential_start_discovery, sequential_task_transport, sequential_views
+        for reader in ('projection', 'projection_v2', 'selected', 'start', 'start_v2'):
+            for phase in (('source', 'capture', 'snapshot') if reader.startswith('start') else ('capture', 'snapshot')):
                 with self.subTest(reader=reader, phase=phase), tempfile.TemporaryDirectory() as temp:
                     async with fixture(Path(temp) / 'org') as (org, _):
+                        if reader.startswith('start'):
+                            source = TaskRecord(id='TASK-source', brief='synthetic source', assigned_agent='manager',
+                                team='retiring', status=TaskStatus.IN_PROGRESS, current_session_id='sess-source')
+                            org.db.insert_task(source)
+                            org.sessions.set_active(source.id, source.assigned_agent, source.current_session_id)
                         queue = TaskQueue()
                         queue.bind_loop(asyncio.get_running_loop())
                         held, contender = threading.Event(), threading.Event()
@@ -130,15 +135,29 @@ class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
                         with patch.object(org.workflow_authority, 'capture_admission', side_effect=observed_capture), \
                                 patch.object(org, 'db_lock', new=observed_gate()), \
                                 patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
-                            with self.assertRaises(sequential_views.ProjectionRefusal) as refusal:
-                                if reader == 'selected':
-                                    await sequential_task_transport.selected_read(org, task_id='TASK-missing',
-                                        principal='worker', session_id='sess-synthetic', change=None, revalidate=lambda: None)
-                                else:
-                                    operation = (sequential_views.read_projection_v2 if reader == 'projection_v2'
-                                        else sequential_views.read_projection)
-                                    await operation(org, kind='task', selected='TASK-missing')
-                            self.assertEqual((refusal.exception.status, refusal.exception.code), (404, 'task_not_found'))
+                            if reader.startswith('start'):
+                                if phase == 'source':
+                                    start_holder()
+                                operation = (sequential_start_discovery.read_start_context_v2 if reader == 'start_v2'
+                                    else sequential_views.read_start_context)
+                                value = await operation(org, task_id=source.id, principal=source.assigned_agent,
+                                    session_id=source.current_session_id, selector=None, revalidate=lambda: None)
+                                self.assertEqual(value.format, 'workflow-sequential-start-context@2' if reader == 'start_v2'
+                                    else 'workflow-sequential-start-context@1')
+                                self.assertTrue(value.definitions)
+                                self.assertTrue(all(item.settings is None and item.admission == 'Disabled'
+                                    for item in value.definitions))
+                                self.assertEqual(org.db.get_task(source.id), source)
+                            else:
+                                with self.assertRaises(sequential_views.ProjectionRefusal) as refusal:
+                                    if reader == 'selected':
+                                        await sequential_task_transport.selected_read(org, task_id='TASK-missing',
+                                            principal='worker', session_id='sess-synthetic', change=None, revalidate=lambda: None)
+                                    else:
+                                        operation = (sequential_views.read_projection_v2 if reader == 'projection_v2'
+                                            else sequential_views.read_projection)
+                                        await operation(org, kind='task', selected='TASK-missing')
+                                self.assertEqual((refusal.exception.status, refusal.exception.code), (404, 'task_not_found'))
                             for holder in holders:
                                 await asyncio.to_thread(holder.join, 3)
                                 self.assertFalse(holder.is_alive())

@@ -7,6 +7,8 @@ import time
 from contextlib import ExitStack
 from typing import Annotated, Any, Callable, Literal
 
+from runtime.infrastructure.async_work import joined_thread
+
 from pydantic import WithJsonSchema, field_serializer
 
 from runtime.infrastructure.workflow_task_ownership import selected_owner
@@ -176,19 +178,25 @@ async def read_start_context_v2(org: Any, *, task_id: str, principal: str, sessi
 
     budget = _ReadBudget()
     revalidate()
-    with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-        source = read_start_source_v2(conn, org, task_id=task_id, principal=principal,
-                                     session_id=session_id, budget=budget)
+    def read_source():
+        with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+            source = read_start_source_v2(conn, org, task_id=task_id, principal=principal,
+                                         session_id=session_id, budget=budget)
+        return source
+    source = await joined_thread(read_source)
     authority = org.workflow_authority
-    capture = authority.capture_admission()
+    capture = await joined_thread(authority.capture_admission)
     budget.check()
     if not 0 < len(release.GENERIC_CATALOG) <= 16:
         raise ProjectionRefusal('sequential_definition_unavailable')
     for entry in release.GENERIC_CATALOG.values():
         budget.reserve(96 * entry.size + 4096)
     catalog = release.generic_start_catalog(selector)
-    with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-        initial = _definitions(conn, org, catalog, budget)
+    def read_definitions():
+        with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+            initial = _definitions(conn, org, catalog, budget)
+        return initial
+    initial = await joined_thread(read_definitions)
     checked = []
     for compiled, value in zip(catalog, initial.definitions, strict=True):
         budget.reserve(48 * len(capture.ready.snapshot_bytes) + 512)
@@ -201,42 +209,44 @@ async def read_start_context_v2(org: Any, *, task_id: str, principal: str, sessi
         checked.append(value)
     async with asyncio.timeout(max(0, budget.deadline - time.monotonic())), \
             authority._async_writer_lock, org.teams_lock, org.db_lock:
-        with ExitStack() as fences:
-            for name in capture.profile_names:
-                budget.step()
-                fences.enter_context(authority._profile_coordinator.profile_read(name))
-            fences.enter_context(authority._publisher_lock)
-            fences.enter_context(org.db._lock)
-            fences.enter_context(org.sessions.binding_lease(task_id, principal))
-            conn = org.db._conn
-            if conn.in_transaction:
-                raise ProjectionRefusal('sequential_reader_transaction')
-            conn.execute('BEGIN')
-            try:
-                with _sql_budget(conn, budget):
-                    revalidate()
-                    source = read_start_source_v2(conn, org, task_id=task_id, principal=principal,
-                                                 session_id=session_id, budget=budget)
-                    _current_authority(conn, authority, capture, budget)
-                    snapshot = _decode(capture.ready.snapshot_bytes, budget)
-                    if not any(a['name'] == principal and a['role'] == 'manager' and a['status'] == 'active'
-                            and a['executor'] and a['team'] == source['team'] for a in snapshot['agents']):
-                        raise ProjectionRefusal('sequential_authority_denied', 403)
-                    if _definitions(conn, org, catalog, budget) != initial:
-                        raise ProjectionRefusal('sequential_settings_conflict')
-                    delivered = ()
-                    if selected_owner(conn, task_id, org.slug)[0] == 'seq_source_wait_set':
-                        from runtime.workflows.sequential_initiator import _audience, _page
-                        _audience(conn, task_id, principal, session_id, budget, current=True)
-                        page = _page(conn, task_id, session_id, budget)
-                        delivered = tuple(item['notification_id'] for item in page['notifications'])
-                    value = StartContextV2(definitions=tuple(checked), delivered_notifications=delivered)
-                    raw = _bytes(value.model_dump(mode='json'))
-                    budget.reserve(96 * len(raw) + 4096)
-                    if len(raw) > 262144:
-                        raise ProjectionRefusal('sequential_context_too_large')
-                    _current_authority(conn, authority, capture, budget)
-                    revalidate()
-                    return value
-            finally:
-                conn.rollback()
+        def read_native():
+            with ExitStack() as fences:
+                for name in capture.profile_names:
+                    budget.step()
+                    fences.enter_context(authority._profile_coordinator.profile_read(name))
+                fences.enter_context(authority._publisher_lock)
+                fences.enter_context(org.db._lock)
+                fences.enter_context(org.sessions.binding_lease(task_id, principal))
+                conn = org.db._conn
+                if conn.in_transaction:
+                    raise ProjectionRefusal('sequential_reader_transaction')
+                conn.execute('BEGIN')
+                try:
+                    with _sql_budget(conn, budget):
+                        revalidate()
+                        source = read_start_source_v2(conn, org, task_id=task_id, principal=principal,
+                                                     session_id=session_id, budget=budget)
+                        _current_authority(conn, authority, capture, budget)
+                        snapshot = _decode(capture.ready.snapshot_bytes, budget)
+                        if not any(a['name'] == principal and a['role'] == 'manager' and a['status'] == 'active'
+                                and a['executor'] and a['team'] == source['team'] for a in snapshot['agents']):
+                            raise ProjectionRefusal('sequential_authority_denied', 403)
+                        if _definitions(conn, org, catalog, budget) != initial:
+                            raise ProjectionRefusal('sequential_settings_conflict')
+                        delivered = ()
+                        if selected_owner(conn, task_id, org.slug)[0] == 'seq_source_wait_set':
+                            from runtime.workflows.sequential_initiator import _audience, _page
+                            _audience(conn, task_id, principal, session_id, budget, current=True)
+                            page = _page(conn, task_id, session_id, budget)
+                            delivered = tuple(item['notification_id'] for item in page['notifications'])
+                        value = StartContextV2(definitions=tuple(checked), delivered_notifications=delivered)
+                        raw = _bytes(value.model_dump(mode='json'))
+                        budget.reserve(96 * len(raw) + 4096)
+                        if len(raw) > 262144:
+                            raise ProjectionRefusal('sequential_context_too_large')
+                        _current_authority(conn, authority, capture, budget)
+                        revalidate()
+                        return value
+                finally:
+                    conn.rollback()
+        return await joined_thread(read_native)

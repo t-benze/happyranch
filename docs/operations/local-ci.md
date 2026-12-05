@@ -5824,6 +5824,9 @@ Sequential-reader cases cover authority capture and the complete native read
 snapshot in both projection versions and selected-task reads. They preserve
 the missing-task refusal, rollback and coroutine gate release while the holder
 publishes; they do not certify positive selected-Coding history acceptance.
+The same table covers both Start-context versions with an ordinary manager
+source, disabled settings, unchanged source rows and real publication during
+source discovery, authority capture and the final snapshot.
 Host health is supplied
 at its existing observation boundary;
 these cases do not certify real host cleanup readiness. Required checks stay

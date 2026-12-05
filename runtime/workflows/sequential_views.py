@@ -248,10 +248,12 @@ async def read_start_context(org: Any, *, task_id: str, principal: str, session_
     budget = _ReadBudget()
     revalidate()
     # Classify the native audience before any settings or authority disclosure.
-    with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-        read_start_source(conn, org, task_id=task_id, principal=principal, session_id=session_id, budget=budget)
+    def read_source():
+        with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+            read_start_source(conn, org, task_id=task_id, principal=principal, session_id=session_id, budget=budget)
+    await joined_thread(read_source)
     authority = org.workflow_authority
-    capture = authority.capture_admission()
+    capture = await joined_thread(authority.capture_admission)
     budget.check()
     if not 0 < len(release.MANIFEST) <= 16:
         raise ProjectionRefusal('sequential_definition_unavailable')
@@ -268,39 +270,41 @@ async def read_start_context(org: Any, *, task_id: str, principal: str, session_
         budget.check()
     async with asyncio.timeout(max(0, budget.deadline - time.monotonic())), \
             authority._async_writer_lock, org.teams_lock, org.db_lock:
-        with ExitStack() as fences:
-            for name in capture.profile_names:
-                budget.step()
-                fences.enter_context(authority._profile_coordinator.profile_read(name))
-            fences.enter_context(authority._publisher_lock)
-            fences.enter_context(org.db._lock)
-            fences.enter_context(org.sessions.binding_lease(task_id, principal))
-            conn = org.db._conn
-            if conn.in_transaction:
-                raise ProjectionRefusal('sequential_reader_transaction')
-            conn.execute('BEGIN')
-            try:
-                with _sql_budget(conn, budget):
-                    revalidate()
-                    source = read_start_source(conn, org, task_id=task_id, principal=principal,
-                                               session_id=session_id, budget=budget)
-                    _current_authority(conn, authority, capture, budget)
-                    snapshot = _decode(capture.ready.snapshot_bytes, budget)
-                    managers = [a for a in snapshot['agents'] if a['name'] == principal]
-                    if (len(managers) != 1 or managers[0]['role'] != 'manager'
-                            or managers[0]['status'] != 'active' or not managers[0]['executor']
-                            or managers[0]['team'] != source['team']):
-                        raise ProjectionRefusal('sequential_authority_denied', 403)
-                    value = _start_definitions(conn, org, tuple(catalog), source, capture, budget)
-                    raw = _bytes(value.model_dump(mode='json'))
-                    budget.reserve(96 * len(raw) + 4096)
-                    if len(raw) > 262144:
-                        raise ProjectionRefusal('sequential_context_too_large')
-                    _current_authority(conn, authority, capture, budget)
-                    revalidate()
-                    return value
-            finally:
-                conn.rollback()
+        def read_native():
+            with ExitStack() as fences:
+                for name in capture.profile_names:
+                    budget.step()
+                    fences.enter_context(authority._profile_coordinator.profile_read(name))
+                fences.enter_context(authority._publisher_lock)
+                fences.enter_context(org.db._lock)
+                fences.enter_context(org.sessions.binding_lease(task_id, principal))
+                conn = org.db._conn
+                if conn.in_transaction:
+                    raise ProjectionRefusal('sequential_reader_transaction')
+                conn.execute('BEGIN')
+                try:
+                    with _sql_budget(conn, budget):
+                        revalidate()
+                        source = read_start_source(conn, org, task_id=task_id, principal=principal,
+                                                   session_id=session_id, budget=budget)
+                        _current_authority(conn, authority, capture, budget)
+                        snapshot = _decode(capture.ready.snapshot_bytes, budget)
+                        managers = [a for a in snapshot['agents'] if a['name'] == principal]
+                        if (len(managers) != 1 or managers[0]['role'] != 'manager'
+                                or managers[0]['status'] != 'active' or not managers[0]['executor']
+                                or managers[0]['team'] != source['team']):
+                            raise ProjectionRefusal('sequential_authority_denied', 403)
+                        value = _start_definitions(conn, org, tuple(catalog), source, capture, budget)
+                        raw = _bytes(value.model_dump(mode='json'))
+                        budget.reserve(96 * len(raw) + 4096)
+                        if len(raw) > 262144:
+                            raise ProjectionRefusal('sequential_context_too_large')
+                        _current_authority(conn, authority, capture, budget)
+                        revalidate()
+                        return value
+                finally:
+                    conn.rollback()
+        return await joined_thread(read_native)
 
 
 def _definition(row: dict, budget: _ReadBudget) -> DefinitionView:
