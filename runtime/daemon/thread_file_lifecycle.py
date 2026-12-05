@@ -208,8 +208,7 @@ class ThreadFileLifecycle:
                     return
                 await self._expire()
                 config = service.configuration
-                if (config.private_thread_storage is None or config.private_thread_free_disk_floor_bytes is None
-                        or not config.large_thread_uploads_enabled):
+                if config.private_thread_storage is None or config.private_thread_free_disk_floor_bytes is None:
                     return
                 restarted = False
                 restart = True
@@ -217,6 +216,13 @@ class ThreadFileLifecycle:
                     outcome = await _native(self._refresh_slice, restart)
                     restart = False
                     if outcome == "complete":
+                        usage = await _native(service.capacity.usage, config)
+                        if usage.warning:
+                            logger.warning(
+                                "Private thread storage warning; org=%s used_bytes=%d reserved_bytes=%d warning_bytes=%d",
+                                self.org.slug, usage.used_bytes, usage.reserved_bytes,
+                                config.private_thread_storage.warning_bytes,
+                            )
                         break
                     if outcome == "restart":
                         if restarted:
