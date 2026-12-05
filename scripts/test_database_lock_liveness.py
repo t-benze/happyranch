@@ -356,6 +356,166 @@ class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gate.locked())
 
 
+class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
+    """Private holders use events, never elapsed sleeps, to order contention."""
+
+    async def test_breaker_contends_while_db_holder_publishes(self) -> None:
+        from runtime.daemon import thread_breaker_scheduler as breaker
+        with private_org() as (org, queue):
+            loop = asyncio.get_running_loop()
+            queue.bind_loop(loop)
+            held, contender, returned = threading.Event(), threading.Event(), threading.Event()
+            failures = []
+            original_acquire = org.db._lock.acquire
+            holder = None
+
+            def acquire(*args: Any, **kwargs: Any) -> bool:
+                if held.is_set() and threading.current_thread() is not holder:
+                    contender.set()  # the sweep has reached the actual DB lock
+                return original_acquire(*args, **kwargs)
+
+            def publish() -> None:
+                try:
+                    with org.db._lock:
+                        held.set()
+                        if not contender.wait(3):
+                            raise AssertionError('breaker never contended on the DB lock')
+                        queue.enqueue('synthetic', 'TASK-2033')
+                except BaseException as exc:
+                    failures.append(exc)
+                finally:
+                    returned.set()
+
+            def held_uncommitted(agent: str) -> None:
+                self.assertTrue(org.db._lock._is_owned())
+                return None
+
+            move = SimpleNamespace(threads=SimpleNamespace(
+                runnable_tokens=lambda: [], held_uncommitted=held_uncommitted))
+            org.db._team_move_coordinator = move
+            org.root = Path('.')
+            org.db_lock = asyncio.Lock()
+            org.orchestrator.redeliver_team_move_tasks = lambda: None
+            org.thread_queue = SimpleNamespace(put_once=AsyncMock())
+            state = SimpleNamespace(orgs_snapshot=lambda: {org.slug: org}, settings=None)
+            completed = asyncio.Event()
+            # Stop this real sweep immediately after it reaches minting. The
+            # agent loader is unrelated; no DB lock/queue operation is mocked.
+            with patch.object(org.db._lock, 'acquire', side_effect=acquire), \
+                    patch.object(org.db, 'sweep_thread_guests', return_value=[]), \
+                    patch.object(org.db, 'list_reply_delivery_states', return_value=[SimpleNamespace(agent_name='worker')]), \
+                    patch.object(org.db, 'mint_due_thread_reply_breaker_probes', side_effect=lambda **kw: []), \
+                    patch('runtime.org_secrets.store.store_for', return_value=SimpleNamespace(probe=lambda: None, ready=lambda: True)), \
+                    patch.object(breaker, 'load_agent', side_effect=lambda *a: completed.set()):
+                holder = threading.Thread(target=publish, name='retry-feedback-holder', daemon=True)
+                holder.start()
+                self.assertTrue(await asyncio.to_thread(held.wait, 3))
+                sweep = asyncio.create_task(breaker.thread_breaker_scheduler_loop(state))
+                try:
+                    await asyncio.wait_for(completed.wait(), 3)
+                    self.assertTrue(await asyncio.to_thread(returned.wait, 3))
+                    self.assertFalse(failures, failures)
+                    self.assertEqual(queue._queue.get_nowait(), ('synthetic', 'TASK-2033', None))
+                    heartbeat = loop.create_future()
+                    loop.call_soon(heartbeat.set_result, 'serving')
+                    self.assertEqual(await asyncio.wait_for(heartbeat, 1), 'serving')
+                finally:
+                    sweep.cancel()
+                    await asyncio.gather(sweep, return_exceptions=True)
+                    holder.join(1)
+                    self.assertFalse(holder.is_alive())
+            del org.db._team_move_coordinator
+
+    async def test_timeout_refuses_late_put_and_preserves_retry_claim(self) -> None:
+        from runtime.infrastructure.db.tasks import PendingRetry, RetryClaim
+        from runtime.orchestrator.run_step import _reject_retry_link_decision
+        with private_org() as (org, queue):
+            task = TaskRecord(id='TASK-2033', brief='synthetic', assigned_agent='worker',
+                team='synthetic', status=TaskStatus.IN_PROGRESS, current_session_id='sess-synthetic')
+            org.db.insert_task(task)
+            org.orchestrator._slug = org.slug
+            claim = RetryClaim.from_task(task)
+            callbacks = []
+            queue.bind_loop(asyncio.get_running_loop())
+            transport = SimpleNamespace(call_soon_threadsafe=callbacks.append)
+            with patch.object(queue, '_publication_loop', transport), \
+                    patch('runtime.daemon.queue.PUBLICATION_TIMEOUT_SECONDS', .02, create=True):
+                with self.assertRaisesRegex(TimeoutError, 'task_queue_publication_timeout'):
+                    await joined_thread(_reject_retry_link_decision, org.orchestrator,
+                        task.id, task.assigned_agent, 1, 'synthetic invalid link', expected_claim=claim)
+            self.assertEqual(len(callbacks), 1)
+            self.assertEqual(org.db.get_task(task.id).status, TaskStatus.PENDING)
+            before = tuple(org.db._conn.iterdump())
+            callbacks[0]()  # definite refusal must prevent even a late loop put
+            self.assertTrue(queue._queue.empty())
+            self.assertEqual(tuple(org.db._conn.iterdump()), before)
+            row = org.db.execute("SELECT id, output_summary FROM task_results WHERE task_id=?", (task.id,)).fetchone()
+            pending = PendingRetry(claim, row['id'], row['output_summary'])
+            # The SAME durable feedback remains admissible, with no new claim
+            # or feedback allocation. The synchronous put still owns the writer.
+            def enqueue() -> None:
+                self.assertTrue(org.db._lock._is_owned())
+                self.assertTrue(org.db._conn.in_transaction)
+                queue.put_nowait(org.slug, task.id)
+            self.assertEqual(await joined_thread(org.db.admit_retry_feedback, pending, enqueue), 'enqueued')
+            self.assertEqual(queue._queue.qsize(), 1)
+            self.assertEqual(queue._queue.get_nowait(), (org.slug, task.id, None))
+            self.assertEqual(tuple(org.db._conn.iterdump()), before)
+            org.db.update_task(task.id, status=TaskStatus.IN_PROGRESS)
+            from runtime.infrastructure.db.tasks import LostClaim
+            self.assertIsInstance(await joined_thread(org.db.admit_retry_feedback, pending, enqueue), LostClaim)
+            self.assertTrue(queue._queue.empty())
+
+    async def test_timeout_releases_bounded_reservation(self) -> None:
+        from runtime.daemon.queue import _AttachmentNotificationQueue
+        for attachment in (False, True):
+            with self.subTest(attachment=attachment):
+                queue = TaskQueue()
+                callbacks = []
+                queue.bind_loop(asyncio.get_running_loop())
+                transport = SimpleNamespace(call_soon_threadsafe=callbacks.append)
+                publisher = _AttachmentNotificationQueue(queue, transport, None) if attachment else queue
+                with patch.object(queue, '_publication_loop', transport), \
+                        patch('runtime.daemon.queue.PUBLICATION_TIMEOUT_SECONDS', .02, create=True):
+                    with self.assertRaisesRegex(TimeoutError, 'task_queue_publication_timeout'):
+                        await joined_thread(publisher.enqueue_if_absent, 'synthetic', 'TASK-2033')
+                self.assertNotIn(('synthetic', 'TASK-2033'), queue._admission_reservations)
+                callbacks[0]()
+                self.assertTrue(queue._queue.empty())
+                self.assertTrue(queue.enqueue_if_absent('synthetic', 'TASK-2033'))
+                self.assertFalse(queue.enqueue_if_absent('synthetic', 'TASK-2033'))
+                self.assertEqual(queue._queue.qsize(), 1)
+
+    async def test_publisher_observes_original_insertion_error(self) -> None:
+        for error in (ValueError('synthetic raw insertion failure'), TimeoutError('synthetic raw timeout')):
+            with self.subTest(error=type(error).__name__):
+                queue = TaskQueue()
+                queue.bind_loop(asyncio.get_running_loop())
+                with patch.object(queue._queue, 'put_nowait', side_effect=error):
+                    with self.assertRaises(type(error)) as caught:
+                        await joined_thread(queue.enqueue_if_absent, 'synthetic', 'TASK-2033')
+                self.assertIs(caught.exception, error)
+                self.assertTrue(queue._queue.empty())
+                self.assertNotIn(('synthetic', 'TASK-2033'), queue._admission_reservations)
+
+    async def test_completed_put_wins_timeout_observation_race(self) -> None:
+        from concurrent.futures import Future
+        class LateObservation(Future):
+            def result(self, timeout: float | None = None) -> Any:
+                value = super().result(timeout=timeout)
+                if timeout != 0:
+                    # Insertion completed before the waiter takes its timeout
+                    # mutex. Inject only observation latency, never the put.
+                    raise TimeoutError('synthetic delayed observation')
+                return value
+        queue = TaskQueue()
+        queue.bind_loop(asyncio.get_running_loop())
+        with patch('runtime.daemon.queue.Future', LateObservation):
+            self.assertTrue(await joined_thread(queue.enqueue_if_absent, 'synthetic', 'TASK-2033'))
+        self.assertEqual(queue._queue.qsize(), 1)
+        self.assertEqual(queue._queue.get_nowait(), ('synthetic', 'TASK-2033', None))
+
+
 class LockDiagnosticsTests(unittest.TestCase):
     def test_watchdog_reports_holder_and_waiter_during_hold(self) -> None:
         for context in ('raw', 'read', 'schema', 'synchronized'):

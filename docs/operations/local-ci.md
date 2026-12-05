@@ -5788,3 +5788,26 @@ exhausts the unchanged complete-reader allowance. Membership damage and native
 row drift roll back; a point stop refuses a live foreign child. Replay preserves
 the original unknown journal and proofs. Completion-audit exhaustion retains its
 causal meter for both complete and absence-reader callers.
+
+
+## Queue publication and breaker contention (#2033)
+
+Run the existing standalone private-DB venue:
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_database_lock_liveness -v
+```
+
+`PublicationDeadlockTests` uses events to order a worker holding Database._lock,
+the breaker sweep's actual lock attempt, and TaskQueue publication. A process
+timeout is necessary when running it against the unfixed base because a blocked
+event loop cannot run an asyncio timeout. No sleeps synchronize these cases.
+The other cases drive real retry-link feedback and its writer reservation,
+definite publication timeout/no late put, bounded queue reservation retirement,
+and propagation of the original insertion error. Required checks stay lint and
+static only. General integration remains SKIPPED (THR-243); no retired Python
+unit suite or Product E2E is run by this command.
+
+The publication/refusal and retry writer contract is documented in
+[Database lock diagnostics](../agent-guides/runtime-and-configuration.md#database-lock-diagnostics-1992--thr-129)
+and the [finite model](../specs/formal/queue-publication/README.md).
