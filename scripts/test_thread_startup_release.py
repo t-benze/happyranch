@@ -4877,50 +4877,75 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         from runtime.workflows.sequential_proof import terminal_proof, outer_proof
         callback = json.dumps(dict(format='workflow-sequential-callback@2', outcome='done',
             content_base64='eyJ4IjoxfQ==', findings=[]), sort_keys=True, separators=(',', ':'))
-        measured = []
-        for batches, count, visits in ((1, 0, 1), (3, 255, 1), (1, 0, 8)):
-            observed, obligations = dict(visits=visits), []
-            def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
-                if phase == 'before':
-                    for index in range(count):
-                        task_id = ('TASK-obligation-' + str(index) + '-').ljust(256, 'x')
-                        org.db.insert_task(TaskRecord(id=task_id, assigned_agent='worker', team='retiring',
-                            parent_task_id='TASK-terminal', brief='Synthetic original preparation'))
-                        original = TaskInvocation(org.orchestrator, org.db.get_task(task_id), 'worker', str(index).ljust(256, 's'))
-                        original.prepare()
-                        obligations.append(original)
-                    observed['journal_bytes'] = len(visit.store.row_uncommitted('TASK-terminal')['admission_journal_json'].encode())
-                    observed['journal_entries'] = len(visit.store.row_uncommitted('TASK-terminal')['journal']['entries'])
-                    def observe(name: str, writer: Any, *args: Any, **kwargs: Any) -> Any:
-                        counts = [0, 0]
-                        def trace(sql: str) -> None:
-                            counts[0] += 1
-                            counts[1] += len(sql.encode('utf8'))
-                        with org.db.observe_trace(trace):
-                            result = writer(*args, **kwargs)
-                        observed[name] = counts
-                        return result
-                    stack.enter_context(patch('runtime.workflows.sequential_proof.terminal_proof',
-                        side_effect=lambda *a, **kw: observe('terminal', terminal_proof, *a, **kw)))
-                    stack.enter_context(patch('runtime.workflows.sequential_proof.outer_proof',
-                        side_effect=lambda *a, **kw: observe('outer', outer_proof, *a, **kw)))
-                elif phase == 'settled':
-                    observed['evidence_bytes'] = org.db.execute('SELECT SUM(length(CAST(evidence_bytes AS BLOB))) '
-                        'FROM workflow_seq_evidence WHERE visit_id=(SELECT id FROM workflow_seq_visits WHERE task_id=?)',
-                        (visit.task.id,)).fetchone()[0]
-                    for original in obligations:
-                        release_live(original)
-            result = await self.scenario(workflow=True, batches=batches, visit_fault=False,
-                visit_producer=True, visit_callback=callback, visit_inspect=inspect, history_visits=visits)
-            self.assertEqual(result.visit_errors, [])
-            self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
-            measured.append(observed)
-        print('proof_cost_admitted ' + json.dumps(measured, sort_keys=True), flush=True)
-        self.assertEqual(measured[0]['journal_entries'], 1)
-        self.assertEqual(measured[1]['journal_entries'], 256)
-        for key in ('terminal', 'outer', 'evidence_bytes'):
-            for sample in measured[1:]:
-                self.assertEqual(measured[0][key], sample[key], key + ' must not grow with prior visits/history/journal')
+        measured_groups = []
+        for padding, cases in ((0, ((1, 0, 1), (3, 255, 1), (1, 0, 8), (3, 0, 1), (1, 255, 1))),
+                               (100, ((1, 0, 1), (1, 0, 24)))):
+            measured = []
+            for batches, count, visits in cases:
+                observed, obligations = dict(visits=visits, batches=batches, result_padding=padding), []
+                def inspect(phase: str, org: Any, visit: Any, outcome: Any, snapshot: Any, stack: Any) -> None:
+                    if phase == 'before':
+                        result_id = org.db.execute('SELECT id FROM task_results WHERE task_id=?',
+                            (visit.task.id,)).fetchone()[0]
+                        observed['result_id_digits'] = len(str(result_id))
+                        for index in range(count):
+                            task_id = ('TASK-obligation-' + str(index) + '-').ljust(256, 'x')
+                            org.db.insert_task(TaskRecord(id=task_id, assigned_agent='worker', team='retiring',
+                                parent_task_id='TASK-terminal', brief='Synthetic original preparation'))
+                            original = TaskInvocation(org.orchestrator, org.db.get_task(task_id), 'worker', str(index).ljust(256, 's'))
+                            original.prepare()
+                            obligations.append(original)
+                        observed['journal_bytes'] = len(visit.store.row_uncommitted('TASK-terminal')['admission_journal_json'].encode())
+                        observed['journal_entries'] = len(visit.store.row_uncommitted('TASK-terminal')['journal']['entries'])
+                        def observe(name: str, writer: Any, *args: Any, **kwargs: Any) -> Any:
+                            counts = [0, 0]
+                            def trace(sql: str) -> None:
+                                counts[0] += 1
+                                counts[1] += len(sql.encode('utf8'))
+                            with org.db.observe_trace(trace):
+                                result = writer(*args, **kwargs)
+                            observed[name] = counts
+                            return result
+                        stack.enter_context(patch('runtime.workflows.sequential_proof.terminal_proof',
+                            side_effect=lambda *a, **kw: observe('terminal', terminal_proof, *a, **kw)))
+                        stack.enter_context(patch('runtime.workflows.sequential_proof.outer_proof',
+                            side_effect=lambda *a, **kw: observe('outer', outer_proof, *a, **kw)))
+                    elif phase == 'settled':
+                        observed['evidence_bytes'] = org.db.execute('SELECT SUM(length(CAST(evidence_bytes AS BLOB))) '
+                            'FROM workflow_seq_evidence WHERE visit_id=(SELECT id FROM workflow_seq_visits WHERE task_id=?)',
+                            (visit.task.id,)).fetchone()[0]
+                        for original in obligations:
+                            release_live(original)
+                def fixed_result_width(org: Any, invocation: Any, snapshot: Any, stack: Any) -> None:
+                    if not padding:
+                        return
+                    # Allocate unrelated ordinary results through their real writer.
+                    # Hold callback INTEGER width fixed (102 vs125), independently
+                    # of genuine workflow retry history. No workflow history,
+                    # proof, allocator or admission gate is substituted.
+                    task_id = 'TASK-result-width'
+                    org.db.insert_task(TaskRecord(id=task_id, assigned_agent='worker', team='retiring',
+                        status='completed', brief='Synthetic unrelated result width'))
+                    for index in range(padding):
+                        org.db.insert_task_result(task_id=task_id, agent='worker',
+                            session_id='result-width-' + str(index), output_summary='Synthetic ordinary result',
+                            confidence_score=85)
+                result = await self.scenario(workflow=True, batches=batches, visit_fault=False,
+                    visit_producer=True, visit_callback=callback, visit_inspect=inspect, history_visits=visits,
+                    source_settled_inspect=fixed_result_width)
+                self.assertEqual(result.visit_errors, [])
+                self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
+                measured.append(observed)
+            print('proof_cost_admitted ' + json.dumps(measured, sort_keys=True), flush=True)
+            measured_groups.append((padding, measured))
+        for padding, measured in measured_groups:
+            self.assertEqual(measured[0]['journal_entries'], 1)
+            self.assertEqual(measured[1]['journal_entries'], 1 if padding else 256)
+            if padding:
+                self.assertEqual([sample['result_id_digits'] for sample in measured], [3, 3])
+            for key in ('terminal', 'outer', 'evidence_bytes'):
+                for sample in measured[1:]:
+                    self.assertEqual(measured[0][key], sample[key], key + ' must not grow with prior visits/history/journal')
 
     async def test_history_allowance_cannot_gate_original_proofs(self) -> None:
         from scripts.workflow_history_allowance_cases import _meter
