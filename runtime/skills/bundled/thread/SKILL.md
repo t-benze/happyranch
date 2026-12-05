@@ -220,13 +220,14 @@ attachment store and are NOT visible to the rest of the org.
 When capabilities report large uploads enabled and capacity configured, the CLI
 checks and stores each private file in two streaming 2 MiB passes (maximum
 1,000,000,000 bytes/file, five total refs), then sends once with Ready operation
-IDs and one stable `file_commit.send_id`. Progress/operation IDs go to stderr.
+IDs and one stable `file_commit.send_id`. Progress goes to stderr;
+JSON results/recovery operation and send IDs go to stdout.
 A changed source stops the transfer. With the switch off, capacity unconfigured
 or an old daemon, files up to 10 MiB retain the legacy private path (including
 multipart compose); larger files refuse with no shared fallback. Explicit
 `--shared` retains its existing 10 MiB Shared Artifacts path.
 
-After an uncertain send, use `happyranch threads send-status <send-uuid> --org
+After an uncertain send, use `happyranch threads message-status <send-uuid> --org
 <slug> --from-file /absolute/control.json`, and `happyranch threads attachments
 status <operation-uuid> --org <slug> --from-file /absolute/control.json` for each
 file. Control is `{"version":1,"proof":{"kind":"invocation","agent_id":"<id>",
@@ -235,8 +236,10 @@ task sends use `proof={"kind":"task","agent_id":"<id>","task_id":"<task>",
 "session_id":"<original-session>"}`. Never print proof values or put operation
 proofs in URLs. Do not resend under a new UUID while the original is unresolved.
 SIGINT attempts cancel and reports confirmed versus unknown honestly. Transfer
-exits: 0 success/status read (inspect state), 1 refusal/I/O/integrity failure,
-2 local input/limit error, 3 unresolved result, 130 interrupted.
+exits: 0 success/status read (inspect state), 2 local input/unsupported daemon/limit,
+3 confirmed server refusal, 4 safe transient I/O/integrity failure, 5 uncertain/held,
+130 confirmed user cancellation. Unknown cancellation exits 5; never automatically
+resend. `send-status` remains an alias. Legacy command exits are unchanged.
 
 Recipients list and download using their invocation token for proof:
 

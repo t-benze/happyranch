@@ -57,6 +57,7 @@ class TransferCases(unittest.TestCase):
                 def handle(request: httpx.Request) -> httpx.Response:
                     nonlocal lost
                     endpoint = request.url.path
+                    self.assertEqual(request.extensions["timeout"], dict(connect=10, read=120, write=120, pool=120))
                     self.assertNotIn("synthetic-cli-token", str(request.url))
                     self.assertIn("x-happyranch-file-proof", request.headers)
                     calls.append(endpoint)
@@ -123,19 +124,26 @@ class TransferCases(unittest.TestCase):
                 source.write_bytes(b"x" * (10 * 1024 * 1024 + 1))
 
     def test_uncertain_send_reconciles_without_resend(self) -> None:
-        for state, expected_exit in (("committed", 0), ("checking", 3), ("failed", 1), ("not_started", 3)):
+        for state, interrupted, expected_exit in (("committed", False, 0), ("checking", False, 5),
+                                                ("failed", False, 3), ("not_started", False, 5),
+                                                ("committed", True, 0), ("checking", True, 5),
+                                                ("failed", True, 130), ("not_started", True, 5)):
             calls = []
             send_id, op = str(uuid4()), str(uuid4())
 
             def handle(request: httpx.Request) -> httpx.Response:
                 calls.append(request.url.path)
                 if request.url.path.endswith("/send"):
+                    if interrupted:
+                        raise KeyboardInterrupt
                     raise httpx.ReadError("synthetic lost send receipt")
+                if request.url.path.endswith("/cancel"):
+                    return httpx.Response(200, json={"state": "cancelled"})
                 if "/thread-message-operations/" in request.url.path:
                     return httpx.Response(200, json=dict(state=state, send_id=send_id, thread_id="THR-1", message_seq=1))
                 return httpx.Response(200, json=dict(state="bound" if state == "committed" else "ready"))
 
-            with client(handle) as connection, redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            with client(handle) as connection, redirect_stderr(io.StringIO()) as progress, redirect_stdout(io.StringIO()) as receipt:
                 transfer = ThreadFiles(connection, "alpha", CONTROL)
                 payload = dict(body_markdown="Synthetic", file_commit=dict(version=1, send_id=send_id, operation_ids=[op]))
                 try:
@@ -146,6 +154,12 @@ class TransferCases(unittest.TestCase):
                 self.assertEqual(sum(p.endswith("/send") for p in calls), 1)
                 self.assertTrue(any(send_id in p for p in calls))
                 self.assertTrue(any(op in p for p in calls))
+                results = [json.loads(line) for line in receipt.getvalue().splitlines()]
+                self.assertEqual(results[-1]["send_id"], send_id)
+                if state != "committed":
+                    self.assertEqual(results[-1]["operation_ids"], [op])
+                self.assertNotIn(send_id, progress.getvalue())
+                self.assertNotIn(op, progress.getvalue())
 
     def test_download_integrity_atomic_replace_and_busy_bound(self) -> None:
         with tempfile.TemporaryDirectory() as root:
@@ -159,6 +173,7 @@ class TransferCases(unittest.TestCase):
                     if request.url.path.endswith("capabilities"):
                         return httpx.Response(200, json=CAPS)
                     calls.append(request)
+                    self.assertEqual(request.extensions["timeout"], dict(connect=10, read=120, write=120, pool=120))
                     self.assertNotIn("invocation_token", str(request.url))
                     if kind == "busy":
                         return httpx.Response(429, stream=httpx.ByteStream(b'{"detail":{"code":"attachment_stream_busy"}}'), headers={"Retry-After": "0"})
@@ -172,9 +187,10 @@ class TransferCases(unittest.TestCase):
                                                   output=output, agent="founder", invocation_token=None), 4)
                         self.assertEqual(output.read_bytes(), b"file")
                     else:
-                        with self.assertRaises(TransferError):
+                        with self.assertRaises(TransferError) as caught:
                             download(connection, slug="alpha", thread_id="THR-1", attachment_id="ATT-1",
                                      output=output, agent="founder", invocation_token=None)
+                        self.assertEqual(caught.exception.exit_code, 4)
                         self.assertEqual(output.read_bytes(), original)
                     self.assertEqual(list(Path(root).glob(".happyranch-*")), [])
                     self.assertEqual(len(calls), 4 if kind == "busy" else 1)
@@ -198,11 +214,14 @@ class TransferCases(unittest.TestCase):
                         return httpx.Response(200, json={"state": "cancelled"})
                     return httpx.Response(201, json={"state": "checking"})
 
-                with client(handle) as connection, redirect_stderr(io.StringIO()) as stream:
+                with client(handle) as connection, redirect_stderr(io.StringIO()) as stream, redirect_stdout(io.StringIO()) as receipt:
                     with self.assertRaises(SystemExit) as caught:
                         _prepare_private_files(connection, "alpha", {}, [source], "founder", "THR-1", False)
-                    self.assertEqual(caught.exception.code, 130)
-                    self.assertIn("cancel=unknown" if fails else "cancel=confirmed", stream.getvalue())
+                    self.assertEqual(caught.exception.code, 5 if fails else 130)
+                    self.assertTrue(receipt.getvalue().strip(), "cancellation receipt and original IDs must go to stdout")
+                    result = json.loads(receipt.getvalue())
+                    self.assertEqual(result["operations"][0]["cancel"], "unknown" if fails else "confirmed")
+                    self.assertNotIn(result["operations"][0]["operation_id"], stream.getvalue())
                     self.assertTrue(any(p.endswith("/cancel") for p in calls))
 
     def test_upload_busy_retries_are_bounded(self) -> None:
@@ -322,11 +341,12 @@ async def http_cases(size: int) -> None:
             assert proxy.sends == before + 1
             message_count = venue.org.db._conn.execute("SELECT COUNT(*) FROM thread_messages WHERE thread_id='THR-1' AND kind='message'").fetchone()[0]
             assert message_count == 2
-            send_id = re.search(r"send_id=([0-9a-f-]{36})", result.stderr).group(1)
-            await cli("send-status", send_id, "--org", "alpha", "--agent", "founder", name="send-status")
+            send_id = json.loads(result.stdout)["send_id"]
+            assert send_id not in result.stderr
+            await cli("message-status", send_id, "--org", "alpha", "--agent", "founder", name="send-status")
             proxy.mode = "corrupt"
             small = venue.org.db.list_thread_scoped_attachments("THR-1")[-1]
-            await cli("attachments", "get", "--org", "alpha", "--thread-id", "THR-1", small.attachment_id, "--agent", "founder", "--output", str(target), expected=1, name="corrupt-download")
+            await cli("attachments", "get", "--org", "alpha", "--thread-id", "THR-1", small.attachment_id, "--agent", "founder", "--output", str(target), expected=4, name="corrupt-download")
             assert not target.exists() and not list(root.glob(".happyranch-*"))
             proxy.mode = ""
             for org in ("unset", "off"):

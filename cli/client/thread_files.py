@@ -22,10 +22,11 @@ CHUNK_BYTES = 2_097_152
 MAX_BYTES = 1_000_000_000
 LEGACY_BYTES = 10 * 1024 * 1024
 RETRIES = 3
+TRANSFER_TIMEOUT = httpx.Timeout(120.0, connect=10.0)
 
 
 class TransferError(Exception):
-    def __init__(self, message: str, exit_code: int = 1) -> None:
+    def __init__(self, message: str, exit_code: int = 4) -> None:
         super().__init__(message)
         self.exit_code = exit_code
 
@@ -73,14 +74,14 @@ def refusal(response: httpx.Response) -> str:
 
 def require(response: httpx.Response) -> dict:
     if not response.is_success:
-        raise TransferError(refusal(response))
+        raise TransferError(refusal(response), 3)
     try:
         result = response.json()
         if not isinstance(result, dict):
             raise ValueError
         return result
     except ValueError:
-        raise TransferError("invalid server receipt; check original operation status", 3) from None
+        raise TransferError("invalid server receipt; check original operation status", 5) from None
 
 
 def backoff(response: httpx.Response, attempt: int) -> None:
@@ -126,7 +127,7 @@ class ThreadFiles:
     def request(self, method: str, path: str, **kwargs: object) -> httpx.Response:
         for attempt in range(RETRIES + 1):
             headers = {**self.headers, **({"Content-Type": "application/octet-stream"} if "content" in kwargs else {})}
-            response = self.client.request(method, path, headers=headers, **kwargs)
+            response = self.client.request(method, path, headers=headers, timeout=TRANSFER_TIMEOUT, **kwargs)
             if response.status_code != 429 or refusal(response) != "HTTP 429 upload_busy":
                 return response
             if attempt == RETRIES:
@@ -150,7 +151,7 @@ class ThreadFiles:
         if data.get("large_uploads_enabled") is not True or data.get("capacity_configured") is not True:
             return False
         if (data.get("version"), data.get("chunk_bytes"), data.get("max_file_bytes"), data.get("max_files")) != (1, CHUNK_BYTES, MAX_BYTES, 5):
-            raise TransferError("unsupported file capabilities; no upload attempted")
+            raise TransferError("unsupported file capabilities; no upload attempted", 2)
         return True
 
     def status(self, operation_id: str, *, send: bool = False) -> dict:
@@ -173,17 +174,30 @@ class ThreadFiles:
                 return status
         except (TransferError, httpx.HTTPError):
             pass
-        raise TransferError(f"operation_id={operation_id} cancel=unknown; check status", 3)
+        raise TransferError("cancel result unknown; check original operation status", 5)
 
-    def cancel_all(self) -> None:
+    def recovery_receipt(self, *, state: str = "unknown", send_id: str | None = None) -> None:
+        result = dict(version=1, state=state, operation_ids=list(self.operations))
+        if send_id is not None:
+            result["send_id"] = send_id
+            result["check_status"] = "threads message-status " + send_id
+        else:
+            result["check_status"] = "threads attachments status <operation-uuid>"
+        print(json.dumps(result))
+
+    def cancel_all(self) -> bool:
+        results = []
         for operation_id in self.operations:
             try:
                 data = self.cancel(operation_id)
                 state = data.get("state")
                 confirmed = state in ("cancelled", "failed", "expired")
-                print(f"operation_id={operation_id} cancel={'confirmed' if confirmed else 'unconfirmed'} state={state}", file=sys.stderr)
+                results.append(dict(operation_id=operation_id, cancel="confirmed" if confirmed else "unconfirmed", state=state))
             except (TransferError, httpx.HTTPError, KeyboardInterrupt):
-                print(f"operation_id={operation_id} cancel=unknown; check status", file=sys.stderr)
+                results.append(dict(operation_id=operation_id, cancel="unknown"))
+        if results:
+            print(json.dumps(dict(version=1, operations=results)))
+        return all(result["cancel"] == "confirmed" for result in results)
 
     def _effect(self, method: str, operation_id: str, suffix: str, *, states: tuple[str, ...],
                 next_index: int | None = None, **kwargs: object) -> dict:
@@ -194,22 +208,23 @@ class ThreadFiles:
                 if response.status_code < 500:
                     data = require(response)
                     if data.get("state") not in states:
-                        raise TransferError("upload stopped; check operation status", 3)
+                        raise TransferError("upload stopped; check operation status", 5)
                     return data
             except (httpx.HTTPError, TransferError) as exc:
-                if isinstance(exc, TransferError) and exc.exit_code != 3:
+                if isinstance(exc, TransferError) and exc.exit_code != 5:
                     raise
             try:
                 data = self.status(operation_id)
             except (TransferError, httpx.HTTPError):
-                raise TransferError(f"operation_id={operation_id} result unknown; check status", 3) from None
+                raise TransferError("operation result unknown; check status with the original ID", 5) from None
             if data.get("state") in states and (next_index is None or data.get("next_index") == next_index):
                 return data
             if (next_index is not None and attempt == 0 and data.get("state") in states
                     and data.get("next_index") == next_index - 1):
                 continue
-            raise TransferError(f"operation_id={operation_id} state={data.get('state')}; no automatic retry", 3)
-        raise TransferError("chunk result unknown; check operation status", 3)
+            raise TransferError("operation stopped; check original status; no automatic retry",
+                                3 if data.get("state") in ("failed", "cancelled", "expired") else 5)
+        raise TransferError("chunk result unknown; check operation status", 5)
 
     def upload(self, path: Path, destination: dict) -> dict:
         precheck([path], limit=MAX_BYTES)
@@ -225,7 +240,6 @@ class ThreadFiles:
                 original_stat = (opened.st_dev, opened.st_ino, size, opened.st_mtime_ns)
                 operation_id = str(uuid4())
                 self.operations.append(operation_id)
-                print(f"operation_id={operation_id}", file=sys.stderr)
                 self._effect("PUT", operation_id, "", states=("checking",), json={
                     **self.control, "destination": destination, "display_name": path.name,
                     "content_type": mimetypes.guess_type(path.name)[0], "size_bytes": size})
@@ -233,7 +247,7 @@ class ThreadFiles:
                 for phase, state, label in (("check", "checking", "checking"), ("store", "storing", "storing")):
                     source.seek(0)
                     hasher, count = hashlib.sha256(), 0
-                    print(f"{label} operation_id={operation_id} bytes=0/{size}", file=sys.stderr)
+                    print(f"{label} bytes=0/{size}", file=sys.stderr)
                     index = 0
                     while chunk := source.read(CHUNK_BYTES):
                         count += len(chunk)
@@ -244,20 +258,22 @@ class ThreadFiles:
                                      next_index=index + 1, content=chunk)
                         index += 1
                         if index % 16 == 0:
-                            print(f"{label} operation_id={operation_id} bytes={count}/{size}", file=sys.stderr)
+                            print(f"{label} bytes={count}/{size}", file=sys.stderr)
                     identity = (count, hasher.hexdigest())
                     current = os.fstat(source.fileno())
                     current_stat = (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
                     if current_stat != original_stat or count != size or (identities and identity != identities[0]):
                         raise TransferError("source_changed: identity/length/SHA-256 changed between upload passes")
                     identities.append(identity)
-                    print(f"{label} operation_id={operation_id} bytes={count}/{size}", file=sys.stderr)
+                    print(f"{label} bytes={count}/{size}", file=sys.stderr)
                     if phase == "check":
                         self._effect("POST", operation_id, "/checked", states=("storing",),
                                      json={**self.control, "byte_count": count, "sha256": identity[1]})
+                print("Finalizing", file=sys.stderr)
                 ready = self._effect("POST", operation_id, "/finalize", states=("ready",), json=self.control)
                 if (ready.get("size_bytes"), ready.get("sha256")) != identities[0]:
-                    raise TransferError("server Ready identity mismatch; check operation status", 3)
+                    raise TransferError("server Ready identity mismatch; check operation status", 5)
+                print("Ready (message not yet sent)", file=sys.stderr)
                 return ready
         except OSError:
             raise TransferError("source_changed or unreadable during upload") from None
@@ -267,7 +283,8 @@ class ThreadFiles:
         if not commit:
             return self.client.post(path, json=payload)
         send_id = identifier(commit["send_id"])
-        print(f"send_id={send_id}", file=sys.stderr)
+        self.operations = list(commit["operation_ids"])
+        print("Sending", file=sys.stderr)
         try:
             response = self.request("POST", path, json=payload)
             if response.status_code < 500:
@@ -276,10 +293,14 @@ class ThreadFiles:
                     result = require(response)
                     if (result.get("send_id") != send_id or not isinstance(result.get("thread_id"), str)
                             or type(result.get("message_seq")) is not int or result["message_seq"] < 1):
-                        raise TransferError("invalid send receipt; check original send status", 3)
+                        raise TransferError("invalid send receipt; check original send status", 5)
+                    print("Sent", file=sys.stderr)
+                else:
+                    raise TransferError(refusal(response), 3)
                 return response
         except (httpx.HTTPError, KeyboardInterrupt, TransferError) as exc:
-            if isinstance(exc, TransferError) and exc.exit_code != 3:
+            if isinstance(exc, TransferError) and exc.exit_code != 5:
+                self.recovery_receipt(state="refused" if exc.exit_code == 3 else "not_admitted", send_id=send_id)
                 raise
             interrupted = isinstance(exc, KeyboardInterrupt)
         else:
@@ -287,26 +308,27 @@ class ThreadFiles:
         # The original request may still complete. Reconcile before any SIGINT cancellation.
         for operation_id in commit["operation_ids"]:
             try:
-                status = self.status(operation_id)
-                print(f"operation_id={operation_id} state={status.get('state')}", file=sys.stderr)
+                self.status(operation_id)
             except (TransferError, httpx.HTTPError, KeyboardInterrupt):
-                print(f"operation_id={operation_id} status=unknown", file=sys.stderr)
+                print("Operation status unavailable", file=sys.stderr)
         try:
             status = self.status(send_id, send=True)
         except (TransferError, httpx.HTTPError, KeyboardInterrupt):
             if interrupted:
-                self.operations = list(commit["operation_ids"])
                 self.cancel_all()
-            raise TransferError(f"send_id={send_id} result unknown; use threads send-status", 3) from None
+            self.recovery_receipt(send_id=send_id)
+            raise TransferError("send result unknown; use threads message-status with the original ID", 5) from None
         if status.get("state") == "committed":
             print(json.dumps(status))
+            print("Sent (confirmed by status)", file=sys.stderr)
             raise SystemExit(0)
+        cancelled = self.cancel_all() if interrupted else False
+        self.recovery_receipt(state=status.get("state", "unknown"), send_id=send_id)
+        # A delayed send may still commit even after upload cancellation.
+        exit_code = 3 if status.get("state") == "failed" else 5
         if interrupted:
-            self.operations = list(commit["operation_ids"])
-            self.cancel_all()
-        print(json.dumps(status), file=sys.stderr)
-        raise TransferError(f"send_id={send_id} state={status.get('state')}; no automatic resend",
-                            130 if interrupted else (1 if status.get("state") == "failed" else 3))
+            exit_code = 130 if cancelled and status.get("state") == "failed" else 5
+        raise TransferError("send stopped; check original send status; no automatic resend", exit_code)
 
 
 def download(client: OpcClient, *, slug: str, thread_id: str, attachment_id: str,
@@ -325,7 +347,7 @@ def download(client: OpcClient, *, slug: str, thread_id: str, attachment_id: str
     for attempt in range(RETRIES + 1):
         temporary = None
         try:
-            with client.attachment_stream(path, params=params, headers=headers) as response:
+            with client.attachment_stream(path, params=params, headers=headers, timeout=TRANSFER_TIMEOUT) as response:
                 if response.status_code in (429, 503):
                     code = stream_refusal(response)
                     if code in ("HTTP 429 attachment_stream_busy", "HTTP 503 attachment_reads_busy"):
@@ -334,9 +356,9 @@ def download(client: OpcClient, *, slug: str, thread_id: str, attachment_id: str
                         response.close()
                         backoff(response, attempt)
                         continue
-                    raise TransferError(code)
+                    raise TransferError(code, 3)
                 if response.status_code != 200:
-                    raise TransferError(stream_refusal(response))
+                    raise TransferError(stream_refusal(response), 3)
                 length, etag = response.headers.get("Content-Length", ""), response.headers.get("ETag", "")
                 match = re.fullmatch(r'"sha256-([0-9a-f]{64})"', etag)
                 if (not length.isdecimal() or len(length) > 10 or match is None

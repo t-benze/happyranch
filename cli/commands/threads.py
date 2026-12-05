@@ -24,7 +24,7 @@ _SAFE_ARTIFACT_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 
 def _transfer_error(exc: Exception) -> None:
     print(f"error: {exc if isinstance(exc, TransferError) else 'file transfer failed; check original operation status'}", file=sys.stderr)
-    raise SystemExit(exc.exit_code if isinstance(exc, TransferError) else 1)
+    raise SystemExit(exc.exit_code if isinstance(exc, TransferError) else 4)
 
 
 def _prepare_private_files(client: OpcClient, slug: str, payload: dict, paths: list[Path],
@@ -42,7 +42,10 @@ def _prepare_private_files(client: OpcClient, slug: str, payload: dict, paths: l
         if payload.get("file_commit") is not None:
             raise TransferError("--attach cannot be combined with a supplied file_commit", 2)
         if not transfer.enabled():
-            precheck(paths, limit=LEGACY_BYTES)
+            try:
+                precheck(paths, limit=LEGACY_BYTES)
+            except TransferError as exc:
+                raise TransferError(f"{exc}; large private files require an upgraded daemon with enabled, configured uploads", 2) from None
             return False
         destination = {"draft_id": str(uuid4())}
         if thread_id is not None:
@@ -56,8 +59,8 @@ def _prepare_private_files(client: OpcClient, slug: str, payload: dict, paths: l
         payload["file_commit"] = dict(version=1, send_id=send_id, operation_ids=list(transfer.operations))
         return True
     except KeyboardInterrupt:
-        transfer.cancel_all()
-        raise SystemExit(130) from None
+        confirmed = transfer.cancel_all()
+        raise SystemExit(130 if confirmed else 5) from None
     except (TransferError, httpx.HTTPError, OSError) as exc:
         transfer.cancel_all()
         _transfer_error(exc)
@@ -125,7 +128,7 @@ def _merge_uploaded_attachments(
                     agent=agent,
                 )
             except httpx.HTTPStatusError as exc:
-                _transfer_error(TransferError(refusal(exc.response)))
+                _transfer_error(TransferError(refusal(exc.response), 1))
             refs.append({
                 "attachment_id": info["attachment_id"],
                 "display_name": path.name,
@@ -800,19 +803,22 @@ def cmd_threads_file_operation(args: argparse.Namespace) -> None:
             if not isinstance(body.get("destination"), dict):
                 raise TransferError("upload --from-file must include destination", 2)
             if not transfer.enabled():
-                raise TransferError("operation uploads unavailable; use --attach for legacy files up to 10485760 bytes")
+                raise TransferError("operation uploads unavailable; use --attach for legacy files up to 10485760 bytes", 2)
             result = transfer.upload(args.file, body["destination"])
         elif args.file_action == "cancel":
+            transfer.operations = [args.operation_id]
             result = transfer.cancel(args.operation_id)
         else:
             result = transfer.status(args.operation_id, send=args.file_action == "send-status")
     except KeyboardInterrupt:
-        transfer.cancel_all()
-        raise SystemExit(130) from None
+        confirmed = transfer.cancel_all()
+        raise SystemExit(130 if confirmed else 5) from None
     except (TransferError, httpx.HTTPError, OSError) as exc:
         transfer.cancel_all()
         _transfer_error(exc)
     print(json.dumps(result))
+    if args.file_action == "cancel" and result.get("state") not in ("cancelled", "failed", "expired"):
+        raise SystemExit(5)
 
 
 def cmd_threads_forward(args: argparse.Namespace) -> None:
@@ -903,9 +909,11 @@ def cmd_threads_guests(args: argparse.Namespace) -> None:
 def register(sub) -> None:
     transfer_help = ("Private --attach uses two 2 MiB passes when large uploads are enabled (max 1000000000 bytes/file, 5 refs). "
                      "Old/off servers keep the 10 MiB legacy path; --shared stays 10 MiB. "
-                     "Progress and original operation/send IDs go to stderr; successful results go to stdout. "
-                     "Transfer exits: 0 confirmed success, 1 refusal/I/O failure, 2 local input/limit error, "
-                     "3 uncertain result (check status; never automatically resend), 130 interrupted. "
+                     "Progress goes to stderr; JSON results/recovery IDs go to stdout. "
+                     "Transfer exits: 0 confirmed success/status read (inspect state), 2 local input/unsupported daemon/limit, "
+                     "3 confirmed server refusal, 4 safe transient failure, 5 uncertain/held (check status; never automatically resend), "
+                     "130 confirmed user cancellation. Legacy commands keep their existing exits. "
+                     "Transfers use 10s connect and 120s read/write inactivity timeouts. "
                      "Get verifies Content-Length and SHA-256 ETag before atomic save; no Range resume.")
     p_threads = sub.add_parser("threads", help="Thread operations (compose, reply, decline, dispatch)", epilog=transfer_help)
     p_threads.add_argument("--org", default=None, help="Org slug (or set HAPPYRANCH_ORG_SLUG; auto-inferred when only one org)")
@@ -1084,7 +1092,7 @@ def register(sub) -> None:
     )
     att_sub = p_threads_attachments.add_subparsers(dest="att_command", required=True)
 
-    send_status = threads_sub.add_parser("send-status", help="Reconcile the original private-file send ID", epilog=transfer_help)
+    send_status = threads_sub.add_parser("message-status", aliases=["send-status"], help="Reconcile the original private-file send ID", epilog=transfer_help)
     controls = [(send_status, "send-status")]
     for action in ("upload", "status", "cancel"):
         controls.append((att_sub.add_parser(action, help=f"Private file operation: {action}", epilog=transfer_help), action))

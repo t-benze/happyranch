@@ -1146,8 +1146,11 @@ with an independent count/hash and fstat identity/size/mtime checks. Read buffer
 are bounded by 2 MiB, independent of source size. Both counts/hashes must
 match before finalize; local failures attempt cancellation of this invocation's
 operations. Source changes can also be refused earlier by the server's immutable
-chunk manifest. Progress names `checking`/`storing` and bytes on stderr, along
-with operation/send UUIDs; proofs and response bodies are never diagnostic text.
+chunk manifest. Progress names `checking`/`storing` and bytes, Finalizing, Ready,
+Sending and Sent on stderr. JSON results/recovery UUIDs go to stdout only;
+proofs and response bodies are never diagnostic text. Connect timeout is 10
+seconds and read/write inactivity is 120 seconds, with no short transfer-wide
+timeout. Server checkpoints retain the original proof/custody deadlines.
 
 Positive non-admission 429 `upload_busy` honors numeric Retry-After (up to
 30 seconds), with three retries. Longer/invalid delays stop for an explicit later
@@ -1158,16 +1161,18 @@ applied chunk continues from its receipt. Unconfirmed control effects stop for
 status rather than replaying. After Ready, exactly one JSON send carries all
 operation IDs in `file_commit`. An uncertain send checks every original
 operation and the original send ID, with no automatic resend. `committed`
-prints the immutable send status as success; `failed` exits 1; unresolved states
-exit 3. No state inferred only from 100% transfer claims a sent message.
+prints the immutable send status as success; `failed` exits 3; unresolved states
+exit 5. No state inferred only from 100% transfer claims a sent message.
 
 `threads attachments upload --file PATH --from-file FILE` accepts Control plus
 Destination and prints Ready JSON; it does not send. `attachments status UUID`,
-`attachments cancel UUID` and `threads send-status UUID` accept Control via
+`attachments cancel UUID` and `threads message-status UUID` (`send-status` alias) accept Control via
 `--from-file`, or `--agent founder`. Status reads never grant fresh authority.
 Upload SIGINT attempts cancellation, reports each confirmed terminal state or
-unknown result, and exits 130. Send SIGINT first reconciles the original send;
-if it cannot confirm commit, it attempts cancellation and reports uncertainty.
+unknown result, and exits 130 only when cancellation is confirmed; otherwise 5.
+Send SIGINT first reconciles the original send; if it cannot confirm commit,
+it attempts cancellation and reports uncertainty. A delayed send may still
+commit after cancellation; cancellation alone never proves it failed.
 
 `attachments get` uses the server's Content-Length and `"sha256-…"` ETag
 representation identity, a 64 KiB raw response iterator and a same-directory

@@ -269,7 +269,7 @@ Artifacts path. A private refusal never falls back to shared storage.
 happyranch threads attachments get --org <slug> --thread-id THR-001 ATT-001 --agent founder --output /tmp/file.bin
 happyranch threads attachments status <operation-uuid> --org <slug> --agent founder
 happyranch threads attachments cancel <operation-uuid> --org <slug> --agent founder
-happyranch threads send-status <send-uuid> --org <slug> --agent founder
+happyranch threads message-status <send-uuid> --org <slug> --agent founder
 happyranch threads attachments upload --org <slug> --file /tmp/file.bin --from-file /tmp/upload.json
 ```
 
@@ -290,16 +290,25 @@ is preserved on failure. Busy reads (429 `attachment_stream_busy` or 503
 from byte zero; there is no Range resume. New daemons receive read proofs in a
 header; old-daemon invocation reads retain their legacy query carrier.
 
-Transfer progress and original operation/send UUIDs go to stderr. Normal command
-results go to stdout; operation/upload/status/cancel results are JSON. A recovered
+Transfer progress goes to stderr: checking, storing, Finalizing, Ready, then
+Sending and Sent separately. Results and original recovery UUIDs go to stdout;
+operation/upload/status/cancel results are JSON. `send-status` is an alias for
+`message-status`. A recovered
 committed send prints its status JSON (thread ID and message sequence). Transfer
 exit codes: **0** confirmed success (or successful status read, whose `state`
-must still be inspected), **1** server refusal or I/O/integrity failure, **2** local
-input/size error, **3** unresolved result requiring status reconciliation, **130**
-interrupted. Successful legacy command output remains unchanged. SIGINT during upload
+must still be inspected), **2** local input/unsupported daemon/size error,
+**3** confirmed server refusal, **4** transient I/O/integrity failure safe for
+explicit retry, **5** uncertain/held result requiring status reconciliation,
+**130** confirmed user cancellation. Legacy command exits remain unchanged.
+SIGINT during upload
 attempts cancel and reports confirmed versus unknown; during send it checks the
 original result first, and attempts cancel if the send is unconfirmed. A confirmed
-committed send remains success. Upload 429 `upload_busy` retries only after the
+committed send remains success; unknown cancellation exits 5. Recovery can emit
+multiple JSON lines when cancellation and send status both need reporting.
+Transfers use a 10-second connect timeout and 120-second read/write inactivity
+timeouts, with no short transfer-wide timeout. Authority is still checked by the
+server at every checkpoint; the CLI never extends it.
+Upload 429 `upload_busy` retries only after the
 server's Retry-After, at most three times; delays over 30 seconds require an
 explicit later retry.
 
