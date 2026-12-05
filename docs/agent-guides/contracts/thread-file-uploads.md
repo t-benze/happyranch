@@ -1170,6 +1170,10 @@ Destination and prints Ready JSON; it does not send. `attachments status UUID`,
 `--from-file`, or `--agent founder`. Status reads never grant fresh authority.
 Upload SIGINT attempts cancellation, reports each confirmed terminal state or
 unknown result, and exits 130 only when cancellation is confirmed; otherwise 5.
+Other upload failures also attempt cancellation. If any original operation remains
+held, cancelling or unknown, both `--attach` and standalone upload exit 5 with
+original IDs and a Check status command. The original failure exit is retained
+only after confirmed cleanup or positive non-admission.
 Send SIGINT first reconciles the original send; if it cannot confirm commit,
 it attempts cancellation and reports uncertainty. A delayed send may still
 commit after cancellation; cancellation alone never proves it failed.

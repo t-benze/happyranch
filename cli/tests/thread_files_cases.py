@@ -30,7 +30,7 @@ import httpx
 
 from cli.client.client import OpcClient
 from cli.client.thread_files import CHUNK_BYTES, MAX_BYTES, ThreadFiles, TransferError, download
-from cli.commands.threads import _prepare_private_files
+from cli.commands.threads import _prepare_private_files, cmd_threads_file_operation
 
 CONTROL = {"version": 1, "proof": {"kind": "founder"}}
 CAPS = dict(version=1, max_file_bytes=MAX_BYTES, max_files=5, chunk_bytes=CHUNK_BYTES,
@@ -195,34 +195,74 @@ class TransferCases(unittest.TestCase):
                     self.assertEqual(list(Path(root).glob(".happyranch-*")), [])
                     self.assertEqual(len(calls), 4 if kind == "busy" else 1)
 
-    def test_sigint_cancellation_reports_confirmed_and_unknown(self) -> None:
+    def test_upload_failure_cancellation_reports_confirmed_and_unknown(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             source = Path(root) / "source.bin"
-            source.write_bytes(b"x")
-            for fails in (False, True):
-                calls = []
+            control = Path(root) / "control.json"
+            control.write_text(json.dumps({**CONTROL, "destination": dict(
+                kind="thread", draft_id=str(uuid4()), thread_id="THR-1")}))
+            scenarios = [("sigint", state) for state in ("cancelled", "lost")]
+            scenarios += [("source-change", state) for state in ("cancelled", "held", "cancelling", "lost")]
+            for entry in ("attach", "standalone"):
+                for failure, cleanup in scenarios:
+                    with self.subTest(entry=entry, failure=failure, cleanup=cleanup):
+                        source.write_bytes(b"x")
+                        calls = []
+                        operations = []
 
-                def handle(request: httpx.Request) -> httpx.Response:
-                    calls.append(request.url.path)
-                    if request.url.path.endswith("capabilities"):
-                        return httpx.Response(200, json=CAPS)
-                    if "/check/" in request.url.path:
-                        raise KeyboardInterrupt
-                    if request.url.path.endswith("/cancel"):
-                        if fails:
-                            raise httpx.ReadError("synthetic cancel loss")
-                        return httpx.Response(200, json={"state": "cancelled"})
-                    return httpx.Response(201, json={"state": "checking"})
+                        def handle(request: httpx.Request) -> httpx.Response:
+                            endpoint = request.url.path
+                            calls.append(endpoint)
+                            if endpoint.endswith("/orgs"):
+                                return httpx.Response(200, json={"orgs": [{"slug": "alpha"}]})
+                            if endpoint.endswith("capabilities"):
+                                return httpx.Response(200, json=CAPS)
+                            if "/check/" in endpoint:
+                                if failure == "sigint":
+                                    raise KeyboardInterrupt
+                                return httpx.Response(200, json=dict(state="checking", next_index=1))
+                            if endpoint.endswith("/checked"):
+                                return httpx.Response(200, json=dict(state="storing", next_index=0))
+                            if "/store/" in endpoint:
+                                before = source.stat()
+                                os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+                                return httpx.Response(200, json=dict(state="storing", next_index=1))
+                            if endpoint.endswith(("/cancel", "/status")):
+                                if cleanup == "lost":
+                                    raise httpx.ReadError("synthetic cleanup transport loss")
+                                return httpx.Response(200, json={"state": cleanup})
+                            self.assertEqual(request.method, "PUT")
+                            operations.append(endpoint.rsplit("/", 1)[1])
+                            return httpx.Response(201, json={"state": "checking"})
 
-                with client(handle) as connection, redirect_stderr(io.StringIO()) as stream, redirect_stdout(io.StringIO()) as receipt:
-                    with self.assertRaises(SystemExit) as caught:
-                        _prepare_private_files(connection, "alpha", {}, [source], "founder", "THR-1", False)
-                    self.assertEqual(caught.exception.code, 5 if fails else 130)
-                    self.assertTrue(receipt.getvalue().strip(), "cancellation receipt and original IDs must go to stdout")
-                    result = json.loads(receipt.getvalue())
-                    self.assertEqual(result["operations"][0]["cancel"], "unknown" if fails else "confirmed")
-                    self.assertNotIn(result["operations"][0]["operation_id"], stream.getvalue())
-                    self.assertTrue(any(p.endswith("/cancel") for p in calls))
+                        with client(handle) as connection, redirect_stderr(io.StringIO()) as stream, redirect_stdout(io.StringIO()) as receipt:
+                            with patch.object(OpcClient, "from_env", return_value=connection):
+                                with self.assertRaises(SystemExit) as caught:
+                                    if entry == "attach":
+                                        _prepare_private_files(connection, "alpha", {}, [source], "founder", "THR-1", False)
+                                    else:
+                                        cmd_threads_file_operation(argparse.Namespace(
+                                            org="alpha", from_file=str(control), agent=None,
+                                            file_action="upload", file=source))
+                            self.assertEqual(len(operations), 1)
+                            expected = (130 if failure == "sigint" else 4) if cleanup == "cancelled" else 5
+                            self.assertEqual(caught.exception.code, expected)
+                            results = [json.loads(line) for line in receipt.getvalue().splitlines()]
+                            expected_cancel = "confirmed" if cleanup == "cancelled" else "unknown" if cleanup == "lost" else "unconfirmed"
+                            self.assertEqual(results[0]["operations"][0]["operation_id"], operations[0])
+                            self.assertEqual(results[0]["operations"][0]["cancel"], expected_cancel)
+                            self.assertNotIn(operations[0], stream.getvalue())
+                            base = "/api/v1/orgs/alpha/thread-file-operations/" + operations[0]
+                            self.assertEqual(calls.count(base + "/cancel"), 1)
+                            self.assertEqual(calls.count(base + "/status"), 1 if cleanup == "lost" else 0)
+                            self.assertFalse(any(p.endswith(("/finalize", "/send")) for p in calls))
+                            if failure == "source-change":
+                                self.assertEqual(calls.count(base + "/store/0"), 1)
+                                if cleanup == "cancelled":
+                                    self.assertIn("source_changed", stream.getvalue())
+                                else:
+                                    self.assertEqual(results[-1]["operation_ids"], operations)
+                                    self.assertEqual(results[-1]["check_status"], "threads attachments status <operation-uuid>")
 
     def test_upload_busy_retries_are_bounded(self) -> None:
         calls = []

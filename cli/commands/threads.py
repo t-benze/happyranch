@@ -62,7 +62,9 @@ def _prepare_private_files(client: OpcClient, slug: str, payload: dict, paths: l
         confirmed = transfer.cancel_all()
         raise SystemExit(130 if confirmed else 5) from None
     except (TransferError, httpx.HTTPError, OSError) as exc:
-        transfer.cancel_all()
+        if not transfer.cancel_all():
+            transfer.recovery_receipt()
+            _transfer_error(TransferError("upload cleanup unconfirmed; Check status with the original operation IDs", 5))
         _transfer_error(exc)
 
 
@@ -814,7 +816,9 @@ def cmd_threads_file_operation(args: argparse.Namespace) -> None:
         confirmed = transfer.cancel_all()
         raise SystemExit(130 if confirmed else 5) from None
     except (TransferError, httpx.HTTPError, OSError) as exc:
-        transfer.cancel_all()
+        if not transfer.cancel_all():
+            transfer.recovery_receipt()
+            _transfer_error(TransferError("upload cleanup unconfirmed; Check status with the original operation IDs", 5))
         _transfer_error(exc)
     print(json.dumps(result))
     if args.file_action == "cancel" and result.get("state") not in ("cancelled", "failed", "expired"):
