@@ -1446,6 +1446,9 @@ its operational reader. The separate `workflow_task_results` metadata scan is
 also observed by its exact table and connection. `--sequential-freshness` selects
 the retained freshness, cumulative-counter, refusal and transaction-custody table
 plus these load cases, without the separate fault/corruption matrices.
+After external ownership/schema repair, its complete-outcome comparison uses
+the explicit startup reader, including the retained ledger, while still requiring
+changed data_version, unchanged total_changes and fresh validation without a hit.
 For short focused runs, `--retained-corruption-phase=first`, `=local`, `=external`
 and `=uncommitted` partition the same retained corruption table into its four
 original phases; running all four covers the unchanged full table.
@@ -1470,6 +1473,12 @@ and pinned-snapshot races, native writer fencing and borrowed/changed-target
 deadline expiry. It compares actual complete-reader
 outcomes, forbids uncertified hits and preserves caller transactions. Named
 assertion failures accumulate and fail the selection; no failed case is skipped.
+Complete-outcome equality includes the retained inventory ledger: metadata
+denial, restored/changed native configuration, autocommit True and additional
+attachment reads compare the explicit startup mode introduced by #2028. Valid
+borrowed writer-fence/pinned-snapshot hits compare their primed startup inventory;
+autocommit False keeps the ordinary caller-transaction fallback. Runtime readers
+remain cumulative; no ledger field is excluded from equality.
 The full selection and `--sequential-reuse` include these tables. They do not
 replace nonempty family-corruption coverage. `--sequential-sql-exhaustion` selects
 twelve cases from the same fault keeper: each original A/B/C2M and L32M native
@@ -1544,6 +1553,12 @@ schema entry before reading. In all four phases the explicit I1 full checker
 refuses both with failed/full_integrity_not_ok, while logical wrapper and public
 complete readers agree on the retained result and preserve native transaction
 custody. This records I2's loss of load-time physical-only defect detection.
+The retained inventory includes its accounting ledger. Following PR #2028's
+startup settlement contract, the direct-reader oracle uses startup accounting
+for the first, between-local and between-external phases; the caller-owned
+uncommitted transaction keeps cumulative accounting through the ordinary fallback.
+The complete inventory equality, both physical refusals and transaction checks
+remain required in every phase.
 Uncommitted rollback restores the index/table relationship and requires a fresh
 complete check. Full, `--sequential-reuse` and `--sequential-corruption` include
 these cases. No live database, raw page write or production hook is involved.
@@ -5815,6 +5830,18 @@ smaller than a real 74-row/5499-step multi-visit run; report that limitation.
 exports the synthetic database only to a new file under task TMPDIR using the
 SQLite backup API. No listener, provider or live home is used. Long selections
 use the jobs boundary; no full schema matrix or live workflow start is implied.
+
+An unselected full run (`bash scripts/test-workflow-schema-load.sh` with no
+arguments) self-provisions the fixture when `WORKFLOW_HISTORY_DAMAGE` is unset:
+`history_accounting` generates 100 finished runs and exports a fresh synthetic
+database inside the runner's private temporary directory under TMPDIR. It then
+sets `WORKFLOW_HISTORY_DAMAGE` for the later `history_damage` and `history_limits`
+cases. The temporary directory is cleaned up when the runner exits. The automatic
+provisioning temporarily overrides `WORKFLOW_HISTORY_STARTS` and
+`WORKFLOW_HISTORY_EXPORT` for that accounting case; its `CASE_SECONDS` output
+includes generation and export time. Explicit selectors (including `--s6b=all`)
+keep their existing fixture requirements, and a caller-supplied
+`WORKFLOW_HISTORY_DAMAGE` is used unchanged.
 
 To append the generated history to an existing read-only-backup copy, supply
 `WORKFLOW_HISTORY_ORG=happyranch` and `WORKFLOW_HISTORY_OVERLAY=/absolute/task/tmp/copy.db`.

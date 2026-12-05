@@ -6324,7 +6324,16 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             damage_cases()
         elif case == 'history_accounting':
             from scripts.workflow_history_growth_cases import run_cases
-            run_cases(s3_fixture)
+            if not sys.argv[1:] and 'WORKFLOW_HISTORY_DAMAGE' not in os.environ:
+                # The later damage/limit cases need all hundred originals.
+                # Keep selector inputs and caller-supplied fixtures unchanged.
+                export = Path(_schema_home.name) / 'history-damage.db'
+                with patch.dict(os.environ, WORKFLOW_HISTORY_STARTS='100',
+                                WORKFLOW_HISTORY_EXPORT=str(export)):
+                    run_cases(s3_fixture)
+                os.environ['WORKFLOW_HISTORY_DAMAGE'] = str(export)
+            else:
+                run_cases(s3_fixture)
         elif case == 'terminal_layout':
             from scripts.workflow_terminal_source_cases import run_cases
             run_cases(s6fixture, s6land, s5page, s6ordinary, s6bfenced, s6bdamage)
@@ -16104,7 +16113,10 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         if phase not in ('between local', 'between uncommitted'):
                             assert db._conn.total_changes == before, 'external fixture changed local counter'
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            db._conn, expected_org_slug='scratch').retained)
+                            db._conn, expected_org_slug='scratch',
+                            # PR #2028 settles the inventory's ledger only for
+                            # eligible startup reads; caller transactions fall back.
+                            startup=name in physical_names and phase != 'between uncommitted').retained)
                         if name in physical_names:
                             # I2 moves physical-only detection to the real I1 checker.
                             # Keep both corruptions and all four timing phases.
@@ -16228,6 +16240,8 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
         # Extend the legacy metadata keeper to the complete sequential branch.
         # A native denial must fall back/refuse exactly like the public reader;
         # checking only the final tuple would miss an illicit successful hit.
+        # Eligible load reads retain startup accounting even when metadata is
+        # unknown; compare its complete ledger in that documented mode (#2028).
         for phase, pragma in product(('initial', 'primed'), ('data_version', 'schema_version', 'database_list',
                        'foreign_keys', 'defer_foreign_keys', 'read_uncommitted',
                        'writable_schema', 'ignore_check_constraints',
@@ -16252,7 +16266,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     try:
                         hits = owner.hits
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            db._conn, expected_org_slug='scratch').retained)
+                            db._conn, expected_org_slug='scratch', startup=True).retained)
                         for attempt in range(2):
                             actual = sequential_outcome(lambda: seq_read(db))
                             assert denied and actual == expected, name + ' denial changed complete outcome'
@@ -16319,7 +16333,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     actual = sequential_outcome(lambda: seq_read(db))
                     assert owner.hits == hits and sql.count('PRAGMA foreign_key_check') == full + 1, pragma + ' restored configuration returned a hit'
                     expected = sequential_outcome(lambda: read_sequential_history(
-                        db._conn, expected_org_slug='scratch').retained)
+                        db._conn, expected_org_slug='scratch', startup=True).retained)
                     assert actual == expected and actual[0] == 'returned', pragma + ' restoration changed complete outcome'
                     assert not db._conn.in_transaction, pragma + ' restoration leaked owned snapshot'
                 print('PASS A0b sequential restored configuration:', pragma)
@@ -16369,7 +16383,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         hits = owner.hits
                         actual = sequential_outcome(lambda: seq_read(db))
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            conn, expected_org_slug='scratch').retained)
+                            conn, expected_org_slug='scratch', startup=True).retained)
                         assert actual == expected, config + ' changed complete outcome'
                         assert owner.hits == hits, config + ' change returned a sequential hit'
                     finally:
@@ -16392,8 +16406,10 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         # Preserve the complete reader's native ownership even
                         # when Python autocommit makes rollback() a no-op.
                         initial_transaction = conn.in_transaction
+                        # False opens an unobserved caller transaction, which
+                        # takes the ordinary cumulative-reader fallback.
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            conn, expected_org_slug='scratch').retained)
+                            conn, expected_org_slug='scratch', startup=autocommit).retained)
                         expected_transaction = conn.in_transaction
                         if not initial_transaction and conn.in_transaction:
                             conn.execute('ROLLBACK')
@@ -16430,7 +16446,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                             assert owner.hits == hits, attachment + ' returned a sequential hit'
                             if attachment == 'additional database':
                                 expected = sequential_outcome(lambda: read_sequential_history(
-                                    conn, expected_org_slug='scratch').retained)
+                                    conn, expected_org_slug='scratch', startup=True).retained)
                                 assert actual == expected and owner.sequential_saved is None, 'attached database changed complete outcome or certified'
                             else:
                                 assert actual[0] == 'returned' and sql.count('PRAGMA foreign_key_check') == full + 1, 'restored ATTACH/DETACH skipped complete validation'
@@ -16669,8 +16685,11 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                                 actual = sequential_outcome(operation)
                                 assert sql.count('SELECT rootpage FROM main.sqlite_schema LIMIT 1') == pins + 1, race + ' omitted borrowed main pin'
                                 assert moved or fenced, race + ' did not reach its native barrier'
+                                # Valid pinned hits return the primed startup
+                                # inventory, including its complete ledger.
                                 expected = sequential_outcome(lambda: read_sequential_history(
-                                    db._conn, expected_org_slug='scratch').retained)
+                                    db._conn, expected_org_slug='scratch',
+                                    startup=race in ('source writer fence', 'target pinned snapshot')).retained)
                                 assert actual == expected and db._conn.in_transaction, race + ' changed selected snapshot or stole caller transaction'
                                 if race in ('source acquisition', 'target acquisition'):
                                     assert actual[0] == 'refused' and owner.hits == hits, race + ' returned speculative reuse'
@@ -17019,7 +17038,8 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     assert db._conn.total_changes == local
                     full = sql.count('PRAGMA foreign_key_check')
                     restored = seq_read(db)
-                    assert restored == read_sequential_history(db._conn, expected_org_slug='scratch').retained
+                    assert restored == read_sequential_history(db._conn, expected_org_slug='scratch',
+                                                               startup=True).retained
                     assert sql.count('PRAGMA foreign_key_check') == full + 2 and owner.hits == hits, 'external restoration reused a certificate'
                     assert not db._conn.in_transaction
                 print('PASS A0b sequential external restore:', variant, 'data_version changed, local counter fixed, fresh complete read')
