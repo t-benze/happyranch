@@ -5814,7 +5814,9 @@ status/successor and queue outcomes must remain intact, including the thread
 continuation dispatch route. Dispatcher admission cases use the real classifier
 and existing queue lifetime, with only provider execution replaced by a recorder;
 normal admission launches once and canceled admission joins without launching.
-Host health is supplied
+Policy-control cases exercise both HTTP v2 controls, selector/control receipt
+replay, and cancellation during native reservation entry with retained UNKNOWN
+audit evidence and no policy write. Host health is supplied
 at its existing observation boundary;
 these cases do not certify real host cleanup readiness. Required checks stay
 lint and static only. General integration remains SKIPPED (THR-243); no retired Python

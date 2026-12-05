@@ -11,11 +11,13 @@ import hashlib
 import json
 import sqlite3
 import time
+import sys
 from datetime import datetime, timezone
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.producer_admission import ProducerAdmissionStore, ProducerLifecycle, native_owner_uncommitted, NativeWriterLifecycle, NativeWriterStore
 from runtime.infrastructure.thread_admission import ThreadAttempt
 from runtime.infrastructure.team_move_store import MoveRequest, _decode
@@ -145,6 +147,35 @@ def native_writer(db, *, publisher, agents=(), teams=(), durable=True, settlemen
             else:
                 admission.writers.pop(key, None)
                 admission.writer_epoch += 1
+
+
+@asynccontextmanager
+async def async_native_writer(db, **kwargs):
+    """Join reservation entry/exit; native_writer holds no lock across yield.
+
+    A canceled enter still owns its completed reservation, so remember entry
+    in the worker before exposing the result to the coroutine. Its original
+    exception/uncertainty semantics and writer ordering remain unchanged.
+    """
+    reservation = native_writer(db, **kwargs)
+    entered = False
+    error = (None, None, None)
+
+    def enter():
+        nonlocal entered
+        disposition = reservation.__enter__()
+        entered = True
+        return disposition
+
+    try:
+        disposition = await joined_thread(enter)
+        yield disposition
+    except BaseException:
+        error = sys.exc_info()
+        raise
+    finally:
+        if entered:
+            await joined_thread(reservation.__exit__, *error)
 
 
 class ProducerPreparation:

@@ -514,6 +514,135 @@ class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
                         org._assert_runners_idle()
                         self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
 
+    async def test_policy_controls_contend_off_loop_and_replay_exactly(self) -> None:
+        from runtime.orchestrator import producer_move
+        from runtime.workflows import authority
+        for paired in (True, False):
+            with self.subTest(paired=paired), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    state = client._transport.app.state.daemon
+                    state.queue.bind_loop(asyncio.get_running_loop())
+                    selector = org.db.ensure_authority_selector('retiring')
+                    data = dict(policy_id='synthetic-liveness', title='Synthetic policy',
+                        create_request_id='liveness-create', activation_request_id='liveness-activate',
+                        based_on_selector_id=selector.selector_id, expected_selector_id=selector.selector_id,
+                        action='bootstrap', what_to_escalate='Synthetic uncertainty',
+                        what_not_to_escalate='Ordinary synthetic work',
+                        acknowledge_shared_credential_attribution=True)
+                    prefix = '/api/v1/orgs/alpha/agents/manager/team-escalation-policy/v2'
+                    path = prefix + '/releases'
+                    if not paired:
+                        created = await client.post(path, json=data)
+                        self.assertEqual(created.status_code, 201, created.text)
+                        result = created.json()
+                        replacement = {**data, 'create_request_id': 'liveness-create-2',
+                            'activation_request_id': 'liveness-activate-2', 'title': 'Synthetic policy revision',
+                            'based_on_selector_id': result['selector_id'],
+                            'expected_selector_id': result['selector_id'], 'action': 'activate'}
+                        selected = await client.post(path, json=replacement)
+                        self.assertEqual(selected.status_code, 201, selected.text)
+                        data = dict(release_id=result['receipt']['release_id'], request_id='liveness-select',
+                            expected_selector_id=selected.json()['selector_id'], action='reactivate_rollback',
+                            acknowledge_shared_credential_attribution=True)
+                        path = prefix + '/activations'
+                    held, contender = threading.Event(), threading.Event()
+                    failures = []
+                    native = producer_move.native_writer
+                    acquire = org.db._lock.acquire
+                    loop_thread = threading.current_thread()
+                    holder = None
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() is not holder:
+                            contender.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('policy native reservation waited for Database._lock on loop')
+                        return acquire(*args, **kwargs)
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('policy reservation never contended')
+                                state.queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            held.clear()
+                    @contextmanager
+                    def ordered_writer(*args: Any, **kwargs: Any):
+                        nonlocal holder
+                        holder = threading.Thread(target=publish, name='policy-db-holder', daemon=True)
+                        holder.start()
+                        if not held.wait(3):
+                            raise AssertionError('holder did not acquire Database lock')
+                        with native(*args, **kwargs) as disposition:
+                            yield disposition
+                    with patch.object(authority, 'native_writer', new=ordered_writer), \
+                            patch.object(producer_move, 'native_writer', new=ordered_writer), \
+                            patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        response = await client.post(path, json=data)
+                        self.assertEqual(response.status_code, 201 if paired else 200, response.text)
+                        if holder is not None:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        self.assertEqual(failures, [])
+                    self.assertEqual(state.queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                    receipt = response.json()
+                    self.assertEqual(org.db.get_authority_selector('retiring').selector_id, receipt['selector_id'])
+                    replay = await client.post(path, json=data)
+                    self.assertEqual(replay.status_code, response.status_code, replay.text)
+                    self.assertEqual(replay.json(), receipt)
+
+    async def test_canceled_policy_reservation_joins_and_keeps_unknown_receipt(self) -> None:
+        from runtime.orchestrator import producer_move
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, client):
+                selector = org.db.ensure_authority_selector('retiring')
+                data = dict(policy_id='synthetic-canceled', title='Synthetic cancellation',
+                    create_request_id='canceled-create', activation_request_id='canceled-activate',
+                    based_on_selector_id=selector.selector_id, expected_selector_id=selector.selector_id,
+                    action='bootstrap', what_to_escalate='Synthetic uncertainty',
+                    what_not_to_escalate='Ordinary synthetic work',
+                    acknowledge_shared_credential_attribution=True)
+                entered, release = threading.Event(), threading.Event()
+                native = producer_move.native_writer
+                acquire = org.db._lock.acquire
+                loop_thread = threading.current_thread()
+                loop_waits = []
+                before = org.db.execute('SELECT COUNT(*) FROM authority_policy_v2_control_audit').fetchone()[0]
+                def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                    if entered.is_set() and threading.current_thread() is loop_thread:
+                        loop_waits.append('canceled reservation cleanup acquired Database lock on loop')
+                    return acquire(*args, **kwargs)
+                @contextmanager
+                def paused_writer(*args: Any, **kwargs: Any):
+                    with native(*args, **kwargs) as disposition:
+                        entered.set()
+                        if not release.wait(3):
+                            raise AssertionError('test did not release native reservation')
+                        yield disposition
+                with patch.object(producer_move, 'native_writer', new=paused_writer), \
+                        patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                    work = asyncio.create_task(client.post(
+                        '/api/v1/orgs/alpha/agents/manager/team-escalation-policy/v2/releases', json=data))
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                        work.cancel()
+                        await asyncio.sleep(0)  # Deliver cancellation; event orders the native return.
+                        self.assertFalse(work.done(), 'cancellation abandoned its native reservation')
+                    finally:
+                        release.set()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await work
+                    self.assertEqual(loop_waits, [])
+                self.assertEqual(producer_move.owner_for(org.db).writers, {})
+                self.assertEqual(org.db.get_authority_selector('retiring').selector_id, selector.selector_id)
+                self.assertEqual(org.db.execute('SELECT COUNT(*) FROM authority_policy_v2_control_audit').fetchone()[0], before)
+                rows = org.db.get_audit_logs_by_action('team_move_native_writer')
+                states = [row['payload']['state'] for row in rows if
+                    row['payload']['publisher'] == 'create_and_activate_team_escalation_policy_v2']
+                self.assertEqual(states, ['active', 'unknown'])
+
     async def test_health_reads_native_counts_off_loop_and_preserves_idle(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             async with fixture(Path(temp) / 'org') as (org, client):
