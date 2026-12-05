@@ -298,10 +298,16 @@ Behaviour:
   large-uploads-disabled rows offer Remove only. A `bound` Status is shown as *Sent
   with a message*, never as Ready.
 - Each composer instance is pinned to the native target generation captured when it
-  was created; every Begin/chunk/status/cancel/send-status call carries that pin.
-  After a target switch no further call reaches the replacement target, the row
-  stays unresolved for the original target, and the capability answer and Ready
-  refs are not reused (desktop behaviour is source-traced; desktop not run).
+  was created; every Begin/chunk/status/cancel/send-status call carries that pin,
+  and so does the send/compose request itself: the pin rides through the TanStack
+  mutation variables and the thread API wrappers into `request(... pinnedTarget)`,
+  for the first send and any same-ID reissue. A changed generation is Not sent
+  before anything is forwarded, including a paused mutation that resumes later;
+  the controller keeps that send in custody as not sent (same `send_id`, never a
+  fresh ID). After a target switch no further call reaches the replacement target,
+  the row stays unresolved for the original target, and the capability answer and
+  Ready refs are not reused (desktop behaviour is source-traced and probe-checked;
+  desktop not run).
 - Status `capacity.warning` (at or above the configured warning bytes) shows
   *Attachment storage is nearly full (used of limit bytes used)* above the queue,
   separately from a row's 413 quota refusal.
@@ -322,7 +328,12 @@ Behaviour:
   and the New thread dialog navigates to the thread and closes. `not_started`
   keeps every control locked and offers **Send again**, which resends the
   identical frozen payload under the **same** `send_id`; edited content is never
-  sent under that ID.
+  sent under that ID. Draft clearing on `committed` goes through a settlement
+  channel owned with the custody (keyed by org and thread or `new`), not through
+  the page that sent it: the Composer or New thread dialog mounted now (or the
+  next one to mount) clears its draft only if it still equals the submitted text,
+  and Send in that scope stays blocked until the settlement is applied. A later
+  edit or a replacement draft is kept.
 - If capabilities turn true while a draft already holds small-file chips, that
   draft keeps the small-file flow until it is sent or cleared; the queue takes over
   only for a draft with no legacy selection, so a selection is never dropped.
@@ -338,11 +349,26 @@ Behaviour:
   IDs. Anything not positively resolved (unknown/cancel-unknown uploads, a lost
   cancel, an unknown or not-started send) moves with its original IDs to a separate
   **Unresolved from an earlier draft** panel held above the composer (Threads page
-  reply area and the New thread dialog), keyed by original target generation, org
-  and thread (or `new`). It offers Check status / Cancel upload / Check message
-  status / Send again, and Dismiss only after resolution. While a detached send in
-  that scope is unresolved, Send is blocked there, so reopening cannot resubmit
-  the same content under fresh IDs.
+  reply area and the New thread dialog), keyed by the stable target identity
+  (desktop: native `target` kind and id; browser: a constant), org and thread (or
+  `new`) — not by generation, so it is shown again whenever the same Host is
+  current, under any generation. On detach the entry releases its File objects,
+  hashing state and page closures and keeps only the original IDs, display
+  metadata and the frozen send payload (text, recipients, operation IDs).
+  Detached rows offer Check status / Cancel upload / Check message status / Send
+  again, never Retry (reselect the file after resolution), and Dismiss only after
+  positive resolution. When the entry's generation is stale, these by-ID calls run
+  under the current generation only after verifying the current target identity
+  equals the original and the app state is ready; Send again first confirms
+  `not_started` by the original `send_id` that way. Nothing is resent
+  automatically and no chunk is re-uploaded under a new generation. Entries for a
+  Host that is not current are retained (IDs only) until it is current again.
+  The panel and the Send block are rendered independently of the capability read
+  (loading, failed or off) and of whether a queue exists, and the reply and New
+  thread submit handlers refuse while a detached send in that scope is unresolved
+  (legacy small-file path included), so reopening cannot resubmit the same
+  content under fresh IDs. Drafts with no outstanding custody keep the legacy
+  fallback unchanged.
 - Connector 502 `attachment_response_too_large` and 503 `attachment_reads_busy`
   on read/Download already map to localized viewer copy (P7/P9,
   `lib/attachmentPreview.ts`); P8 adds no other read surface.
@@ -373,7 +399,7 @@ Fix round (review TASK-20742 F1–F8), evidence in TASK-20743 output (Chrome unl
 | U19 recovered commit clears the draft (F1) | `checkSendStatus` → `commit` → `onCommitted` | `chrome/shots/U19-recovered-committed-draft-cleared.png` |
 | Unknown upload / unknown send kept after leaving the thread (F2) | `dispose` → `unresolvedCustody`, `UnresolvedUploadsPanel` | `chrome/shots/F2-custody-*.png` |
 | Exhausted 429 reconciled before failed (F3) | `reconcileRefused` | `chrome/shots/F3-busy-exhausted-reconciled.png` (server op cancelled) |
-| Late capabilities keep a legacy chip (F5) | ThreadsPage queue latch | `chrome-nt/shots` + `F5_late` result (0 new file ops) |
+| Late capabilities keep a legacy chip (F5) | ThreadsPage queue latch | Console result line recorded in TASK-20743 `handoff.md` (queue stayed off, chip kept, message sent, 0 new file operations). The run's screenshots and `results.json` were overwritten by a later rerun and are not retained; no retained screenshot backs this row. |
 | Text-only send uses the legacy path (F7) | `onSendFollowUp` | `chrome/shots/F7-text-only-legacy.png` (request has no `file_commit`) |
 | Capacity warning en/zh-CN (F8) | `ThreadUploadQueue` | `chrome/shots/F8-capacity-warning-*.png` |
 | Firefox five files | controller pump | `firefox/shots/FF-5-files*.png` (0 Begin 429) |
