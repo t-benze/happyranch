@@ -121,6 +121,39 @@ def publish(service: Any, ids: list[str], facts: list[Any], owner: UploadOwner,
         return [service.bound_in(conn, op, owner, send, THREAD, 1) for op in ids]
 
 
+def overlap_at(service: Any, boundary: str, first: Any, second: Any,
+               *, second_must_finish: bool = False) -> tuple[Any, Any]:
+    """Park a real first caller while a second starts, without a product hook."""
+    entered, resume, started = threading.Event(), threading.Event(), threading.Event()
+    owner: list[int] = []
+    original = getattr(service, boundary)
+
+    def pause(*args: Any, **kwargs: Any) -> Any:
+        if threading.get_ident() in owner and not entered.is_set():
+            entered.set()
+            assert resume.wait(5)
+        return original(*args, **kwargs)
+
+    def run(call: Any, is_first: bool) -> Any:
+        owner.append(threading.get_ident()) if is_first else started.set()
+        try:
+            return call()
+        except UploadError as error:
+            return str(error.code)
+
+    with patch.object(service, boundary, pause), concurrent.futures.ThreadPoolExecutor(2) as pool:
+        a = pool.submit(run, first, True)
+        try:
+            assert entered.wait(5)
+            b = pool.submit(run, second, False)
+            assert started.wait(5)
+            if second_must_finish:
+                b.result(timeout=5)
+        finally:
+            resume.set()
+        return a.result(timeout=10), b.result(timeout=10)
+
+
 class BindingChecks(unittest.TestCase):
     def setUp(self) -> None:
         self.f = Fixture()
@@ -533,8 +566,17 @@ class BindingChecks(unittest.TestCase):
                             b = pool.submit(run, alternative if pin_first else one_pin, False)
                             self.assertTrue(second_started.wait(5))
                             release.set()
-                            a.result(timeout=10)
-                            b.result(timeout=10)
+                            first_result = a.result(timeout=10)
+                            second_result = b.result(timeout=10)
+                        pin_result, other_result = ((first_result, second_result) if pin_first
+                                                    else (second_result, first_result))
+                        if other == "finalize":
+                            self.assertIsInstance(pin_result, list)
+                            self.assertIsInstance(other_result, dict)
+                            self.assertEqual(other_result["attachment_id"], pin_result[0].attachment_id)
+                        elif other == "pin":
+                            self.assertEqual(sum(isinstance(r, list) for r in (pin_result, other_result)), 1)
+                            self.assertIn(str(UploadCode.CONFLICT), (pin_result, other_result))
                         row = s._row(op)
                         if other in ("cancel", "expiry") and not pin_first:
                             self.assertIn(row["state"], ("cancelled", "expired"))
@@ -552,9 +594,14 @@ class BindingChecks(unittest.TestCase):
         proof = self.s.prepare_unpin(op, SEND)
         new = str(uuid4())
         self.refused(self.pin, [op], new)  # newer pin first cannot steal old custody
-        with transaction(self.s) as conn:
-            self.s.unpin_in(conn, op, SEND, proof=proof)
-        self.pin([op], new)
+        def old_unpin() -> None:
+            with transaction(self.s) as conn:
+                self.s.unpin_in(conn, op, SEND, proof=proof)
+        removed, new_pin = overlap_at(self.s, "_binding_update", old_unpin, lambda: self.pin([op], new))
+        self.assertIsNone(removed)
+        self.assertIsInstance(new_pin, list)
+        _, late = overlap_at(self.s, "_read", lambda: self.pin([op], new), old_unpin)
+        self.assertEqual(late, str(UploadCode.CONFLICT))
         with transaction(self.s) as conn:
             self.refused(self.s.unpin_in, conn, op, SEND)
             self.refused(self.s.unpin_in, conn, op, SEND, proof=proof)
@@ -572,19 +619,22 @@ class BindingChecks(unittest.TestCase):
                         move(s, fact)
                         def opposing() -> None:
                             if other == "cancel":
-                                result = s.cancel(op, f.owner, lambda: True) if bound_first else None
-                                if result is not None:
+                                try:
+                                    result = s.cancel(op, f.owner, lambda: True)
+                                except UploadError as error:
+                                    self.assertEqual(error.code, UploadCode.NOT_READY)
+                                else:
+                                    # Bound may win after cancel's initial read;
+                                    # the actual writer interval decides it.
                                     self.assertEqual(result["state"], "bound")
-                                if not bound_first:
-                                    self.refused(s.cancel, op, f.owner, lambda: True)
                             else:
                                 f.now = s._row(op)["expires_at"] + 1
                                 s.expire_due()
-                        if not bound_first:
-                            opposing()
-                        publish(s, [op], [fact], f.owner)
+                        bind = lambda: publish(s, [op], [fact], f.owner)
                         if bound_first:
-                            opposing()
+                            overlap_at(s, "_binding_update", bind, opposing)
+                        else:
+                            overlap_at(s, "_read", opposing, bind)
                         self.assertEqual(f.status(op)["state"], "bound")
                         self.assertEqual(target(s, fact).read_bytes(), b"bound race")
                     finally:
@@ -736,8 +786,21 @@ def child(mode: str, root: Path, window: str) -> None:
                 assert not s._recovery  # callback was lost after unpin COMMIT
                 s.expire_due()  # minute tick requeues the old-process rows
                 assert len(s._recovery) == 5
-            result = s.recover(lock.proof)
-            pin(s, [ids[0]], OWNER, DEST, str(uuid4()))  # adopted Ready can pin
+            if window == "first":
+                result = s.recover(lock.proof)
+                # Pin first on an adopted row while a repeated recovery runs.
+                _, repeated = overlap_at(s, "_binding_update", lambda: pin(s, [ids[0]], OWNER, DEST, str(uuid4())),
+                                         lambda: s.recover(lock.proof))
+                assert repeated == result
+            else:
+                # Recovery first: park before Ready adoption. Pin must refuse
+                # this old-process row without waiting for its operation lock.
+                adopting = s._recovery[0]
+                result, refused = overlap_at(s, "_close_ready", lambda: s.recover(lock.proof),
+                                             lambda: pin(s, [adopting], OWNER, DEST, str(uuid4())),
+                                             second_must_finish=True)
+                assert refused == str(UploadCode.EXPIRED), refused
+                pin(s, [ids[0]], OWNER, DEST, str(uuid4()))  # adopted Ready can pin
             print(json.dumps({"result": asdict(result), "observation": observation(s)}))
             return
         settle(s, ids, facts)
