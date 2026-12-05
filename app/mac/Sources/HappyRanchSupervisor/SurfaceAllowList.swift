@@ -5,7 +5,7 @@ import Foundation
 /// Enforces the remote-surface deny gate — **method-aware and route-aware**.
 ///
 /// Remote sessions expose the **normal Web SPA surface only**.
-/// All agent-callback, management, memory-write, thread-mutating, and
+/// All agent-callback, management, memory-write, thread-mutating, CLI secret-read, and
 /// auth-bootstrap/registration-token routes are DENIED on BOTH prefixed
 /// (`/api/v1/...`) and unprefixed forms.
 ///
@@ -73,6 +73,9 @@ public struct SurfaceAllowList: Sendable {
         // ── Exact-match routes (no template placeholders) ──────────────────
         // These are denied for specific methods only.
         let exactDenies: [(String, String)] = [
+            // CLI-only live-agent secret reads (route classification, THR-400 seq65).
+            ("POST", "/secrets/get"),
+            ("POST", "/secrets/list"),
             // Agent self-service
             ("POST", "/agents/manage"),
             // Thread agent callback

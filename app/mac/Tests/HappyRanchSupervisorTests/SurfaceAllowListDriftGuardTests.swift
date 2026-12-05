@@ -102,7 +102,7 @@ struct SurfaceAllowListDriftGuardTests {
 
     // MARK: - Tests
 
-    @Test("retired review transports are absent and selected-request GET remains classified")
+    @Test("retired review transports including selected-request GET are absent")
     func ownerReviewSelectionClassification() throws {
         let (included, excluded) = try Self.loadClassification()
         let routes = try Self.loadOpenAPIRoutes()
@@ -110,15 +110,48 @@ struct SurfaceAllowListDriftGuardTests {
             "GET /api/v1/orgs/{slug}/workflows/activations/{activation_id}/review-selection",
             "POST /api/v1/orgs/{slug}/workflows/reviews/human-receipts",
             "POST /api/v1/orgs/{slug}/workflows/reviews/stages",
+            "GET /api/v1/orgs/{slug}/workflows/reviews/requests/{request_id}",
         ] {
             #expect(!included.contains(route))
             #expect(!excluded.contains(route))
             #expect(!routes.contains(route))
         }
-        let selected = "GET /api/v1/orgs/{slug}/workflows/reviews/requests/{request_id}"
-        #expect(included.contains(selected))
-        #expect(!excluded.contains(selected))
-        #expect(routes.contains(selected))
+    }
+
+    @Test("CLI secret reads are denied in both forms while org-secret routes remain allowed")
+    func cliSecretReadClassification() throws {
+        let (included, excluded) = try Self.loadClassification()
+        let policy = SurfaceAllowList.default
+        let denied = [
+            ("POST", "/api/v1/secrets/get"),
+            ("POST", "/api/v1/secrets/list"),
+        ]
+        let allowed = [
+            ("GET", "/api/v1/orgs/{slug}/secrets"),
+            ("POST", "/api/v1/orgs/{slug}/secrets"),
+            ("PUT", "/api/v1/orgs/{slug}/secrets/{name}"),
+            ("DELETE", "/api/v1/orgs/{slug}/secrets/{name}"),
+            ("POST", "/api/v1/orgs/{slug}/secrets/key-status"),
+            ("GET", "/api/v1/orgs/{slug}/secrets/operations/{operation_id}"),
+        ]
+        for (entries, expected) in [(denied, false), (allowed, true)] {
+            for (method, template) in entries {
+                let route = "\(method) \(template)"
+                #expect(included.contains(route) == expected)
+                #expect(excluded.contains(route) == !expected)
+                // Names matching CLI operations must remain safe for org CRUD methods.
+                for name in ["get", "list"] {
+                    let concrete = Self.concretize(template
+                        .replacingOccurrences(of: "{name}", with: name)
+                        .replacingOccurrences(of: "{operation_id}", with: "operation-1"))
+                    let normalized = DaemonPathNormalizer.stripApiPrefix(concrete)
+                    for raw in [concrete, normalized] {
+                        #expect(policy.isAllowed(method: method, path: normalized, rawPath: raw) == expected,
+                                "\(method) \(raw) should be \(expected ? "ALLOWED" : "DENIED")")
+                    }
+                }
+            }
+        }
     }
 
     @Test("THR299 agent-only writer and advisory reader mirror classification in both forms")
