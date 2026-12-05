@@ -20,14 +20,14 @@ export interface ThreadMessageOperationStatus {
 }
 
 export function getThreadMessageOperationStatus(
-  slug: string, sendId: string, control: ThreadFileControl, signal?: AbortSignal,
+  slug: string, sendId: string, control: ThreadFileControl, signal?: AbortSignal, target?: string,
 ): Promise<ThreadMessageOperationStatus> {
   const proof = new TextEncoder().encode(JSON.stringify(control));
   if (proof.byteLength > 4096) throw new Error('invalid_file_proof');
   const encoded = btoa(String.fromCharCode(...proof))
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return request(`/orgs/${encodeURIComponent(slug)}/thread-message-operations/${encodeURIComponent(sendId)}/status`, {
-    method: 'POST', body: control, signal, replayOnUnauthorized: false,
+    method: 'POST', body: control, signal, replayOnUnauthorized: false, pinnedTarget: target,
     headers: { 'X-HappyRanch-File-Proof': encoded },
   });
 }
