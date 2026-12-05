@@ -1799,7 +1799,9 @@ masks follow canonical column names in the selected projection. The same generic
 from old Coding callbacks/runs/owners and retains a separate local proof inventory.
 Its native completion-audit acquisition recognizes a strict,
 duplicate-free full report matching exactly one such original result and its
-actual task/agent, including any existing INTEGER-result/SID attribution. Native
+actual task/agent, including any existing INTEGER-result/SID attribution. Sources
+of another task or agent cost one traversal step and are skipped before any byte
+reservation, so unrelated starts do not multiply each audit's byte charge. Native
 self-evaluation and every non-decision member retain their residual marker checks.
 Matched audits still pass full typed row equality; failed matches remain for the
 original discriminator and its first refusal, with all charges retained on the

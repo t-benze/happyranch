@@ -209,3 +209,28 @@ def run_cases(fixture: Callable[..., Any], land: Callable[..., Any], page: Calla
         else:
             raise AssertionError('completion recognition swallowed original allowance exhaustion')
     print('PASS completion-audit refused reservation retains typed call_budget_exhausted', flush=True)
+
+    # Unrelated starts must not be prepaid: one audit's cost stays flat as
+    # history grows, and only its own task/agent source can match.
+    with fixture(layout='F') as f:
+        start = _bytes(dict(action='workflow_start', workflows=[f.command])).decode()
+
+    def source(task_id: str, result_id: int, agent: str = 'manager') -> dict:
+        return dict(id=result_id, task_id=task_id, agent=agent, session_id='session-' + task_id,
+                    status='completed', output_summary='Synthetic summary. ' * 600,
+                    decision_json=start,
+                    confidence_score=90, created_at='2026-01-01T00:00:00+00:00')
+
+    own = source('own', 1)
+    payload = json.dumps(completion_report_from_result_row('own', own).model_dump())
+    audit = dict(task_id='own', agent='manager', payload=payload)
+    alone, crowded = _Budget(), _Budget()
+    others = {n: source('other-' + str(n), n) for n in range(2, 66)}
+    assert _sequential_completion_audit(audit, {1: own}, alone)
+    assert _sequential_completion_audit(audit, {1: own, **others}, crowded)
+    assert crowded.consumed == alone.consumed, (alone, crowded)
+    assert crowded.traversed == alone.traversed + len(others), (alone, crowded)
+    assert not _sequential_completion_audit(audit, others, _Budget())
+    assert not _sequential_completion_audit(audit, {1: source('own', 1, 'other-agent')}, _Budget())
+    assert not _sequential_completion_audit(audit, {1: own, 2: dict(own, id=2)}, _Budget())
+    print('PASS completion-audit cost excludes unrelated workflow starts', flush=True)

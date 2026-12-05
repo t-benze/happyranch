@@ -68,6 +68,10 @@ def _sequential_completion_audit(audit: dict, sources: dict[int, dict], budget: 
         matches = 0
         for source in sources.values():
             guard._step(budget)
+            # A source of another task or agent can never match. Skip it before
+            # prepaying, or startup cost grows with audits times sources.
+            if (audit['task_id'], audit['agent']) != (source['task_id'], source['agent']):
+                continue
             # Prepay the original model/parse and full typed equality workspace.
             # Failed work retains its charge on the same enclosing allowance.
             size = 0
@@ -82,8 +86,7 @@ def _sequential_completion_audit(audit: dict, sources: dict[int, dict], budget: 
             _decoded(expected, budget)
             _decoded(body, budget)
             guard._step(budget)
-            if ((audit['task_id'], audit['agent']) == (source['task_id'], source['agent'])
-                    and same(expected, body)):
+            if same(expected, body):
                 matches += 1
         return matches == 1
     except (ValueError, TypeError, KeyError, UnicodeError, RecursionError) as exc:
