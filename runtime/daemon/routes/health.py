@@ -1,6 +1,8 @@
 """Liveness and readiness endpoints."""
 from __future__ import annotations
 
+import asyncio
+
 import shutil
 from typing import Callable
 
@@ -144,7 +146,7 @@ async def health(request: Request) -> dict:
     # aggregates, and the stable classification observable.
     if state.host_supervisor is not None:
         body["host_sessions"] = compose_host_sessions_block(state, public=True)
-    body["update_busy"] = compose_update_busy(state, body.get("host_sessions")).model_dump()
+    body["update_busy"] = (await asyncio.to_thread(compose_update_busy, state, body.get("host_sessions"))).model_dump()
     return body
 
 
