@@ -1,11 +1,11 @@
 # Private thread upload custody
 
 Status: **P4 A1 foundations, A2 operation service, A3a restart recovery and A3b
-caller-transaction pin/unpin/bound**. PR B HTTP/startup/tick integration and P5
-send publication remain separate slices.
+caller-transaction pin/unpin/bound, and B1 daemon lifecycle**. B2 HTTP ingress,
+B3 connector and P5 send publication remain separate slices.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. HTTP routes, raw-body ingress, connector and API mirrors
-arrive in PR B. A2 is a synchronous domain service, with no HTTP endpoint. Existing 10 MiB writers retain their behavior. Large uploads
+arrive in B2/B3. A2 is a synchronous domain service, with no HTTP endpoint. Existing 10 MiB writers retain their behavior. Large uploads
 remain off; no capacity, warning, floor or retention value is provisioned.
 
 ## Implemented owner and callable components
@@ -83,13 +83,14 @@ Verify each complete pass-2 chunk before writing; verify whole length/hash again
 fsync file/directories, rename atomically, then COMMIT Ready metadata. Finish all
 identity-changing work before P1 can read the eventual bound file.
 
-Recovery is the explicit synchronous interface below. PR B must construct the
-one org service before admitting new operations, retain the normal daemon
-lifetime and org-access custody, and call `recover` **off the event loop** until
-`pending == 0`. Capture the actual `LockProof` returned by
-`runtime.daemon.lifetime_lock.acquire_daemon_lock`; no PID, age or deadline is an
-alternative. PR B owns startup ordering, subsequent background usage refresh,
-and the once-a-minute expiry tick; none is wired in A3a.
+Recovery is the explicit synchronous interface below. B1 constructs one service
+on `OrgState.thread_file_uploads` after schema installation, before request
+admission. The daemon retains its actual lifetime lock and org-access fence.
+`__main__._build_state(..., lock_proof=...)` already forwards the original
+`startup_lock_proof` through `DaemonState.from_runtime` and `OrgState.load`;
+B1 retains that exact object, never constructs one. Background lifecycle calls
+`recover` **off the event loop** in slices until `pending == 0`. No PID, age or
+deadline substitutes for the real proof from `acquire_daemon_lock`.
 
 ```python
 service.recover(proof: Any, *, max_operations: int = 100,
@@ -584,7 +585,7 @@ to the caller; they do not authorize publication or reservation release.
 There is no live-config reader, writer wiring or activation in A1/A2.
 A2 owns Begin-to-Ready/cancel/status/live slots/staging and live expiry; A3a adds
 explicit restart recovery and subprocess custody windows. A3b owns P5
-pin/unpin/bound calls. PR B owns HTTP/connector/API docs, startup and tick wiring.
+pin/unpin/bound calls. B1 owns startup/tick/close; B2/B3 own HTTP/connector/API docs.
 P5 uses the capacity and A3b pin/unpin/bound signatures above when commissioned.
 Existing readers and writers keep their current behavior. Independent review, scoped QA and
 manager merge remain separate gates.
@@ -602,7 +603,122 @@ Non-protocol writers may own a usage key without inventing an upload operation.
 No capacity value, retention policy or activation choice follows.
 
 
-## A2 operation service and PR B duties
+## B1: daemon lifecycle and file-only settings
+
+**Do not set these keys on a real org before P5 instruments every old private
+writer and P10 activates the policy.** B1 provisions no value and activates no
+org. There is no settings page, API field, environment override or seed into
+`org_settings` for these names.
+
+On each org load, `thread_file_lifecycle.read_configuration(path: Path) ->
+UploadConfiguration` projects exactly three existing top-level keys from
+`<runtime>/orgs/<slug>/org/config.yaml`: `private_thread_storage`,
+`private_thread_free_disk_floor_bytes`, `large_thread_uploads_enabled`. It passes
+them through `UploadConfiguration.from_mapping`. All three must be present and
+strictly valid; missing/partial/null/wrong-type/unreadable input leaves the whole
+service unconfigured. Invalid input logs one content-free warning for this
+reader, without paths, values or exception text. Ordinary missing settings are
+quiet. Complete valid settings with the switch off retain the disabled gate.
+Changes take effect only when the org is next loaded. Existing settings saves
+preserve these file keys; they neither seed nor rewrite them into the DB.
+
+The unconfigured/off lifecycle performs no inventory walk and introduces no
+refusal to existing private writers. Construction reads installed operation rows
+so old custody stays counted. Proven recovery may inspect those specific old
+journals; it never inventories historical files. The first enabled usage refresh
+starts immediately after recovery, beginning a fresh epoch rather than trusting
+a complete epoch from an earlier attachment. Each minute starts another fresh
+bounded epoch, covering cancellation/release and invalidated observations.
+Expiry's post-COMMIT bookkeeping waits for an unrelated DB writer before
+checking transaction state, then releases the DB lock before operation locks.
+It still refuses callers holding their own fence, DB lock or transaction.
+
+B2 uses the exact admission interface below, retaining it through ingress and
+all joined worker returns (including disconnect/cancellation):
+
+```python
+state.thread_file_request(org: OrgState) -> ContextManager[ThreadFileUploads]
+# Yields the same object as org.thread_file_uploads.
+service.close() -> None                  # synchronous; off-loop to drain
+service.assert_idle() -> None            # read-only detach preflight
+```
+
+`thread_file_request` reuses `DaemonState.capture_orgs(..., original=org)` reader
+custody, adds shutdown admission and a joined request count. An admitted reader
+makes removal/swap refuse before upload closure; a stale/retiring org or stopped
+daemon refuses before DB access. B2 must authenticate/revalidate as described
+below and offload every service call. The guard grants no caller authority.
+
+Startup order:
+
+1. Acquire the real daemon lifetime lock; load each org under its org-access fence.
+2. Install thread-file tables and construct `OrgState.thread_file_uploads`
+   using file settings and the P5 reference-check hook.
+3. Once usable, schedule each org's independent background lifecycle from
+   lifespan runtime wiring (and after dynamic add/swap). Startup never awaits
+   upload recovery/inventory; another org gets its own worker.
+4. With a proven original startup lock, run
+   `settle_sends_before_recovery(org: OrgState, proof: LockProof) -> None` off-loop.
+   **P5 hook 1:** replace this named no-op with send/move-intent settlement first.
+   **P5 hook 2:** `reference_check_for(org: OrgState) -> ReferenceCheck | None`
+   supplies both-table checks at construction; B1 returns `None`, retaining
+   conservative holds. P5 also owns installation of its tables.
+5. Recover in <=100-operation, one-second cooperative slices, then immediately
+   refresh enabled usage in <=256-entry slices until complete. Hash/disk/SQLite
+   work runs on workers; each pass holds org reader custody until native return.
+6. Expire once a minute, including between long recovery/refresh slices, then
+   refresh. Incomplete cursor progress continues; an unsafe/invalidated epoch
+   gets one restart per pass, then minute backoff. Repeated errors/no-progress
+   recovery defer instead of spinning or losing the loop. These cooperative
+   budgets cannot interrupt one blocked filesystem call.
+
+A later-loaded org (dynamic add, remove/re-add, runtime swap) has **no startup
+proof**, even in a process that acquired one for other orgs. Its historical rows
+stay counted and mutation-refused until the next daemon start; a content-free
+warning reports their count. New independent operations can still use complete
+accounting. No proof is invented or borrowed. P5 settlement may requeue an old
+unpinned row through `after_commit`; only the original proven attachment may
+recover it in this process.
+
+Stop order:
+
+1. Fence daemon/request admission before the first await.
+2. Stop per-org timers and cooperatively finish each active recovery, inventory
+   or tick slice. Join the actual worker even after repeated cancellation.
+3. Finish admitted B2 request lifetimes and service callers; `service.close`
+   refuses new calls, drains workers, discards RAM checks and closes detached
+   descriptors once each. Return this org's live/scan/body slots and exclusive
+   process service registration, permitting remove/re-add.
+4. Finish existing daemon runner/job/diagnostic drains, then close each org DB
+   and org-access fence. Lifespan and `close_all` retain their complete shutdown
+   task through repeated caller cancellation and re-raise only afterward.
+
+Close performs no unlink, upload failure, release-accounting or durable-row
+change; normal finishing workers may commit their own receipts. The next daemon
+start recovers retained rows. Removal/swap upload preflight is read-only: active
+requests/background workers cause an atomic refusal with uploads still usable.
+Idle removal/swap cancels the timer and closes the service before its DB. Shared
+org close also cancels the old dashboard timer, so runtime replacement does not
+leave lifespan waiting for that retired scheduler.
+
+Standalone verification (disposable HOME, daemon-home, port and real lifetime
+lock; real `DaemonState`/`create_app` lifespan, no service-manager/main entrypoint):
+
+```sh
+uv run --frozen python scripts/test_thread_file_lifecycle.py -v
+uv run --frozen python scripts/test_thread_file_lifecycle.py --qualify
+```
+
+Covers config/preservation, startup/restart, two orgs, remove/re-add/swap, busy
+refusal, chunk/hash/background overlaps and repeated shutdown cancellation.
+SIGKILL children cover checking/storing/finalizing/Ready then a new lifespan with
+rows/files/usage/slots/directory census. `--qualify` writes 1,000,000,000 bytes
+and records worst loop and ASGI response delays during its real recovery hash.
+This is maker evidence, not independent QA, whole-daemon process/service-manager
+or host power-loss qualification. Long/full runs use durable jobs; general
+integration remains SKIPPED, retired suites/ad hoc Product E2E remain excluded.
+
+## A2 operation service and B2 duties
 
 Import `ThreadFileUploads` and `BodyAdmission` from
 `runtime.infrastructure.thread_file_upload_service`. All methods are synchronous

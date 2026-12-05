@@ -93,7 +93,24 @@ def _closed(call: Callable[..., Any]) -> Callable[..., Any]:
                 if owns_body:
                     body.operation.body_received_at = None
                 body.guard.release()
-    return bounded
+    return _admitted(bounded)
+
+
+def _admitted(call: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(call)
+    def admitted(self: ThreadFileUploads, *args: Any, **kwargs: Any) -> Any:
+        with self._admission():
+            return call(self, *args, **kwargs)
+    return admitted
+
+
+def _body_lifetime(call: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(call)
+    @contextmanager
+    def admitted(self: ThreadFileUploads, *args: Any, **kwargs: Any) -> Iterator[BodyAdmission]:
+        with self._admission(thread_bound=False), call(self, *args, **kwargs) as body:
+            yield body
+    return admitted
 
 
 class _Slots:
@@ -227,6 +244,11 @@ class ThreadFileUploads:
         self.reference_check = reference_check
         self._unpin_issuer = object()
         self.org_key = str(org_root.absolute())
+        self._lifetime = threading.Condition()
+        self._callers = threading.local()
+        self._active = 0
+        self._closing = False
+        self._closed = False
         self._map_lock = threading.Lock()
         self._ops: dict[str, _Operation] = {}
         self._retired: OrderedDict[str, None] = OrderedDict()
@@ -251,6 +273,70 @@ class ThreadFileUploads:
             if row["state"] not in _TERMINAL:
                 with _SLOTS.lock:
                     _SLOTS.live[self._key(row["operation_id"])] = owner.actor_id
+
+    @contextmanager
+    def _admission(self, *, thread_bound: bool = True) -> Iterator[None]:
+        # Nested public calls belong to the original worker. Close must allow
+        # its bookkeeping to finish after admission has been fenced.
+        depth = getattr(self._callers, "depth", 0)
+        with self._lifetime:
+            if self._closing and not depth:
+                raise UploadError(UploadCode.EXPIRED)
+            self._active += 1
+            if thread_bound:
+                self._callers.depth = depth + 1
+        try:
+            yield
+        finally:
+            with self._lifetime:
+                if thread_bound:
+                    self._callers.depth = depth
+                self._active -= 1
+                self._lifetime.notify_all()
+
+    def assert_idle(self) -> None:
+        """Read-only removal preflight; a refusal never fences the service."""
+        with self._lifetime:
+            if self._active:
+                raise UploadError(UploadCode.BUSY)
+
+    def close(self) -> None:
+        """Fence calls, join workers, retire local custody. No DB/file effects.
+
+        Run off-loop if callers may still be active. No upload is failed,
+        unlinked or released from accounting; the next process recovers it.
+        """
+        if getattr(self._callers, "depth", 0):
+            raise UploadError(UploadCode.CONFLICT)
+        with self._lifetime:
+            if self._closing:
+                while not self._closed:
+                    self._lifetime.wait()
+                return
+            self._closing = True
+            while self._active:
+                self._lifetime.wait()
+        try:
+            for op in self._ops.values():
+                if op.check is not None:
+                    op.check.discard()
+                    op.check = None
+                self._close_ready(op)
+            self._ops.clear()
+            self._retired.clear()
+        finally:
+            with _SLOTS.lock:
+                for key in tuple(_SLOTS.live):
+                    if key[0] == self.org_key:
+                        _SLOTS.live.pop(key)
+                _SLOTS.scans.difference_update(k for k in tuple(_SLOTS.scans) if k[0] == self.org_key)
+                _SLOTS.bodies.difference_update(k for k in tuple(_SLOTS.bodies) if k[0] == self.org_key)
+            with _SERVICES_LOCK:
+                if _SERVICES.get(self.org_key) is self:
+                    del _SERVICES[self.org_key]
+            with self._lifetime:
+                self._closed = True
+                self._lifetime.notify_all()
 
     def _binding_caller(self, conn: sqlite3.Connection) -> None:
         self.capacity._caller(conn)
@@ -425,11 +511,17 @@ class ThreadFileUploads:
                                        "send_id": send_id, "thread_id": thread_id, "message_seq": message_seq})
         return receipt
 
+    @_admitted
     def after_commit(self, operation_ids: Iterable[str]) -> None:
         """Idempotent stored-row bookkeeping after COMMIT, never transaction authority."""
-        if (getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned()
-                or self.db._conn.in_transaction):
+        if getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned():
             raise UploadError(UploadCode.CONFLICT)
+        # The connection is shared. Let another thread finish its transaction
+        # before inspecting it; that writer is not this caller's custody.
+        # Drop the DB lock before any operation lock/bookkeeping below.
+        with self.db._lock:
+            if self.db._conn.in_transaction:
+                raise UploadError(UploadCode.CONFLICT)
         for operation_id in operation_ids:
             try:
                 row = self._row(operation_id)
@@ -458,6 +550,7 @@ class ThreadFileUploads:
                 finally:
                     self._recovery_lock.release()
 
+    @_admitted
     def recover(self, proof: Any, *, max_operations: int = 100,
                 max_seconds: float = 10.0) -> RecoveryResult:
         """One bounded previous-process pass. Never inventories or admits bytes.
@@ -1000,6 +1093,7 @@ class ThreadFileUploads:
             if retirement_error and not original_error:
                 raise UploadError(UploadCode.HELD) from None
 
+    @_body_lifetime
     @contextmanager
     def admit_body(self, operation_id: str, owner: UploadOwner, revalidate: Revalidate,
                    *, phase: str) -> Iterator[BodyAdmission]:
