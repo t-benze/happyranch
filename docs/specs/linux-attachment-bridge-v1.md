@@ -1,8 +1,9 @@
-# Linux native attachment Save bridge v1 (P2-A)
+# Linux native attachment bridge v1 (P2-A / P2-B)
 
 This is the implemented Linux Save interface beside the [Main bridge contract](2026-11-17-web-native-bridge.md).
 The [large attachment contract](2026-12-04-large-thread-attachments.md) owns the wire protocol.
-P2-A has no web caller or player. `AppScheme(..., attachment_save=True)` is an explicit native
+P2-A supplies Save; P2-B adds the separately gated native player described below.
+Neither has a shipping web caller. `AppScheme(..., attachment_save=True)` is an explicit native
 capability gate, default false; the shipping launcher does not enable it. Only an enabled shell
 adds `attachment_save_version: 1` to its existing v2 status. Disabled calls return the existing
 `unsupportedCommand` error without opening a dialog, allocating a file or dialing a target.
@@ -123,7 +124,12 @@ is implemented and no stronger protection is claimed.
 
 `attachment_transfer.RangeReader(target, path, current=predicate, owner_lock=target_lock)`
 provides `read(offset, size=2097152) -> bytearray`, `read_empty()`, `cancel(reason)`, `check()`,
-and the validated `total` / `etag` properties. Construction pins the target's transport epoch,
+and the validated `total` / `etag` properties. Optional `expected=(sizeBytes,strongETag)`
+sends If-Range from the first request and verifies that first representation before
+exposing bytes; expected identity never populates the validated properties itself.
+Media uses this for registration and replacement readers after cancelled seeks;
+Save supplies no expectation and retains its existing first-206 behavior.
+Construction pins the target's transport epoch,
 local endpoint and remote session object, including before the first slice. Reset/readiness
 changes retire the epoch; endpoint or session replacement fails closed even without an owner
 callback. Local service interruption retires only Saves targeting that local daemon, including
@@ -168,15 +174,170 @@ validated writes, ownership-proven partial cleanup, native chooser consent, coun
 file/directory fsync and atomic publication. macOS must use its native filesystem/transport
 APIs and separately enforce the byte bound on its AsyncThrowingStream queues.
 
-## Proposed media shape — P2-B will finalize
+## Media v1 — opt-in native GStreamer player
 
-No following call is implemented or admitted in P2-A. Proposed registration takes v1 exact
-source path, target/document context and expected ETag and returns an opaque native handle.
-Proposed retire/play/pause/seek take that handle; seek adds a nonnegative time and sequence.
-Proposed state includes handle, sequence, paused/playing/buffering/ended/error, time/duration
-and a closed unsupported/busy/access/source/connection category. P2-B must finalize the types,
-paused-seek ordering, GStreamer appsrc controls/rendering and capability advertisement; it must
-feed that player through the reader above with one slice in flight per registration.
+`AppScheme(..., attachment_media=True)` is separate from Save, defaults false,
+and is enabled by no shipping launcher. Pack `scheme.container` (the default
+is still the webview); enabled containers are a `Gtk.Overlay` with the native
+video above Main. No new origin, listener, resource route, frame permission,
+credential or byte-bearing JS field is introduced. P8/P9 own the web controls.
+P3 should copy the ownership, ordering and closed schema below using Mac APIs.
+
+Enabled `app.status` includes exactly
+`attachment_media:{version:1,available:boolean,reason:null|"bindingsMissing"|"typelibMissing"|"elementsMissing"}`.
+Disabled status omits it and every media command returns `unsupportedCommand`.
+Gst is imported only when the enabled status/register path is used. Essential
+missing elements make the complete capability unavailable; partial codec
+support is not advertised. An available capability does not guarantee an audio
+server: a runtime output failure ends that registration as `unavailable`.
+
+All calls use the existing `happyranchConnection.call(name, JSON.stringify(args))`.
+The result is a JSON string. The named-world/Main admission and 3,072-byte
+argument limit are the Save rules above. Duplicate keys, extra/missing fields,
+nonfinite numbers, invalid Unicode, JSON depth over 16, Boolean-as-number and
+unknown versions are refused. Media alone permits finite fractional numeric
+fields for time, volume and CSS coordinates. Existing non-media parsers do not
+change. Every argument object has exactly the fields in its row:
+
+| Command | Arguments in addition to `version:1` | Result |
+| --- | --- | --- |
+| `attachment.media.register` | `path:string, sizeBytes:integer, expectedETag:string|null, targetGeneration:string` | State below, with a new opaque handle; intent is paused, never autoplay |
+| `attachment.media.play` | `handle:string` | State after accepting playing intent; at natural end this requests replay from zero |
+| `attachment.media.pause` | `handle:string` | State after accepting paused intent, including during a seek |
+| `attachment.media.seek` | `handle:string, seconds:number, seekSequence:integer` | State after accepting the newest sequence; older/equal sequence is ignored |
+| `attachment.media.volume` | `handle:string, level:number, muted:boolean` | State; level is 0–1 inclusive, independent of mute; works before Play |
+| `attachment.media.surface` | `handle:string, x:number, y:number, width:number, height:number, visible:boolean` | State; placement/hide only, no playback mutation |
+| `attachment.media.retire` | `handle:string` | `{version:1,handle,retired:true}`; cancellation requested, not completed cleanup |
+| `attachment.media.state` subscription | `happyranchConnection.on(name, raw => ...)` | State below; unsubscribe does not retire the player |
+
+`path` has the exact private attachment syntax specified for Save. `sizeBytes`
+is 0–1,000,000,000 and must match the first validated representation.
+`expectedETag` is required but nullable. A non-null value must be the exact
+strong `"sha256-<64 lowercase hex>"` ETag. Native pins the first validated ETag
+when null and verifies that identity across decoder seeks. No HEAD is issued.
+`targetGeneration` must match native status. The handle is 32 opaque lowercase
+hex characters, bound to this webview, Main document and target generation.
+Handles are never valid in another window or after an ownership change.
+
+One registration is admitted **process-wide**, including its retiring worker.
+Further registration returns `busy` until the old reader and pipeline have
+stopped. An ended/failed registration may be replaced once cleanup completes.
+The one state subscription survives explicit retirement and a committed target
+replacement in the same Main document; document retirement removes it. Explicit
+retirement remembers up to 64 retired handles in an unordered set in the admitted
+document; eviction at capacity is arbitrary. Repeated retire is idempotent for
+retained handles. Other stale or
+foreign handles return `stateChanged`. A pending retirement cannot consume a
+later player's slot or timer.
+
+Each control result and event is exactly:
+
+```text
+{version:1, handle:string, sequence:integer, intent:"paused"|"playing",
+ preparing:boolean, buffering:boolean, seeking:boolean,
+ seekSequence:integer|null, time:number, duration:number|null,
+ seekable:boolean, video:null|{width:integer,height:integer},
+ ended:boolean, error:null|"unsupported"|"unavailable"|"busy"|"access"|
+ "sourceChanged"|"connection"|"internal", level:number, muted:boolean}
+```
+
+Time/duration/seek are seconds. `sequence` increases per handle; consumers drop
+older observations. State delivery coalesces to one pending native-to-WebKit
+call, with the latest snapshot sent after completion. Registration/control
+results are authoritative even before a subscription event arrives. Controls
+acknowledge intent acceptance; native state changes run asynchronously. Intent
+is never inferred from buffering, seeking, EOS or an asynchronous completion.
+Pause during a seek wins; completing that seek cannot resume playback.
+An accepted newer explicit seek supersedes an earlier pending EOS replay,
+including when Play, Seek and Pause are accepted before worker consumption.
+`seekSequence` is a caller's monotonically increasing safe integer 0–2^53−1.
+Seconds are 0–1,000,000,000, clamped to known duration. Unknown duration or a
+non-seekable stream refuses Seek with `unavailable`, reason `seekUnavailable`;
+the web viewer must disable its Seek control until both are available.
+
+Admission errors retain `{code,effect:"none",recovery}`: `invalidRequest`,
+`unsupportedCommand`, `stateChanged` (`refresh`), `busy` (`explicitRetry`) and
+`unavailable` (`none`, with one of the status reasons). Unavailable Seek uses
+`explicitRetry` and its closed `seekUnavailable` reason. Runtime errors are
+only the closed state category above; upstream diagnostics, addresses, byte
+contents and credentials never cross the bridge. Errors close the pipeline;
+Download remains the web fallback for unsupported/unavailable media.
+
+Changed ETag/size or a 200 response to a nonempty range reports `sourceChanged`.
+A received 206 with an incomplete body also reports `sourceChanged`. If a
+connector instead detects the truncated upstream body while collecting it and
+closes before forwarding a response, the native reader observes a lost
+connection and reports `connection`; it cannot infer source identity from
+headers it never received. The controlled connector's collecting forwarder
+exercises this latter path. Both categories stop the player without splicing
+bytes or automatically retrying playback.
+
+Surface coordinates are relative to the **webview viewport** in CSS pixels,
+not document coordinates. P9 sends a fresh viewport rectangle after scroll or
+layout changes and hides it when its viewer is hidden. x/y are −32,768–32,768;
+width/height are 0–32,768. Native applies WebKit zoom in GTK logical coordinates;
+GDK applies device scale once. Native clips to the current webview allocation
+and reacts to zoom, scale, resize and hide. A paused frame reappears after show
+or remap without requiring a new frame. Video is aspect-fit and centered, with
+displayed copies capped at 1920×1080. The overlay takes no keyboard focus
+and passes pointer events through to Main's controls. Audio-only streams need
+no visible surface. Placement never changes playing intent.
+
+### Native graph, bounds and retirement
+
+Only `appsrc` random-access reads feed the graph: `RangeReader(target,path,
+current=owner_predicate,owner_lock=target_lock)`. One read is active per player,
+using the same four process-wide slots as Save. No URL/file/network source,
+playbin/decodebin, subtitle autoplugging or codec installer is used. Explicit
+containers/parsers are `wavparse`, `mpegaudioparse`, `matroskademux`, `qtdemux`;
+explicit decoders are `mpg123audiodec`, `opusdec`, `vp8dec`, `vp9dec`, plus raw
+PCM from WAV. Real output is `pulsesink` and `gdkpixbufsink` → GTK Image.
+Other tracks (including subtitles), multiple tracks of one kind and video over
+1920×1080 fail unsupported. H.264/AAC is deliberately unsupported here, not
+silently discarded. PCM accepts U8, S16LE, S24LE, S32LE, F32LE and F64LE;
+audio rate is at most 192kHz and channels at most eight. Explicit raw capsfilters
+keep decoded output within those same geometry/rate/channel limits.
+
+Each decoder pull is fulfilled at its exact requested length (clamped only at
+EOF), at most 2MiB. A preallocated Gst buffer is filled from one 64KiB reader
+slice at a time; no 2MiB Python aggregation is retained. Small typefinder pulls
+and a cumulative 8MiB preparing-read limit bound initial metadata. Appsrc has
+a 64KiB queue threshold with blocking backpressure. Each of at most two
+compressed queues has a one-buffer/64KiB threshold; input packets over 512KiB
+are refused before queue admission. Accounting includes threshold overshoot,
+a blocked input packet, queued appsrc bytes, the filling buffer and three
+64KiB transfer/copy pieces, with a hard 8MiB refusal. Parser/decoder internals,
+raw frames, GTK copies and OS allocations require separate measurement; the
+counter alone does not prove their memory plateau. Pixbuf rendering can hold
+one sink frame, a sampled prior frame, a displayed scaled frame and a transient
+replacement, bounded by the dimensions above, with no Python frame queue.
+Both sinks use one fixed monotonic Gst system clock, so an output-server clock
+replacement does not own the pipeline clock. MP3 seeks use FLUSH|KEY_UNIT;
+ACCURATE is forbidden because it scans the prefix.
+
+Navigation/reload, web-process end, load failure, committed target switch,
+local service replacement for a local player, explicit retire and app close
+cancel the reader **before** waking the control worker. The worker takes Gst
+to NULL, releases its graph and returns the player slot without any subsequent
+GTK callback. GTK never joins that worker or sets a pipeline to NULL. Widgets
+are detached on GTK, synchronously when close already runs there. Remote
+players survive unrelated local service changes. The worker also replaces the
+reader before entering Gst's synchronous seek, which can wait for an active
+streaming pull; cancellation cannot wait for the later seek-data callback.
+A cached seek retains a usable pinned replacement even without that callback.
+Decoder seek-data cancels
+the obsolete reader before installing the next pinned reader; an epoch drops
+late read completions before another request or push. Retired state delivery
+is cancelled, and old timers cannot render or emit for a replacement player.
+
+This capability remains gated. The release handbook distinguishes the executed
+real-connector format, retirement/fault, PCM memory and cycle cases from remaining
+acceptance, including native resource attribution, large video decoder memory,
+physical input/scale qualification. Founder THR-413 seq45 approved adding only
+`gir1.2-gstreamer-1.0` to the .deb dependencies. Base/good plugins arrive through
+the WebKit dependency; no gtk3 sink package is added. Missing GI bindings still
+report media unavailable with Download as the web fallback. Shipping activation
+remains reserved for the root after combined QA.
 
 ## Header contract gap
 
