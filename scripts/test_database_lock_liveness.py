@@ -359,6 +359,78 @@ class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
 class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
     """Private holders use events, never elapsed sleeps, to order contention."""
 
+    async def test_origin_mutations_contend_off_loop_and_preserve_results(self) -> None:
+        from runtime.daemon.routes import tasks
+        for action in ('continue', 'supersede', 'revisit'):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    state = client._transport.app.state.daemon
+                    state.queue.bind_loop(asyncio.get_running_loop())
+                    task = TaskRecord(id='TASK-2033', brief='synthetic origin', team='retiring',
+                        assigned_agent='worker', status=TaskStatus.COMPLETED if action == 'revisit'
+                        else TaskStatus.ESCALATED)
+                    org.db.insert_task(task)
+                    held, contender = threading.Event(), threading.Event()
+                    failures = []
+                    native = tasks.assert_origin_unheld
+                    acquire = org.db._lock.acquire
+                    loop_thread = threading.current_thread()
+                    holder = None
+                    armed = False
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() is not holder:
+                            contender.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('origin check acquired Database._lock on the loop')
+                        return acquire(*args, **kwargs)
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('origin check never contended')
+                                state.queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            held.clear()
+                    def ordered_check(*args: Any, **kwargs: Any) -> None:
+                        nonlocal holder, armed
+                        if not armed:
+                            armed = True
+                            holder = threading.Thread(target=publish, name='origin-db-holder', daemon=True)
+                            holder.start()
+                            if not held.wait(3):
+                                raise AssertionError('holder did not enter its Database lock')
+                        native(*args, **kwargs)
+                    with patch.object(tasks, 'assert_origin_unheld', side_effect=ordered_check), \
+                            patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        if action == 'revisit':
+                            result = await tasks.revisit_from_notification(org, state,
+                                task_id=task.id, founder_note='synthetic revisit', actor='founder')
+                            new_id = result.new_root_id
+                        else:
+                            result = await tasks.resolve_escalation_in_process(org, state,
+                                task_id=task.id, decision=action, rationale='synthetic resolution',
+                                brief='synthetic successor' if action == 'supersede' else '')
+                            self.assertEqual(result, 'pending' if action == 'continue' else 'superseded')
+                        if holder is not None:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        self.assertEqual(failures, [])
+                    row = org.db.get_task(task.id)
+                    self.assertEqual(row.status, TaskStatus.PENDING if action == 'continue' else
+                        TaskStatus.COMPLETED if action == 'revisit' else TaskStatus.SUPERSEDED)
+                    if action == 'revisit':
+                        successor = org.db.get_task(new_id)
+                        self.assertEqual(successor.revisit_of_task_id, task.id)
+                        self.assertEqual(successor.status, TaskStatus.PENDING)
+                    queued = []
+                    while not state.queue._queue.empty():
+                        queued.append(state.queue._queue.get_nowait()[1])
+                    self.assertIn('TASK-holder', queued)
+                    self.assertEqual(len(queued), 2)
+
     async def test_health_reads_native_counts_off_loop_and_preserves_idle(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             async with fixture(Path(temp) / 'org') as (org, client):

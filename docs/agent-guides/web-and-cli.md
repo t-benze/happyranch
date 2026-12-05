@@ -6651,3 +6651,9 @@ or broken drawer; obsolete org/scope parameters are discarded. Health keeps
 its selected history window. Bilingual/accessibility, source identity and
 investigation-link requirements still apply to every link that remains
 (Product Lead THR-408 seq62).
+
+For Pause origin-gated escalation resolution and revisit, the existing coroutine
+DB gate stays on the loop while the complete origin check/mutation interval runs
+in a joined worker. Revisit performs the same content admission synchronously
+inside that worker before allocating its successor; no native origin gate spans
+an await. Cancellation retains the coroutine gate until native retirement.

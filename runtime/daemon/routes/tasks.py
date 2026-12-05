@@ -1993,7 +1993,7 @@ async def resolve_escalation_in_process(
         task = org.db.get_task(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail=f"task {task_id} not found")
-        assert_origin_unheld(org, task_id)
+        await joined_thread(assert_origin_unheld, org, task_id)
         thread_invocation = None
         if thread_invocation_token is not None:
             async with org.db_lock:
@@ -2037,8 +2037,8 @@ async def resolve_escalation_in_process(
                         "status": task.status.value,
                     },
                 )
-            replayed = False
-            async with org.db_lock:
+            def persist_supersede():
+                replayed = False
                 with origin_guard(org, task_id), org.db.thread_continuation_transaction():
                     if thread_invocation is not None:
                         if org.db.get_pending_invocation(thread_invocation_token) is None:
@@ -2121,6 +2121,10 @@ async def resolve_escalation_in_process(
                             thread_invocation_id=thread_invocation.id if thread_invocation is not None else None,
                             uncommitted=True,
                         )
+                return successor_id, replayed
+
+            async with org.db_lock:
+                successor_id, replayed = await joined_thread(persist_supersede)
             try:
                 await joined_thread(_enqueue_pending_thread_successor, org, state, successor_id)
             finally:
@@ -2146,7 +2150,7 @@ async def resolve_escalation_in_process(
         # continue sends the task back to PENDING with the rationale on `note`.
         verb = "continued"
         resolved_note = f"{actor} {verb}: {trimmed}" if trimmed else f"{actor} {verb}"
-        async with org.db_lock:
+        def persist_continue():
             with origin_guard(org, task_id):
                 new_status = TaskStatus.PENDING
                 org.db.update_task(task_id, status=new_status, block_kind=None, note=resolved_note)
@@ -2154,6 +2158,10 @@ async def resolve_escalation_in_process(
                     task_id=task_id, decision=decision, rationale=rationale,
                     actor=actor, thread_id=thread_id, resolution_path=resolution_path,
                 )
+            return new_status
+
+        async with org.db_lock:
+            new_status = await joined_thread(persist_continue)
         # Re-enqueue self. The manager's next step sees the rationale via the
         # escalation-resolved prompt header.
         if state.queue is not None:
@@ -2563,7 +2571,7 @@ async def revisit_from_notification(
         if flagged is None:
             raise HTTPException(status_code=404, detail=f"task {task_id} not found")
 
-        assert_origin_unheld(org, task_id)
+        await joined_thread(assert_origin_unheld, org, task_id)
         # Walk to the predecessor root. Defensive bound guards against corrupt cycles.
         try:
             chain = org.db.walk_ancestors(task_id, max_hops=20)
@@ -2614,7 +2622,7 @@ async def revisit_from_notification(
             if session_timeout_seconds is not None
             else predecessor.session_timeout_seconds
         )
-        async with org.db_lock:
+        def persist_revisit():
             with origin_guard(org, task_id):
                 changes = selection_changes or {}
                 selection = _validated_task_overrides(
@@ -2623,7 +2631,7 @@ async def revisit_from_notification(
                     changes.get("reasoning_effort", predecessor.reasoning_effort_override),
                     "founder" if selection_changes is not None else predecessor.override_source,
                 )
-                await admit_async(org.root, founder_note, predecessor.brief, selection.get('model_override'))
+                admit(org.root, founder_note, predecessor.brief, selection.get('model_override'))
                 new_id = org.db.next_task_id()
                 # Track family tasks closed during the db lock so tail handling
                 # (parent-wake, thread-followup) can be applied after release.
@@ -2698,6 +2706,11 @@ async def revisit_from_notification(
                             root_transitions=root_transitions,
                         )
                         family_closed.append(family_task.id)
+
+            return new_id, family_closed
+
+        async with org.db_lock:
+            new_id, family_closed = await joined_thread(persist_revisit)
 
         await joined_thread(enqueue_task, state, org.slug, new_id)
 
