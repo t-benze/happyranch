@@ -142,6 +142,54 @@ and reference-machine interaction remain unqualified. The PR and task handoff
 list all remaining acceptance gaps; no shipping gate is enabled by these
 scoped measurements.
 
+Review round 2 (TASK-20636) extends the same controls/video keepers with
+accepted-before-consumed EOS Play/Seek/Pause, playing EOS seeks, rapid paused
+EOS seeks, paused hide/show, repeated toggles, unmap/remap and hidden seeks.
+Both defects fail on the old helper and pass on the corrected helper. An actual
+hidden Gst typelib still reports unavailable while native Save succeeds.
+
+Large synthetic compressed fixtures repeat the earlier Gst-encoded frames with
+continuous timestamps and fresh container indexes; PCM uses a real-length sparse
+WAV. These are seek/transport measurements, not arbitrary video complexity.
+The table counts requested bytes from seek acceptance through the first
+**observed** pulsesink rendered-count increase (a conservative observation
+boundary, potentially several buffers after the first). All output uses a
+private null sink, which does not prove audible sound.
+
+| Fixture | File bytes | First request after 90% seek | Bytes through observed playback |
+| --- | ---: | ---: | ---: |
+| PCM WAV | 100,000,000 | 90,000,004 | 16,384 |
+| MP3 CBR, Xing | 100,136,040 | 89,965,973 | 131,072 |
+| MP3 VBR, Xing | 100,078,248 | 89,914,050 | 393,216 |
+| MP3 CBR, no TOC | 100,135,872 | 90,122,284 | 262,144 |
+| MP3 VBR, no TOC | 100,078,080 | 90,070,272 | 524,288 |
+| VP8/Opus WebM, local and real connector | 104,264,045 | 93,675,472 | 65,536 |
+
+The no-TOC MP3s expose duration only after playing enough frames for parser
+estimation. VBR without a TOC has an estimated timeline: this fixture's reported
+90% target was 6,997.94 seconds versus 7,185.54 seconds from its known frame
+count. Near-offset reading does not qualify precise VBR time without an index.
+Appsrc reports the full file size, random-access stream type and byte format.
+The earlier small VBR MP3's first 90% request at byte 75,576/150,888 is explained
+by GstBaseParse's automatic accurate-seek path within 20 seconds of an existing
+index entry, despite KEY_UNIT without ACCURATE. Native parser debug confirms
+that it resumes at the prior six-second entry and scans forward. This is a
+GStreamer short-file optimization, not a RangeReader size/offset defect; the
+large Xing cases use near-target conversion. Large MP4 qualification remains
+pending after a task-only remux producer stalled; no MP4 success is inferred.
+
+A fresh 30 normal plus 30 interrupted cycle inventory returned all reader/player
+slots and attachment workers. Warm baseline was 29 fds/18 threads; after five
+seconds it was 36/27, after 21 seconds 33/13. Added transient thread names include
+Gst task-pool workers and WebKit collector/HeapHelper workers, which disappear.
+Extra descriptors include six proc/cgroup memory-monitor files and timers.
+A separate idle Main control, with media disabled and Gst never imported, also
+added those six files and a timer (28 to 35 fds). This attributes the observed
+descriptor growth to the native webview's monitoring rather than retained
+media handles; exact timer ownership and native memory qualification remain
+unverified. These bounded observations do not establish leak-free operation or
+explain the predecessor's historical abort.
+
 The bounded lifecycle model is kept beside the helper to honor this slice's
 explicit packaging/two-doc scope: `packaging/linux/desktop/AttachmentMedia.tla`
 and `.cfg`. Register/retiring/release map to the process slot, Cancel/Wake/Null
@@ -150,21 +198,17 @@ never change intent. Pinned TLC2.19 checks 438 generated / 129 distinct states
 (exit 0), including paused completion and cancellation-before-wake/NULL. This is
 a finite design model, not proof of Gst/GTK execution.
 
-**Package remainder:** no package is installed and `build-deb.sh` is unchanged.
-For a declared self-contained Gst dependency contract, the proposed exact
-control-file delta is to append
-`gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good`
-to Depends, before its terminating newline. These provide the generic Gst GI,
-appsrc/conversion/Opus and the parsers/VPx/MP3/Pulse/pixbuf plugins actually used.
-On this Ubuntu, `libwebkit2gtk-4.1-0` already Depends on base/good, so the only
-new package a user would receive is `gir1.2-gstreamer-1.0`. Naming base/good
-explicitly is still worthwhile: it declares the player's runtime requirements
-independently of WebKit's transitive dependencies. Gst GI is not guaranteed by
-the current Depends. No GstApp/GstVideo typelib or gtk3 sink
-package is needed by this implementation. A Pulse-compatible desktop audio
+**Package contract (Founder THR-413 seq45):** `build-deb.sh` adds exactly
+`gir1.2-gstreamer-1.0` to Depends. No package was installed during qualification.
+The base/good plugins used for appsrc/conversion/Opus and parsers/VPx/MP3/Pulse/
+pixbuf arrive through the WebKit dependency (`libwebkit2gtk-4.1-0`). They are
+not added explicitly. STEP 0 supports retaining gdkpixbufsink; no
+`gstreamer1.0-gtk3` package is needed. No GstApp/GstVideo typelib is needed.
+Missing GI bindings or essential elements still report unavailable; the web
+viewer must offer Download. A Pulse-compatible desktop audio
 server must also be available; this player never starts or installs one.
-The founder's package decision remains reserved, and shipping activation still
-requires full product acceptance. Static CI is not that acceptance.
+Shipping activation belongs to the root after combined QA and remains off.
+Static CI is not product acceptance.
 
 Focused checks use the existing direct desktop venues, not retired pytest:
 
@@ -2097,6 +2141,7 @@ updates/security and universe enabled) and Bookworm (12, with security updates):
 | `gir1.2-gtk-3.0` | GTK3 namespace and transitive shared libraries | [Jammy](https://packages.ubuntu.com/jammy/gir1.2-gtk-3.0), [Bookworm](https://packages.debian.org/bookworm/gir1.2-gtk-3.0) |
 | `gir1.2-webkit2-4.1 (>= 2.40)` | WebKit2 4.1 namespace/engine and transitive libraries | [Jammy](https://packages.ubuntu.com/jammy/gir1.2-webkit2-4.1), [Bookworm](https://packages.debian.org/bookworm/gir1.2-webkit2-4.1) |
 | `gir1.2-secret-1` | Secret Service GI 1 and transitive libsecret runtime; a user-session provider is separately required | Package prerequisite declared for slice 8b; stock distro/package acceptance pending |
+| `gir1.2-gstreamer-1.0` | Gst GI for the separately gated native media player | Founder THR-413 seq45; base/good plugins remain transitive WebKit dependencies; no install acceptance in this slice |
 | `git` | Runtime repository/worktree operations | [Jammy](https://packages.ubuntu.com/jammy/git), [Bookworm](https://packages.debian.org/bookworm/git) |
 | `ca-certificates` | HTTPS trust for runtime clients and git | [Jammy](https://packages.ubuntu.com/jammy/ca-certificates), [Bookworm](https://packages.debian.org/bookworm/ca-certificates) |
 | `libc6 (>= 2.35)` | Explicit supported Linux ABI floor (Jammy 2.35, Bookworm 2.36) | [Jammy](https://packages.ubuntu.com/jammy/libc6), [Bookworm](https://packages.debian.org/bookworm/libc6) |

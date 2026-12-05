@@ -119,7 +119,7 @@ class MediaBridge:
         self.layer.set_vexpand(True)
         self.overlay.add_overlay(self.layer)
         self.overlay.set_overlay_pass_through(self.layer, True)
-        for signal in ("size-allocate", "notify::zoom-level", "notify::scale-factor", "hide"):
+        for signal in ("size-allocate", "notify::zoom-level", "notify::scale-factor", "hide", "unmap", "map"):
             view.connect(signal, lambda *_: self.render())
         view.connect("show", lambda *_: self.render())
         return self.overlay
@@ -169,6 +169,7 @@ class MediaBridge:
             visible = rect is not None and rect["visible"] and view.get_mapped()
             if not visible or sink is None:
                 player.image.hide()
+                player.paint_key = None
             else:
                 zoom = view.get_zoom_level()
                 x, y = round(rect["x"] * zoom), round(rect["y"] * zoom)
@@ -178,6 +179,7 @@ class MediaBridge:
                 frame = sink.get_property("last-pixbuf")
                 if frame is None or right <= left or bottom <= top:
                     player.image.hide()
+                    player.paint_key = None
                 else:
                     # Bound native display copies too. Larger placements retain
                     # their rectangle but render at most a 1920x1080 image.
@@ -312,6 +314,8 @@ class MediaBridge:
                 if args["seekSequence"] > player.seek_sequence:
                     player.seek_sequence = args["seekSequence"]
                     player.pending_seek = (player.seek_sequence, min(args["seconds"], player.duration))
+                    # This explicit seek supersedes any earlier EOS replay.
+                    player.replay = False
                     player.seeking = True
             elif action == "volume":
                 player.level, player.muted = args["level"], args["muted"]

@@ -342,6 +342,7 @@ class GTKTests(unittest.TestCase):
             (bundle / "index.html").write_text("<!doctype html><title>Paused video seeks</title>")
             scheme = native.AppScheme(bundle, peer.server.server_port, root / "web", attachment_media=True)
             window = Gtk.ApplicationWindow(application=self.app)
+            window.set_default_size(900, 650)
             window.add(scheme.container)
             window.show_all()
             try:
@@ -369,6 +370,27 @@ class GTKTests(unittest.TestCase):
                 player = scheme.attachment_media.active
                 self.pump(lambda: not player.preparing or player.error is not None)
                 self.assertIsNone(player.error)
+                rect = dict(x=10, y=20, width=640, height=360)
+                call("surface", **rect, visible=True)
+                self.pump(lambda: player.image.get_visible())
+                for _ in range(2):
+                    call("surface", **rect, visible=False)
+                    self.assertFalse(player.image.get_visible())
+                    call("surface", **rect, visible=True)
+                    self.assertTrue(player.image.get_visible(), "paused unchanged frame must reappear")
+                scheme.view.hide()
+                self.pump(lambda: not scheme.view.get_mapped())
+                self.pump(lambda: not player.image.get_visible())
+                scheme.view.show()
+                self.pump(lambda: scheme.view.get_mapped())
+                self.pump(lambda: player.image.get_visible())
+                call("surface", **rect, visible=False)
+                call("seek", seconds=3.0, seekSequence=0)
+                self.pump(lambda: not player.seeking or player.error is not None)
+                self.assertFalse(player.image.get_visible())
+                call("surface", **rect, visible=True)
+                self.assertTrue(player.image.get_visible(), "seek while hidden must show its new frame")
+                self.assertEqual(player.intent, "paused")
                 call("play")
                 self.pump(lambda: player.time > 0.9 or player.error is not None)
                 call("pause")
@@ -496,6 +518,66 @@ class GTKTests(unittest.TestCase):
                 self.assertIsNone(player.error)
                 self.assertEqual(player.intent, "paused")
                 self.assertAlmostEqual(player.time, 1.5, delta=0.15)
+                # Reach EOS, then force all ordinary facade calls to be accepted
+                # before the worker consumes them, just as the reviewer did.
+                Gst = scheme.attachment_media.Gst
+                playing_transitions = []
+                def observe_state(_bus, message, _data):
+                    if message.type == Gst.MessageType.STATE_CHANGED and message.src == player.pipeline:
+                        if message.parse_state_changed()[1] == Gst.State.PLAYING:
+                            playing_transitions.append(True)
+                    return Gst.BusSyncReply.PASS
+                bus = player.pipeline.get_bus()
+                bus.set_sync_handler(observe_state, None)
+                try:
+                    def reach_eos(seq):
+                        call("seek", seconds=player.duration, seekSequence=seq)
+                        self.pump(lambda: not player.seeking)
+                        call("play")
+                        self.pump(lambda: player.ended or player.error is not None)
+                        self.assertIsNone(player.error)
+                    reach_eos(101)
+                    # Move Gst to PAUSED before the queued batch so the bus
+                    # observer detects any accidental restart, even transient.
+                    call("pause")
+                    self.pump(lambda: player.pipeline.get_state(0)[1] == Gst.State.PAUSED)
+                    playing_transitions.clear()
+                    with player.lock:
+                        call("play")
+                        call("seek", seconds=0.75, seekSequence=102)
+                        call("pause")
+                        self.assertEqual(player.pending_seek, (102, 0.75))
+                    self.pump(lambda: not player.seeking or player.error is not None)
+                    with self.subTest(sequence="EOS Play/Seek(102,0.75)/Pause accepted before consumption"):
+                        self.assertIsNone(player.error)
+                        self.assertEqual(player.snapshot()["seekSequence"], 102)
+                        self.assertAlmostEqual(player.time, 0.75, delta=0.15)
+                        self.assertEqual(player.intent, "paused")
+                        self.assertFalse(playing_transitions, "queued Play/Seek/Pause must never start playback")
+                    reach_eos(103)
+                    with player.lock:
+                        call("play")
+                        call("seek", seconds=0.75, seekSequence=104)
+                    self.pump(lambda: not player.seeking or player.error is not None)
+                    with self.subTest(sequence="EOS Play/Seek while playing"):
+                        self.assertIsNone(player.error)
+                        self.assertEqual(player.snapshot()["seekSequence"], 104)
+                        self.assertAlmostEqual(player.time, 0.75, delta=0.15)
+                    self.pump(lambda: player.time > 0.8 or player.error is not None)
+                    call("pause")
+                    reach_eos(105)
+                    call("pause")
+                    with player.lock:
+                        call("seek", seconds=0.3, seekSequence=106)
+                        call("seek", seconds=1.5, seekSequence=107)
+                    self.pump(lambda: not player.seeking or player.error is not None)
+                    with self.subTest(sequence="rapid paused EOS seeks"):
+                        self.assertIsNone(player.error)
+                        self.assertEqual(player.snapshot()["seekSequence"], 107)
+                        self.assertAlmostEqual(player.time, 1.5, delta=0.15)
+                        self.assertEqual(player.intent, "paused")
+                finally:
+                    bus.set_sync_handler(None, None)
                 before = len(peer.requests)
                 call("retire")
                 call("retire")

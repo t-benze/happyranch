@@ -224,8 +224,9 @@ Further registration returns `busy` until the old reader and pipeline have
 stopped. An ended/failed registration may be replaced once cleanup completes.
 The one state subscription survives explicit retirement and a committed target
 replacement in the same Main document; document retirement removes it. Explicit
-retirement remembers the last 64 retired handles in the admitted
-document, so repeated retire is idempotent within that bound. Other stale or
+retirement remembers up to 64 retired handles in an unordered set in the admitted
+document; eviction at capacity is arbitrary. Repeated retire is idempotent for
+retained handles. Other stale or
 foreign handles return `stateChanged`. A pending retirement cannot consume a
 later player's slot or timer.
 
@@ -247,6 +248,8 @@ results are authoritative even before a subscription event arrives. Controls
 acknowledge intent acceptance; native state changes run asynchronously. Intent
 is never inferred from buffering, seeking, EOS or an asynchronous completion.
 Pause during a seek wins; completing that seek cannot resume playback.
+An accepted newer explicit seek supersedes an earlier pending EOS replay,
+including when Play, Seek and Pause are accepted before worker consumption.
 `seekSequence` is a caller's monotonically increasing safe integer 0–2^53−1.
 Seconds are 0–1,000,000,000, clamped to known duration. Unknown duration or a
 non-seekable stream refuses Seek with `unavailable`, reason `seekUnavailable`;
@@ -274,8 +277,9 @@ not document coordinates. P9 sends a fresh viewport rectangle after scroll or
 layout changes and hides it when its viewer is hidden. x/y are −32,768–32,768;
 width/height are 0–32,768. Native applies WebKit zoom in GTK logical coordinates;
 GDK applies device scale once. Native clips to the current webview allocation
-and reacts to zoom, scale, resize and hide. Video is aspect-fit and centered,
-with displayed copies capped at 1920×1080. The overlay takes no keyboard focus
+and reacts to zoom, scale, resize and hide. A paused frame reappears after show
+or remap without requiring a new frame. Video is aspect-fit and centered, with
+displayed copies capped at 1920×1080. The overlay takes no keyboard focus
 and passes pointer events through to Main's controls. Audio-only streams need
 no visible surface. Placement never changes playing intent.
 
@@ -329,7 +333,11 @@ is cancelled, and old timers cannot render or emit for a replacement player.
 This capability remains gated. The release handbook distinguishes the executed
 real-connector format, retirement/fault, PCM memory and cycle cases from remaining
 acceptance, including native resource attribution, large video decoder memory,
-physical input/scale qualification and the reserved package change.
+physical input/scale qualification. Founder THR-413 seq45 approved adding only
+`gir1.2-gstreamer-1.0` to the .deb dependencies. Base/good plugins arrive through
+the WebKit dependency; no gtk3 sink package is added. Missing GI bindings still
+report media unavailable with Download as the web fallback. Shipping activation
+remains reserved for the root after combined QA.
 
 ## Header contract gap
 
