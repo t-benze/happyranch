@@ -359,6 +359,46 @@ class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
 class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
     """Private holders use events, never elapsed sleeps, to order contention."""
 
+    async def test_attribute_reader_contends_while_db_holder_publishes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, client):
+                queue = TaskQueue()
+                queue.bind_loop(asyncio.get_running_loop())
+                held, contender, returned = threading.Event(), threading.Event(), threading.Event()
+                failures = []
+                original_acquire = org.db._lock.acquire
+                holder = None
+
+                def acquire(*args: Any, **kwargs: Any) -> bool:
+                    if held.is_set() and threading.current_thread() is not holder:
+                        contender.set()
+                    return original_acquire(*args, **kwargs)
+
+                def publish() -> None:
+                    try:
+                        with org.db._lock:
+                            held.set()
+                            if not contender.wait(3):
+                                raise AssertionError('attribute reader never contended')
+                            queue.enqueue(org.slug, 'TASK-2033')
+                    except BaseException as exc:
+                        failures.append(exc)
+                    finally:
+                        returned.set()
+
+                with patch.object(org.db._lock, 'acquire', side_effect=acquire):
+                    holder = threading.Thread(target=publish, name='attribute-db-holder', daemon=True)
+                    holder.start()
+                    self.assertTrue(await asyncio.to_thread(held.wait, 3))
+                    response = await client.get('/api/v1/orgs/alpha/task-attributes/definitions')
+                    self.assertTrue(await asyncio.to_thread(returned.wait, 3))
+                    holder.join(1)
+                    self.assertFalse(holder.is_alive())
+                    self.assertFalse(failures, failures)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()['definitions'], [])
+                    self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-2033', None))
+
     async def test_breaker_contends_while_db_holder_publishes(self) -> None:
         from runtime.daemon import thread_breaker_scheduler as breaker
         with private_org() as (org, queue):
