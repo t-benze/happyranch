@@ -67,7 +67,10 @@ public final class AttachmentFile {
         descriptor = openat(destination.directory, partial, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw Self.diskError() }
         do { created = try Self.descriptorIdentity(descriptor) }
-        catch { close(descriptor); throw error }
+        catch {
+            // Creation succeeded, but no identity proves this path is safe to unlink.
+            close(descriptor); throw AttachmentFailure.cleanupUncertain
+        }
     }
     deinit { if !closed { close(descriptor) } }
     private static func requireVolumeSupport(_ directory: Int32) throws {
@@ -145,7 +148,10 @@ public final class AttachmentFile {
                 let fd = openat(destination.directory, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
                 guard fd >= 0 else { throw Self.diskError() }
                 do { entries.append((name, try Self.descriptorIdentity(fd))); close(fd) }
-                catch { close(fd); throw error }
+                catch {
+                    // This sibling is not in entries yet; never hide its uncertain cleanup.
+                    close(fd); throw AttachmentFailure.cleanupUncertain
+                }
             }
             let moved = Self.fresh()
             try rename(entries[0].0, moved, UInt32(RENAME_EXCL)); entries[0].0 = moved

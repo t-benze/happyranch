@@ -1285,12 +1285,17 @@ Darwin statfs filesystem/read-only flags/free space and create/remove probe errn
 A read-only/wrong filesystem or failed write probe fails setup with these facts.
 Run 4's FAT EACCES is a fixture permission failure; old ownership facts are absent.
 The APFS image avoids run 4's HFS+ capability refusal before GET. Run 5 passed
-that disk-full case; FAT exposed rename-unstable identity and an owned-file leak.
+that disk-full case; FAT returned cleanupUncertain and left an owned file.
+Rename-unstable identity is a source-supported inference; the exact failing inode
+comparison was not logged.
 Before allocating any file, Save now requires valid persistent-ID/exclusive/swap
 capabilities from the retained directory (Apple SDK declarations and APFS/HFS+/msdos
 assumptions are linked in the Mac README). The live probe still checks identity;
-cleanup uncertainty cannot be hidden by its original failure. The native FAT test
-also requires constructor refusal and an unchanged directory snapshot. Corrected native
+cleanup uncertainty cannot be hidden by its original failure.
+When creation succeeds but the initial descriptor identity read fails, Save closes
+that descriptor and reports cleanupUncertain without unlinking an unproven path.
+The native FAT test also requires constructor refusal and an unchanged directory
+snapshot. Corrected native
 fixtures are NOT RUN. Each create/attach/info/detach receipt
 records argv, nullable exit code, 30-second timeout and at most 4096 stderr bytes;
 a failed first image does not prevent trying the second. Exact-image info plist

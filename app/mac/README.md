@@ -2879,6 +2879,9 @@ Mac differences from Linux:
   Before creating any file, `fgetattrlist` on the retained directory requires valid
   persistent-object-ID, exclusive-rename and swap-rename capability bits. Missing,
   unknown or unreadable capabilities refuse without a partial or probe file.
+  If creation succeeds but the initial descriptor identity read fails, Save
+  closes that descriptor and reports `cleanupUncertain` without unlinking an
+  unproven path.
   The existing live rename/identity probe remains a second check; any failure to
   clean its owned files reports `cleanupUncertain` even if preflight already failed.
   The [Apple SDK declarations](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/attr.h)
@@ -3010,7 +3013,8 @@ also asserts free space is below the transfer size. It requires `diskFull` (or t
 an unchanged existing file and no owned partial. A second 64 MiB FAT32 image
 checks `filesystemUnsupported`, no GET and no overwrite. Run 4 exposed the old HFS+ preflight refusal and FAT EACCES fixture defects;
 run 5 passed the APFS disk-full case but FAT returned cleanupUncertain and left
-an owned file after rename changed its identity. The new capability preflight
+an owned file. Rename-unstable identity is a source-supported inference; the
+exact failing inode comparison was not logged. The new capability preflight
 and strengthened no-allocation assertion remain NOT RUN on Mac; missing fixtures fail the suite while
 the ordinary test libraries still run. Outside this suite, that fixture test
 reports an explicit environmental skip. No sudo, Finder or install is used.
