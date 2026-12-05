@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import socket
-import socketserver
 import tempfile
 import threading
 import time
@@ -22,6 +21,7 @@ from unittest.mock import patch
 from gi.repository import Gio, GLib
 from app_scheme_webkit import AppScheme, LocalDaemon, RemoteDaemon, SchemeError, Transfer
 import app_scheme_webkit
+import test_client as client_fixtures
 
 transport = app_scheme_webkit._transport
 runtime = transport._runtime
@@ -549,6 +549,9 @@ class V2Tests(PeerFixture):
         self.assertNotEqual(*reload_generations, "loader recreation must not reset process generation")
 
     def test_status_and_event_share_closed_projection(self) -> None:
+        locale = patch.object(app_scheme_webkit._locale, "_state", {"current": "en", "persisted": False})
+        locale.start()
+        self.addCleanup(locale.stop)
         local = LocalDaemon(self.server.server_port)
         app = self.app(local)
         local.bootstrap()
@@ -558,7 +561,7 @@ class V2Tests(PeerFixture):
                     "local": {"supported": True, "mode": "service", "running": "running",
                               "prompt_base_url": f"http://127.0.0.1:{local.port}/api/v1"},
                     "candidate": None, "access_unsaved": False,
-                    "locale": {"current": "en", "persisted": False}}
+                    "locale": {"current": "en", "persisted": False}, "app_relaunch": True}
         app.locale = {"current": "en", "persisted": False}
         self.assertEqual(app.status(), expected)
         app.subscribed, app.bridge_token = True, "native-probed-token"
@@ -809,12 +812,13 @@ class SwitchTests(PeerFixture):
 
     def test_success_keeps_active_serving_then_commits_and_errors_old_stream(self) -> None:
         generation = self.main.generation
-        self.ready()
-        self.serves_old(generation)
+        with patch.object(socket.socket, "bind", side_effect=AssertionError("candidate opened a listener")), \
+                patch.object(socket.socket, "listen", side_effect=AssertionError("candidate opened a listener")):
+            self.ready()
+            self.serves_old(generation)
         raw = json.dumps(self.main.status())
         for secret in ("synthetic-sensitive-home", "synthetic-invite-canary", "synthetic-candidate-credential", "127.0.0.1"):
             self.assertNotIn(secret, raw)
-        self.assertIsNone(self.candidate._proxy, "Main candidate admission must not open a loopback proxy")
         call = self.remote.connection()
         response = call.send("GET", "/api/v1/cancel", {}, b"")
         self.addCleanup(response.close)
@@ -1107,173 +1111,149 @@ class DialCancellationTests(unittest.TestCase):
         self.check_pending_dials("cancelled", 499)
 
     def check_pending_dials(self, code: str, status: int) -> None:
-        # The helper withholds its ack on all 32 slots. After cancellation it
-        # accepts a genuine HTTP request on the same pinned Unix endpoint.
-        entered = threading.Condition()
-        stalled, closed, observed, releases = [], [], [], []
-        stall = threading.Event()
-        stall.set()
+        # Use the existing executable HRP1 peer. Pending OPENs must be
+        # cancelled through the real ClientSession/PipeMux, not a retired Unix
+        # dial endpoint. Register custody before any bootstrap can fail.
+        fixture = client_fixtures.ClientTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.paired()
+        (fixture.prefix / "native-runtime").touch()
+        session = fixture.session
+        releases = []
+        release = session.release
 
-        class Helper(BaseHTTPRequestHandler):
-            def log_message(self, *_args: object) -> None:
-                pass
+        def released(stream: socket.socket) -> None:
+            releases.append(stream)
+            release(stream)
 
-            def handle(self) -> None:
-                if stall.is_set():
-                    with entered:
-                        stalled.append(self.connection)
-                        entered.notify_all()
-                    self.connection.settimeout(3)
-                    data = self.connection.recv(1)
-                    with entered:
-                        closed.append(data)
-                        entered.notify_all()
-                    return
-                self.connection.sendall(b"\0\0\0\0")
-                super().handle()
+        session.release = released
+        remote = RemoteDaemon(session, ready=True)
+        remote.bootstrap()
+        (fixture.prefix / "requests").unlink()
+        releases.clear()
+        stall = fixture.prefix / "stall-opens"
+        stall.touch()
+        pending = fixture.prefix / "pending-opens"
+        closed = fixture.prefix / "closed-streams"
+        closed.unlink(missing_ok=True)
 
-            def do_GET(self) -> None:
-                observed.append((self.path, dict(self.headers)))
-                self.send_response(200)
-                body = b'{"api_contract":{"current":1,"min_client":1}}' if self.path == "/api/v1/health" else b"ok"
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+        def lines(path: Path) -> list[str]:
+            return path.read_text().splitlines() if path.exists() else []
 
-        class HelperServer(socketserver.ThreadingUnixStreamServer):
-            request_queue_size = 64
+        def wait_for(predicate: Callable[[], bool]) -> bool:
+            until = time.monotonic() + 2
+            while not predicate() and time.monotonic() < until:
+                time.sleep(0.005)
+            return predicate()
+        app = SchemeTests.app(self, remote)
+        app.view = object()
+        replies = {}
+        app.reply = lambda request, response_status, data, *_args: replies.update(
+            {request: (response_status, data)})
 
-        with tempfile.TemporaryDirectory(prefix="hr-dial-", dir="/tmp") as directory:
-            helper = HelperServer(str(Path(directory) / "dial"), Helper)
-            os.chmod(helper.server_address, 0o600)
-            acceptor = threading.Thread(target=helper.serve_forever, kwargs={"poll_interval": 0.01})
-            acceptor.start()
-            session = client.ClientSession(Path("/synthetic-unused-prefix"))
-            session._directory = Path(directory)
-            session._node = "synthetic-node"
-            session._bearer = "synthetic-device-credential"
-            session._process = SimpleNamespace(pid=os.getpid(), poll=lambda: None)
-            release = session.release
-
-            def released(stream: socket.socket) -> None:
-                releases.append(stream)
-                release(stream)
-
-            session.release = released
-            remote = RemoteDaemon(session, ready=True)
-            stall.clear()
-            remote.bootstrap()
-            observed.clear()
-            releases.clear()
-            stall.set()
-            app = SchemeTests.app(self, remote)
-            app.view = object()
-            replies = {}
-            app.reply = lambda request, response_status, data, *_args: replies.update(
-                {request: (response_status, data)})
-
-            def finish(request: object, response_status: int, source: object, *_args: object) -> None:
-                try:
-                    replies[request] = (response_status, source.read_bytes(10, None).get_data())
-                finally:
-                    source.close(None)
-
-            app.finish = finish
-            workers, transfers = [], []
-            keys = [str(uuid.uuid4()) for _ in range(32)]
-            context = GLib.MainContext.default()
-
-            def dispatch() -> None:
-                while context.pending():
-                    context.iteration(False)
-
-            def request(key: str) -> object:
-                headers = SimpleNamespace(foreach=lambda callback, _data: (
-                    callback("X-HappyRanch-Request-ID", key), callback("X-HappyRanch-Target", app.generation)))
-                return SimpleNamespace(get_web_view=lambda: app.view, get_uri=lambda: "happyranch-app://app/api/v1/probe",
-                                       get_http_method=lambda: "GET", get_http_headers=lambda: headers)
-
-            logs = io.StringIO()
+        def finish(request: object, response_status: int, source: object, *_args: object) -> None:
             try:
-                with redirect_stdout(logs), redirect_stderr(logs):
-                    for key in keys:
-                        transfer = Transfer(remote)
-                        app.transfers[key] = transfer
-                        transfers.append(transfer)
-                        worker = threading.Thread(target=app.forward, args=(key, transfer, "GET", "/api/v1/probe", {}, None))
-                        workers.append(worker)
-                        worker.start()
-                    with entered:
-                        self.assertTrue(entered.wait_for(lambda: len(stalled) == 32, timeout=2))
-                    self.assertEqual(len(session._streams), 32)
-                    # Prove the slot guard is exercised before cancellation.
-                    busy_key = str(uuid.uuid4())
-                    busy = request(busy_key)
-                    app.reply = lambda req, response_status, data, *_args: replies.update(
-                        {busy_key if req is busy else req: (response_status, data)})
-                    app.handle(busy)
-                    self.assertEqual(replies[busy_key][0], 429)
-                    self.assertEqual(json.loads(replies[busy_key][1]), {"detail": {"code": "too_many_requests"}})
-                    began = time.monotonic()
-                    if code == "target_changed":
-                        app.select_target(None, owner_saves=())
-                    else:
-                        for key in keys:
-                            app.cancel_id(key)
-                    for worker in workers:
-                        worker.join(max(0, 1 - (time.monotonic() - began)))
-                    self.assertFalse(any(worker.is_alive() for worker in workers), "cancelled dial worker remained running")
-                    self.assertTrue(all(transfer.finished for transfer in transfers))
-                    with entered:
-                        self.assertTrue(entered.wait_for(lambda: len(closed) == 32, timeout=0.5))
-                    self.assertEqual(closed, [b""] * 32, "cancelled handshake emitted HTTP bytes")
-                    self.assertEqual(len(releases), 32)
-                    self.assertEqual(len(set(releases)), 32, "a dial was released twice")
-                    self.assertTrue(all(stream.fileno() == -1 for stream in releases))
-                    self.assertFalse(session._streams)
-                    dispatch()
-                    for key in keys:
-                        self.assertEqual(replies[key][0], status)
-                        self.assertEqual(json.loads(replies[key][1]), {"detail": {"code": code}})
-                    app.monitor()
-                    self.assertFalse(app.transfers)
-                    # Reuse the same session through actual handle/admission and HTTP.
-                    stall.clear()
-                    app.select_target(remote, owner_saves=())
-                    fresh_key = str(uuid.uuid4())
-                    fresh = request(fresh_key)
-                    app.reply = lambda req, response_status, data, *_args: replies.update({fresh_key: (response_status, data)})
-                    app.finish = lambda req, response_status, source, *args: finish(fresh_key, response_status, source, *args)
-                    app.handle(fresh)
-                    until = time.monotonic() + 1
-                    while time.monotonic() < until and fresh_key not in replies:
-                        dispatch()
-                        time.sleep(0.005)
-                    self.assertEqual(replies.get(fresh_key), (200, b"ok"))
-                    self.assertEqual([path for path, _ in observed], ["/api/v1/health", "/api/v1/probe"])
-                    self.assertTrue(all(headers["x-happyranch-device-credential"] == "synthetic-device-credential"
-                                        for _, headers in observed))
-                    self.assertEqual(len(releases), 34)
-                    self.assertEqual(len(set(releases)), 34)
-                    self.assertFalse(session._streams)
-                    for secret in ("synthetic-device-credential", "synthetic-local-bearer"):
-                        self.assertNotIn(secret, repr(replies))
+                replies[request] = (response_status, source.read_bytes(10, None).get_data())
             finally:
-                app.cancel_all()
-                # Test cleanup also releases pre-fix sockets after the intended
-                # assertion failure, without completing the stalled handshake.
-                with session._lock:
-                    pending = list(session._streams)
-                for stream in pending:
-                    runtime.close_socket(stream)
+                source.close(None)
+
+        app.finish = finish
+        workers, transfers = [], []
+        keys = [str(uuid.uuid4()) for _ in range(32)]
+        context = GLib.MainContext.default()
+
+        def dispatch() -> None:
+            while context.pending():
+                context.iteration(False)
+
+        def request(key: str) -> object:
+            headers = SimpleNamespace(foreach=lambda callback, _data: (
+                callback("X-HappyRanch-Request-ID", key), callback("X-HappyRanch-Target", app.generation)))
+            return SimpleNamespace(get_web_view=lambda: app.view, get_uri=lambda: "happyranch-app://app/api/v1/probe",
+                                   get_http_method=lambda: "GET", get_http_headers=lambda: headers)
+
+        logs = io.StringIO()
+        try:
+            with redirect_stdout(logs), redirect_stderr(logs):
+                for key in keys:
+                    transfer = Transfer(remote)
+                    app.transfers[key] = transfer
+                    transfers.append(transfer)
+                    worker = threading.Thread(target=app.forward, args=(key, transfer, "GET", "/api/v1/probe", {}, None))
+                    workers.append(worker)
+                    worker.start()
+                self.assertTrue(wait_for(lambda: len(lines(pending)) == 32))
+                pending_ids = lines(pending)
+                self.assertEqual(len(session._streams), 32)
+                # Prove the slot guard is exercised before cancellation.
+                busy_key = str(uuid.uuid4())
+                busy = request(busy_key)
+                app.reply = lambda req, response_status, data, *_args: replies.update(
+                    {busy_key if req is busy else req: (response_status, data)})
+                app.handle(busy)
+                self.assertEqual(replies[busy_key][0], 429)
+                self.assertEqual(json.loads(replies[busy_key][1]), {"detail": {"code": "too_many_requests"}})
+                began = time.monotonic()
+                if code == "target_changed":
+                    app.select_target(None, owner_saves=())
+                else:
+                    for key in keys:
+                        app.cancel_id(key)
                 for worker in workers:
-                    worker.join(4)
-                helper.shutdown()
-                helper.server_close()
-                acceptor.join(1)
+                    worker.join(max(0, 1 - (time.monotonic() - began)))
+                self.assertFalse(any(worker.is_alive() for worker in workers), "cancelled dial worker remained running")
+                self.assertTrue(all(transfer.finished for transfer in transfers))
+                self.assertTrue(wait_for(lambda: len(lines(closed)) == 32))
+                self.assertCountEqual(lines(closed), pending_ids, "each pending OPEN must reach peer CLOSE")
+                self.assertFalse((fixture.prefix / "requests").exists(), "cancelled OPEN emitted HTTP bytes")
+                self.assertEqual(len(releases), 32)
+                self.assertEqual(len(set(releases)), 32, "a dial was released twice")
+                self.assertTrue(all(stream.released and stream.closed for stream in releases))
+                self.assertFalse(session._streams)
                 dispatch()
-            self.assertNotIn("synthetic-device-credential", logs.getvalue())
-            self.assertNotIn("synthetic-local-bearer", logs.getvalue())
+                for key in keys:
+                    self.assertEqual(replies[key][0], status)
+                    self.assertEqual(json.loads(replies[key][1]), {"detail": {"code": code}})
+                app.monitor()
+                self.assertFalse(app.transfers)
+                # Reuse the same session through actual handle/admission and HTTP.
+                stall.unlink()
+                app.select_target(remote, owner_saves=())
+                fresh_key = str(uuid.uuid4())
+                fresh = request(fresh_key)
+                app.reply = lambda req, response_status, data, *_args: replies.update({fresh_key: (response_status, data)})
+                app.finish = lambda req, response_status, source, *args: finish(fresh_key, response_status, source, *args)
+                app.handle(fresh)
+                until = time.monotonic() + 1
+                while time.monotonic() < until and fresh_key not in replies:
+                    dispatch()
+                    time.sleep(0.005)
+                self.assertEqual(replies.get(fresh_key), (200, b"ok"))
+                observed = fixture.requests()
+                self.assertEqual([item["head"].split()[1] for item in observed],
+                                 ["/api/v1/health", "/api/v1/probe"])
+                self.assertTrue(all("x-happyranch-device-credential: " + client_fixtures.BEARER
+                                    in item["head"].lower() for item in observed))
+                self.assertEqual(len(releases), 34)
+                self.assertEqual(len(set(releases)), 34)
+                self.assertFalse(session._streams)
+                for secret in (client_fixtures.BEARER, "synthetic-local-bearer"):
+                    self.assertNotIn(secret, repr(replies))
+        finally:
+            app.cancel_all()
+            # Test cleanup also releases pre-fix sockets after the intended
+            # assertion failure, without completing the stalled handshake.
+            with session._lock:
+                pending = list(session._streams)
+            for stream in pending:
+                runtime.close_socket(stream)
+            for worker in workers:
+                worker.join(4)
+            session.stop()
+            dispatch()
+        self.assertNotIn(client_fixtures.BEARER, logs.getvalue())
+        self.assertNotIn("synthetic-local-bearer", logs.getvalue())
 
 
 if __name__ == "__main__":

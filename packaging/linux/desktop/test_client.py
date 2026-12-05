@@ -118,6 +118,11 @@ def serve(conn):
             payload = {"error": "pairing_denied"} if current == 1 else {"credential": credential}
         else:
             payload = {"ok": True}
+        if (root / "native-runtime").exists():
+            payload = {"api_contract": {"current": 1, "min_client": 1}} if path == "/api/v1/health" else None
+            if payload is None:
+                send(conn, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                return
         data = json.dumps(payload).encode()
         # Native request parser must decode fragmented chunked JSON.
         send(conn, f"HTTP/1.1 {status} Result\r\nTransfer-Encoding: chunked\r\n\r\n".encode() + f"{len(data):x}\r\n".encode() + data + b"\r\n0\r\n\r\n")
@@ -171,6 +176,9 @@ try:
         assert magic == b"HRP1"
         data = exact(size)
         if kind == 4:
+            if (root / "stall-opens").exists():
+                with (root / "pending-opens").open("a") as opened: opened.write(str(sid) + "\n")
+                continue
             if mode == "hang-open" and sid == 1: continue
             local, app = socket.socketpair()
             with condition: streams[sid] = [local,65536]
