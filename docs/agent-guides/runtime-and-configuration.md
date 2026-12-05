@@ -4550,6 +4550,30 @@ repairs native lifecycle state. No historical holder identity can be inferred
 from the #1992 stack alone. Periodic reaper DB operations run off the event loop;
 this is not a claim that every route or scheduler is free of synchronous DB work.
 
+Issue #2033 bounds TaskQueue's cross-thread raw publication wait to five seconds.
+Insertion and timeout refusal use the existing queue admission mutex: either
+insertion completes with its real outcome, or timeout records a definite refusal
+and the queued callback cannot insert later. Native generation publishers still
+observe the original insertion result or exception. A submission exception keeps
+its uncertain receipt/reservation; it is not reclassified as a definite refusal.
+`admit_retry_feedback` retains Database._lock and BEGIN IMMEDIATE through the
+synchronous insertion/refusal. A timeout leaves its previously committed PENDING
+feedback intact for startup rediscovery; it grants no new claim or late enqueue.
+Existing native failure/close ownership remains in force on publication errors.
+The breaker held-uncommitted check locks inside an awaited worker; its guest
+expiry write uses joined native work so cancellation does not abandon a DB writer.
+Attribute access keeps its publisher, roster, session binding, move and DB leases
+in one joined worker callback after acquiring its coroutine gates. Reconciliation,
+root persistence, task enqueue, dream recovery, job terminal writers and guest
+activity reads also relocate their existing protected operations. Update readiness
+keeps loop registries on the loop and joins its timed native reads under the
+original 250ms allowance; snapshot drift remains unknown/BUSY. The sequential
+native-to-loop bridge refuses before scheduling when its caller owns Database._lock,
+including a caller-owned BEGIN IMMEDIATE writer; refusal cannot leave a late loop
+effect behind. The remaining signaling/authority-wrapper loop audit stays open
+in the draft fix; this does not claim every route is free of synchronous DB work.
+See [the finite model](../specs/formal/queue-publication/README.md).
+
 
 ### Nightly root sockets and worktree activity (THR307 seq445)
 
@@ -4579,3 +4603,9 @@ Raw reason strings, shared/ambiguous mapping, generic tree/root uncertainty,
 org/discovery holds and post-effect partial/unknown outcomes still block. This
 finding never feeds deletion admission. Details and reporting limits are in the
 maintained nightly disk sweeper spec; supervisor closure remains mandatory.
+
+TaskQueue runs the complete dispatcher admission check through its existing
+joined native-work lifetime. The captured attachment/native obligation stays
+registered through that read. After admission returns, Stop or abandoned-consumer
+state is checked before starting preparation; shutdown still joins the same
+owned task before allowing attachment close.

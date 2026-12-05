@@ -12,6 +12,8 @@ so it has no web mirror.
 """
 from __future__ import annotations
 
+from runtime.infrastructure.async_work import joined_thread
+
 from runtime.org_secrets.content import admit_async
 from runtime.org_secrets.output import current_snapshot, mask_rendered
 
@@ -256,7 +258,7 @@ async def spawn_work_hour(
     # Enqueue + audit outside the db lock. Already-created tasks are enqueued even
     # on partial failure — they are real work that should proceed.
     for task_id in created:
-        enqueue_task(state, org.slug, task_id)
+        await joined_thread(enqueue_task, state, org.slug, task_id)
     audit = AuditLogger(org.db)
     if created:
         audit.log_work_hour_spawned(work_hour_id, agent, task_ids=created)

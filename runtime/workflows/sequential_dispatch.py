@@ -301,6 +301,12 @@ class SequentialDispatcher:
                     conn.rollback()  # Read-only snapshot; never commits business data.
 
     def _on_loop(self, coroutine: Any) -> Any:
+        # A native reader/writer cannot wait for loop work that may need the
+        # SAME Database lock. Refuse before submission, so no late effect can
+        # escape the caller's failed transaction or claim.
+        if self.org.db._lock._is_owned():
+            coroutine.close()
+            raise SequentialRefusal('sequential_host_unavailable')
         loop = self.org.orchestrator._main_loop
         if loop is None or not loop.is_running():
             coroutine.close()

@@ -31,6 +31,7 @@ from runtime.daemon.jobs_runner import run_job as _spawn_job
 from runtime.daemon.jobs_runner import (
     _interpreter_binary, fire_resume_check_for_job, confirm_job_processes_empty,
 )
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.orchestrator.task_pause import assert_origin_unheld, fingerprint
 from runtime.infrastructure.task_pause_controls import PauseControlError, normal_session_entry
@@ -245,7 +246,7 @@ async def submit_job(slug: str, body: SubmitBody, org: OrgDep) -> dict:
     if org.sessions.is_recovery_session(body.task_id, agent, body.session_id):
         raise HTTPException(status_code=403, detail={"code": "recovery_purpose_forbidden"})
     from runtime.workflows.recovery import classify_task
-    if classify_task(org.db, body.task_id, org_slug=org.slug).kind != "legacy":
+    if (await joined_thread(classify_task, org.db, body.task_id, org_slug=org.slug)).kind != "legacy":
         raise HTTPException(status_code=403, detail={"code": "workflow_document_only"})
     await admit_async(org.root, *fields(body, "title", "rationale", "script", "cwd_hint"))
     scope_id = body.task_id
@@ -438,7 +439,7 @@ async def reject_job_from_notification(
         reviewer="founder", reason=reason_stripped,
     )
     # Bridge: any task blocked on this job can now be unblocked.
-    fire_resume_check_for_job(org, job_id)
+    await joined_thread(fire_resume_check_for_job, org, job_id)
     return org.db.get_job(job_id)
 
 
@@ -748,7 +749,7 @@ async def stop_job(
         task_id=task_id, session_id=session_id, org=org)
     stopped_by = 'founder' if has_bearer else 'agent'
     try:
-        r = _stop_disposition(org, job_id)
+        r = await joined_thread(_stop_disposition, org, job_id)
     except HTTPException as exc:
         if not isinstance(exc.detail, dict) or exc.detail.get('code') != 'job_liveness_unknown':
             raise
@@ -757,7 +758,7 @@ async def stop_job(
     try:
         issued = _signal_registered_job(r, f'{stopped_by}_stop')
     except DeferredTeamMove:
-        _stop_disposition(org, job_id, signal_missed=True)
+        await joined_thread(_stop_disposition, org, job_id, signal_missed=True)
         raise  # unavailable ownership never signals
     except OSError as exc:
         logging.getLogger(__name__).exception('Job Stop signal unavailable')
@@ -768,7 +769,7 @@ async def stop_job(
         raise HTTPException(503, detail=dict(code='job_stop_unavailable', job_id=job_id,
             request_issued=None, unavailable_code='signal_failed')) from exc
     if not issued:
-        _stop_disposition(org, job_id, signal_missed=True)
+        await joined_thread(_stop_disposition, org, job_id, signal_missed=True)
     try:
         AuditLogger(org.db).log_job_stopped(job_id=job_id, task_id=record.task_id, stopped_by=stopped_by)
     except Exception as exc:
@@ -1220,16 +1221,16 @@ async def _run_job_core_impl(
         _validate_registration, _validate_output_registration, _release_registration, JobRunResult)
     from runtime.orchestrator.producer_move import _stage_job_terminal_uncommitted, _release_job_terminal, _DeferredJob
 
-    def defer_owned_job(registration):
+    def defer_owned_job(registration, current_task):
         owner = registration.owner
         with _job_terminal_writer(org, record.task_id, registration):
-            _validate_registration(registration, running_task=True)
+            _validate_registration(registration, running_task=True, current_task=current_task)
             candidate = _stage_job_terminal_uncommitted(owner, observed=False, deferred=True)
         if candidate is not None:
             owner.state = candidate
             if candidate.deferred and candidate.producer_settled:
                 owner.admission.deferred_jobs[job_id] = _DeferredJob(owner, owned_run)
-                _release_registration(registration)
+                _release_registration(registration, current_task=current_task)
             _release_job_terminal(owner, candidate)
 
     async def _run_and_persist(registration):
@@ -1274,7 +1275,7 @@ async def _run_job_core_impl(
                 publish=publish_output, task_id=record.task_id,
                 workspace_root=str(workspace_root), move_owner=registration.owner, attachment=org)
         except DeferredTeamMove:
-            defer_owned_job(registration)
+            await joined_thread(defer_owned_job, registration, asyncio.current_task())
             return None
         except Exception as exc:
             failed_tail = True
@@ -1294,34 +1295,40 @@ async def _run_job_core_impl(
                 processes_empty = await asyncio.to_thread(confirm_job_processes_empty, registration)
             except Exception:
                 pass  # Probe/executor failure cannot manufacture closure.
-        candidate = None
-        with _job_terminal_writer(org, record.task_id, registration) as control:
-            _validate_registration(registration, running_task=True)
-            changed = job_db._transition_job_to_terminal_uncommitted(job_id,
-                status=JobStatus(result.status), exit_code=result.exit_code,
-                finished_at=_now_iso(), duration_ms=result.duration_ms,
-                stdout_head=result.stdout_head, stderr_head=result.stderr_head, reason=result.reason)
-            if not changed:
-                return job_db.get_job(job_id)  # winner owns every terminal side effect
-            payload = dict(script_request_id=job_id, exit_code=result.exit_code, duration_ms=result.duration_ms)
-            if result.status == 'completed':
-                payload.update(stdout_bytes=result.stdout_bytes, stderr_bytes=result.stderr_bytes,
-                    truncated_stdout=result.truncated_stdout, truncated_stderr=result.truncated_stderr)
-            else:
-                payload['reason'] = result.reason or 'unknown'
-            job_db.insert_audit_log_uncommitted(record.task_id, reviewer,
-                'job_run_completed' if result.status == 'completed' else 'job_run_failed', payload)
-            candidate = _stage_job_terminal_uncommitted(registration.owner,
-                observed=registration.observed, failed=failed_tail or registration.tail_failed)
-            _settle_pause_job(job_db, record.task_id, job_id, control=control, processes_empty=processes_empty)
-        # COMMIT succeeded. Any exception/ambiguous COMMIT above retains unknown
-        # ownership, without blind append/retry, terminal hint or wake.
-        if candidate is not None:
-            registration.owner.state = candidate
-        if (candidate is None and not failed_tail and not registration.tail_failed
-                or candidate is not None and candidate.producer_settled):
-            _release_registration(registration)
-        _release_job_terminal(registration.owner, candidate, callback=owned_run)
+        current_task = asyncio.current_task()
+        def persist_terminal():
+            candidate = None
+            with _job_terminal_writer(org, record.task_id, registration) as control:
+                _validate_registration(registration, running_task=True, current_task=current_task)
+                changed = job_db._transition_job_to_terminal_uncommitted(job_id,
+                    status=JobStatus(result.status), exit_code=result.exit_code,
+                    finished_at=_now_iso(), duration_ms=result.duration_ms,
+                    stdout_head=result.stdout_head, stderr_head=result.stderr_head, reason=result.reason)
+                if not changed:
+                    return False, job_db.get_job(job_id)  # winner owns every terminal side effect
+                payload = dict(script_request_id=job_id, exit_code=result.exit_code, duration_ms=result.duration_ms)
+                if result.status == 'completed':
+                    payload.update(stdout_bytes=result.stdout_bytes, stderr_bytes=result.stderr_bytes,
+                        truncated_stdout=result.truncated_stdout, truncated_stderr=result.truncated_stderr)
+                else:
+                    payload['reason'] = result.reason or 'unknown'
+                job_db.insert_audit_log_uncommitted(record.task_id, reviewer,
+                    'job_run_completed' if result.status == 'completed' else 'job_run_failed', payload)
+                candidate = _stage_job_terminal_uncommitted(registration.owner,
+                    observed=registration.observed, failed=failed_tail or registration.tail_failed)
+                _settle_pause_job(job_db, record.task_id, job_id, control=control, processes_empty=processes_empty)
+            # COMMIT succeeded. Any exception/ambiguous COMMIT above retains unknown
+            # ownership, without blind append/retry, terminal hint or wake.
+            if candidate is not None:
+                registration.owner.state = candidate
+            if (candidate is None and not failed_tail and not registration.tail_failed
+                    or candidate is not None and candidate.producer_settled):
+                _release_registration(registration, current_task=current_task)
+            _release_job_terminal(registration.owner, candidate, callback=owned_run)
+            return True, None
+        changed, winner = await joined_thread(persist_terminal)
+        if not changed:
+            return winner
         require_attachment()
         current = job_db.get_job(job_id)
         if current is not None and current.status in _TERMINAL_SR_STATUSES:
@@ -1333,7 +1340,7 @@ async def _run_job_core_impl(
                 logging.getLogger(__name__).exception('Committed job terminal hint unavailable')
             try:
                 require_attachment()
-                fire_resume_check_for_job(org, job_id)
+                await joined_thread(fire_resume_check_for_job, org, job_id)
             except Exception:
                 logging.getLogger(__name__).exception('Committed job waiter notification unavailable')
         return current
@@ -1366,7 +1373,7 @@ async def _run_job_core_impl(
     404: {"description": "Unknown job"}, 409: {"description": "Held root or nonpending job"},
     410: {"description": "job_manual_run_removed: manual execution is retired; no job was run"},
 })
-async def run_job_route(
+def run_job_route(
     slug: str, job_id: str, body: RunBody, org: OrgDep,
 ) -> dict:
     """Nonexecuting compatibility tombstone; reject legacy pending IDs explicitly."""

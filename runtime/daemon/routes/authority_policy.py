@@ -791,9 +791,7 @@ async def create_and_activate_team_escalation_policy_v2(
     data = await _decode_control_body(request, V2PairedControlBody, team=team)
     workflow_content(org.root, data)
     try:
-        async with org.workflow_authority.supported_change_async(
-            publisher="create_and_activate_team_escalation_policy_v2",
-        ):
+        def change():
             store = AuthorityPolicyStore(org.db)
             try:
                 store.ensure_authority_selector(team)
@@ -802,7 +800,10 @@ async def create_and_activate_team_escalation_policy_v2(
                     status_code=status.HTTP_409_CONFLICT,
                     detail={"code": "initialization_unavailable"},
                 ) from None
-            receipt = store.create_and_activate_v2(data)
+            return store.create_and_activate_v2(data)
+        receipt = await org.workflow_authority.supported_change_async(
+            change, publisher="create_and_activate_team_escalation_policy_v2",
+        )
     except HTTPException:
         raise
     except sqlite3.IntegrityError as exc:
@@ -844,9 +845,7 @@ async def activate_team_escalation_policy_v2(
     team, _ = _manager_surface(org, agent_name)
     data = await _decode_control_body(request, V2ActivationControlBody, team=team)
     try:
-        async with org.workflow_authority.supported_change_async(
-            publisher="activate_team_escalation_policy_v2",
-        ):
+        def change():
             store = AuthorityPolicyStore(org.db)
             try:
                 store.ensure_authority_selector(team)
@@ -855,7 +854,10 @@ async def activate_team_escalation_policy_v2(
                     status_code=status.HTTP_409_CONFLICT,
                     detail={"code": "initialization_unavailable"},
                 ) from None
-            receipt = store.activate_v2(data)
+            return store.activate_v2(data)
+        receipt = await org.workflow_authority.supported_change_async(
+            change, publisher="activate_team_escalation_policy_v2",
+        )
     except HTTPException:
         raise
     except sqlite3.IntegrityError as exc:

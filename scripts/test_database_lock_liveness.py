@@ -356,6 +356,569 @@ class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gate.locked())
 
 
+class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
+    """Private holders use events, never elapsed sleeps, to order contention."""
+
+    async def test_origin_mutations_contend_off_loop_and_preserve_results(self) -> None:
+        from runtime.daemon.routes import tasks
+        from runtime.models import ThreadRecord, ThreadMessageKind, ThreadInvocationPurpose
+        for action in ('continue', 'supersede', 'revisit', 'thread'):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    state = client._transport.app.state.daemon
+                    state.queue.bind_loop(asyncio.get_running_loop())
+                    task = TaskRecord(id='TASK-2033', brief='synthetic origin', team='retiring',
+                        assigned_agent='worker', status=TaskStatus.COMPLETED if action == 'revisit'
+                        else TaskStatus.ESCALATED,
+                        dispatched_from_thread_id='THR-origin' if action == 'thread' else None)
+                    if action == 'thread':
+                        org.db.insert_thread(ThreadRecord(id='THR-origin', subject='Synthetic origin'))
+                        org.db.add_thread_participant('THR-origin', 'manager', added_by='founder')
+                        seq = org.db.append_thread_message(thread_id='THR-origin', speaker='founder',
+                            kind=ThreadMessageKind.MESSAGE, body_markdown='Synthetic resolve')
+                        token = org.db.mint_thread_invocation(thread_id='THR-origin', agent_name='manager',
+                            triggering_seq=seq, purpose=ThreadInvocationPurpose.REPLY).invocation_token
+                    org.db.insert_task(task)
+                    held, contender = threading.Event(), threading.Event()
+                    failures = []
+                    native = tasks.assert_origin_unheld
+                    acquire = org.db._lock.acquire
+                    loop_thread = threading.current_thread()
+                    holder = None
+                    armed = False
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() is not holder:
+                            contender.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('origin check acquired Database._lock on the loop')
+                        return acquire(*args, **kwargs)
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('origin check never contended')
+                                state.queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            held.clear()
+                    def ordered_check(*args: Any, **kwargs: Any) -> None:
+                        nonlocal holder, armed
+                        if not armed:
+                            armed = True
+                            holder = threading.Thread(target=publish, name='origin-db-holder', daemon=True)
+                            holder.start()
+                            if not held.wait(3):
+                                raise AssertionError('holder did not enter its Database lock')
+                        native(*args, **kwargs)
+                    with patch.object(tasks, 'assert_origin_unheld', side_effect=ordered_check), \
+                            patch('runtime.orchestrator.task_pause.assert_origin_unheld', side_effect=ordered_check), \
+                            patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        if action == 'thread':
+                            response = await client.post('/api/v1/orgs/alpha/threads/THR-origin/dispatch', json={
+                                'thread_id': 'THR-origin', 'invocation_token': token, 'dispatcher': 'manager',
+                                'brief': 'synthetic successor', 'target_agent': 'manager', 'team': 'retiring',
+                                'resolves': task.id})
+                            self.assertEqual(response.status_code, 200, response.text)
+                            self.assertEqual(response.json()['superseded_task_id'], task.id)
+                        elif action == 'revisit':
+                            result = await tasks.revisit_from_notification(org, state,
+                                task_id=task.id, founder_note='synthetic revisit', actor='founder')
+                            new_id = result.new_root_id
+                        else:
+                            result = await tasks.resolve_escalation_in_process(org, state,
+                                task_id=task.id, decision=action, rationale='synthetic resolution',
+                                brief='synthetic successor' if action == 'supersede' else '')
+                            self.assertEqual(result, 'pending' if action == 'continue' else 'superseded')
+                        if holder is not None:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        self.assertEqual(failures, [])
+                    row = org.db.get_task(task.id)
+                    self.assertEqual(row.status, TaskStatus.PENDING if action == 'continue' else
+                        TaskStatus.COMPLETED if action == 'revisit' else TaskStatus.SUPERSEDED)
+                    if action == 'revisit':
+                        successor = org.db.get_task(new_id)
+                        self.assertEqual(successor.revisit_of_task_id, task.id)
+                        self.assertEqual(successor.status, TaskStatus.PENDING)
+                    queued = []
+                    while not state.queue._queue.empty():
+                        queued.append(state.queue._queue.get_nowait()[1])
+                    self.assertIn('TASK-holder', queued)
+                    self.assertEqual(len(queued), 2)
+
+    async def test_dispatcher_admission_contends_and_joins_before_launch(self) -> None:
+        from runtime.daemon.dispatcher import Dispatcher
+        for abandon in (False, True):
+            with self.subTest(abandon=abandon), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    state = client._transport.app.state.daemon
+                    queue = state.queue
+                    loop = asyncio.get_running_loop()
+                    queue.bind_loop(loop)
+                    org.db.insert_task(TaskRecord(id='TASK-2033', brief='synthetic admission',
+                        assigned_agent='worker', team='retiring'))
+                    dispatcher = Dispatcher(state)
+                    native = dispatcher.task_admission_allowed
+                    acquire = org.db._lock.acquire
+                    held, contender = threading.Event(), threading.Event()
+                    failures, runs = [], []
+                    holder = None
+                    consumer = None
+                    loop_thread = threading.current_thread()
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() is not holder:
+                            contender.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('dispatcher admission blocked its loop on Database._lock')
+                        return acquire(*args, **kwargs)
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('dispatcher admission did not contend')
+                                if abandon:
+                                    loop.call_soon_threadsafe(consumer.cancel)
+                                queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            held.clear()
+                    def ordered_admission(*args: Any, **kwargs: Any) -> bool:
+                        nonlocal holder
+                        holder = threading.Thread(target=publish, name='admission-db-holder', daemon=True)
+                        holder.start()
+                        if not held.wait(3):
+                            raise AssertionError('holder did not acquire Database lock')
+                        return native(*args, **kwargs)
+                    with patch.object(dispatcher, 'task_admission_allowed', side_effect=ordered_admission), \
+                            patch.object(dispatcher, 'run_step', side_effect=lambda *a, **k: runs.append(a[1])), \
+                            patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        queue.enqueue(org.slug, 'TASK-2033')
+                        item = await queue._queue.get()
+                        consumer = asyncio.create_task(queue._consume(dispatcher, item))
+                        if abandon:
+                            with self.assertRaises(asyncio.CancelledError):
+                                await consumer
+                        else:
+                            await consumer
+                        await queue.stop()
+                        if holder is not None:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        self.assertEqual(failures, [])
+                        self.assertEqual(runs, [] if abandon else ['TASK-2033'])
+                        queue.assert_native_idle()
+                        org._assert_runners_idle()
+                        self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+
+    async def test_policy_controls_contend_off_loop_and_replay_exactly(self) -> None:
+        from runtime.orchestrator import producer_move
+        from runtime.workflows import authority
+        for paired in (True, False):
+            with self.subTest(paired=paired), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    state = client._transport.app.state.daemon
+                    state.queue.bind_loop(asyncio.get_running_loop())
+                    selector = org.db.ensure_authority_selector('retiring')
+                    data = dict(policy_id='synthetic-liveness', title='Synthetic policy',
+                        create_request_id='liveness-create', activation_request_id='liveness-activate',
+                        based_on_selector_id=selector.selector_id, expected_selector_id=selector.selector_id,
+                        action='bootstrap', what_to_escalate='Synthetic uncertainty',
+                        what_not_to_escalate='Ordinary synthetic work',
+                        acknowledge_shared_credential_attribution=True)
+                    prefix = '/api/v1/orgs/alpha/agents/manager/team-escalation-policy/v2'
+                    path = prefix + '/releases'
+                    if not paired:
+                        created = await client.post(path, json=data)
+                        self.assertEqual(created.status_code, 201, created.text)
+                        result = created.json()
+                        replacement = {**data, 'create_request_id': 'liveness-create-2',
+                            'activation_request_id': 'liveness-activate-2', 'title': 'Synthetic policy revision',
+                            'based_on_selector_id': result['selector_id'],
+                            'expected_selector_id': result['selector_id'], 'action': 'activate'}
+                        selected = await client.post(path, json=replacement)
+                        self.assertEqual(selected.status_code, 201, selected.text)
+                        data = dict(release_id=result['receipt']['release_id'], request_id='liveness-select',
+                            expected_selector_id=selected.json()['selector_id'], action='reactivate_rollback',
+                            acknowledge_shared_credential_attribution=True)
+                        path = prefix + '/activations'
+                    held, contender = threading.Event(), threading.Event()
+                    failures = []
+                    native = producer_move.native_writer
+                    acquire = org.db._lock.acquire
+                    loop_thread = threading.current_thread()
+                    holder = None
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() is not holder:
+                            contender.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('policy native reservation waited for Database._lock on loop')
+                        return acquire(*args, **kwargs)
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('policy reservation never contended')
+                                state.queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            held.clear()
+                    @contextmanager
+                    def ordered_writer(*args: Any, **kwargs: Any):
+                        nonlocal holder
+                        holder = threading.Thread(target=publish, name='policy-db-holder', daemon=True)
+                        holder.start()
+                        if not held.wait(3):
+                            raise AssertionError('holder did not acquire Database lock')
+                        with native(*args, **kwargs) as disposition:
+                            yield disposition
+                    with patch.object(authority, 'native_writer', new=ordered_writer), \
+                            patch.object(producer_move, 'native_writer', new=ordered_writer), \
+                            patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        response = await client.post(path, json=data)
+                        self.assertEqual(response.status_code, 201 if paired else 200, response.text)
+                        if holder is not None:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        self.assertEqual(failures, [])
+                    self.assertEqual(state.queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                    receipt = response.json()
+                    self.assertEqual(org.db.get_authority_selector('retiring').selector_id, receipt['selector_id'])
+                    replay = await client.post(path, json=data)
+                    self.assertEqual(replay.status_code, response.status_code, replay.text)
+                    self.assertEqual(replay.json(), receipt)
+
+    async def test_canceled_policy_reservation_joins_and_keeps_unknown_receipt(self) -> None:
+        from runtime.orchestrator import producer_move
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, client):
+                selector = org.db.ensure_authority_selector('retiring')
+                data = dict(policy_id='synthetic-canceled', title='Synthetic cancellation',
+                    create_request_id='canceled-create', activation_request_id='canceled-activate',
+                    based_on_selector_id=selector.selector_id, expected_selector_id=selector.selector_id,
+                    action='bootstrap', what_to_escalate='Synthetic uncertainty',
+                    what_not_to_escalate='Ordinary synthetic work',
+                    acknowledge_shared_credential_attribution=True)
+                entered, release = threading.Event(), threading.Event()
+                native = producer_move.native_writer
+                acquire = org.db._lock.acquire
+                loop_thread = threading.current_thread()
+                loop_waits = []
+                before = org.db.execute('SELECT COUNT(*) FROM authority_policy_v2_control_audit').fetchone()[0]
+                def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                    if entered.is_set() and threading.current_thread() is loop_thread:
+                        loop_waits.append('canceled reservation cleanup acquired Database lock on loop')
+                    return acquire(*args, **kwargs)
+                @contextmanager
+                def paused_writer(*args: Any, **kwargs: Any):
+                    with native(*args, **kwargs) as disposition:
+                        entered.set()
+                        if not release.wait(3):
+                            raise AssertionError('test did not release native reservation')
+                        yield disposition
+                with patch.object(producer_move, 'native_writer', new=paused_writer), \
+                        patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                    work = asyncio.create_task(client.post(
+                        '/api/v1/orgs/alpha/agents/manager/team-escalation-policy/v2/releases', json=data))
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                        work.cancel()
+                        await asyncio.sleep(0)  # Deliver cancellation; event orders the native return.
+                        self.assertFalse(work.done(), 'cancellation abandoned its native reservation')
+                    finally:
+                        release.set()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await work
+                    self.assertEqual(loop_waits, [])
+                self.assertEqual(producer_move.owner_for(org.db).writers, {})
+                self.assertEqual(org.db.get_authority_selector('retiring').selector_id, selector.selector_id)
+                self.assertEqual(org.db.execute('SELECT COUNT(*) FROM authority_policy_v2_control_audit').fetchone()[0], before)
+                rows = org.db.get_audit_logs_by_action('team_move_native_writer')
+                states = [row['payload']['state'] for row in rows if
+                    row['payload']['publisher'] == 'create_and_activate_team_escalation_policy_v2']
+                self.assertEqual(states, ['active', 'unknown'])
+
+    async def test_health_reads_native_counts_off_loop_and_preserves_idle(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, client):
+                state = client._transport.app.state.daemon
+                state.queue.bind_loop(asyncio.get_running_loop())
+                host = dict(wired=True, backend=dict(healthy=True),
+                    admission=dict(active=0, queue_depth=0, shutdown=False),
+                    residue=dict(admission_blocked=False, survivors_count=0))
+                with patch('runtime.daemon.routes.health.compose_host_sessions_block', return_value=host):
+                    idle = await client.get('/api/v1/health')
+                    self.assertEqual(idle.status_code, 200)
+                    self.assertFalse(idle.json()['update_busy']['busy'], idle.text)
+                    held, contender = threading.Event(), threading.Event()
+                    failures = []
+                    original_acquire = org.db._lock.acquire
+                    loop_thread = threading.current_thread()
+                    holder = None
+                    def acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() is not holder:
+                            contender.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('health waited for Database._lock on its loop')
+                        return original_acquire(*args, **kwargs)
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('health never reached the native read')
+                                state.queue.enqueue(org.slug, 'TASK-2033')
+                        except BaseException as exc:
+                            failures.append(exc)
+                    with patch.object(org.db._lock, 'acquire', side_effect=acquire):
+                        holder = threading.Thread(target=publish, name='health-db-holder', daemon=True)
+                        holder.start()
+                        self.assertTrue(await asyncio.to_thread(held.wait, 3))
+                        response = await client.get('/api/v1/health')
+                        await asyncio.to_thread(holder.join, 3)
+                        self.assertFalse(holder.is_alive())
+                        self.assertFalse(failures, failures)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertTrue(response.json()['update_busy']['busy'], response.text)
+                        self.assertEqual(state.queue._queue.get_nowait(), (org.slug, 'TASK-2033', None))
+                    idle = await client.get('/api/v1/health')
+                    self.assertFalse(idle.json()['update_busy']['busy'], idle.text)
+
+    async def test_sequential_bridge_refuses_held_writer_without_late_effect(self) -> None:
+        from runtime.workflows.sequential_dispatch import SequentialDispatcher
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        with private_org() as (org, _):
+            loop = asyncio.get_running_loop()
+            org.orchestrator._main_loop = loop
+            dispatcher = SequentialDispatcher(org)
+            org.db.insert_task(TaskRecord(id='TASK-2033', brief='synthetic'))
+            applied = threading.Event()
+
+            async def mutation() -> None:
+                with org.db._lock:
+                    org.db.update_task('TASK-2033', note='late loop effect')
+                    applied.set()
+
+            def held_writer() -> tuple[str, bool, str | None]:
+                with org.db._lock:
+                    org.db._conn.execute('BEGIN IMMEDIATE')
+                    try:
+                        try:
+                            dispatcher._on_loop(mutation())
+                        except SequentialRefusal as exc:
+                            return exc.code, org.db._conn.in_transaction, org.db.get_task('TASK-2033').note
+                        raise AssertionError('held writer unexpectedly waited for loop mutation')
+                    finally:
+                        org.db._conn.rollback()
+
+            self.assertEqual(await joined_thread(held_writer), ('sequential_host_unavailable', True, None))
+            # A refusal cannot leave a scheduled mutation behind after release.
+            await asyncio.sleep(0)
+            self.assertFalse(applied.is_set())
+            self.assertIsNone(org.db.get_task('TASK-2033').note)
+
+    async def test_attribute_reader_contends_while_db_holder_publishes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, client):
+                queue = TaskQueue()
+                queue.bind_loop(asyncio.get_running_loop())
+                held, contender, returned = threading.Event(), threading.Event(), threading.Event()
+                failures = []
+                original_acquire = org.db._lock.acquire
+                holder = None
+
+                def acquire(*args: Any, **kwargs: Any) -> bool:
+                    if held.is_set() and threading.current_thread() is not holder:
+                        contender.set()
+                    return original_acquire(*args, **kwargs)
+
+                def publish() -> None:
+                    try:
+                        with org.db._lock:
+                            held.set()
+                            if not contender.wait(3):
+                                raise AssertionError('attribute reader never contended')
+                            queue.enqueue(org.slug, 'TASK-2033')
+                    except BaseException as exc:
+                        failures.append(exc)
+                    finally:
+                        returned.set()
+
+                with patch.object(org.db._lock, 'acquire', side_effect=acquire):
+                    holder = threading.Thread(target=publish, name='attribute-db-holder', daemon=True)
+                    holder.start()
+                    self.assertTrue(await asyncio.to_thread(held.wait, 3))
+                    response = await client.get('/api/v1/orgs/alpha/task-attributes/definitions')
+                    self.assertTrue(await asyncio.to_thread(returned.wait, 3))
+                    holder.join(1)
+                    self.assertFalse(holder.is_alive())
+                    self.assertFalse(failures, failures)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()['definitions'], [])
+                    self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-2033', None))
+
+    async def test_breaker_contends_while_db_holder_publishes(self) -> None:
+        from runtime.daemon import thread_breaker_scheduler as breaker
+        with private_org() as (org, queue):
+            loop = asyncio.get_running_loop()
+            queue.bind_loop(loop)
+            held, contender, returned = threading.Event(), threading.Event(), threading.Event()
+            failures = []
+            original_acquire = org.db._lock.acquire
+            holder = None
+
+            def acquire(*args: Any, **kwargs: Any) -> bool:
+                if held.is_set() and threading.current_thread() is not holder:
+                    contender.set()  # the sweep has reached the actual DB lock
+                return original_acquire(*args, **kwargs)
+
+            def publish() -> None:
+                try:
+                    with org.db._lock:
+                        held.set()
+                        if not contender.wait(3):
+                            raise AssertionError('breaker never contended on the DB lock')
+                        queue.enqueue('synthetic', 'TASK-2033')
+                except BaseException as exc:
+                    failures.append(exc)
+                finally:
+                    returned.set()
+
+            def held_uncommitted(agent: str) -> None:
+                self.assertTrue(org.db._lock._is_owned())
+                return None
+
+            move = SimpleNamespace(threads=SimpleNamespace(
+                runnable_tokens=lambda: [], held_uncommitted=held_uncommitted))
+            org.db._team_move_coordinator = move
+            org.root = Path('.')
+            org.db_lock = asyncio.Lock()
+            org.orchestrator.redeliver_team_move_tasks = lambda: None
+            org.thread_queue = SimpleNamespace(put_once=AsyncMock())
+            state = SimpleNamespace(orgs_snapshot=lambda: {org.slug: org}, settings=None)
+            completed = asyncio.Event()
+            # Stop this real sweep immediately after it reaches minting. The
+            # agent loader is unrelated; no DB lock/queue operation is mocked.
+            with patch.object(org.db._lock, 'acquire', side_effect=acquire), \
+                    patch.object(org.db, 'sweep_thread_guests', return_value=[]), \
+                    patch.object(org.db, 'list_reply_delivery_states', return_value=[SimpleNamespace(agent_name='worker')]), \
+                    patch.object(org.db, 'mint_due_thread_reply_breaker_probes', side_effect=lambda **kw: []), \
+                    patch('runtime.org_secrets.store.store_for', return_value=SimpleNamespace(probe=lambda: None, ready=lambda: True)), \
+                    patch.object(breaker, 'load_agent', side_effect=lambda *a: completed.set()):
+                holder = threading.Thread(target=publish, name='retry-feedback-holder', daemon=True)
+                holder.start()
+                self.assertTrue(await asyncio.to_thread(held.wait, 3))
+                sweep = asyncio.create_task(breaker.thread_breaker_scheduler_loop(state))
+                try:
+                    await asyncio.wait_for(completed.wait(), 3)
+                    self.assertTrue(await asyncio.to_thread(returned.wait, 3))
+                    self.assertFalse(failures, failures)
+                    self.assertEqual(queue._queue.get_nowait(), ('synthetic', 'TASK-2033', None))
+                    heartbeat = loop.create_future()
+                    loop.call_soon(heartbeat.set_result, 'serving')
+                    self.assertEqual(await asyncio.wait_for(heartbeat, 1), 'serving')
+                finally:
+                    sweep.cancel()
+                    await asyncio.gather(sweep, return_exceptions=True)
+                    holder.join(1)
+                    self.assertFalse(holder.is_alive())
+            del org.db._team_move_coordinator
+
+    async def test_timeout_refuses_late_put_and_preserves_retry_claim(self) -> None:
+        from runtime.infrastructure.db.tasks import PendingRetry, RetryClaim
+        from runtime.orchestrator.run_step import _reject_retry_link_decision
+        with private_org() as (org, queue):
+            task = TaskRecord(id='TASK-2033', brief='synthetic', assigned_agent='worker',
+                team='synthetic', status=TaskStatus.IN_PROGRESS, current_session_id='sess-synthetic')
+            org.db.insert_task(task)
+            org.orchestrator._slug = org.slug
+            claim = RetryClaim.from_task(task)
+            callbacks = []
+            queue.bind_loop(asyncio.get_running_loop())
+            transport = SimpleNamespace(call_soon_threadsafe=callbacks.append)
+            with patch.object(queue, '_publication_loop', transport), \
+                    patch('runtime.daemon.queue.PUBLICATION_TIMEOUT_SECONDS', .02, create=True):
+                with self.assertRaisesRegex(TimeoutError, 'task_queue_publication_timeout'):
+                    await joined_thread(_reject_retry_link_decision, org.orchestrator,
+                        task.id, task.assigned_agent, 1, 'synthetic invalid link', expected_claim=claim)
+            self.assertEqual(len(callbacks), 1)
+            self.assertEqual(org.db.get_task(task.id).status, TaskStatus.PENDING)
+            before = tuple(org.db._conn.iterdump())
+            callbacks[0]()  # definite refusal must prevent even a late loop put
+            self.assertTrue(queue._queue.empty())
+            self.assertEqual(tuple(org.db._conn.iterdump()), before)
+            row = org.db.execute("SELECT id, output_summary FROM task_results WHERE task_id=?", (task.id,)).fetchone()
+            pending = PendingRetry(claim, row['id'], row['output_summary'])
+            # The SAME durable feedback remains admissible, with no new claim
+            # or feedback allocation. The synchronous put still owns the writer.
+            def enqueue() -> None:
+                self.assertTrue(org.db._lock._is_owned())
+                self.assertTrue(org.db._conn.in_transaction)
+                queue.put_nowait(org.slug, task.id)
+            self.assertEqual(await joined_thread(org.db.admit_retry_feedback, pending, enqueue), 'enqueued')
+            self.assertEqual(queue._queue.qsize(), 1)
+            self.assertEqual(queue._queue.get_nowait(), (org.slug, task.id, None))
+            self.assertEqual(tuple(org.db._conn.iterdump()), before)
+            org.db.update_task(task.id, status=TaskStatus.IN_PROGRESS)
+            from runtime.infrastructure.db.tasks import LostClaim
+            self.assertIsInstance(await joined_thread(org.db.admit_retry_feedback, pending, enqueue), LostClaim)
+            self.assertTrue(queue._queue.empty())
+
+    async def test_timeout_releases_bounded_reservation(self) -> None:
+        from runtime.daemon.queue import _AttachmentNotificationQueue
+        for attachment in (False, True):
+            with self.subTest(attachment=attachment):
+                queue = TaskQueue()
+                callbacks = []
+                queue.bind_loop(asyncio.get_running_loop())
+                transport = SimpleNamespace(call_soon_threadsafe=callbacks.append)
+                publisher = _AttachmentNotificationQueue(queue, transport, None) if attachment else queue
+                with patch.object(queue, '_publication_loop', transport), \
+                        patch('runtime.daemon.queue.PUBLICATION_TIMEOUT_SECONDS', .02, create=True):
+                    with self.assertRaisesRegex(TimeoutError, 'task_queue_publication_timeout'):
+                        await joined_thread(publisher.enqueue_if_absent, 'synthetic', 'TASK-2033')
+                self.assertNotIn(('synthetic', 'TASK-2033'), queue._admission_reservations)
+                callbacks[0]()
+                self.assertTrue(queue._queue.empty())
+                self.assertTrue(queue.enqueue_if_absent('synthetic', 'TASK-2033'))
+                self.assertFalse(queue.enqueue_if_absent('synthetic', 'TASK-2033'))
+                self.assertEqual(queue._queue.qsize(), 1)
+
+    async def test_publisher_observes_original_insertion_error(self) -> None:
+        for error in (ValueError('synthetic raw insertion failure'), TimeoutError('synthetic raw timeout')):
+            with self.subTest(error=type(error).__name__):
+                queue = TaskQueue()
+                queue.bind_loop(asyncio.get_running_loop())
+                with patch.object(queue._queue, 'put_nowait', side_effect=error):
+                    with self.assertRaises(type(error)) as caught:
+                        await joined_thread(queue.enqueue_if_absent, 'synthetic', 'TASK-2033')
+                self.assertIs(caught.exception, error)
+                self.assertTrue(queue._queue.empty())
+                self.assertNotIn(('synthetic', 'TASK-2033'), queue._admission_reservations)
+
+    async def test_completed_put_wins_timeout_observation_race(self) -> None:
+        from concurrent.futures import Future
+        class LateObservation(Future):
+            def result(self, timeout: float | None = None) -> Any:
+                value = super().result(timeout=timeout)
+                if timeout != 0:
+                    # Insertion completed before the waiter takes its timeout
+                    # mutex. Inject only observation latency, never the put.
+                    raise TimeoutError('synthetic delayed observation')
+                return value
+        queue = TaskQueue()
+        queue.bind_loop(asyncio.get_running_loop())
+        with patch('runtime.daemon.queue.Future', LateObservation):
+            self.assertTrue(await joined_thread(queue.enqueue_if_absent, 'synthetic', 'TASK-2033'))
+        self.assertEqual(queue._queue.qsize(), 1)
+        self.assertEqual(queue._queue.get_nowait(), ('synthetic', 'TASK-2033', None))
+
+
 class LockDiagnosticsTests(unittest.TestCase):
     def test_watchdog_reports_holder_and_waiter_during_hold(self) -> None:
         for context in ('raw', 'read', 'schema', 'synchronized'):

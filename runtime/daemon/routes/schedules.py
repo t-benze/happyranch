@@ -8,6 +8,8 @@ User-facing label: Todos.  Internal primitive: Schedule / SCHEDULE-NNN.
 """
 from __future__ import annotations
 
+from runtime.infrastructure.async_work import joined_thread
+
 from runtime.org_secrets.output import current_snapshot, mask_rendered
 
 from runtime.org_secrets.content import admit, admit_async, fields
@@ -769,7 +771,7 @@ async def spawn_schedule(
 
     # Enqueue + audit outside the db lock.
     for task_id in created:
-        enqueue_task(state, org.slug, task_id)
+        await joined_thread(enqueue_task, state, org.slug, task_id)
 
     # Audit: schedule_spawned + schedule_completed.
     org.db.insert_audit_log(

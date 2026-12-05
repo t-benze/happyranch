@@ -124,7 +124,7 @@ async def restore_artifact(slug: str,name: str,body: ArtifactGrantBody,org: OrgD
 
 
 @router.get('/artifacts')
-async def list_artifacts(slug: str,org: OrgDep,prefix: str = Query(''),available_only: bool = Query(False)) -> dict:
+def list_artifacts(slug: str,org: OrgDep,prefix: str = Query(''),available_only: bool = Query(False)) -> dict:
     service = artifact_service(org)
     values = {info.name:dict(name=info.name,size_bytes=info.size_bytes,modified_at=info.modified_at,
                            state='legacy_unclassified',expires_at=None) for info in service.store.list_artifacts(prefix)}

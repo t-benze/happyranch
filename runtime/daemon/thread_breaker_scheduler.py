@@ -3,14 +3,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import TYPE_CHECKING
 
 from runtime.config import THREAD_REPLY_BREAKER_COOLDOWN_SECONDS
 from runtime.daemon.thread_queue import ThreadJob
 from runtime.daemon.thread_runner import _breaker_executor_key
+from runtime.infrastructure.async_work import joined_thread
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.prompt_loader import load_agent
 
+if TYPE_CHECKING:
+    from runtime.infrastructure.database import Database
+    from runtime.orchestrator.thread_move import ThreadMoveAdmission
+
 logger = logging.getLogger(__name__)
+
+
+def _held_uncommitted(
+    db: Database, threads: ThreadMoveAdmission, agent_name: str,
+) -> bool:
+    with db._lock:
+        return threads.held_uncommitted(agent_name) is not None
 
 
 async def thread_breaker_scheduler_loop(state, *, interval_seconds: float = 5.0) -> None:
@@ -20,7 +33,7 @@ async def thread_breaker_scheduler_loop(state, *, interval_seconds: float = 5.0)
                 from runtime.infrastructure.thread_archive import publish_thread_event
 
                 async with org.db_lock:
-                    guest_events = org.db.sweep_thread_guests()
+                    guest_events = await joined_thread(org.db.sweep_thread_guests)
                 for event in guest_events:
                     await publish_thread_event(org, org.slug, **event, speaker="daemon",
                                                kind="system", preview="guest ended")
@@ -43,9 +56,10 @@ async def thread_breaker_scheduler_loop(state, *, interval_seconds: float = 5.0)
                 deliveries = await asyncio.to_thread(org.db.list_reply_delivery_states)
                 for delivery in deliveries:
                     if move is not None:
-                        with org.db._lock:
-                            if move.threads.held_uncommitted(delivery.agent_name) is not None:
-                                continue
+                        if await asyncio.to_thread(
+                            _held_uncommitted, org.db, move.threads, delivery.agent_name,
+                        ):
+                            continue
                     agent = load_agent(OrgPaths(root=org.root), delivery.agent_name)
                     if agent is None:
                         continue

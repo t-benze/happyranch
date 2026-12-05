@@ -260,12 +260,15 @@ async def _lifespan(app: FastAPI):
             # audits enqueue_unavailable and the thread loses its task-completed
             # message.
             from runtime.orchestrator.run_step import _maybe_resume_blocked_task
-            for org in state.orgs_snapshot().values():
+            from runtime.infrastructure.async_work import joined_thread
+            def resume_waiters(org):
                 for _task_id in org.db.list_tasks_blocked_on_jobs():
                     _maybe_resume_blocked_task(
                         org.orchestrator, _task_id,
                         trigger="startup_recovery", triggering_job_id=None,
                     )
+            for org in state.orgs_snapshot().values():
+                await joined_thread(resume_waiters, org)
 
         with _startup_span('startup_pause_discovery'):
             from runtime.orchestrator.task_pause import discover_pause_work
@@ -306,7 +309,7 @@ async def _lifespan(app: FastAPI):
         from runtime.daemon.dream_queue import dream_worker_loop
 
         for org in state.orgs_snapshot().values():
-            recover_running_dreams(org)
+            await asyncio.to_thread(recover_running_dreams, org)
 
         dream_worker_tasks = [
             asyncio.create_task(dream_worker_loop(state, state.settings))

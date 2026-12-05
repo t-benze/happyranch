@@ -4560,10 +4560,13 @@ must not be presented as distinct sessions. `unknown=true` always implies
 `busy=true`. There are no IDs, paths, exception strings or per-row lists.
 Status, active_runtime and optional host_sessions keep their meanings.
 
-The host snapshot is read first. The async route then performs a synchronous,
-no-await read of loop-owned task queue/native-owner sets, runner lifetimes,
-thread/dream/wake/schedule queue ownership and durable job registrations
-(including retained unfinished tails). Existing task preparation, thread
+The host snapshot is read first. The async route reads loop-owned task
+queue/native-owner sets, runner lifetimes, thread/dream/wake/schedule queue
+ownership and durable job registrations (including retained unfinished tails)
+on the loop. Protected native registries and indexed SQL reads run in a joined
+worker under the same timed Database lock. Loop-owned counts and attachment
+inventory are compared before and after native reads; drift returns unknown/BUSY.
+Existing task preparation, thread
 control and native producer/writer registries also count after an async runner
 returns; their ownership is only observed, never changed. Those owners precede
 admission and outlive attempt release/backoff. Task session bindings are read after host
@@ -6648,3 +6651,14 @@ or broken drawer; obsolete org/scope parameters are discarded. Health keeps
 its selected history window. Bilingual/accessibility, source identity and
 investigation-link requirements still apply to every link that remains
 (Product Lead THR-408 seq62).
+
+For Pause origin-gated escalation resolution and revisit, the existing coroutine
+DB gate stays on the loop while the complete origin check/mutation interval runs
+in a joined worker. Revisit performs the same content admission synchronously
+inside that worker before allocating its successor; no native origin gate spans
+an await. Cancellation retains the coroutine gate until native retirement.
+
+Thread continuation dispatch joins its complete origin/continuation transaction
+on a worker too, including token/replay, predecessor and dispatch checks. The
+retired manual job-run endpoint is a synchronous FastAPI handler: its existing
+origin refusal remains ahead of the unchanged pending/410 tombstone checks.

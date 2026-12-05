@@ -11,7 +11,7 @@ short and never span snapshot capture or filesystem publication.
 """
 from __future__ import annotations
 
-from runtime.orchestrator.producer_move import NativeWriterDisposition, native_writer
+from runtime.orchestrator.producer_move import NativeWriterDisposition, async_native_writer, native_writer
 
 import asyncio
 import hashlib
@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.orchestrator import prompt_loader
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
@@ -898,12 +899,40 @@ class WorkflowAuthorityCoordinator:
             with interval.canonical_change():
                 yield
 
-    @asynccontextmanager
-    async def supported_change_async(self, *, publisher: str) -> AsyncIterator[None]:
-        """Async-route form for a synchronous canonical mutation body."""
-        async with self.async_writer_interval(publisher=publisher) as interval:
-            with interval.canonical_change():
-                yield
+    async def supported_change_async(self, operation, *, publisher: str):
+        """Join a complete synchronous mutation, publication and compensation.
+
+        Keep reservation -> coroutine gate -> native publisher/canonical order.
+        No thread-affine lock or durable lease crosses an await in this form.
+        """
+        async with async_native_writer(self._db, publisher=publisher) as disposition:
+            async with self._async_writer_lock:
+                def change():
+                    with self._publisher_lock:
+                        interval = _SupportedWriterInterval(self, publisher=publisher,
+                            native_disposition=disposition)
+                        try:
+                            with interval.canonical_change():
+                                result = operation()
+                        except BaseException:
+                            if interval.fenced:
+                                if not self.publish_after_supported_change(
+                                    publisher=f"{publisher}:compensation",
+                                    fence_journal_id=interval.fence_journal_id,
+                                    publisher_invocation=interval.publisher_invocation,
+                                ):
+                                    disposition.uncertain = True
+                            raise
+                        else:
+                            if interval.fenced:
+                                if not self.publish_after_supported_change(
+                                    publisher=publisher,
+                                    fence_journal_id=interval.fence_journal_id,
+                                    publisher_invocation=interval.publisher_invocation,
+                                ):
+                                    disposition.uncertain = True
+                        return result
+                return await joined_thread(change)
 
     def ensure_authority_selector(
         self,

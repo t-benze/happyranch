@@ -2853,6 +2853,9 @@ class TasksMixin:
 
         Queue insertion is not a claim and is not crash-atomic with SQLite.
         Startup may enqueue PENDING again after either side of this boundary.
+        A queue publication timeout must definitively refuse its pending put;
+        it leaves this committed PENDING feedback intact for rediscovery. Keep
+        the writer reservation until the synchronous insertion/refusal returns.
         """
         try:
             self._conn.execute("BEGIN IMMEDIATE")

@@ -386,9 +386,9 @@ def _signal_registered_job(r, reason, sig=signal.SIGTERM):
     return True
 
 
-def _release_registration(r):
+def _release_registration(r, *, current_task=None):
     from runtime.orchestrator.team_move import DeferredTeamMove
-    _validate_registration(r, running_task=True)
+    _validate_registration(r, running_task=True, current_task=current_task)
     if r.tail_failed or any(not pump.done() for pump in r.output_tasks):
         raise DeferredTeamMove('job_output_tail_unfinished')
     r.released = True
@@ -407,12 +407,11 @@ _HEAD_CAP_BYTES = 65536  # spec §3.1, §6.2
 # ---------------------------------------------------------------------------
 # ``fire_resume_check_for_job`` is called from ``_run_and_persist`` (and from
 # ``reject_job_from_notification``) after the terminal status has been
-# committed to the DB.  Both call sites run on the daemon's main asyncio event
-# loop, so the call is direct (no ``run_coroutine_threadsafe`` needed).
+# committed to the DB. Async callers join native discovery/publication work;
+# TaskQueue owns the bounded raw loop handoff. No DB lock covers that wait.
 #
-# The module-level ``attach_jobs_resume_main_loop`` wiring function is kept
-# symmetric with ``Orchestrator.attach_thread_queue`` — a future caller that
-# runs on a worker thread would use ``_RESUME_MAIN_LOOP`` to bridge across.
+# The module-level ``attach_jobs_resume_main_loop`` wiring function retains the
+# current-attachment resolver used by native registration and waiter checks.
 # The resolver also checks that job registrations still own the actual current
 # DB attachment. It grants no ownership from matching slugs or rows.
 # ---------------------------------------------------------------------------
@@ -444,9 +443,8 @@ def fire_resume_check_for_job(org: "object", job_id: str) -> None:
     Calls ``_maybe_resume_blocked_task`` for every BLOCKED_ON_JOB task whose
     ``blocked_on_job_ids`` list contains *job_id*.
 
-    Called synchronously from ``_run_and_persist`` and
-    ``reject_job_from_notification`` after the terminal DB commit, both of
-    which run on the daemon's main asyncio event loop.
+    Called by joined native work from ``_run_and_persist`` and
+    ``reject_job_from_notification`` after the terminal DB commit.
 
     Safe to call even when no orchestrator is attached (e.g., in tests that
     don't wire a full daemon); silently no-ops in that case.
@@ -904,7 +902,8 @@ async def run_job(
         # Capture the exact Process before any further fallible native accounting.
         registration.process = proc
         registration.original_group_session = (proc.pid, proc.pid)
-        _validate_registration(registration, running_task=True)
+        await admission_work(_validate_registration, registration,
+            running_task=True, current_task=current_task)
         _INFLIGHT[registration.key] = registration
     if max_runtime_seconds is None:
         # Keep the direct/unbounded launch; only add read-only identity evidence.
@@ -1081,7 +1080,8 @@ async def run_job(
     stderr_head_str = b"".join(stderr_head).decode("utf-8", errors="replace") + head_marker_stderr.decode()
 
     if registration is not None:
-        _validate_registration(registration, running_task=True)
+        await admission_work(_validate_registration, registration,
+            running_task=True, current_task=current_task)
         cause = registration.cause
         if cause is not None:
             if (cause.registration is not registration or cause.process is not proc

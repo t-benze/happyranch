@@ -11,11 +11,13 @@ import hashlib
 import json
 import sqlite3
 import time
+import sys
 from datetime import datetime, timezone
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.producer_admission import ProducerAdmissionStore, ProducerLifecycle, native_owner_uncommitted, NativeWriterLifecycle, NativeWriterStore
 from runtime.infrastructure.thread_admission import ThreadAttempt
 from runtime.infrastructure.team_move_store import MoveRequest, _decode
@@ -145,6 +147,35 @@ def native_writer(db, *, publisher, agents=(), teams=(), durable=True, settlemen
             else:
                 admission.writers.pop(key, None)
                 admission.writer_epoch += 1
+
+
+@asynccontextmanager
+async def async_native_writer(db, **kwargs):
+    """Join reservation entry/exit; native_writer holds no lock across yield.
+
+    A canceled enter still owns its completed reservation, so remember entry
+    in the worker before exposing the result to the coroutine. Its original
+    exception/uncertainty semantics and writer ordering remain unchanged.
+    """
+    reservation = native_writer(db, **kwargs)
+    entered = False
+    error = (None, None, None)
+
+    def enter():
+        nonlocal entered
+        disposition = reservation.__enter__()
+        entered = True
+        return disposition
+
+    try:
+        disposition = await joined_thread(enter)
+        yield disposition
+    except BaseException:
+        error = sys.exc_info()
+        raise
+    finally:
+        if entered:
+            await joined_thread(reservation.__exit__, *error)
 
 
 class ProducerPreparation:
@@ -680,18 +711,18 @@ def native_claim(db, agent_id):
 
 
 async def redeliver_native_jobs(org):
-    import asyncio
-    from runtime.daemon.jobs_runner import register_runner_task
+    from runtime.daemon.jobs_runner import start_registered_job
+    from runtime.infrastructure.async_work import joined_thread
     admission = owner_for(org.db)
     if admission is None:
         return
     for job_id, retained in tuple(admission.deferred_jobs.items()):
         try:
-            owner = admission.reserve('job', job_id)
+            owner = await joined_thread(admission.reserve, 'job', job_id)
         except DeferredTeamMove:
             continue
         if owner is not None:
-            register_runner_task(job_id, asyncio.create_task(retained.callback(owner)),
+            await start_registered_job(job_id, retained.callback,
                 db=org.db, org_slug=org.slug, move_owner=owner)
             if admission.deferred_jobs.get(job_id) is retained:
                 del admission.deferred_jobs[job_id]
