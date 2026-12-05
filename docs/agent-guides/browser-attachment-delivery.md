@@ -111,12 +111,16 @@ imports only `attachmentTransport.ts`.
 - **Download.** `startDownload()` runs in the click. The handle is kept in a page-level store
   keyed by org, thread and attachment, outside the viewer, so closing or reopening the viewer
   keeps and shows it. Closing the viewer or moving between pages of the same org keeps it.
-- **Leaving the org.** `useAttachmentOrgOwner()` (exported by the viewer) is mounted by the
-  org-scoped route layout (`OrgLayout` in `web/src/routes.tsx`), which stays mounted across every
-  page of an org. When the route org changes it calls `retireAll()`, so the previous org's
-  Downloads (also one still preparing, which then never registers or navigates) and media
-  addresses stop even when no viewer or Threads page is mounted. A viewer opened under the old org
-  never starts a new Download.
+- **Leaving the org.** `useAttachmentOrgOwner(routeOrg)` (exported by the viewer) is mounted by
+  the app shell (`AppShell` in `web/src/routes.tsx`), which stays mounted across every org page and
+  the org-less routes (`/`, `/onboarding`, `/settings`, not found); `routeOrg` is the URL's
+  `/orgs/:slug` match, else `null`. When it changes away from an org, to another org or to an
+  org-less route (including in-app Back), it calls `retireAll()`, so that org's Downloads (also
+  one still preparing, which then never registers or navigates) and media addresses stop even when
+  no viewer or Threads page is mounted. Re-entering the same org later resumes nothing. The shell
+  itself unmounting retires too. Closing the viewer, same-org page changes and an `OrgLayout`
+  re-render or remount for the same org do not. A viewer opened under an org that is not the
+  active one never starts a new Download.
 - **Refusals.** A streamed Download or a registered media read refused with `unauthorized`,
   `access_denied` or `not_found`, in the access generation it was launched in, ends that
   generation like a Phase 1 refusal: the pending preview is aborted and its late body dropped,

@@ -94,7 +94,6 @@ import {
   type AttachmentSource,
   type DownloadSnapshot,
 } from '@/lib/attachmentTransport';
-import { useOrgSlugOptional } from '@/lib/orgSlug';
 import { formatAttachmentSizeFor, formatCountFor, type MessageKey } from '@/lib/i18n';
 import { useTranslation } from '@/hooks/i18n';
 import type { AttachmentPdfLabels, PdfFailure } from './AttachmentPdfView';
@@ -342,7 +341,7 @@ function transferKeyOf(slug: string, threadId: string, attachment: ThreadAttachm
  * Page-level Download custody: the latest streamed Download per attachment.
  * It lives outside the viewer so closing (and reopening) the viewer neither
  * cancels nor forgets a Download; leaving the org retires them all. The org
- * observer is {@link useAttachmentOrgOwner}, mounted by the org route layout.
+ * observer is {@link useAttachmentOrgOwner}, mounted by the app shell.
  */
 const transfers = new Map<string, AttachmentDownload>();
 const transferListeners = new Set<() => void>();
@@ -358,9 +357,13 @@ function setTransfer(key: string, download: AttachmentDownload): void {
   for (const listener of transferListeners) listener();
 }
 
-/** The org was left: stop every Download and media address of this page. */
+/**
+ * The active org is now `org` (`null`: no org route is shown). Leaving an org,
+ * for another org or for an org-less route, stops every Download (also one
+ * still preparing) and media address of this page.
+ */
 function retireTransfersFor(org: string | null): void {
-  if (org === null || org === transferOrg) return;
+  if (org === transferOrg) return;
   const left = transferOrg !== null;
   transferOrg = org;
   if (!left) return;
@@ -371,16 +374,22 @@ function retireTransfersFor(org: string | null): void {
 
 /**
  * The org-departure owner for large-file transfers (P9). Mounted once by the
- * org-scoped route layout (`OrgLayout` in `routes.tsx`), which stays mounted
- * across every page of an org and sees `/orgs/A/...` -> `/orgs/B/...` even
- * when no viewer or Threads page is mounted. Leaving the org retires every
- * Download (also one still preparing) and media address of this page.
- * Closing the viewer or moving between pages of the same org changes nothing.
+ * app shell (`AppShell` in `routes.tsx`), which stays mounted across every
+ * org page AND the org-less routes (`/`, `/onboarding`, `/settings`, not
+ * found); `routeOrg` is the `/orgs/:slug` match of the current URL, else
+ * `null`. Any change away from an org (`/orgs/A` -> `/orgs/B`, or -> an
+ * org-less route) retires that org's Downloads and media; re-entering the
+ * same org later starts clean. Closing the viewer, moving between pages of
+ * the same org, and an `OrgLayout` re-render or remount for the same org
+ * change nothing, because this owner sits above `OrgLayout` and only reacts
+ * to the URL's org. The owner itself unmounting (the shell going away) is a
+ * departure too; React StrictMode's dev double-mount of the shell happens
+ * before any Download can exist, and the re-run sets the org again.
  */
-export function useAttachmentOrgOwner(): void {
-  const routeOrg = useOrgSlugOptional();
-  // Layout effect: retire before the new org's page effects issue requests.
+export function useAttachmentOrgOwner(routeOrg: string | null): void {
+  // Layout effect: retire before the new route's page effects issue requests.
   useLayoutEffect(() => retireTransfersFor(routeOrg), [routeOrg]);
+  useLayoutEffect(() => () => retireTransfersFor(null), []);
 }
 
 /** A refusal reported by the transport, as the existing access states. */
@@ -1085,8 +1094,8 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
       // Large file: hand over from this click. The handle is page-owned, so
       // closing the viewer keeps the Download going.
       if (transferActive) return;
-      // The org this viewer was opened under has been left: never start for it.
-      if (transferOrg !== null && transferOrg !== slug) return;
+      // The org this viewer was opened under is not the active one: never start for it.
+      if (transferOrg !== slug) return;
       const gen = generation.current;
       const known = identity.current;
       const handle = attachmentTransport().startDownload(source, {
