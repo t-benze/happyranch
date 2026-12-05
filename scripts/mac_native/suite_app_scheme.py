@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator
 
+from scripts.mac_native import attachment_media_probe, attachment_volume_probe
 from scripts.mac_native.app_scheme_diagnostics import archive_stream, sample_stalled_processes, write_diagnostics
 from scripts.mac_native.app_scheme_test_evidence import TEST_OUTPUT_CAP, archive_events, assess_native, source_inventory, terminal_results
 from scripts.mac_native.suite_supervisor import CommandTimeout, ROOT, _build_environment, _command, _prepare_keychain
@@ -666,7 +667,7 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
     if not tmp.is_absolute() or not tmp.is_dir() or tmp == Path('/tmp') or tmp.is_relative_to('/tmp'):
         raise RuntimeError('requires existing private non-/tmp TMPDIR')
     deadline = time.monotonic() + 2100
-    with tempfile.TemporaryDirectory(prefix='app-scheme-', dir=tmp) as folder:
+    with attachment_volume_probe.scratch(tmp) as folder:
         scratch = Path(folder).resolve()
         env = _build_environment(scratch)
 
@@ -704,6 +705,7 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
                 row.update(exit_code=code, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
                            elapsed_seconds=time.monotonic() - started,
                            head=raw[:2048].decode(errors='replace'), tail=raw[-2048:].decode(errors='replace'),
+                           compiler_errors=archive_stream(b'\n'.join(line for line in raw.splitlines() if b'error:' in line)),
                            error_context=_error_context(raw), test_results=terminal_results(raw.decode(errors='replace')),
                            loader_diagnostics=_loader_diagnostics(raw))
             if code and not allow_failure:
@@ -737,7 +739,28 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
         swift = ['/usr/bin/xcrun', 'swift', 'test', '--package-path', str(ROOT / 'app/mac'),
                  '--scratch-path', str(scratch / 'build'), '--cache-path', str(scratch / 'swiftpm-cache'),
                  '--config-path', str(scratch / 'swiftpm-config'), '--security-path', str(scratch / 'swiftpm-security'),
-                 '-c', 'release', '-j', '2', '-Xswiftc', '-gnone']
+                 '-c', 'release', '-j', '2', '-Xswiftc', '-gnone',
+                 '-Xswiftc', '-DATTACHMENT_MEDIA_QUALIFICATION']
+        # FIRST qualification case. Build product independently of test
+        # compilation, then preserve media evidence before either test library.
+        media_receipt = artifact_dir / 'attachment-media-receipt.json'
+        section['attachment_media'] = {'status': 'NOT RUN', 'receipt': str(media_receipt)}
+        media_receipt.write_text(json.dumps(section['attachment_media']) + '\n')
+        try:
+            media_build = list(swift); media_build[2] = 'build'
+            command('media_product_build', media_build, seconds=360)
+            media_binary = Path(command('media_bin_path', media_build + ['--show-bin-path']).decode().strip()) / 'HappyRanchApp'
+            if not media_binary.is_file() or not media_binary.resolve().is_relative_to(scratch):
+                raise RuntimeError('media product binary not in scratch')
+            section['attachment_media'] = attachment_media_probe.run(media_binary, env, scratch, artifact_dir, deadline)
+        except (OSError, ValueError, TimeoutError, RuntimeError, subprocess.TimeoutExpired) as error:
+            if media_receipt.is_file() and media_receipt.stat().st_size <= 1024 * 1024:
+                section['attachment_media'] = json.loads(media_receipt.read_text())
+            section['attachment_media'].update(status='INCONCLUSIVE', error=type(error).__name__)
+            section['attachment_media']['qualification'] = dict(status='INCONCLUSIVE', decision='undecided',
+                missing_facts=['successful media build/execution and complete receipt capture'])
+            media_receipt.write_text(json.dumps(section['attachment_media']) + '\n')
+        # A media/build failure never suppresses the full native workload.
         inventory = source_inventory(ROOT / 'app/mac/Tests')
         section['native_tests'] = {'status': 'FAIL', 'capture': 'incomplete', 'inventory': inventory}
         swift_events = scratch / 'swift-testing.jsonl'
@@ -745,6 +768,19 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
         def keychain_row(name: str, status: str, expected: Any, actual: Any) -> None:
             section['keychain_fixture'].append(dict(name=name, status=status, expected=expected, actual=actual))
         with ExitStack() as cleanup:
+            section['attachment_volumes'] = {'disk_full': {}, 'unsupported': {}}
+            for key, name, filesystem, size, variable in (
+                ('disk_full', 'attachment-full-volume', 'APFS', '128m', 'HAPPYRANCH_ATTACHMENT_FULL_VOLUME'),
+                ('unsupported', 'attachment-unsupported-volume', 'FAT32', '64m', 'HAPPYRANCH_ATTACHMENT_UNSUPPORTED_VOLUME'),
+            ):
+                try:
+                    mounted = cleanup.enter_context(attachment_volume_probe.volume(
+                        scratch, name, filesystem, size, section['attachment_volumes'][key]))
+                    env[variable] = str(mounted)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    section['attachment_volumes'][key]['error'] = type(error).__name__
+                    section['attachment_volumes']['error'] = 'fixture setup failed'
+                    # Try the other image independently, then both test libraries.
             _prepare_keychain(cleanup, env, scratch, deadline, keychain_row, section['keychain_fixture'])
             captures = {}
             native = section['native_tests']
@@ -756,42 +792,73 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
             outputs, codes = [], []
             events = b''
             archive_errors = []
+            save_suite = 'HappyRanchAppTests.AttachmentSaveBridgeTests'
+            has_saves = any(key.startswith(save_suite + '/') for key in inventory['xctest'])
             for library, options in (
                 ('xctest', ['--enable-xctest', '--disable-swift-testing']),
                 ('swift_testing', ['--disable-xctest', '--enable-swift-testing',
                                    '--event-stream-output-path', str(swift_events), '--event-stream-version', '0']),
             ):
-                capture = captures[library]
-                capture['status'] = 'running'
-                raw = b''
-                try:
-                    # Each library gets 570s plus at most 30s of diagnostics.
-                    # Failure/timeout in XCTest cannot suppress Swift Testing.
-                    raw = command('product_' + library, swift + [
-                        '--enable-testable-imports', '--no-parallel', *options],
-                        seconds=570, allow_failure=True, capture=capture)
-                except CommandTimeout as error:
-                    raw = error.output
-                except (TimeoutError, RuntimeError, subprocess.TimeoutExpired):
-                    pass  # Command metadata retains the failure, never PASS.
-                finally:
-                    row = section['commands'][-1]
-                    codes.append(row['exit_code'])
-                    outputs.append(raw)
-                    capture.update(status='captured', command=row)
-                    if library == 'swift_testing':
-                        if swift_events.is_file() and swift_events.stat().st_size <= TEST_OUTPUT_CAP:
-                            events = swift_events.read_bytes()
-                        capture['events'] = archive_stream(events)
+                # Quit fixtures permanently close process-wide Save workers.
+                # Two complementary selections execute every XCTest exactly
+                # once, with the Save suite in its own fresh app lifetime.
+                selections = [('all', [])]
+                if library == 'xctest' and has_saves:
+                    selections = [('saves', ['--filter', save_suite]), ('remaining', ['--skip', save_suite])]
+                library_deadline = time.monotonic() + 570
+                invocations, exits = [], []
+                for selection, filters in selections:
+                    capture = dict(library=library, selection=selection, status='running')
+                    invocations.append(capture)
+                    captures[library].update(status='running', invocations=invocations)
+                    # Persist the next attempt before launching; a killed first
+                    # partition must not conceal the unfinished second one.
                     try:
-                        native['diagnostic_artifacts'][library] = write_diagnostics(artifact_dir, library, capture)
+                        native['diagnostic_artifacts'][library] = write_diagnostics(artifact_dir, library, captures[library])
                     except (OSError, ValueError) as error:
                         archive_errors.append(library + ' archive: ' + type(error).__name__)
+                    raw = b''
+                    name = 'product_' + library + ('_saves' if selection == 'saves' else '')
+                    try:
+                        # Both XCTest partitions share the existing 570s budget.
+                        # Failure/timeout never suppresses the other selection
+                        # or the independent Swift Testing library.
+                        raw = command(name, swift + [
+                            '--enable-testable-imports', '--no-parallel', *options, *filters],
+                            seconds=570 if selection == 'all' else max(0, library_deadline - time.monotonic()),
+                            allow_failure=True, capture=capture)
+                    except CommandTimeout as error:
+                        raw = error.output
+                    except (TimeoutError, RuntimeError, subprocess.TimeoutExpired):
+                        pass  # Command metadata retains the failure, never PASS.
+                    finally:
+                        row = section['commands'][-1]
+                        exits.append(row['exit_code'])
+                        outputs.append(raw)
+                        capture.update(status='captured', command=row)
+                        # Retain legacy latest-command fields as well as every
+                        # partition's independent complete stream archive.
+                        captures[library].update(capture, invocations=invocations)
+                        if library == 'swift_testing':
+                            if swift_events.is_file() and swift_events.stat().st_size <= TEST_OUTPUT_CAP:
+                                events = swift_events.read_bytes()
+                            captures[library]['events'] = archive_stream(events)
+                        try:
+                            native['diagnostic_artifacts'][library] = write_diagnostics(artifact_dir, library, captures[library])
+                        except (OSError, ValueError) as error:
+                            archive_errors.append(library + ' archive: ' + type(error).__name__)
+                library_code = None if None in exits else next((code for code in exits if code), 0)
+                codes.append(library_code)
+                captures[library]['library_exit_code'] = library_code
+                try:
+                    native['diagnostic_artifacts'][library] = write_diagnostics(artifact_dir, library, captures[library])
+                except (OSError, ValueError) as error:
+                    archive_errors.append(library + ' archive: ' + type(error).__name__)
             code = None if None in codes else next((code for code in codes if code), 0)
             native.update(assess_native(b'\n'.join(outputs), events, inventory, code), capture='assessed',
                 event_bytes=len(events), event_sha256=hashlib.sha256(events).hexdigest(), library_exits=codes)
             native['errors'].extend(archive_errors)
-            if any(row.get('command_error') for row in section['commands'] if row['name'] in ('product_xctest', 'product_swift_testing')):
+            if any(row.get('command_error') for row in section['commands'] if row['name'] in ('product_xctest', 'product_xctest_saves', 'product_swift_testing')):
                 native['errors'].append('native library command failed or timed out')
             native['unfinished_cases'] = [row for row in native['cases']
                 if row['status'] == 'INCOMPLETE' or (row.get('starts') and not row.get('ends') and not row.get('outcomes'))]
@@ -855,5 +922,7 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
             raise RuntimeError('live-switch qualification failed; retain separate capture evidence')
         if section['qualification']['status'] != 'PASS':
             raise RuntimeError('app-scheme qualification failed; retain partial event evidence')
+        if 'error' in section['attachment_volumes']:
+            raise RuntimeError('attachment volume fixture failed; retain cleanup receipt')
         if section['native_tests']['status'] != 'PASS':
             raise RuntimeError('full native test workload failed or evidence incomplete')
