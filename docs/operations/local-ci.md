@@ -1438,6 +1438,9 @@ its operational reader. The separate `workflow_task_results` metadata scan is
 also observed by its exact table and connection. `--sequential-freshness` selects
 the retained freshness, cumulative-counter, refusal and transaction-custody table
 plus these load cases, without the separate fault/corruption matrices.
+After external ownership/schema repair, its complete-outcome comparison uses
+the explicit startup reader, including the retained ledger, while still requiring
+changed data_version, unchanged total_changes and fresh validation without a hit.
 For short focused runs, `--retained-corruption-phase=first`, `=local`, `=external`
 and `=uncommitted` partition the same retained corruption table into its four
 original phases; running all four covers the unchanged full table.
@@ -1462,6 +1465,12 @@ and pinned-snapshot races, native writer fencing and borrowed/changed-target
 deadline expiry. It compares actual complete-reader
 outcomes, forbids uncertified hits and preserves caller transactions. Named
 assertion failures accumulate and fail the selection; no failed case is skipped.
+Complete-outcome equality includes the retained inventory ledger: metadata
+denial, restored/changed native configuration, autocommit True and additional
+attachment reads compare the explicit startup mode introduced by #2028. Valid
+borrowed writer-fence/pinned-snapshot hits compare their primed startup inventory;
+autocommit False keeps the ordinary caller-transaction fallback. Runtime readers
+remain cumulative; no ledger field is excluded from equality.
 The full selection and `--sequential-reuse` include these tables. They do not
 replace nonempty family-corruption coverage. `--sequential-sql-exhaustion` selects
 twelve cases from the same fault keeper: each original A/B/C2M and L32M native
