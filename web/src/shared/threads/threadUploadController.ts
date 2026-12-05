@@ -232,7 +232,9 @@ export class ThreadUploadController {
   canSend(): boolean {
     const { rows, send } = this.state;
     if (send === 'sending' || send === 'unknown' || send === 'checking') return false;
-    return rows.every((r) => r.state === 'ready' || r.state === 'refused' || r.state === 'cancelled');
+    // Failed/cancelled/refused rows are simply not committed; preparing and
+    // unresolved rows block (U05/U15/U16).
+    return rows.every((r) => r.state === 'ready' || r.state === 'refused' || r.state === 'cancelled' || r.state === 'failed');
   }
 
   /** Attachment add/remove is frozen while a send is in flight or unresolved. */
@@ -330,12 +332,12 @@ export class ThreadUploadController {
 
     let phase: 'begin' | 'transfer' = 'begin';
     try {
-      await beginThreadFile(slug, operationId, {
+      await this.withBusyRetry(() => beginThreadFile(slug, operationId, {
         destination: row.destination,
         display_name: row.name,
         content_type: row.file.type || null,
         size_bytes: size,
-      }, undefined, abort.signal);
+      }, undefined, abort.signal));
       phase = 'transfer';
       // Pass 1: check, hashing incrementally.
       const hasher = new Sha256();
@@ -348,7 +350,8 @@ export class ThreadUploadController {
         progress(await this.withBusyRetry(() => checkThreadFileChunk(slug, operationId, index, chunk, undefined, abort.signal)), 1);
       }
       if (!alive()) return;
-      progress(await checkedThreadFile(slug, operationId, { byte_count: total, sha256: hasher.hex() }, undefined, abort.signal), 2);
+      const sha256 = hasher.hex();
+      progress(await this.withBusyRetry(() => checkedThreadFile(slug, operationId, { byte_count: total, sha256 }, undefined, abort.signal)), 2);
       // Pass 2: store.
       index = 0;
       for (let off = 0; off < total; off += THREAD_FILE_CHUNK_BYTES, index++) {
@@ -359,7 +362,7 @@ export class ThreadUploadController {
       if (!alive()) return;
       // U05: whole-file finalize — indeterminate Checking, never "ready" yet.
       this.patchRow(rowId, operationId, { state: 'checking', pass: null });
-      const final = await finalizeThreadFile(slug, operationId, undefined, abort.signal);
+      const final = await this.withBusyRetry(() => finalizeThreadFile(slug, operationId, undefined, abort.signal));
       await this.applyStatus(rowId, operationId, final);
     } catch (error) {
       if (abort.signal.aborted) return; // Cancel/dispose owns the outcome.
@@ -385,7 +388,10 @@ export class ThreadUploadController {
     }
   }
 
-  /** `upload_busy` 429 is a positive non-admission: safe to resend after 1 s. */
+  /**
+   * `upload_busy` 429 is a positive non-admission (refused before the body was
+   * read), so the identical request is safe to resend after 1 s.
+   */
   private async withBusyRetry(call: () => Promise<ThreadFileStatus>): Promise<ThreadFileStatus> {
     for (let attempt = 0; ; attempt++) {
       try {

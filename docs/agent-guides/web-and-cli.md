@@ -258,6 +258,74 @@ requires review. See [local lifecycle semantics](../operations/linux-release-han
 Streaming large thread attachments to media elements and Downloads on the loopback origin:
 [browser attachment delivery](browser-attachment-delivery.md).
 
+## Composer upload queue (THR-413 P8)
+
+The reply composer and the New thread dialog use the P4 upload protocol and the
+P5 `file_commit` send **only** when `GET /thread-file-capabilities` reports
+`large_uploads_enabled` and `capacity_configured` both true. While that answer is
+loading, false, refused or the route is absent (older server), both composers keep
+the previous small-file flow (local chips, artifact upload at Send) unchanged. No
+server default changes; the switch stays off unless an org's file config enables it.
+
+Owners: `web/src/lib/api/threadFiles.ts` (route wrappers over the generated
+`threadFiles.generated.ts`; founder Control proof in `X-HappyRanch-File-Proof`, sent
+once, never a query parameter), `web/src/lib/sha256.ts` (incremental SHA-256 for the
+EndCheck), `web/src/shared/threads/threadUploadController.ts` (queue and send
+custody per composer instance) and `web/src/shared/threads/ThreadUploadQueue.tsx`
+(rows, capability gate hook). `request()` gained a `rawBody` option for
+`application/octet-stream` chunks.
+
+Behaviour:
+
+- One transfer at a time per composer. A row is uploaded when selected: Begin,
+  check pass (hashing), `checked`, store pass, `finalize`. Progress is
+  server-confirmed `check_bytes + store_bytes` over 2 × size, labelled Pass 1/2;
+  finalize shows indeterminate *Checking file*. Only a `ready` Status enables Send.
+- `upload_busy` 429 is resent after 1 s (positive non-admission). Any other lost or
+  ambiguous response marks the row *unknown*; only **Check status** (POST status on
+  the original operation ID) is offered. Retry first confirms the original is
+  terminal (status, then cancel if still live) and then starts a new operation UUID
+  at byte 0. Quota (U10), secret refusal (U12r), over-maximum (U08) and
+  large-uploads-disabled rows offer Remove only.
+- Files over 1,000,000,000 bytes are listed under *Not added* with their exact size
+  and never begin. A selection that would exceed five refs in total is refused as
+  a whole; existing rows stay.
+- Send freezes one snapshot with one `send_id` (Send, Enter, attach and text edits
+  disabled). A definite 4xx keeps the draft and Ready rows; the next Send uses a
+  new `send_id` with the same operation IDs (no re-upload). A lost response shows
+  *Check message status* on the original `send_id`; `committed` clears only that
+  snapshot in the same instance; `not_started` allows Send again reusing the
+  **same** `send_id`, so a delayed original cannot create a second message.
+- New thread binds each row to the recipients resolved when it was selected.
+  Recipients are locked while files are preparing or unresolved. If the resolved
+  audience differs at Send, Ready rows are released (cancel) and the user is asked
+  to choose the files again; uncertain uploads are never transplanted.
+- Closing the dialog or leaving the thread disposes the instance: the transfer is
+  aborted, live unsent operations are cancelled best-effort, and late results are
+  ignored, so they cannot clear a reopened or new draft.
+- Connector 502 `attachment_response_too_large` and 503 `attachment_reads_busy`
+  on read/Download already map to localized viewer copy (P7/P9,
+  `lib/attachmentPreview.ts`); P8 adds no other read surface.
+
+Frontend acceptance mapping (states from the spec's *Web state mapping*):
+
+| State | Where | Evidence (TASK-20739 output) |
+| --- | --- | --- |
+| U01 limit helper | `ThreadUploadQueue` (no rows) | `U01-empty-reply-composer.png` |
+| U02 queued, U03 two-pass progress | controller `transfer`, `rowProgress` | `U02-U03-uploading-and-queued.png`, `U03-pass2-progress.png` |
+| U04 unmeasurable | `rowView` indeterminate when size is null | N/A in browsers: `File.size` is always known |
+| U05 checking, U06 ready | finalize → `applyStatus` | `U05-checking.png`, `U06-ready.png`, `U06-ready-390.png` |
+| U07/U14 retry at byte 0, new UUID | `retry` | `U07-U14-retry-ready.png` + DB readback |
+| U08 over maximum, U09 sixth file | `addFiles` | `U08-over-1gb-not-added.png`, `U09-sixth-refused-five-kept.png` |
+| U10 quota 413 (7 fields) | `capacityErrorOf` | `U10-quota-refused.png` (real 413) |
+| U11 disk, U12t unavailable, U12r secret | `failureKindOf` | proxy-injected refusals: `U11-*.png`, `U12t-*.png`, `U12r-*.png` |
+| U13 cancelling, U15 cancel uncertain | `cancel`, `checkStatus` | `U13-cancelling.png`, `U15-cancel-unknown.png` |
+| U16 upload unknown | lost finalize response | `U16-upload-unknown.png`, `U16-check-status-ready.png` |
+| U17 sending, U20 sent | `beginSend`, `sendSettled` | `U17-sending.png`, `U20-sent.png` (1 request, 1 message) |
+| U18 send failed, retry without re-upload | `sendSettled` 4xx | `U18-send-failed.png` (0 store chunks on retry) |
+| U19 send unknown | `checkSendStatus` | `U19-send-unknown.png`, `U19-check-status-committed.png` |
+| Capability off | `useLargeUploadsEnabled` | `cap-off-small-file-chip.png`, `cap-off-after-send.png` |
+
 ## Native recovery states and compatibility page (THR-387 S1b-A)
 
 In the desktop app the native shell answers API/stream requests it does not

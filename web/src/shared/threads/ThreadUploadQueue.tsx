@@ -167,8 +167,12 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
                 : `${fmt.format(row.sizeBytes)} B`}
             </div>
           )}
-          <div className={cn('text-caption mt-0.5', TONE_TEXT[view.tone])} role="status">
-            {row.busy ? t('threads.uploadQueue.state.checkingOriginal') : status}
+          {/* Size and tone on separate elements: tailwind-merge treats
+              text-caption and text-<colour> as one group. */}
+          <div className="text-caption mt-0.5" role="status">
+            <span className={TONE_TEXT[view.tone]}>
+              {row.busy ? t('threads.uploadQueue.state.checkingOriginal') : status}
+            </span>
           </div>
           {row.state === 'uploading' && row.pass !== null && row.sizeBytes !== null && (
             <div className="text-caption text-text-secondary">
@@ -292,7 +296,7 @@ function SendStatus({ controller, state, preparing, allReady }: {
   if (!key) return null;
   return (
     <div className="flex flex-wrap items-center gap-2" data-testid="upload-send-status" data-send={state.send}>
-      <span className={cn('text-caption', TONE_TEXT[tone])} role="status">{t(key)}</span>
+      <span className="text-caption" role="status"><span className={TONE_TEXT[tone]}>{t(key)}</span></span>
       {state.send === 'unknown' && (
         <Button size="sm" variant="outline" onClick={() => void controller.checkSendStatus()}>
           {t('threads.uploadQueue.action.checkSendStatus')}
