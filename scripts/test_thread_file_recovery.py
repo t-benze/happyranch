@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
+import itertools
 import json
 import os
 import resource
 import select
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -52,6 +54,9 @@ WINDOWS = {
     "cancelling": ("cancelling", "cancelled"), "unlink": ("cancelling", "cancelled"),
     "terminal": ("cancelled", "cancelled"), "bound": ("bound", "bound"),
 }
+TERMINAL_PHASES = ("begin", "manifest", "mkdir", "create", "partial", "stored", "finalizing", "rename", "ready")
+TERMINAL_INTENTS = {"cancel": ("cancelled", None), "failure": ("failed", "source_changed"),
+                    "expiry": ("expired", "operation_expired")}
 
 
 def config() -> UploadConfiguration:
@@ -88,7 +93,31 @@ def refresh(service: ThreadFileUploads) -> None:
 
 def upload(service: ThreadFileUploads, size: int, window: str = "", operation_id: str = OP) -> str:
     def stop(at: str) -> None:
-        if at == window:
+        intent, _, phase = window.partition(":")
+        if phase == at and intent in TERMINAL_INTENTS:
+            op = service._ops[operation_id]
+            # Simulate the real overlap: a worker keeps custody while the
+            # terminal intent commits. At between-call windows take that same
+            # lock so admission cannot finish cleanup before the parent kill.
+            acquired = op.lock.acquire(blocking=False)
+            try:
+                if intent == "cancel":
+                    service.cancel(operation_id, OWNER, lambda: True)
+                elif intent == "failure":
+                    service._fail(op, "source_changed")
+                else:
+                    service.clock = lambda: service._row(operation_id)["expires_at"] + 1
+                    service.expire_due()
+                row = service._row(operation_id)
+                assert row["state"] == "cancelling" and row["cancel_requested"] == 1, row
+                assert row["writer_id"] == "cleanup:" + TERMINAL_INTENTS[intent][0], row
+                print("KILL_WINDOW:" + window, flush=True)
+                while True:
+                    signal.pause()
+            finally:
+                if acquired:
+                    op.lock.release()
+        elif at == window:
             print("KILL_WINDOW:" + at, flush=True)
             while True:
                 signal.pause()
@@ -112,6 +141,7 @@ def upload(service: ThreadFileUploads, size: int, window: str = "", operation_id
         before(StagingFile, "digest", "finalizing")
         before(StagingFile, "rename", "rename", after=True)
         before(StagingFile, "unlink", "unlink", after=True)
+        before(StagingFile, "remove_empty_directory", "directory", after=True)
         before(ThreadFileUploads, "_cleanup", "cancelling")
         original_mkdir, original_open, original_write = os.mkdir, os.open, os.write
         def mkdir(name: Any, *args: Any, **kwargs: Any) -> Any:
@@ -126,7 +156,7 @@ def upload(service: ThreadFileUploads, size: int, window: str = "", operation_id
             return fd
         def write(fd: int, data: Any) -> int:
             op = service._ops.get(operation_id)
-            if window == "mid_write" and op and op.staging and op.staging.fd == fd:
+            if window.rsplit(":", 1)[-1] == "mid_write" and op and op.staging and op.staging.fd == fd:
                 original_write(fd, data[:max(1, len(data) // 2)])
                 stop("mid_write")
             return original_write(fd, data)
@@ -149,6 +179,8 @@ def upload(service: ThreadFileUploads, size: int, window: str = "", operation_id
             data = block[:min(CHUNK_BYTES, size - offset)]
             with service.admit_body(operation_id, OWNER, lambda: True, phase="storing") as body:
                 service.store_chunk(body, offset // CHUNK_BYTES, data)
+            if offset == 0:
+                stop("partial")
         stop("stored")
         service.finalize(operation_id, OWNER, lambda: True)
         stop("ready")
@@ -157,7 +189,7 @@ def upload(service: ThreadFileUploads, size: int, window: str = "", operation_id
                 service._update(conn, service._ops[operation_id], {"state": "bound", "send_id": "synthetic-send",
                     "thread_id": "THR-synthetic", "message_seq": 1})
             stop("bound")
-        if window in ("cancelling", "unlink", "terminal"):
+        if window in ("cancelling", "unlink", "directory", "terminal"):
             service.cancel(operation_id, OWNER, lambda: True)
             stop("terminal")
         return operation_id
@@ -241,6 +273,38 @@ def child(mode: str, root: Path, window: str, size: int) -> None:
                 while True:
                     signal.pause()
             stack.enter_context(patch.object(StagingFile, "unlink", unlink))
+        if window == "recovery_directory":
+            original_rmdir = os.rmdir
+            def removed(name: Any, *args: Any, **kwargs: Any) -> None:
+                original_rmdir(name, *args, **kwargs)
+                if name == OP:
+                    print("KILL_WINDOW:recovery_directory", flush=True)
+                    while True:
+                        signal.pause()
+            stack.enter_context(patch.object(os, "rmdir", removed))
+        syncs = []
+        if window in ("observe_sync", "fail_sync", "fail_close"):
+            original_fsync, original_close = os.fsync, os.close
+            def fsync(fd: int) -> None:
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    # This observes the durable DB boundary, not source order.
+                    assert not service.db._conn.in_transaction
+                    assert not service.capacity._row(service.db._conn, OP)["released"]
+                    assert service._row(OP)["state"] == "cancelling"
+                    syncs.append(str(Path(os.readlink(f"/proc/self/fd/{fd}"))))
+                    if window == "fail_sync":
+                        raise OSError("synthetic parent sync failure")
+                original_fsync(fd)
+            failed_close = False
+            def close(fd: int) -> None:
+                nonlocal failed_close
+                fail = window == "fail_close" and not failed_close and bool(syncs)
+                original_close(fd)
+                if fail:
+                    failed_close = True
+                    raise OSError("synthetic descriptor close failure")
+            stack.enter_context(patch.object(os, "fsync", fsync))
+            stack.enter_context(patch.object(os, "close", close))
         results = []
         for _ in range(10000):
             result = service.recover(lock.proof, max_seconds=0.01)
@@ -253,6 +317,7 @@ def child(mode: str, root: Path, window: str, size: int) -> None:
         assert repeat == result, (repeat, result)
         recovery_seconds = time.monotonic() - started
         print(json.dumps({"result": asdict(result), "calls": len(results), "recovery_seconds": recovery_seconds,
+                          "parent_syncs": syncs,
                           "observation": observation(service),
                           "elapsed_seconds": time.monotonic() - started,
                           "maxrss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}), flush=True)
@@ -331,6 +396,176 @@ class RecoveryChecks(unittest.TestCase):
                 self.assertEqual(obs["rows"][0]["state"], "failed", result)
                 self.assertEqual(obs["rows"][0]["error_code"], "operation_expired")
                 self.assertEqual((obs["total"], obs["live"], obs["files"]), (0, 0, {}))
+
+    def terminal_case(self, intent: str, phase: str, second: str = "", *, held: bool = False) -> dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="upload-terminal-recover-") as tmp:
+            root = Path(tmp)
+            run_child("seed", root)
+            run_child("upload", root, intent + ":" + phase, kill=True)
+            with sqlite3.connect(root / "orgs/alpha/happyranch.db") as db:
+                if held:
+                    db.execute("UPDATE thread_file_operations_v1 SET state='held',cleanup_state='held'")
+                prior = db.execute("SELECT state,cancel_requested,writer_id,error_code FROM thread_file_operations_v1").fetchone()
+                receipt = db.execute("SELECT extent_bytes,store_bytes,inode FROM thread_file_operations_v1").fetchone()
+            expected, error = TERMINAL_INTENTS[intent]
+            self.assertEqual(prior, ("held" if held else "cancelling", 1, "cleanup:" + expected, error))
+            threads = root / "orgs/alpha/threads"
+            files = {str(p.relative_to(threads)): p for p in threads.rglob("*") if p.is_file()}
+            file_phase = phase not in ("begin", "manifest", "mkdir")
+            self.assertEqual(len(files), int(file_phase))
+            disk = {}
+            if file_phase:
+                name = ".upload-staging/" + OP + ("/ready" if phase in ("rename", "ready") else "/part")
+                size = (0 if phase == "create" else CHUNK_BYTES // 2 if phase == "mid_write" else
+                        CHUNK_BYTES if phase in ("partial", "write_receipt") else CHUNK_BYTES + 17)
+                self.assertEqual(files[name].stat().st_size, size)
+                digest = hashlib.sha256(files[name].read_bytes()).hexdigest()
+                self.assertEqual(digest, hashlib.sha256(b"x" * size).hexdigest())
+                self.assertEqual(receipt[2] is None, phase == "create")
+                disk = {name: {"bytes": size, "sha256": digest}}
+            if second:
+                run_child("recover", root, second, kill=True)
+                with sqlite3.connect(root / "orgs/alpha/happyranch.db") as db:
+                    after_kill = db.execute("SELECT state,cancel_requested,writer_id,error_code FROM thread_file_operations_v1").fetchone()
+                self.assertEqual(after_kill, ("cancelling", 1, "cleanup:" + expected, error))
+                remaining = [p for p in threads.rglob("*") if p.is_file()]
+                self.assertEqual(len(remaining), int(second == "recovery"))
+            result = run_child("recover", root, "observe_sync" if second == "recovery_directory" else "")
+            obs = result["observation"]
+            row = obs["rows"][0]
+            held = phase == "create"
+            self.assertEqual((row["state"], row["error_code"]), ("held" if held else expected, error), result)
+            self.assertEqual((obs["total"], obs["live"], len(obs["files"])),
+                             (CHUNK_BYTES + 17, 1, 1) if held else (0, 0, 0), result)
+            self.assertEqual(obs["usage"][0]["released"], int(not held))
+            self.assertEqual(obs["directories"], [".upload-staging", ".upload-staging/" + OP] if held else
+                             ([] if phase in ("begin", "manifest") else [".upload-staging"]))
+            if held:
+                self.assertEqual(next(iter(obs["files"].values()))["bytes"], 0)
+            if second == "recovery_directory":
+                self.assertEqual(result["parent_syncs"], [str(root / "orgs/alpha/threads/.upload-staging"),
+                                                         str(root / "orgs/alpha/threads")])
+            print("TERMINAL_CASE " + json.dumps({"intent": intent, "phase": phase, "second": second,
+                                                  "durable": prior, "receipt": receipt, "disk": disk,
+                                                  "result": row["state"]}), flush=True)
+            return result
+
+    def test_terminal_after_rename(self) -> None:
+        for intent in TERMINAL_INTENTS:
+            with self.subTest(intent=intent):
+                self.terminal_case(intent, "rename")
+
+    def test_terminal_phase_matrix(self) -> None:
+        for intent in TERMINAL_INTENTS:
+            for phase in TERMINAL_PHASES:
+                if phase == "rename":  # owned by test_terminal_after_rename
+                    continue
+                with self.subTest(intent=intent, phase=phase):
+                    self.terminal_case(intent, phase)
+
+    def test_terminal_second_kill_matrix(self) -> None:
+        for intent in TERMINAL_INTENTS:
+            for phase in TERMINAL_PHASES:
+                # No inode proof after exclusive create: no hash or unlink is
+                # reachable. Before mkdir there is no UUID directory to remove.
+                seconds = () if phase in ("begin", "manifest", "create") else ("recovery_directory",)
+                if phase in ("partial", "stored", "finalizing", "rename", "ready"):
+                    seconds += ("recovery", "recovery_unlink")
+                for second in seconds:
+                    with self.subTest(intent=intent, phase=phase, second=second):
+                        self.terminal_case(intent, phase, second)
+
+    def test_held_renamed_second_kill(self) -> None:
+        for intent in TERMINAL_INTENTS:
+            for second in ("", "recovery", "recovery_unlink", "recovery_directory"):
+                with self.subTest(intent=intent, second=second):
+                    self.terminal_case(intent, "rename", second, held=True)
+
+    def test_terminal_interrupted_write(self) -> None:
+        for intent in TERMINAL_INTENTS:
+            for phase in ("mid_write", "write_receipt"):
+                for second in ("", "recovery", "recovery_unlink", "recovery_directory"):
+                    with self.subTest(intent=intent, phase=phase, second=second):
+                        self.terminal_case(intent, phase, second)
+
+    def test_absent_parent_sync_and_held_marker(self) -> None:
+        for failure, directory_gone, intent in itertools.product(("fail_sync", "fail_close"), (False, True), TERMINAL_INTENTS):
+            with self.subTest(failure=failure, directory_gone=directory_gone, intent=intent), tempfile.TemporaryDirectory(prefix="upload-absence-sync-") as tmp:
+                root = Path(tmp)
+                run_child("seed", root)
+                run_child("upload", root, intent + ":ready", kill=True)
+                if directory_gone:
+                    run_child("recover", root, "recovery_directory", kill=True)
+                held = run_child("recover", root, failure)["observation"]
+                row = held["rows"][0]
+                expected, error = TERMINAL_INTENTS[intent]
+                self.assertEqual((row["state"], row["writer_id"], row["cancel_requested"]),
+                                 ("held", "cleanup:" + expected, 1))
+                self.assertEqual(row["error_code"], error)
+                self.assertEqual((held["total"], held["live"], held["usage"][0]["released"], held["files"]),
+                                 (CHUNK_BYTES + 17, 1, 0, {}))
+                settled = run_child("recover", root, "observe_sync")
+                obs = settled["observation"]
+                self.assertEqual((obs["rows"][0]["state"], obs["total"], obs["live"], obs["files"]),
+                                 (expected, 0, 0, {}), settled)
+                self.assertEqual(settled["parent_syncs"], [str(root / "orgs/alpha/threads/.upload-staging"),
+                                                        str(root / "orgs/alpha/threads")])
+
+    def test_absent_staging_parent_sync(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="upload-parent-absent-") as tmp:
+            root = Path(tmp)
+            run_child("seed", root)
+            run_child("upload", root, "cancel:manifest", kill=True)
+            result = run_child("recover", root, "observe_sync")
+            obs = result["observation"]
+            self.assertEqual(result["parent_syncs"], [str(root / "orgs/alpha/threads")])
+            self.assertEqual((obs["rows"][0]["state"], obs["total"], obs["live"], obs["files"]),
+                             ("cancelled", 0, 0, {}))
+
+    def test_cancelled_ready_guards(self) -> None:
+        for defect in ("replace", "bytes", "hardlink", "mtime"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory(prefix="upload-cancel-guard-") as tmp:
+                root = Path(tmp)
+                run_child("seed", root)
+                run_child("upload", root, "cancel:rename", kill=True)
+                path = root / "orgs/alpha/threads/.upload-staging" / OP / "ready"
+                info = path.stat()
+                if defect == "replace":
+                    path.rename(root / "foreign")
+                    path.write_bytes(b"x" * (CHUNK_BYTES + 17))
+                    path.chmod(0o600)
+                elif defect == "hardlink":
+                    os.link(path, root / "foreign")
+                elif defect == "bytes":
+                    with path.open("r+b") as stream:
+                        stream.write(b"y")
+                    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+                else:
+                    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1))
+                before = path.read_bytes()
+                for _ in range(2):
+                    result = run_child("recover", root)
+                    obs = result["observation"]
+                    self.assertEqual((obs["rows"][0]["state"], obs["total"], obs["live"]),
+                                     ("held", CHUNK_BYTES + 17, 1), result)
+                    self.assertEqual(path.read_bytes(), before)
+
+    def test_ready_ctime_and_unmarked_missing_stay_held(self) -> None:
+        for defect in ("ready_ctime", "unmarked_missing"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory(prefix="upload-recovery-exact-") as tmp:
+                root = Path(tmp)
+                run_child("seed", root)
+                run_child("upload", root, "ready", kill=True)
+                path = root / "orgs/alpha/threads/.upload-staging" / OP / "ready"
+                if defect == "ready_ctime":
+                    os.chmod(path, 0o600)  # same receipt except ctime
+                else:
+                    path.unlink()
+                    with sqlite3.connect(root / "orgs/alpha/happyranch.db") as db:
+                        db.execute("UPDATE thread_file_operations_v1 SET state='held',cancel_requested=1,writer_id=NULL")
+                result = run_child("recover", root)
+                obs = result["observation"]
+                self.assertEqual((obs["rows"][0]["state"], obs["total"], obs["live"]), ("held", CHUNK_BYTES + 17, 1))
 
     def fixture(self, window: str = "stored") -> tuple[Path, ExitStack, ThreadFileUploads, Any]:
         stack = ExitStack()

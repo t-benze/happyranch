@@ -79,3 +79,18 @@ TASK-20609. TLC 2.19 / the same pinned jar and Java venue: current exit 0,
 held. Unchecked-write, uncertain-delete and early-release each exit 12 with
 their intended invariant counterexample. Logs and exact commands are in
 `output/TASK-20609/tlc-results.json` and `tlc-*.log` (task recall).
+
+Round 2 (TASK-20614) adds the durable abstract `cleanupIntent` bit and
+`CleanupUncertain` after deletion: a held row with a cleanup marker can reconcile
+an absent file, while an unmarked missing inode cannot. This corrects the old
+ReconcileHeld restriction to present owned/renamed files. Terminal-intent
+ctime reconciliation refines the existing receipt predicate; surviving-parent
+fsync, mtime and repeated SIGKILL remain concrete script obligations. The model
+contains one process crash and no host/filesystem crash; its absence predicate
+abstracts the successful durability proof and does not establish fsync ordering.
+TLC rerun: current exit 0, 1,779 generated / 884 distinct, depth 21, queue empty,
+all six invariants held; the three negative configs each exit 12 with the intended
+counterexample. Initial four exit-75 runs exposed an unparenthesized disjunction
+in the new assignment; that was corrected and every config rerun. Exact commands
+and original failures are retained in `output/TASK-20614/tlc-results.json` and
+`tlc-initial-incomplete-results.json`.

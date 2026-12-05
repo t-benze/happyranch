@@ -158,10 +158,13 @@ class StagingFile:
                             row["mtime_ns"], row["ctime_ns"])
                 if row["inode"] is None or actual[:2] != recorded[:2]:
                     raise UploadError(UploadCode.HELD)
-                renamed = name == "ready" and row["state"] in ("finalizing", "held") and not row["cancel_requested"]
+                renamed = (name == "ready" and row["state"] != "ready"
+                           and (cleanup or (row["state"] == "finalizing" and not row["cancel_requested"]))
+                           and row["extent_bytes"] == row["store_bytes"] == row["size_bytes"]
+                           and actual[:4] == recorded[:4])
                 tail = (cleanup and name == "part" and row["extent_bytes"] == row["store_bytes"]
                         and row["extent_bytes"] < actual[2] <= min(row["size_bytes"], row["extent_bytes"] + 2_097_152))
-                if actual != recorded and not (renamed and actual[:3] == recorded[:3]) and not tail:
+                if actual != recorded and not renamed and not tail:
                     raise UploadError(UploadCode.HELD)
                 self.fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirs[-1])
                 self.name, self.receipt = name, actual
@@ -174,16 +177,46 @@ class StagingFile:
             return False
 
     def remove_absent_directory(self) -> None:
-        """An empty generated UUID slot can be removed without an inode claim."""
-        try:
-            with self.directories() as dirs:
-                if os.listdir(dirs[-1]):
+        """Remove an empty slot and sync every surviving, checked parent.
+
+        A previous process may have removed either generated directory before
+        dying. Missing names do not make that removal durable by themselves.
+        The caller keeps this work outside the DB writer interval.
+        """
+        opened: list[int] = []
+        with self.capacity._directory("") as threads:
+            try:
+                if os.fstat(threads).st_dev != self.capacity.device:
                     raise UploadError(UploadCode.HELD)
-                os.rmdir(self.operation_id, dir_fd=dirs[-2])
-                for fd in reversed(dirs[:-1]):
+                opened.append(os.dup(threads))
+                for name in (".upload-staging", self.operation_id):
+                    try:
+                        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                     dir_fd=opened[-1])
+                    except FileNotFoundError:
+                        break
+                    opened.append(fd)
+                    info = os.fstat(fd)
+                    if (info.st_dev != self.capacity.device or info.st_uid != os.getuid()
+                            or stat.S_IMODE(info.st_mode) != 0o700):
+                        raise UploadError(UploadCode.HELD)
+                if len(opened) == 3:
+                    if os.listdir(opened[-1]):
+                        raise UploadError(UploadCode.HELD)
+                    os.rmdir(self.operation_id, dir_fd=opened[-2])
+                for fd in reversed(opened[:2]):
                     os.fsync(fd)
-        except FileNotFoundError:
-            pass
+            finally:
+                first_error: OSError | None = None
+                while opened:
+                    fd = opened.pop()
+                    try:
+                        os.close(fd)
+                    except OSError as error:
+                        if first_error is None:
+                            first_error = error
+                if first_error is not None:
+                    raise first_error
 
     def verify(self) -> os.stat_result:
         if self.fd is None or self.receipt is None:

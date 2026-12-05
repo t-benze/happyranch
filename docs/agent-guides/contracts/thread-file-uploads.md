@@ -130,13 +130,13 @@ calls; A3a never clears a send pin.
 | After create, before inode receipt / storing without inode, object present | Hold and count it. Generated name alone never proves ownership. |
 | Mid chunk write; chunk written before receipt; all stored before finalize / storing with inode | Verify the recorded inode and every fully receipted manifest chunk; clean through `_cleanup`, then fail/`operation_expired` and release. See the bounded tail exception below. |
 | After finalizing COMMIT, still at part / finalizing | Verify and clean the staging file; fail/`operation_expired`, release. |
-| Rename before Ready COMMIT / finalizing, file at ready | Require recorded device/inode/length, regular single link, our uid, 0600, exact generated path and whole SHA-256. Sync file/directories again; complete accounting and the same Ready receipt/attachment ID. Rename changes ctime, so prepared recovery uses these proofs instead of demanding the old ctime. |
+| Rename before Ready COMMIT / finalizing, file at ready | Require fully stored `extent_bytes = store_bytes = size_bytes`, recorded device/inode/length/mtime, regular single link, our uid, 0600, exact generated path and whole SHA-256. Sync file/directories again; complete accounting and the same Ready receipt/attachment ID. Only ctime may differ after rename. The same exception admits cleanup at the Ready name regardless of the cancel flag; it never publishes Ready for a cancelled row or relaxes an already-Ready receipt. |
 | After Ready COMMIT / ready | Require the complete recorded identity, length and whole SHA-256. Adopt for normal owner status/cancel/expiry; row, ID and original deadline unchanged. Missing, changed or misplaced files stay held/counting. Past-deadline Ready uses normal expiry cleanup. |
 | After cancelling COMMIT / cancelling | Resume cleanup with the original durable outcome/error; release only after positive absence and reference proof. |
-| Unlink before release COMMIT / cancelling | All generated names and children absent permits release, preserving the original outcome/error. A storing or Ready inode unexpectedly missing is held, never treated as successful cleanup. |
+| Unlink before release COMMIT / cancelling | All generated names and children absent, verified surviving parents synced, and no reference permits release, preserving the original outcome/error. A storing or Ready inode unexpectedly missing is held, never treated as successful cleanup. |
 | After terminal COMMIT / failed, cancelled, expired; bound | Not captured or touched. No repeated release, unlink or publication. |
 | During recovery itself | Committed cancelling outcome, terminal/release and Ready receipts survive. A later process reopens under new proof; it finishes cancelling absence or re-verifies the file before any effect. |
-| Held | Reconcile only on the same positive ownership/hash/reference predicate. Matching staging can be cleaned; ambiguous prior outcomes, missing recorded inodes or uncertain objects remain held/counting. Held never supplies authority to invent Ready. |
+| Held | Reconcile only on the same positive ownership/hash/reference predicate. Matching staging can be cleaned. A held row with `cancel_requested=1` and a durable `cleanup:failed/expired/cancelled` marker can also settle after all generated names/children are absent, surviving parents are checked and synced, and the reference check succeeds. An unmarked missing recorded inode, ambiguous prior outcome or uncertain object remains held/counting. Held never supplies authority to invent Ready. |
 | Any pinned row | Untouched and reported in `pinned`, with reservation and live slot retained. |
 | Unknown old process / unproven proof | No mutation or publication. |
 
@@ -146,6 +146,42 @@ generated path; every fully receipted chunk must match its clean manifest hash.
 An additional unreceipted tail may be at most one protocol chunk and never exceed
 `size_bytes`. A longer tail, changed prefix, wrong identity/mode/link/owner/path
 or unknown sibling is held. Whole-file SHA-256 remains mandatory for Ready.
+
+The terminal-intent cross below applies independently to cancel (`cancelled`, no
+error), failure (`failed`, original error) and expiry (`expired`,
+`operation_expired`). Each terminal admission commits `cancelling`,
+`cancel_requested=1`, and its `cleanup:<outcome>` marker before the kill; the
+inode/extent receipt remains the last committed one. No terminal intent may
+adopt or publish Ready.
+
+| File phase at that COMMIT and kill | Durable receipt and disk | Cold result for each of the three intents |
+| --- | --- | --- |
+| Nothing created: checking or manifest-before-create | No inode; no file or UUID directory | Sync surviving parents, prove absence/reference-free, preserve outcome/error, release bytes and slot. |
+| UUID mkdir before create | No inode; empty generated directory | Remove empty directory, sync parents, same terminal settlement. |
+| Created without receipt | No inode; generated `part` exists | Identity doubt: held, full reservation and slot retained, file untouched. |
+| Partly stored | Inode and completed chunks; `part` with committed prefix, optionally one interrupted chunk tail | Verify identity, manifest prefix and bounded tail, clean; preserve terminal outcome/error and release. |
+| Fully stored | Full inode/extent receipt; complete `part` | Verify whole SHA-256, clean, settle original outcome/error. |
+| Finalizing before rename | Prepared full receipt; complete `part` | Same cleanup; no Ready completion. |
+| Renamed before Ready COMMIT | Prepared full receipt with pre-rename ctime; complete `ready` | Only ctime may differ; equal dev/inode/length/mtime, full stored receipt, whole SHA-256 and all other cleanup guards required. Clean and settle original outcome/error. |
+| Ready | Exact Ready receipt; complete `ready` | Verify exact receipt and whole SHA-256, clean and settle original outcome/error. |
+
+| Second kill inside recovery, crossed with each terminal intent | Durable row / disk after kill | Next cold process |
+| --- | --- | --- |
+| During hash (partial, stored, finalizing, renamed, Ready) | `cancelling`, same marker/error; same file and receipt | Reopen and rehash from zero; same terminal settlement after full proof. |
+| After unlink (same five phases) | `cancelling`, same marker/error; empty UUID directory | Prove all names absent, remove directory, sync surviving parents, reference check, release. |
+| After UUID removal before sync (mkdir and those five phases) | `cancelling`, same marker/error; UUID absent | Open and validate no-follow surviving chain, fsync `.upload-staging` then `threads` before release. If `.upload-staging` is absent, sync `threads`. |
+| Held renamed cleanup, including another kill at each of those three boundaries | Held marker/cancel flag is reconciled to `cancelling` before effects; disk as above | Same proof and original outcome; no Ready publication. |
+| Sync or descriptor close fails after removal | `held`, marker/error and cancel flag preserved; names absent, bytes/slot counted | Next process uses that durable cleanup intent plus absence, parent sync and reference proof; settle. Failed sync releases nothing. |
+| No inode receipt or no UUID directory | Hash/unlink or UUID-removal kill is unreachable | No invented inode proof or cleanup effect; follow the first table. |
+
+Both absence paths sync outside the DB writer interval. Even when a prior process
+already removed the UUID directory, recovery opens the surviving descriptor-relative
+no-follow parent chain, checks the device and generated-directory owner/mode, and
+syncs it before any release. A sync or close error retains counted custody. A
+replaced inode, same-size changed bytes (even with mtime restored), changed mtime,
+or hardlink at a cancelled row's Ready name stays held. Standard references,
+pins and either P5 table retain the existing conservative custody rules. Legacy
+missing outcome discriminators remain explicitly ambiguous as described below.
 
 Cancellation COMMIT now uses the existing `writer_id` slot, after the worker is
 asked to drain, for `cleanup:failed`, `cleanup:expired` or `cleanup:cancelled`.
@@ -653,6 +689,10 @@ close-then-EIO cases check unrelated handles as well as upload custody.
 The model does not represent two competing callers or stale pre-lock snapshots,
 so its safety result is not a proof of those interleavings. A3a recovery now refines the Recover action: pins remain unchanged, cancelling
 preserves its outcome, and prepared Ready does not need renewed upload authority.
-ReconcileHeld abstracts fresh positive full proof for a formerly held inode.
+ReconcileHeld abstracts fresh positive full proof for a formerly held inode or a
+marked cleanup absence. `cleanupIntent` persists the terminal discriminator;
+`CleanupUncertain` represents a held receipt after removal/close uncertainty.
+The cold-process scripts check concrete directory fsync ordering and failure.
+Host/filesystem crash durability is neither modeled nor experimentally tested.
 Pin/Bind remain abstract future A3b/P5 actions. The finite model still abstracts
 hash cursors, cooperative time, inode/tail proof details and process memory.

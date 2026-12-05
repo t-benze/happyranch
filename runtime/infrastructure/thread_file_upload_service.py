@@ -317,7 +317,9 @@ class ThreadFileUploads:
             stage = StagingFile(self.capacity, op.operation_id)
             op.staging = stage
             exists = stage.open_recovery(row, cleanup=True)
-            if not exists and row["inode"] is not None and row["state"] != "cancelling":
+            cleanup_held = (row["state"] == "held" and row["cancel_requested"]
+                            and row["writer_id"] in ("cleanup:failed", "cleanup:expired", "cleanup:cancelled"))
+            if not exists and row["inode"] is not None and row["state"] != "cancelling" and not cleanup_held:
                 raise UploadError(UploadCode.HELD)
         if (row["state"] in ("ready", "finalizing") and stage.fd is not None
                 and stage.name == "ready" and not row["cancel_requested"]):
