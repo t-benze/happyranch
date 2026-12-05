@@ -260,7 +260,7 @@ class MediaBridge:
                     return
                 try:
                     if self.active is not None:
-                        self.remove(self.active)
+                        self.retire("cancelled", document=False)
                     player = Player(self, args, path)
                     self.active = player
                     if self.layer is not None:
@@ -339,6 +339,7 @@ class Player:
         self.reader = _transfer.RangeReader(self.target, path, current=self.current, owner_lock=app.target_lock,
             expected=(self.size, self.expected_etag) if self.expected_etag is not None else None)
         self.sequence, self.seek_sequence = 1, -1
+        self.last_snapshot = None
         self.intent, self.error = "paused", None
         self.preparing, self.buffering, self.seeking, self.ended = True, True, False, False
         self.time, self.duration, self.seekable, self.video_size = 0.0, None, False, None
@@ -353,16 +354,20 @@ class Player:
 
     def current(self) -> bool:
         app = self.app
-        return (not self.stop.is_set() and not app.closed and self.document == app.document
+        return (self.bridge.active is self and not self.stop.is_set() and not app.closed and self.document == app.document
                 and self.token == app.bridge_token and self.generation == app.generation and self.target is app.daemon)
 
     def snapshot(self) -> dict:
         with self.lock:
-            return dict(version=1, handle=self.handle, sequence=self.sequence, intent=self.intent,
+            state = dict(version=1, handle=self.handle, intent=self.intent,
                         preparing=self.preparing, buffering=self.buffering, seeking=self.seeking,
                         seekSequence=None if self.seek_sequence < 0 else self.seek_sequence,
                         time=self.time, duration=self.duration, seekable=self.duration is not None and self.seekable,
                         video=self.video_size, ended=self.ended, error=self.error, level=self.level, muted=self.muted)
+            if self.last_snapshot is not None and state != self.last_snapshot:
+                self.sequence += 1
+            self.last_snapshot = dict(state)
+            return {**state, "sequence": self.sequence}
 
     def fail(self, category: str) -> None:
         with self.lock:
@@ -607,7 +612,10 @@ class Player:
             applied_intent, applied_volume = "paused", None
             inflight = None
             while not self.stop.is_set() and self.error is None:
-                self.reader.check()
+                # Serialize only this non-I/O check with reader replacement;
+                # cancellation of an obsolete seek reader is not a new fault.
+                with self.app.target_lock:
+                    self.reader.check()
                 self.wake.wait(.025)
                 self.wake.clear()
                 # Drain observations. No callback can change playing intent or

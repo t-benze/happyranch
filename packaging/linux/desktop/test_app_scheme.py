@@ -223,6 +223,8 @@ class AttachmentTests(unittest.TestCase):
                     self.end_headers()
                     return
                 fixture.arrived.set()
+                if fixture.mode == "wait":
+                    fixture.release.wait(3)  # Controlled initial-media metadata delay.
                 if fixture.mode == "stall":
                     fixture.release.wait(3)
                     return

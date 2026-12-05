@@ -314,6 +314,7 @@ class GTKTests(unittest.TestCase):
             wav.setframerate(16000)
             wav.writeframes(b"\x00\x10" * 48000)
         peer.data = content.getvalue()
+        peer.mode = "wait"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bundle = root / "bundle"
@@ -345,11 +346,19 @@ class GTKTests(unittest.TestCase):
                 self.assertTrue(scheme.status()["attachment_media"]["available"])
                 args = dict(version=1, path="/api/v1/orgs/test/threads/THR-1/attachments/file", sizeBytes=len(peer.data),
                             expectedETag='"sha256-' + hashlib.sha256(peer.data).hexdigest() + '"', targetGeneration=scheme.generation)
-                registered = evaluate("window.states=[];happyranchConnection.on('attachment.media.state',raw=>states.push(JSON.parse(raw)));"
+                registered = evaluate("window.states=[];window.readyState=new Promise(resolve=>window.resolveReady=resolve);"
+                    "happyranchConnection.on('attachment.media.state',raw=>{const s=JSON.parse(raw);states.push(s);if(!s.preparing)resolveReady(s);});"
                     "return JSON.parse(await happyranchConnection.call('attachment.media.register'," + json.dumps(json.dumps(args)) + "));")
                 player = scheme.attachment_media.active
                 self.assertEqual(registered["handle"], player.handle)
                 self.assertEqual(registered["intent"], "paused")
+                self.pump(peer.arrived.is_set)
+                self.pump(lambda: player.published is not None)
+                self.assertTrue(evaluate("return states.some(s=>s.preparing);"))
+                peer.mode = "normal"
+                peer.release.set()
+                ready = evaluate("return await readyState;")
+                self.assertGreater(ready["sequence"], registered["sequence"], "metadata advances state sequence")
                 call("volume", level=0.25, muted=True)
                 self.pump(lambda: player.error is not None or not player.preparing)
                 self.assertIsNone(player.error)
