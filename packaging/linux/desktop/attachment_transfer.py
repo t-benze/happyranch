@@ -61,7 +61,12 @@ class RangeReader:
     """
 
     def __init__(self, target: object, path: str, *, current: object,
-                 owner_lock: object) -> None:
+                 owner_lock: object, expected: tuple[int, str] | None = None) -> None:
+        if expected is not None and (type(expected) is not tuple or len(expected) != 2
+                or type(expected[0]) is not int or not 0 <= expected[0] <= 1000000000
+                or type(expected[1]) is not str or not _etag.fullmatch(expected[1])):
+            raise AttachmentError("invalidRequest")
+        self.expected = expected
         self.target, self.path = target, attachment_path(path) + "?agent=founder"
         self.current, self.owner_lock = current, owner_lock
         self.epoch = target._epoch
@@ -187,6 +192,8 @@ class RangeReader:
             headers = {} if empty else {"Range": f"bytes={offset}-{offset + size - 1}"}
             if self.etag is not None:
                 headers["If-Range"] = self.etag
+            elif self.expected is not None:
+                headers["If-Range"] = self.expected[1]
             response = self._response = self.target.send(connection, "GET", self.path, headers, b"",
                                                         header_timeout=max(0.001, deadline - time.monotonic()), deadline=deadline)
             check_attempt()
@@ -216,6 +223,8 @@ class RangeReader:
                 if head.get("content-length") != str(length):
                     raise AttachmentError("invalidResponse")
             if self.etag is not None and (tag != self.etag or total != self.total):
+                raise AttachmentError("sourceChanged")
+            if self.expected is not None and (total, tag) != self.expected:
                 raise AttachmentError("sourceChanged")
             data = bytearray()
             # Local responses have a declared length, identity encoding and
