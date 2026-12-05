@@ -4580,8 +4580,11 @@ Start-context source/definition discovery and final snapshots likewise join
 complete read operations on the same original allowance and deadline.
 Job signal validation and complete signal/cause operations also run in joined
 workers, with short registry serialization and synchronous shutdown admission
-fencing before its first await. The remaining authority-wrapper loop audit stays open
-in the draft fix; this does not claim every route is free of synchronous DB work.
+fencing before its first await. Startup's agent YAML migration and compatibility naming
+writer each join their complete original operation before advancing startup;
+this does not claim full live startup acceptance. The remaining authority-wrapper
+loop audit stays open in the draft fix; this does not claim every route is free
+of synchronous DB work.
 See [the finite model](../specs/formal/queue-publication/README.md).
 
 

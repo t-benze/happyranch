@@ -169,7 +169,7 @@ async def _lifespan(app: FastAPI):
             org.naming_readiness = "unavailable"
             try:
                 from runtime.daemon.agent_config import migrate_agent_yaml_to_frontmatter
-                migration_results = migrate_agent_yaml_to_frontmatter(
+                migration_results = await joined_thread(migrate_agent_yaml_to_frontmatter,
                     OrgPaths(root=org.root),
                     workflow_authority=org.workflow_authority,
                 )
@@ -186,8 +186,10 @@ async def _lifespan(app: FastAPI):
                 from runtime.identities.registry import refresh_names
                 # The compatibility batch/profile reconciliation has released its
                 # leases; startup has not exposed any route writers yet.
-                with org.workflow_authority.writer_interval(publisher="identity_names_compatibility") as interval:
-                    refresh_names(org, writer=interval.native_disposition)
+                def refresh_startup_names():
+                    with org.workflow_authority.writer_interval(publisher="identity_names_compatibility") as interval:
+                        refresh_names(org, writer=interval.native_disposition)
+                await joined_thread(refresh_startup_names)
             # THR-106: one-shot skill-id rename hr:review -> hr:reflection in the
             # persisted org/config.yaml skills eligibility section (allow + deny,
             # org/team/agent scope). Sentinel-gated (.hr_review_renamed).
