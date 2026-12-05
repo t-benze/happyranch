@@ -46,6 +46,11 @@ export interface RequestOptions {
    * keeps the default one re-send.
    */
   replayOnUnauthorized?: boolean;
+  /**
+   * Raw binary body (THR-413 P8 upload chunks). Sent verbatim as
+   * `application/octet-stream`; mutually exclusive with `body`.
+   */
+  rawBody?: Blob;
 }
 
 export class ApiError extends Error {
@@ -480,7 +485,12 @@ export async function request<T = unknown>(
     signal: opts.signal,
     headers: opts.headers,
   };
-  if (opts.body !== undefined) {
+  if (opts.rawBody !== undefined) {
+    const headers = new Headers(opts.headers);
+    headers.set('Content-Type', 'application/octet-stream');
+    init.headers = headers;
+    init.body = opts.rawBody;
+  } else if (opts.body !== undefined) {
     init.body = JSON.stringify(opts.body);
   }
 

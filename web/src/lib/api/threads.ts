@@ -5,6 +5,7 @@
  * POST /threads/{id}/close-out. See spec §2 + §7.4.
  */
 import { request } from './client';
+import type { FileCommit } from './threadMessageOperations';
 import type {
   TaskStatus,
   ThreadAttachmentRef,
@@ -86,13 +87,22 @@ export interface ComposeThreadBody {
   attachments?: ThreadAttachmentRef[];
   forwarded_from_id?: string;
   forwarded_from_kind?: 'thread';
+  /** THR-413 P5 opt-in commit of Ready upload operations (P8 composer). */
+  file_commit?: FileCommit;
 }
 
 export const composeThread = (
   slug: string,
   body: ComposeThreadBody,
-): Promise<{ thread_id: string; started_at: string; pending_replies: string[] }> =>
-  request(`/orgs/${slug}/threads`, { method: 'POST', body });
+): Promise<{
+  thread_id: string; started_at: string; pending_replies: string[];
+  send_id?: string; message_seq?: number;
+}> =>
+  // An opt-in file_commit is sent once; a lost response is reconciled by
+  // send-ID status, never by a blind re-send.
+  request(`/orgs/${slug}/threads`, {
+    method: 'POST', body, ...(body.file_commit ? { replayOnUnauthorized: false } : {}),
+  });
 
 export function listThreads(
   slug: string,
@@ -134,9 +144,11 @@ export const listThreadMessages = (
 export const sendThreadFollowUp = (
   slug: string,
   threadId: string,
-  body: { body_markdown: string; attachments?: ThreadAttachmentRef[] },
-): Promise<{ seq: number; thread_id: string }> =>
-  request(`/orgs/${slug}/threads/${threadId}/send`, { method: 'POST', body });
+  body: { body_markdown: string; attachments?: ThreadAttachmentRef[]; file_commit?: FileCommit },
+): Promise<{ seq: number; thread_id: string; send_id?: string; message_seq?: number }> =>
+  request(`/orgs/${slug}/threads/${threadId}/send`, {
+    method: 'POST', body, ...(body.file_commit ? { replayOnUnauthorized: false } : {}),
+  });
 
 export const inviteToThread = (
   slug: string,

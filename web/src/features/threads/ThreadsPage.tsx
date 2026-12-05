@@ -68,6 +68,11 @@ import { InviteDialog } from './InviteDialog';
 import { GuestInviteDialog } from './GuestInviteDialog';
 import { GuestSeats } from './GuestSeats';
 import { AttachmentViewer } from './AttachmentViewer';
+import {
+  ThreadUploadQueue,
+  useLargeUploadsEnabled,
+  useThreadUploadController,
+} from '@/shared/threads/ThreadUploadQueue';
 import { useTargetGeneration } from '@/lib/native/hooks';
 import {
   guestEndCauseLabel,
@@ -781,6 +786,14 @@ export function ThreadsPage(): JSX.Element {
   // Full unmount must also invalidate any in-flight submission's state writes.
   useEffect(() => () => { submissionGenRef.current += 1; }, []);
 
+  // THR-413 P8: large-upload queue, only when the server's capabilities say
+  // large uploads are enabled and capacity is configured. Otherwise (off,
+  // old server, route absent, still loading) the small-file flow is unchanged.
+  const largeUploads = useLargeUploadsEnabled(slug);
+  const { controller: uploadController, state: uploadState } = useThreadUploadController(
+    slug, `${slug ?? ''}:${threadId ?? ''}`, largeUploads === true && Boolean(threadId),
+  );
+
   const onAttachmentsChange = useCallback((next: PendingAttachment[]) => {
     const keep = new Set(next.map((item) => item.id));
     for (const id of [...attachmentRefsRef.current.keys()]) {
@@ -802,7 +815,40 @@ export function ThreadsPage(): JSX.Element {
     setShowNew(true);
   };
 
+  const onSendFollowUpQueued = async (markdown: string) => {
+    const controller = uploadController;
+    if (!threadId || !slug || !controller) return;
+    const capturedSlug = slug;
+    const capturedThreadId = threadId;
+    setComposerError(null);
+    await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
+    // U17: freeze the snapshot (one send ID) before the request leaves.
+    const started = controller.beginSend({ kind: 'thread', draft_id: controller.draftId, thread_id: capturedThreadId });
+    if (!started) throw new Error('send_blocked');
+    try {
+      const result = await sendFollowUp.mutateAsync({
+        body_markdown: markdown,
+        ...(started.fileCommit ? { file_commit: started.fileCommit } : {}),
+        destination: { slug: capturedSlug, threadId: capturedThreadId },
+      } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
+      // U20: only the matching instance clears its draft (Composer guards the
+      // draft by destination generation; the controller by send ID).
+      if (!controller.sendSettled(started.snapshot.sendId, {
+        receipt: { threadId: result.thread_id, messageSeq: result.message_seq ?? result.seq },
+      })) throw new Error('stale_send');
+    } catch (err) {
+      if ((err as Error).message !== 'stale_send') {
+        controller.sendSettled(started.snapshot.sendId, { error: err });
+        if (controller.getSnapshot().send === 'failed') {
+          setComposerError({ detail: namingAddressError(err) ?? classifyThreadError(err) });
+        }
+      }
+      throw err;
+    }
+  };
+
   const onSendFollowUp = async (markdown: string, attachments: PendingAttachment[]) => {
+    if (uploadController) return onSendFollowUpQueued(markdown);
     if (!threadId || !slug) return;
     // Capture the destination + payload at first submit. A later thread/org
     // switch must not retarget this submission, and its late results must not
@@ -1162,6 +1208,15 @@ export function ThreadsPage(): JSX.Element {
               onSend={onSendFollowUp}
               attachments={pendingAttachments}
               onAttachmentsChange={onAttachmentsChange}
+              uploads={uploadController && uploadState ? {
+                panel: <ThreadUploadQueue controller={uploadController} state={uploadState} locale={locale} />,
+                onFilesSelected: (files) => uploadController.addFiles(files, {
+                  kind: 'thread', draft_id: uploadController.draftId, thread_id: threadId ?? '',
+                }),
+                hasFiles: uploadController.readyRows().length > 0,
+                sendBlocked: !uploadController.canSend(),
+                frozen: uploadController.mutationsLocked(),
+              } : undefined}
               // "Stop" (abort replies) lives INSIDE the input box (THR-099 Phase A).
               // Renders only while replies are in flight; one click aborts EVERY
               // in-flight reply (thread-level mutation, unchanged).

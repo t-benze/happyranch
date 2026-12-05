@@ -24,7 +24,7 @@
  * are in flight and is owned entirely by props (the parent holds the
  * thread-level abort mutation).
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Paperclip, Square, X } from 'lucide-react';
 import {
   MAX_THREAD_ATTACHMENTS,
@@ -113,7 +113,24 @@ function useThreadDraft(orgSlug: string, threadId: string): DraftHandle {
   return { draft, setDraft, clearDraft };
 }
 
+/**
+ * THR-413 P8 large-upload queue (capability on). When set, files go to the
+ * caller's upload queue instead of local chips; `panel` renders the queue.
+ * Absent → the existing small-file chip flow is unchanged.
+ */
+export interface ComposerUploads {
+  panel: ReactNode;
+  onFilesSelected: (files: File[]) => void;
+  /** At least one queued/ready file counts as message content. */
+  hasFiles: boolean;
+  /** Send AND Enter blocked (preparing, unresolved, sending/checking). */
+  sendBlocked: boolean;
+  /** Frozen send snapshot (U17/U19): attach and text edits disabled. */
+  frozen: boolean;
+}
+
 interface ComposerProps {
+  uploads?: ComposerUploads;
   disabled?: boolean;
   pending?: boolean;
   /**
@@ -191,6 +208,7 @@ export function Composer({
   abortReplies,
   labels,
   locale,
+  uploads,
 }: ComposerProps): JSX.Element {
   const L = {
     closedPlaceholder: labels?.closedPlaceholder ?? 'Thread is closed.',
@@ -205,7 +223,9 @@ export function Composer({
     removeAttachment: labels?.removeAttachment ?? REMOVE_ATTACHMENT_LABEL,
   };
   const { draft, setDraft, clearDraft } = useThreadDraft(orgSlug, threadId);
-  const canSend = Boolean(draft.trim() || attachments.length);
+  const canSend = Boolean(draft.trim() || (uploads ? uploads.hasFiles : attachments.length))
+    && !uploads?.sendBlocked;
+  const frozen = Boolean(uploads?.frozen);
 
   // Synchronous in-flight latch — blocks a second same-tick submit (double
   // click, Enter+Send race) before the async `onSend` can set a re-render
@@ -282,7 +302,8 @@ export function Composer({
           18px line, padding 5/8/5/10, gap 7, max-width 240px → 30px tall.
           Name truncates; the File's size (already held client-side) follows in
           ink-2. Remove: 2px padding, 12px X, danger-soft/danger on hover. */}
-      {attachments.length > 0 && (
+      {uploads?.panel}
+      {!uploads && attachments.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {attachments.map((item) => {
             const size = formatAttachmentSize(item.file.size, locale);
@@ -329,8 +350,14 @@ export function Composer({
             type="file"
             multiple
             className="sr-only"
-            disabled={disabled || pending}
+            disabled={disabled || pending || frozen}
             onChange={(event) => {
+              if (uploads) {
+                // The queue enforces the five-ref limit itself (U09).
+                uploads.onFilesSelected(Array.from(event.currentTarget.files ?? []));
+                event.currentTarget.value = '';
+                return;
+              }
               const files = Array.from(event.currentTarget.files ?? []).slice(
                 0,
                 MAX_THREAD_ATTACHMENTS,
@@ -351,7 +378,7 @@ export function Composer({
           onChange={setDraft}
           agents={agents}
           onSubmit={() => { submit(); }}
-          disabled={disabled || pending}
+          disabled={disabled || pending || frozen}
           rows={1}
           placeholder={composerPlaceholder}
           ariaLabel={L.textareaAria}
