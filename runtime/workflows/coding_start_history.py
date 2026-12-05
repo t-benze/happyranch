@@ -76,7 +76,7 @@ def _sequential_completion_audit(audit: dict, sources: dict[int, dict], budget: 
                 if (audit['task_id'], audit['agent']) != (source['task_id'], source['agent']):
                     continue
                 # Prepay the original model/parse and full typed equality workspace.
-                # Failed work retains its charge on the same enclosing allowance.
+                # The same original allowance bounds all work within this record.
                 size = 0
                 for value in source.values():
                     guard._step(budget)

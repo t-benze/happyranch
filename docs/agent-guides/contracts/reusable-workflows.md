@@ -1241,8 +1241,7 @@ compiled pins, callback caches and queued audit keys. Certificates import those
 settled totals once; preexisting caller credit is never reset. Runtime readers
 keep cumulative charging and the unchanged three-run cancellation headroom.
 Exhausted startup ledgers remain unusable and retain the original typed cause.
-No limit is raised;
-all associations end with the unpublished load, including BaseException exits.
+No limit is raised; all associations end with the unpublished load, including BaseException exits.
 Full FK and parts 2–7 checks and original L/A/B/C and logical limits remain unchanged.
 This source does not authorize setup, installation, admission or live operation.
 

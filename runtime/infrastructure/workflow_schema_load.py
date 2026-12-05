@@ -2,7 +2,8 @@
 
 Only audited source wrappers and the three unchanged cutover/ownership/naming
 startup targets borrow complete validation. Public reads and changed or unknown
-intervals remain fresh, with the original cumulative budgets and deadlines.
+intervals remain fresh, with the original budgets and deadlines. Only the
+unpublished load owner requests explicit startup record settlement.
 Complete means full FKs and parts 2–7; physical checks are install/daily work.
 """
 from __future__ import annotations
@@ -547,11 +548,12 @@ def _complete_sequential(conn: sqlite3.Connection, *, expected_org_slug: str | N
 from runtime.workflows import sequential_history as _sequential
 from runtime.workflows import coding_authority_history as _retained
 from runtime.infrastructure import workflow_schema as _schema
+from runtime.workflows import _read_exhaustion as _exhaustion
 _DEFAULT_READER = _sequential.read_sequential_history
 _DEFAULT_BUDGET = _retained._Budget
 _DEFAULT_READ_BUDGET = _sequential._ReadBudget
 _DEFAULT_ACCOUNTING = (_DEFAULT_BUDGET.record, _DEFAULT_BUDGET.keep, _DEFAULT_BUDGET.startup_accounting,
-                       _DEFAULT_BUDGET._alive)
+                       _DEFAULT_BUDGET._alive, _exhaustion.refuse)
 _DEFAULT_POLICY = (_DEFAULT_READER.__kwdefaults__.copy(), _DEFAULT_READ_BUDGET.check,
                    _DEFAULT_READ_BUDGET.progress, _DEFAULT_BUDGET.step,
                    _DEFAULT_BUDGET.candidate, _DEFAULT_BUDGET.remaining_bytes,
@@ -565,7 +567,7 @@ def _default_policy() -> bool:
             and _retained._Budget is _DEFAULT_BUDGET
             and _sequential._ReadBudget is _DEFAULT_READ_BUDGET
             and (_DEFAULT_BUDGET.record, _DEFAULT_BUDGET.keep, _DEFAULT_BUDGET.startup_accounting,
-                 _DEFAULT_BUDGET._alive) == _DEFAULT_ACCOUNTING
+                 _DEFAULT_BUDGET._alive, _exhaustion.refuse) == _DEFAULT_ACCOUNTING
             and (_DEFAULT_READER.__kwdefaults__, _DEFAULT_READ_BUDGET.check,
                  _DEFAULT_READ_BUDGET.progress, _DEFAULT_BUDGET.step,
                  _DEFAULT_BUDGET.candidate, _DEFAULT_BUDGET.remaining_bytes,

@@ -135,7 +135,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'selection_terminal_path', 'selection_retained', 'selection_cycle',
     'selection_missing', 'selection_cross_root', 'targeted_planning',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic',
-    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting')
+    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     s6b_case = sys.argv[1].split('=', 1)[1]
@@ -6313,6 +6313,15 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         selected = select_original(conn, org_slug=f.org.slug, task_id=f.ids.visit_task_id, budget=budget)
                     assert selected.root_task_ids == ('s5-parent',) and len(selected.tasks) == 604
                 print('PASS original selection authenticates600 real ancestors to original root without512 depth limit', flush=True)
+        elif case == 'history_ledger':
+            from scripts.workflow_history_growth_cases import ledger_cases
+            ledger_cases()
+        elif case == 'history_limits':
+            from scripts.workflow_history_growth_cases import caller_limit_cases
+            caller_limit_cases()
+        elif case == 'history_damage':
+            from scripts.workflow_history_growth_cases import damage_cases
+            damage_cases()
         elif case == 'history_accounting':
             from scripts.workflow_history_growth_cases import run_cases
             run_cases(s3_fixture)

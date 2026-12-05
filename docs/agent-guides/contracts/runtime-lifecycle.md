@@ -1812,7 +1812,8 @@ remaining allowance; exhaustion is sticky and keeps its typed cause through
 settlement. The retained ledger folds only its settled totals into C. Rows, SQL,
 per-value bounds and the original five-second deadline remain cumulative.
 Runtime reads retain cumulative accounting and the existing cancellation reserve;
-startup accounting cannot be requested with a cancellation reservation. There is no general audit-location exemption or synthesized audit
+startup accounting cannot be requested with a cancellation reservation. There is
+no general audit-location exemption or synthesized audit
 field. Coding returned-only discovery composes `read_org_layout` on its original
 connection/budget with the original legacy fallback, before selecting any returns;
 notification ownership, routing and queues are unchanged. Successful recognition

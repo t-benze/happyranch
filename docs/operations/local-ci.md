@@ -5807,3 +5807,23 @@ smaller than a real 74-row/5499-step multi-visit run; report that limitation.
 exports the synthetic database only to a new file under task TMPDIR using the
 SQLite backup API. No listener, provider or live home is used. Long selections
 use the jobs boundary; no full schema matrix or live workflow start is implied.
+
+To append the generated history to an existing read-only-backup copy, supply
+`WORKFLOW_HISTORY_ORG=happyranch` and `WORKFLOW_HISTORY_OVERLAY=/absolute/task/tmp/copy.db`.
+The overlay accepts only a resolved existing file below the current task TMPDIR,
+uses new synthetic native INTEGER IDs above 1e9, and refuses differing primary-key
+collisions. It appends only the selected new tasks/results/audits, ownership/Pause
+rows and referenced sequential rows; it never replaces existing rows. Curves are
+measured at 4, 25 and 100 additions on that same copy. Obtain the original copy
+with SQLite backup from a `mode=ro` source, and delete private copies after use.
+No live path, listener, daemon restart or process signal is authorized.
+
+`--s6b=history_damage` with `WORKFLOW_HISTORY_DAMAGE` pointing to an exported
+100-run synthetic database exercises corrupt, mismatched, duplicate-key and
+oversized decisions/audits/sequential JSON at positions 0/50/99. Each mutation
+is inside a rolled-back savepoint; sequential guards are restored before reads.
+`--s6b=history_limits` on that file checks both retained callers' typed byte, row
+and deadline refusals, plus unchanged nominal 0–4-run cancellation reservations.
+`--s6b=history_ledger` is the short sticky-exhaustion/settlement selector.
+These are supplemental reader observations; they do not establish baseline
+cause parity for every damaged case or full runtime admission/cancel acceptance.

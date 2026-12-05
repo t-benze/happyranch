@@ -6,11 +6,11 @@ import re
 import sqlite3
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import ClassVar
 
-from runtime.workflows._read_exhaustion import check as _budget_check
+from runtime.workflows._read_exhaustion import check as _budget_check, exhausted
 
 
 _VALUE_LIMIT = 1048576
@@ -44,7 +44,7 @@ class _Budget:
     _settle_records: ClassVar[bool] = False
     _record_opening: ClassVar[tuple[int, int] | None] = None
     _record_kept: ClassVar[int] = 0
-    _record_exhaustion: ClassVar[ValueError | None] = None
+    _record_exhaustion: ClassVar[BaseException | None] = None
 
     def _alive(self) -> None:
         if self._record_exhaustion is not None:
@@ -83,6 +83,13 @@ class _Budget:
         self._record_kept = 0
         try:
             yield
+        except BaseException as exc:
+            sql = getattr(self, '_sql_exhaustion', None)
+            if sql is not None:
+                exc.__cause__ = sql
+            if self._record_exhaustion is None and exhausted(exc):
+                self._record_exhaustion = exc
+            raise
         finally:
             opening = self._record_opening
             if self._record_exhaustion is None:
@@ -188,7 +195,8 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
     Original typeof and a separate validity sentinel distinguish a refused
     projection from genuine nullable NULL. No raw oversize/invalid cell reaches
     Python. Singleton materialization evaluates whole-row shape/size once;
-    all payload withholding and logical charges remain unchanged. SQL-engine
+    all payload withholding and row/value guards remain. Explicit startup reads
+    settle per-row work while keeping acquired raw bytes charged. SQL-engine
     work/memory and decoded object memory are not bounded.
     """
     def quote(name: str) -> str:

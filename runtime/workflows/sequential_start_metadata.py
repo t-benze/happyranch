@@ -67,7 +67,8 @@ def _same(left: object, right: object, budget: _Budget) -> bool:
 def _json(raw: object, budget: _Budget) -> dict:
     _require(type(raw) in (str, bytes) and 0 < len(raw) <= 1048576)
     # Reserve UTF8, decoded objects, model and serialization intermediates BEFORE
-    # constructing them. Failed parses and comparisons retain all their charges.
+    # constructing them. Charges stay live through this record's check; only
+    # the explicit startup owner settles transient work after it finishes.
     _reserve(budget, 20 * len(raw) + 1024)
     try:
         text = raw.decode('utf8') if type(raw) is bytes else raw
@@ -215,7 +216,7 @@ def _residual(value: object, budget: _Budget, reserved: Callable[[str, object], 
 def _original(command: dict, raw: object, source_size: int, budget: _Budget) -> bool:
     # Existing complete sequential validation requires canonical original bytes.
     # Exact canonical equality avoids a second parser/model tree. Noncanonical
-    # contexts still take the full strict parse, with every cost retained.
+    # contexts still take the full strict parse on the current record allowance.
     _reserve(budget, 12 * source_size + 4096)
     canonical = json.dumps(command, ensure_ascii=False, sort_keys=True,
                            separators=(',', ':'), allow_nan=False).encode('utf8')

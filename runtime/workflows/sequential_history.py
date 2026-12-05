@@ -164,7 +164,7 @@ def _record(raw: object, digest: object, keys: set[str], budget: _ReadBudget) ->
 
 @dataclass
 class _ReadBudget(_Budget):
-    """Extend the retained finite reader's ONE row/byte/traversal allowance.
+    """Extend the finite retained ledger; startup settles transient record work.
 
     Copy reservations cover decoded/model containers before parsing. Deadline
     and SQLite progress are cooperative, not hard RSS/OS-I/O guarantees. The
@@ -222,10 +222,18 @@ class _ReadBudget(_Budget):
         if self.sql_steps > self.sql_limit:
             self._sql_exhaustion = ReadExhaustion('interrupted', self, 'sql', 1000,
                                                 self.sql_limit - self.sql_steps + 1000)
+            if self._settle_records:
+                from runtime.workflows.sequential_refusals import HistoryRefusal
+                self._record_exhaustion = HistoryRefusal('read_sql_exhausted')
+                self._record_exhaustion.__cause__ = self._sql_exhaustion
             return 1
         now = time.monotonic()
         if now >= self.deadline:
             self._sql_exhaustion = ReadExhaustion('interrupted', self, 'deadline', 0, self.deadline - now)
+            if self._settle_records:
+                from runtime.workflows.sequential_refusals import HistoryRefusal
+                self._record_exhaustion = HistoryRefusal('read_deadline_exhausted')
+                self._record_exhaustion.__cause__ = self._sql_exhaustion
             return 1
         return 0
 
@@ -884,7 +892,7 @@ def _legacy_history(conn: sqlite3.Connection, org_slug: str, budget: _ReadBudget
                     _sequential_legacy_read.reset(token)
     finally:
         # Charge only this call's deltas, even on refusal. Source and changed
-        # target keep the SAME cumulative retained budget, without double charge.
+        # target keep the SAME original retained ledger, without double charge.
         budget.consumed += legacy_budget.consumed - opening[0]
         budget.accepted_rows += legacy_budget.accepted_rows - opening[1]
         budget.traversed += legacy_budget.traversed - opening[2]
