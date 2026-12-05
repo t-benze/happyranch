@@ -11,6 +11,7 @@ from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from io import StringIO
 from types import SimpleNamespace
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -370,6 +371,7 @@ async def compose_custody_case(root: Path, *, private: bool = False, fault: str 
             assert seed.status_code == 200,seed.text
         before_threads = org.db._conn.execute('SELECT COUNT(*) FROM threads').fetchone()[0]
         original_stat,original_identity = Path.stat,SharedArtifactService.identity
+        original_os_stat = os.stat
         injected = []
         published = []
         def selected(path: Path) -> bool:
@@ -379,6 +381,15 @@ async def compose_custody_case(root: Path, *, private: bool = False, fault: str 
             if selected(path) and not injected:
                 injected.append(path)
                 raise OSError('synthetic native post-rename stat failure')
+            return result
+        def fail_private_stat(path: object, *args: object, **kwargs: object) -> object:
+            result = original_os_stat(path, *args, **kwargs)
+            if isinstance(path, str) and path.startswith('att-') and kwargs.get('dir_fd') is not None and not injected:
+                row = org.db._conn.execute("SELECT metadata_json FROM shared_artifact_operations WHERE operation='compose_private' "
+                    "AND json_extract(metadata_json,'$.attachment_id')=?", (path,)).fetchone()
+                metadata = json.loads(row[0])
+                injected.append(org.root/'threads'/metadata['thread_id']/'attachments'/path)
+                raise OSError('synthetic native private publication stat failure')
             return result
         def fail_identity(owner: object, path: Path, **kwargs: object) -> dict:
             if selected(path) and not injected:
@@ -396,7 +407,8 @@ async def compose_custody_case(root: Path, *, private: bool = False, fault: str 
         body = {'subject':'Failed compose','recipients':['worker'],'body_markdown':'hello'}
         if private:
             body['attachments'] = [{'artifact_name':'seed.bin'}]
-        context = (patch.object(Path,'stat',fail_stat) if fault == 'stat' else
+        context = (patch.object(os,'stat',fail_private_stat) if private and fault == 'stat' else
+                   patch.object(Path,'stat',fail_stat) if fault == 'stat' else
                    patch.object(SharedArtifactService,'identity',fail_identity) if fault == 'identity' else
                    patch.object(SharedArtifactService,'_finalize_put',fail_after_identity))
         try:

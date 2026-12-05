@@ -249,11 +249,29 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
                 self.service.configuration = configuration(limit=(round_number + 1) * 6)
                 op = await asyncio.to_thread(upload.ready, b'new')
                 source.write_bytes(b'new')
-                legacy, guest, ready = await asyncio.gather(
-                    self.compose(),
-                    self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name),
-                    self.client.post(PREFIX + '/threads/THR-1/send', json=dict(body_markdown='Ready publication',
-                        file_commit=dict(version=1,send_id=str(uuid4()),operation_ids=[op]))))
+                samples = []
+                original_fsync = os.fsync
+                def observed_fsync(fd: int) -> None:
+                    # Observe actual bytes at native durability boundaries,
+                    # deduplicating a Ready inode seen on both sides of rename.
+                    sizes = {}
+                    for path in (self.org.root / 'threads').rglob('*'):
+                        try:
+                            info = path.lstat()
+                        except FileNotFoundError:
+                            continue
+                        if path.is_file():
+                            sizes[info.st_dev, info.st_ino] = info.st_size
+                    samples.append(sum(sizes.values()))
+                    original_fsync(fd)
+                with patch.object(os, 'fsync', observed_fsync):
+                    legacy, guest, ready = await asyncio.gather(
+                        self.compose(),
+                        self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name),
+                        self.client.post(PREFIX + '/threads/THR-1/send', json=dict(body_markdown='Ready publication',
+                            file_commit=dict(version=1,send_id=str(uuid4()),operation_ids=[op]))))
+                self.assertTrue(samples)
+                self.assertLessEqual(max(samples), (round_number + 1) * 6)
                 self.assertEqual(ready.status_code, 200, ready.text)
                 self.assertEqual(int(legacy.status_code == 200) + int(not guest['isError']), 1)
                 if legacy.status_code != 200:
