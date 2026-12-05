@@ -295,14 +295,15 @@ class ThreadsMixin:
         private_uploads: list[tuple[str, bytes, str | None]] | None = None,
         file_service: object | None = None,
     ) -> tuple[str, int, list]:
-        if private_uploads is not None:
+        if private_uploads:
             return self.compose_private_thread(thread=thread, speaker=speaker, participants=participants,
                 recipients=recipients, initial_recipients=initial_recipients, body_markdown=body_markdown,
                 attachments=attachments, service=service, uploads=private_uploads, file_service=file_service)
         with self._lock:
             return self._compose_artifact_thread(thread=thread, speaker=speaker, participants=participants,
                 recipients=recipients, initial_recipients=initial_recipients, body_markdown=body_markdown,
-                attachments=attachments, service=service, uploads=uploads)
+                attachments=attachments, service=service, uploads=uploads,
+                empty_private=private_uploads is not None)
 
     def compose_private_thread(
         self, *, thread: ThreadRecord, speaker: str, participants: list[str],
@@ -361,6 +362,7 @@ class ThreadsMixin:
         recipients: list[str], initial_recipients: list[str], body_markdown: str | None,
         attachments: list[ThreadAttachment], service: object,
         uploads: list[tuple[str, bytes, str | None]] | None = None,
+        empty_private: bool = False,
     ) -> tuple[str, int, list]:
         """New shared compose: allocation, blob admission, attribution and message.
 
@@ -429,8 +431,8 @@ class ThreadsMixin:
                              'composed_from_task_id':thread.composed_from_task_id,
                              'composed_from_dream_id':thread.composed_from_dream_id})
                 self.insert_audit_log_uncommitted(task_id=thread.id,agent=speaker,action='thread_message_sent',
-                    payload={'seq':seq,'kind':'message','attachment_count':len(attachments),
-                             'attachment_names':[a.artifact_name for a in attachments]})
+                    payload={'seq':seq,'kind':'message', **({'attachment_count':len(attachments),
+                             'attachment_names':[a.artifact_name for a in attachments]} if attachments or not empty_private else {})})
             return thread.id,seq,arrivals
         except BaseException as error:
             # SQL rollback restores each custody receipt. Unknown or replaced

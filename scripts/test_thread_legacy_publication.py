@@ -221,6 +221,13 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(zero.status_code, 200, zero.text)
         self.assertNotIn('send_id', zero.json())
         self.assertEqual(self.usage(), [])
+        multipart_zero = await self.client.post(PREFIX + '/threads',
+            data={'body': json.dumps(dict(subject='multipart zero',recipients=['founder'],body_markdown='hello'))},
+            files={'unused': ('ignored.txt', b'ignored')})
+        self.assertEqual(multipart_zero.status_code, 200, multipart_zero.text)
+        self.assertEqual(set(multipart_zero.json()), {'thread_id','started_at','pending_replies'})
+        audit = [row for row in self.db.get_audit_logs(multipart_zero.json()['thread_id']) if row['action']=='thread_message_sent']
+        self.assertEqual(audit[0]['payload'], {'seq':1,'kind':'message'})
         joined = await self.guest()
         source = Path(joined['out_dir']) / 'fallback.txt'
         source.write_bytes(b'guest')
