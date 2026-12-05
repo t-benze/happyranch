@@ -164,6 +164,8 @@ private null sink, which does not prove audible sound.
 | MP3 CBR, no TOC | 100,135,872 | 90,122,284 | 262,144 |
 | MP3 VBR, no TOC | 100,078,080 | 90,070,272 | 524,288 |
 | VP8/Opus WebM, local and real connector | 104,264,045 | 93,675,472 | 65,536 |
+| VP9/Opus MP4 fast-start, local and real connector | 104,098,325 | 93,484,292 | 84,557 |
+| VP9/Opus MP4 tail-moov, local and real connector | 104,098,333 | 93,413,871 | 84,557 |
 
 The no-TOC MP3s expose duration only after playing enough frames for parser
 estimation. VBR without a TOC has an estimated timeline: this fixture's reported
@@ -175,8 +177,26 @@ by GstBaseParse's automatic accurate-seek path within 20 seconds of an existing
 index entry, despite KEY_UNIT without ACCURATE. Native parser debug confirms
 that it resumes at the prior six-second entry and scans forward. This is a
 GStreamer short-file optimization, not a RangeReader size/offset defect; the
-large Xing cases use near-target conversion. Large MP4 qualification remains
-pending after a task-only remux producer stalled; no MP4 success is inferred.
+large Xing cases use near-target conversion.
+
+The large MP4s repeat a synthetic 12-second VP9/Opus encoding with continuous
+timestamps and fresh indexes (192 seconds, 640×360). Both local and connector
+paths play changing native frames and resume after a paused 90% seek, landing at
+the preceding keyframe (172 seconds for a 172.8-second request). Initial reads
+are 644,549 bytes for fast-start and 685,525 for tail-moov. Each index is 70,429
+bytes. A different 103 MB, 6,132-second encoding has a 2,200,921-byte moov atom;
+qtdemux requests that atom in one pull, exceeding the existing 2 MiB pull limit.
+It correctly reports unsupported and is not qualified by the successful cases.
+The limit remains unchanged. These measurements do not establish video decoder
+or raw-frame memory plateaus.
+
+Task-only probe failures are retained: an initial remux negotiation failure;
+an unbounded GLib event-drain timeout and periodic-frame sampling collision;
+and a concurrent native run whose synthetic upstream could not start a thread.
+Bounding each probe pump's event drain retains every playback assertion and
+allows the measurement to proceed; the isolated connector rerun passes. No
+production workaround or test assertion was removed. Private-process cleanup
+reports zero survivors; this does not explain the earlier historical abort.
 
 A fresh 30 normal plus 30 interrupted cycle inventory returned all reader/player
 slots and attachment workers. Warm baseline was 29 fds/18 threads; after five
