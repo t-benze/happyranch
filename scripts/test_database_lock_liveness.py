@@ -362,9 +362,10 @@ class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
     async def test_named_lock_operations_contend_off_loop_and_keep_results(self) -> None:
         from runtime.daemon.routes import tasks, threads
         from runtime.models import ThreadRecord
+        from runtime.orchestrator import run_step
         from runtime.orchestrator.run_step import _kill_jobs_for_terminating_task
         from runtime.orchestrator.workflow_continuation import _control_capture, _start_capture
-        for phase in ('root', 'retry', 'guests', 'postcommit', 'kill'):
+        for phase in ('root', 'retry', 'guests', 'postcommit', 'kill', 'backstop'):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
                 async with fixture(Path(temp) / 'org') as (org, client):
                     queue = TaskQueue()
@@ -434,10 +435,17 @@ class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
                         else:
                             # Opaque process controls are not exercised; the real
                             # ownership preflight and SQLite backstop still run.
-                            with patch('runtime.daemon.jobs_runner.terminate_jobs_for_task', new_callable=AsyncMock) as drain:
+                            original_effect = run_step._attachment_owned_effect
+                            def effect(*args: Any, **kwargs: Any) -> Any:
+                                start_holder()
+                                return original_effect(*args, **kwargs)
+                            with patch('runtime.daemon.jobs_runner.terminate_jobs_for_task', new_callable=AsyncMock) as drain, \
+                                    patch.object(run_step, '_attachment_owned_effect',
+                                        side_effect=effect if phase == 'backstop' else original_effect):
                                 work = _kill_jobs_for_terminating_task(org.orchestrator, task.id,
                                     recovery_job_ids=('JOB-synthetic',), current_owner=lambda: True)
-                                start_holder()
+                                if phase == 'kill':
+                                    start_holder()
                                 await work
                                 drain.assert_awaited_once()
                         for holder in holders:

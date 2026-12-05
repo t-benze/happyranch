@@ -882,7 +882,7 @@ async def submit_task(body: SubmitTask, org: OrgDep, request: Request) -> dict:
     except (AttributeStoreError, sqlite3.Error) as exc:
         raise HTTPException(503, detail={"code": "attribute_storage_unavailable"}) from exc
 
-    enqueue_task(state, org.slug, task_id)
+    await joined_thread(enqueue_task, state, org.slug, task_id)
     return {"task_id": task_id, "team": team, "assigned_agent": assigned}
 
 
@@ -2155,7 +2155,7 @@ async def resolve_escalation_in_process(
         # Re-enqueue self. The manager's next step sees the rationale via the
         # escalation-resolved prompt header.
         if state.queue is not None:
-            enqueue_task(state, org.slug, task_id)
+            await joined_thread(enqueue_task, state, org.slug, task_id)
         return new_status.value
     except BaseException:
         root_tail_failed = True
@@ -2697,7 +2697,7 @@ async def revisit_from_notification(
                         )
                         family_closed.append(family_task.id)
 
-        enqueue_task(state, org.slug, new_id)
+        await joined_thread(enqueue_task, state, org.slug, new_id)
 
         # Preserve parent-wake: the superseded predecessor just reached a terminal,
         # so a delegated parent (if any) must learn its branch is done. Mirrors the

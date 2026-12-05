@@ -5163,7 +5163,8 @@ def _kill_jobs_for_terminating_task(
                 if current_owner is None:
                     db.backstop_terminated_task_jobs(task_id, finished_at=now)
                 else:
-                    _attachment_owned_effect(orch, current_owner, lambda: db.backstop_terminated_task_jobs(task_id, finished_at=now))
+                    await joined_thread(_attachment_owned_effect, orch, current_owner,
+                        lambda: db.backstop_terminated_task_jobs(task_id, finished_at=now))
             else:
                 agent, session_id, result_row_id, terminal_status = recovery_owner
                 handed_off = False
