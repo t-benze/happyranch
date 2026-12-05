@@ -1206,6 +1206,11 @@ class DialCancellationTests(unittest.TestCase):
                 self.assertTrue(all(transfer.finished for transfer in transfers))
                 self.assertTrue(wait_for(lambda: len(lines(closed)) == 32))
                 self.assertCountEqual(lines(closed), pending_ids, "each pending OPEN must reach peer CLOSE")
+                observed_data = [json.loads(line) for line in lines(fixture.prefix / "pending-data")]
+                self.assertCountEqual([item["sid"] for item in observed_data], [int(sid) for sid in pending_ids])
+                for item in observed_data:
+                    self.assertEqual((item["frames"], item["bytes"]), (0, 0),
+                                     f"pending OPEN {item['sid']} received HTTP DATA before cancel")
                 self.assertFalse((fixture.prefix / "requests").exists(), "cancelled OPEN emitted HTTP bytes")
                 self.assertEqual(len(releases), 32)
                 self.assertEqual(len(set(releases)), 32, "a dial was released twice")
