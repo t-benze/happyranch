@@ -305,7 +305,7 @@ class _LoadValidation:
                     self.full_runs += 1
                     try:
                         result = _complete_sequential(conn, expected_org_slug=expected_org_slug,
-                                                      budget=retained, selector=selector)
+                                                      budget=retained, selector=selector, startup=True)
                     finally:
                         self.full_seconds += time.monotonic() - start
             if not present:
@@ -531,10 +531,10 @@ def _charges(budget: Any) -> tuple[int, int, int]:
 
 
 def _complete_sequential(conn: sqlite3.Connection, *, expected_org_slug: str | None,
-                         budget: Any, selector: Any) -> tuple:
+                         budget: Any, selector: Any, startup: bool = False) -> tuple:
     from runtime.workflows.sequential_history import read_sequential_history
     history = read_sequential_history(conn, expected_org_slug=expected_org_slug,
-                                      retained_budget=budget, deadline=selector.deadline)
+                                      retained_budget=budget, deadline=selector.deadline, startup=startup)
     validated = history.retained
     if validated is None or validated[1] is None:
         # Never route literal-I plus sequential through automatic Coding DDL.
@@ -550,6 +550,8 @@ from runtime.infrastructure import workflow_schema as _schema
 _DEFAULT_READER = _sequential.read_sequential_history
 _DEFAULT_BUDGET = _retained._Budget
 _DEFAULT_READ_BUDGET = _sequential._ReadBudget
+_DEFAULT_ACCOUNTING = (_DEFAULT_BUDGET.record, _DEFAULT_BUDGET.keep, _DEFAULT_BUDGET.startup_accounting,
+                       _DEFAULT_BUDGET._alive)
 _DEFAULT_POLICY = (_DEFAULT_READER.__kwdefaults__.copy(), _DEFAULT_READ_BUDGET.check,
                    _DEFAULT_READ_BUDGET.progress, _DEFAULT_BUDGET.step,
                    _DEFAULT_BUDGET.candidate, _DEFAULT_BUDGET.remaining_bytes,
@@ -562,6 +564,8 @@ def _default_policy() -> bool:
     return (_sequential.read_sequential_history is _DEFAULT_READER
             and _retained._Budget is _DEFAULT_BUDGET
             and _sequential._ReadBudget is _DEFAULT_READ_BUDGET
+            and (_DEFAULT_BUDGET.record, _DEFAULT_BUDGET.keep, _DEFAULT_BUDGET.startup_accounting,
+                 _DEFAULT_BUDGET._alive) == _DEFAULT_ACCOUNTING
             and (_DEFAULT_READER.__kwdefaults__, _DEFAULT_READ_BUDGET.check,
                  _DEFAULT_READ_BUDGET.progress, _DEFAULT_BUDGET.step,
                  _DEFAULT_BUDGET.candidate, _DEFAULT_BUDGET.remaining_bytes,

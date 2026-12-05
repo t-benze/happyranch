@@ -188,9 +188,11 @@ class _ReadBudget(_Budget):
     def remaining_bytes(self) -> int:
         # Complete candidate AND independent reference metadata/copy work share
         # this finite ceiling; retained row/value caps still apply.
+        self._alive()
         return 64 * 1048576 - self.consumed
 
     def check(self) -> None:
+        self._alive()
         now = time.monotonic()
         _budget_check(now < self.deadline, lambda ok: _require(ok, 'read_deadline_exhausted'),
                       self, 'deadline', 0, self.deadline - now)
@@ -277,8 +279,9 @@ def _native_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...],
     result = []
     for row in _bounded_rows(conn, table, columns, allowed, budget,
                              where='id=?', args=(identity,), maximum=1):
-        budget.reserve(512 + 24 * sum(len(value.encode('utf8')) for value in row[:len(columns)]
-                                    if type(value) is str))
+        copies = 512 + 24 * sum(len(value.encode('utf8')) for value in row[:len(columns)] if type(value) is str)
+        budget.reserve(copies)
+        budget.keep(copies)
         result.append(row[:len(columns)])
     return result
 
@@ -536,39 +539,43 @@ def _outputs(data: dict[str, list[dict]], visits: dict[str, dict], runs: dict[st
              definitions: dict[str, CompiledDefinition], budget: _ReadBudget) -> dict[str, list[dict]]:
     selected: dict[str, list[dict]] = {}
     for row in data['workflow_seq_outputs']:
-        budget.step()
-        visit = visits.get(row['visit_id'])
-        _require(visit is not None and visit['run_id'] == row['run_id'] and row['run_id'] in runs,
-                 'output_owner_conflict')
-        run = runs[row['run_id']]
-        definition = definitions[run['definition_id']].definition
-        recipients = _decode(row['recipients_bytes'], budget)
-        _require(set(recipients) == {'roles'} and type(recipients['roles']) is list
-                 and bool(recipients['roles']) and all(type(role) is str for role in recipients['roles'])
-                 and len(set(recipients['roles'])) == len(recipients['roles'])
-                 and set(recipients['roles']) <= dict(definition.roles).keys(), 'output_recipients_invalid')
-        _hashed(row['content_bytes'], row['content_digest'])
-        _require((row['task_id'], row['session_id'], row['result_id'], row['epoch']) ==
-                 (visit['task_id'], visit['session_id'], visit['result_id'], visit['epoch']),
-                 'output_result_conflict')
-        if run.get('engine_version', 1) == 2:
-            from runtime.workflows.sequential_definition import validate_generic_content
-            _require(row['engine_version'] == 2 and row['epoch'] is None, 'output_result_conflict')
-            budget.reserve(8 * len(row['content_bytes']) + 512)
-            validate_generic_content(row['contract'], row['content_bytes'])
+        with budget.record():
+            budget.step()
+            if budget._settle_records:
+                budget.reserve(512)
+                budget.keep(512)
+            visit = visits.get(row['visit_id'])
+            _require(visit is not None and visit['run_id'] == row['run_id'] and row['run_id'] in runs,
+                     'output_owner_conflict')
+            run = runs[row['run_id']]
+            definition = definitions[run['definition_id']].definition
+            recipients = _decode(row['recipients_bytes'], budget)
+            _require(set(recipients) == {'roles'} and type(recipients['roles']) is list
+                     and bool(recipients['roles']) and all(type(role) is str for role in recipients['roles'])
+                     and len(set(recipients['roles'])) == len(recipients['roles'])
+                     and set(recipients['roles']) <= dict(definition.roles).keys(), 'output_recipients_invalid')
+            _hashed(row['content_bytes'], row['content_digest'])
+            _require((row['task_id'], row['session_id'], row['result_id'], row['epoch']) ==
+                     (visit['task_id'], visit['session_id'], visit['result_id'], visit['epoch']),
+                     'output_result_conflict')
+            if run.get('engine_version', 1) == 2:
+                from runtime.workflows.sequential_definition import validate_generic_content
+                _require(row['engine_version'] == 2 and row['epoch'] is None, 'output_result_conflict')
+                budget.reserve(8 * len(row['content_bytes']) + 512)
+                validate_generic_content(row['contract'], row['content_bytes'])
+                selected.setdefault(visit['id'], []).append(dict(slot=row['slot'], contract=row['contract'],
+                    version=visit['ordinal'], producer_visit=visit['id'], task_id=row['task_id'], session_id=row['session_id'],
+                    result_id=row['result_id'], digest=row['content_digest']))
+                continue
+            if row['contract'] == 'immutable-document@1':
+                row['content_bytes'].decode('utf8')
+            else:
+                # Domain content integrity only; capability and repository semantics
+                # are checked by the future trusted U5 adapter, not unsigned bytes.
+                _output_json(row['content_bytes'], budget)
             selected.setdefault(visit['id'], []).append(dict(slot=row['slot'], contract=row['contract'],
-                version=visit['ordinal'], producer_visit=visit['id'], task_id=row['task_id'], session_id=row['session_id'],
+                epoch=row['epoch'], producer_visit=visit['id'], task_id=row['task_id'], session_id=row['session_id'],
                 result_id=row['result_id'], digest=row['content_digest']))
-            continue
-        if row['contract'] == 'immutable-document@1':
-            row['content_bytes'].decode('utf8')
-        else:
-            # Domain content integrity only; capability and repository semantics
-            # are checked by the future trusted U5 adapter, not unsigned bytes.
-            _output_json(row['content_bytes'], budget)
-        selected.setdefault(visit['id'], []).append(dict(slot=row['slot'], contract=row['contract'],
-            epoch=row['epoch'], producer_visit=visit['id'], task_id=row['task_id'], session_id=row['session_id'],
-            result_id=row['result_id'], digest=row['content_digest']))
     return selected
 
 
@@ -793,29 +800,30 @@ def _auxiliary(conn: sqlite3.Connection, data: dict[str, list[dict]], runs: dict
     from runtime.workflows.sequential_repository_subject import validate_subject
     subjects: dict[str, list[dict]] = {}
     for row in data['workflow_seq_evidence']:
-        budget.step()
-        _require(row['kind'] in ('preflight', 'review', 'qa', 'intent', 'action', 'observation', 'terminal', 'outer'),
-                 'evidence_kind_invalid')
-        _require(row['run_id'] in runs and (row['visit_id'] is None or
-                 (row['visit_id'] in visits and visits[row['visit_id']]['run_id'] == row['run_id'])),
-                 'evidence_owner_conflict')
-        if runs[row['run_id']].get('engine_version', 1) == 2:
-            # The generic native reconstruction has already authenticated all
-            # terminal/outer bindings, bytes, digests and payloads in this same
-            # snapshot. Avoid decoding those same proofs in each auxiliary pass.
-            _require(row['kind'] in ('terminal', 'outer'), 'generic_evidence_unavailable')
-            continue
-        if row['kind'] == 'preflight':
-            _require(type(row['evidence_bytes']) is bytes and 0 < len(row['evidence_bytes']) <= 16384,
-                     'subject_bytes_invalid')
-            subjects.setdefault(row['run_id'], []).append(row)
-        _decode(_hashed(row['evidence_bytes'], row['evidence_digest']), budget)
-        if row['result_id'] is not None:
-            _result(conn, row['result_id'], row['task_id'], row['principal'], row['session_id'], budget)
-            run = runs[row['run_id']]
-            visit = visits.get(row['visit_id'])
-            _require((visit is not None and row['task_id'] == visit['task_id']) or
-                     (row['visit_id'] is None and row['task_id'] == run['source_task_id']), 'evidence_task_conflict')
+        with budget.record():
+            budget.step()
+            _require(row['kind'] in ('preflight', 'review', 'qa', 'intent', 'action', 'observation', 'terminal', 'outer'),
+                     'evidence_kind_invalid')
+            _require(row['run_id'] in runs and (row['visit_id'] is None or
+                     (row['visit_id'] in visits and visits[row['visit_id']]['run_id'] == row['run_id'])),
+                     'evidence_owner_conflict')
+            if runs[row['run_id']].get('engine_version', 1) == 2:
+                # The generic native reconstruction has already authenticated all
+                # terminal/outer bindings, bytes, digests and payloads in this same
+                # snapshot. Avoid decoding those same proofs in each auxiliary pass.
+                _require(row['kind'] in ('terminal', 'outer'), 'generic_evidence_unavailable')
+                continue
+            if row['kind'] == 'preflight':
+                _require(type(row['evidence_bytes']) is bytes and 0 < len(row['evidence_bytes']) <= 16384,
+                         'subject_bytes_invalid')
+                subjects.setdefault(row['run_id'], []).append(row)
+            _decode(_hashed(row['evidence_bytes'], row['evidence_digest']), budget)
+            if row['result_id'] is not None:
+                _result(conn, row['result_id'], row['task_id'], row['principal'], row['session_id'], budget)
+                run = runs[row['run_id']]
+                visit = visits.get(row['visit_id'])
+                _require((visit is not None and row['task_id'] == visit['task_id']) or
+                         (row['visit_id'] is None and row['task_id'] == run['source_task_id']), 'evidence_task_conflict')
     for run_id, rows in subjects.items():
         run = runs[run_id]
         budget.work(len(visits))
@@ -824,25 +832,26 @@ def _auxiliary(conn: sqlite3.Connection, data: dict[str, list[dict]], runs: dict
             compiled=definitions[run['definition_id']], budget=budget)
     notifications: dict[str, dict] = {}
     for row in data['workflow_seq_outbox']:
-        budget.step()
-        event = events.get(row['event_id'])
-        run = runs.get(row['run_id'])
-        _require(event is not None and run is not None and event['run_id'] == run['id'], 'outbox_event_conflict')
-        payload = _record(row['notification_bytes'], row['notification_digest'], {
-            'format', 'notification_id', 'event_id', 'run_id', 'visit_id', 'task_id', 'kind'}, budget)
-        _require(_bytes(payload) == _bytes(dict(format='workflow-sequential-notification-storage@1', notification_id=row['id'],
-                 event_id=event['id'], run_id=run['id'], visit_id=row['visit_id'], task_id=row['task_id'], kind=row['kind'])),
-                 'outbox_payload_conflict')
-        if row['kind'] == 'visit_queued':
-            visit = visits.get(row['visit_id'])
-            _require(visit is not None and visit['run_id'] == run['id'] and row['task_id'] == visit['task_id']
-                     and ((visit['ordinal'] == 1 and event['kind'] == 'admitted')
-                          or visit['predecessor_event_id'] == event['id'])
-                     and visit['id'] not in notifications, 'outbox_visit_conflict')
-            notifications[visit['id']] = row
-        else:
-            _require(row['kind'] == 'run_return' and event['kind'] == 'returned'
-                     and row['visit_id'] is None and row['task_id'] == run['source_task_id'], 'outbox_return_conflict')
+        with budget.record():
+            budget.step()
+            event = events.get(row['event_id'])
+            run = runs.get(row['run_id'])
+            _require(event is not None and run is not None and event['run_id'] == run['id'], 'outbox_event_conflict')
+            payload = _record(row['notification_bytes'], row['notification_digest'], {
+                'format', 'notification_id', 'event_id', 'run_id', 'visit_id', 'task_id', 'kind'}, budget)
+            _require(_bytes(payload) == _bytes(dict(format='workflow-sequential-notification-storage@1', notification_id=row['id'],
+                     event_id=event['id'], run_id=run['id'], visit_id=row['visit_id'], task_id=row['task_id'], kind=row['kind'])),
+                     'outbox_payload_conflict')
+            if row['kind'] == 'visit_queued':
+                visit = visits.get(row['visit_id'])
+                _require(visit is not None and visit['run_id'] == run['id'] and row['task_id'] == visit['task_id']
+                         and ((visit['ordinal'] == 1 and event['kind'] == 'admitted')
+                              or visit['predecessor_event_id'] == event['id'])
+                         and visit['id'] not in notifications, 'outbox_visit_conflict')
+                notifications[visit['id']] = row
+            else:
+                _require(row['kind'] == 'run_return' and event['kind'] == 'returned'
+                         and row['visit_id'] is None and row['task_id'] == run['source_task_id'], 'outbox_return_conflict')
     _require(notifications.keys() == visits.keys(), 'outbox_visit_missing')
     returned = {row['id'] for row in events.values() if row['kind'] == 'returned'}
     actual_returns = {row['event_id'] for row in data['workflow_seq_outbox'] if row['kind'] == 'run_return'}
@@ -860,18 +869,19 @@ def _legacy_history(conn: sqlite3.Connection, org_slug: str, budget: _ReadBudget
     legacy_budget = _Budget() if retained_budget is None else retained_budget
     opening = legacy_budget.consumed, legacy_budget.accepted_rows, legacy_budget.traversed
     try:
-        if sequential_rows is None:
-            retained = _read_workflow_schema(conn, expected_org_slug=org_slug, budget=legacy_budget)
-        else:
-            # Same one-read context as workflow_schema:863-878, with the actual
-            # caller budget preserved.
-            if not conn.in_transaction or _sequential_legacy_read.get() is not None:
-                raise ValueError('workflow_seq_legacy_reader_requires_snapshot')
-            token = _sequential_legacy_read.set((conn, sequential_rows))
-            try:
+        with legacy_budget.startup_accounting(budget._settle_records):
+            if sequential_rows is None:
                 retained = _read_workflow_schema(conn, expected_org_slug=org_slug, budget=legacy_budget)
-            finally:
-                _sequential_legacy_read.reset(token)
+            else:
+                # Same one-read context as workflow_schema:863-878, with the actual
+                # caller budget preserved.
+                if not conn.in_transaction or _sequential_legacy_read.get() is not None:
+                    raise ValueError('workflow_seq_legacy_reader_requires_snapshot')
+                token = _sequential_legacy_read.set((conn, sequential_rows))
+                try:
+                    retained = _read_workflow_schema(conn, expected_org_slug=org_slug, budget=legacy_budget)
+                finally:
+                    _sequential_legacy_read.reset(token)
     finally:
         # Charge only this call's deltas, even on refusal. Source and changed
         # target keep the SAME cumulative retained budget, without double charge.
@@ -925,6 +935,7 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
                             ownership_sql_limit: int = 32000000,
                             task_id: str | None = None,
                             reserve_cancellation: bool = False,
+                            startup: bool = False,
                             _budgets: tuple[_ReadBudget, _ReadBudget, _ReadBudget, _ReadBudget] | None = None,
                             _recognized_layout: tuple[SequentialLayout, dict[str, tuple[tuple, ...]]] | None = None,
                             ) -> SequentialHistory:
@@ -966,7 +977,8 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
                  and legacy.sql_limit == ownership_sql_limit, 'read_budget_invalid')
         for item in _budgets:
             item.check()
-    with _schema_snapshot(conn):
+    _require(type(startup) is bool and not (startup and reserve_cancellation), 'read_budget_invalid')
+    with budget.startup_accounting(startup), _schema_snapshot(conn):
         if _recognized_layout is None:
             layout, metadata = _read_layout(conn, observed, reference, budget)
         else:
@@ -997,17 +1009,18 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
                          'schema2_runtime_history_unavailable')
             for table in tables:
                 for row in data[table]:
-                    budget.step()
-                    for name, value in row.items():
-                        if name in ('version', 'generation', 'epoch', 'content_returns', 'visit_count',
-                                    'event_count', 'cas', 'ordinal', 'sequence', 'selected'):
-                            _require(type(value) is int or (row.get('engine_version') == 2
-                                     and name in ('epoch', 'content_returns') and value is None),
-                                     'integer_storage_required')
-                        elif name.endswith('result_id'):
-                            _require(value is None or (type(value) is int and value > 0), 'result_identity_invalid')
-                        elif name.endswith(('_id', '_principal')) or name in ('id', 'org_slug', 'principal', 'operation_key', 'start_operation_key'):
-                            _require(value is None or (type(value) is str and bool(value) and '\x00' not in value), 'identity_invalid')
+                    with budget.record():
+                        budget.step()
+                        for name, value in row.items():
+                            if name in ('version', 'generation', 'epoch', 'content_returns', 'visit_count',
+                                        'event_count', 'cas', 'ordinal', 'sequence', 'selected'):
+                                _require(type(value) is int or (row.get('engine_version') == 2
+                                         and name in ('epoch', 'content_returns') and value is None),
+                                         'integer_storage_required')
+                            elif name.endswith('result_id'):
+                                _require(value is None or (type(value) is int and value > 0), 'result_identity_invalid')
+                            elif name.endswith(('_id', '_principal')) or name in ('id', 'org_slug', 'principal', 'operation_key', 'start_operation_key'):
+                                _require(value is None or (type(value) is str and bool(value) and '\x00' not in value), 'identity_invalid')
             definitions = _definitions(data, budget)
             settings, snapshots = _settings(data, definitions, expected_org_slug, budget)
             runs = {row['id']: row for row in data['workflow_seq_runs']}
@@ -1030,28 +1043,29 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
                     grouped.setdefault(row['run_id'], []).append(row)
             start_keys = set()
             for run in runs.values():
-                budget.step()
-                key = ((run['org_slug'], run['source_principal'], run['source_task_id'], run['start_operation_key'])
-                    if run.get('engine_version', 1) == 2 else
-                    (run['org_slug'], run['source_principal'], run['start_operation_key']))
-                _require(key not in start_keys, 'start_operation_conflict')
-                start_keys.add(key)
-                setting = settings.get(run['settings_id'])
-                _require(run['org_slug'] == expected_org_slug and run['definition_id'] in definitions
-                         and setting is not None and setting['definition_id'] == run['definition_id'], 'run_pin_invalid')
-                run_visits, run_events = by_run_visits.get(run['id'], []), by_run_events.get(run['id'], [])
-                for rows in (run_visits, run_events):
-                    budget.work(len(rows) * max(1, len(rows).bit_length()))
-                if run.get('engine_version', 1) == 2:
-                    from runtime.workflows.sequential_run_validation import _generic_admission_history
-                    _generic_admission_history(conn, org_slug=expected_org_slug, run=run,
-                        compiled=definitions[run['definition_id']], settings=setting, snapshot=snapshots[setting['id']],
-                        data=data, budget=budget)
-                else:
-                    _run_history(conn, run, definitions[run['definition_id']], setting, snapshots[setting['id']],
-                        sorted(run_visits, key=lambda row: row['ordinal']),
-                        sorted(run_events, key=lambda row: row['sequence']), outputs, budget,
-                        observations.get(run['id'], []))
+                with budget.record():
+                    budget.step()
+                    key = ((run['org_slug'], run['source_principal'], run['source_task_id'], run['start_operation_key'])
+                        if run.get('engine_version', 1) == 2 else
+                        (run['org_slug'], run['source_principal'], run['start_operation_key']))
+                    _require(key not in start_keys, 'start_operation_conflict')
+                    start_keys.add(key)
+                    setting = settings.get(run['settings_id'])
+                    _require(run['org_slug'] == expected_org_slug and run['definition_id'] in definitions
+                             and setting is not None and setting['definition_id'] == run['definition_id'], 'run_pin_invalid')
+                    run_visits, run_events = by_run_visits.get(run['id'], []), by_run_events.get(run['id'], [])
+                    for rows in (run_visits, run_events):
+                        budget.work(len(rows) * max(1, len(rows).bit_length()))
+                    if run.get('engine_version', 1) == 2:
+                        from runtime.workflows.sequential_run_validation import _generic_admission_history
+                        _generic_admission_history(conn, org_slug=expected_org_slug, run=run,
+                            compiled=definitions[run['definition_id']], settings=setting, snapshot=snapshots[setting['id']],
+                            data=data, budget=budget)
+                    else:
+                        _run_history(conn, run, definitions[run['definition_id']], setting, snapshots[setting['id']],
+                            sorted(run_visits, key=lambda row: row['ordinal']),
+                            sorted(run_events, key=lambda row: row['sequence']), outputs, budget,
+                            observations.get(run['id'], []))
             if layout.schema_version == 2:
                 _require(all(row['run_id'] in runs and runs[row['run_id']]['engine_version'] == 2
                              for row in data['workflow_seq_assignments']), 'assignment_owner_conflict')

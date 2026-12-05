@@ -4,8 +4,11 @@ from __future__ import annotations
 import math
 import re
 import sqlite3
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
+from contextlib import contextmanager
+from typing import ClassVar
 
 from runtime.workflows._read_exhaustion import check as _budget_check
 
@@ -38,21 +41,82 @@ class _Budget:
     consumed: int = 0
     accepted_rows: int = 0
     traversed: int = 0
+    _settle_records: ClassVar[bool] = False
+    _record_opening: ClassVar[tuple[int, int] | None] = None
+    _record_kept: ClassVar[int] = 0
+    _record_exhaustion: ClassVar[ValueError | None] = None
+
+    def _alive(self) -> None:
+        if self._record_exhaustion is not None:
+            raise self._record_exhaustion
+
+    @contextmanager
+    def startup_accounting(self, enabled: bool = True) -> Iterator[None]:
+        """Only explicit startup reads settle transient record work.
+
+        Existing caller credit is never reset. Runtime readers retain their
+        cumulative admission/cancellation accounting, including nested calls.
+        """
+        self._alive()
+        if not enabled or self._settle_records:
+            yield
+            return
+        self._settle_records = True
+        try:
+            yield
+        finally:
+            del self._settle_records
+
+    @contextmanager
+    def record(self) -> Iterator[None]:
+        """Release only transient bytes/work after one record or run check.
+
+        Nested checks share the outer record's original hard allowance. Rows,
+        retained copies, SQL and the absolute deadline never receive credit.
+        An exhausted record is sticky, including a declined pre-reservation.
+        """
+        self._alive()
+        if not self._settle_records or self._record_opening is not None:
+            yield
+            return
+        self._record_opening = self.consumed, self.traversed
+        self._record_kept = 0
+        try:
+            yield
+        finally:
+            opening = self._record_opening
+            if self._record_exhaustion is None:
+                self.consumed = opening[0] + self._record_kept
+                self.traversed = opening[1]
+            del self._record_opening
+            del self._record_kept
+            if sys.exception() is None:
+                self._alive()
+
+    def keep(self, size: int) -> None:
+        """Retain an already prepaid allocation; never manufacture credit."""
+        self._alive()
+        if self._record_opening is not None:
+            _check(type(size) is int and 0 <= size <= self.consumed - self._record_opening[0] - self._record_kept)
+            self._record_kept += size
 
     @property
     def traversal_limit(self) -> int:
         return _TRAVERSAL_LIMIT
 
     def step(self) -> None:
+        self._alive()
         self.traversed += 1
         _budget_check(self.traversed <= _TRAVERSAL_LIMIT, _check, self, 'work', 1, _TRAVERSAL_LIMIT - self.traversed + 1)
 
     def candidate(self) -> None:
+        self._alive()
         self.accepted_rows += 1
         _budget_check(self.accepted_rows <= _CALL_ROW_LIMIT, _check, self, 'rows', 1, _CALL_ROW_LIMIT - self.accepted_rows + 1)
 
     @property
     def remaining_bytes(self) -> int:
+        self._alive()
         return _BYTE_LIMIT - self.consumed
 
     def _charge_reused(self, consumed: int, accepted_rows: int, traversed: int) -> None:
@@ -62,6 +126,7 @@ class _Budget:
         These are the same retained caps and exhaustion categories as fresh work;
         no allowance is created, replaced or widened, including on refusal.
         """
+        self._alive()
         self.traversed += traversed
         _budget_check(self.traversed <= _TRAVERSAL_LIMIT, _check, self, 'work', traversed,
                       _TRAVERSAL_LIMIT - self.traversed + traversed)
@@ -156,31 +221,33 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
     cursor.row_factory = None
     try:
         while True:
-            budget.step()  # includes terminal/overflow page traversal
-            cursor.execute(query, args + (after, min(maximum - count,
-                _CALL_ROW_LIMIT - budget.accepted_rows), budget.remaining_bytes))
-            row = cursor.fetchone()
-            if row is None:
-                return
-            budget.candidate()  # charge rejected/overflow candidates too
-            count += 1
-            if count <= maximum and row[-1] is not None:
-                _budget_check(row[-1] <= budget.remaining_bytes, _check, budget, 'bytes', row[-1], budget.remaining_bytes)
-            _check(count <= maximum and row[1] == 1)
-            identity, values, types = row[0], row[2:2 + len(names)], row[2 + len(names):-1]
-            _check(type(identity) is int and identity >= after)
-            native = {'text': str, 'blob': bytes, 'integer': int,
-                      'real': float, 'null': type(None)}
-            for value, storage, choices in zip(values, types, allowed, strict=True):
-                budget.step()
-                _check(storage in choices and type(value) is native[storage])
-                if storage in ('text', 'blob'):
-                    raw = value.encode('utf8') if storage == 'text' else value
-                    budget.consumed += len(raw)
-                    _check(len(raw) <= value_limit)
-                    _budget_check(budget.remaining_bytes >= 0, _check, budget, 'bytes', len(raw), budget.remaining_bytes + len(raw))
-                elif storage == 'real':
-                    _check(math.isfinite(value))
+            with budget.record():
+                budget.step()  # includes terminal/overflow page traversal
+                cursor.execute(query, args + (after, min(maximum - count,
+                    _CALL_ROW_LIMIT - budget.accepted_rows), budget.remaining_bytes))
+                row = cursor.fetchone()
+                if row is None:
+                    return
+                budget.candidate()  # charge rejected/overflow candidates too
+                count += 1
+                if count <= maximum and row[-1] is not None:
+                    _budget_check(row[-1] <= budget.remaining_bytes, _check, budget, 'bytes', row[-1], budget.remaining_bytes)
+                _check(count <= maximum and row[1] == 1)
+                identity, values, types = row[0], row[2:2 + len(names)], row[2 + len(names):-1]
+                _check(type(identity) is int and identity >= after)
+                native = {'text': str, 'blob': bytes, 'integer': int,
+                          'real': float, 'null': type(None)}
+                for value, storage, choices in zip(values, types, allowed, strict=True):
+                    budget.step()
+                    _check(storage in choices and type(value) is native[storage])
+                    if storage in ('text', 'blob'):
+                        raw = value.encode('utf8') if storage == 'text' else value
+                        budget.consumed += len(raw)
+                        budget.keep(len(raw))
+                        _check(len(raw) <= value_limit)
+                        _budget_check(budget.remaining_bytes >= 0, _check, budget, 'bytes', len(raw), budget.remaining_bytes + len(raw))
+                    elif storage == 'real':
+                        _check(math.isfinite(value))
             yield (identity, *values, *types) if with_rowid else (*values, *types)
             if identity == _INTEGER_MAX:
                 return

@@ -217,6 +217,7 @@ def generic_callback_bytes(conn: sqlite3.Connection, result_id: int,
     cached = budget.generic_callbacks.get(result_id)
     if cached is None:
         budget.reserve(8 * size[1] + 512)
+        budget.keep(8 * size[1] + 512)
         summary = conn.execute('SELECT output_summary FROM task_results WHERE id=?', (result_id,)).fetchone()[0]
         raw = summary.encode('utf8')
         cached = (raw, hashlib.sha256(raw).hexdigest())

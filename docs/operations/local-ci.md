@@ -5788,3 +5788,22 @@ exhausts the unchanged complete-reader allowance. Membership damage and native
 row drift roll back; a point stop refuses a live foreign child. Replay preserves
 the original unknown journal and proofs. Completion-audit exhaustion retains its
 causal meter for both complete and absence-reader callers.
+
+
+## Startup history accounting (#2027 part 1)
+
+Use the existing private schema-shell selector:
+
+```bash
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=history_accounting
+```
+
+The default generates four finished single-visit generic runs through the real
+admission and cancellation writers, with original result and completion audit.
+`WORKFLOW_HISTORY_STARTS=25` or `100` emits the 4/25/100 curve of the reader's
+actual byte/work/row/SQL ledgers and wall time. These pristine cancellations are
+smaller than a real 74-row/5499-step multi-visit run; report that limitation.
+`WORKFLOW_HISTORY_ORG` selects a synthetic org slug. `WORKFLOW_HISTORY_EXPORT`
+exports the synthetic database only to a new file under task TMPDIR using the
+SQLite backup API. No listener, provider or live home is used. Long selections
+use the jobs boundary; no full schema matrix or live workflow start is implied.

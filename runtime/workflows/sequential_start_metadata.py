@@ -238,58 +238,59 @@ def recognized_start(raw: object, *, location: str, result_id: int | None,
             or type(result_id) is not int or result_id <= 0):
         return False
     original_error = sys.exception()
-    try:
-        value = _json(raw, budget)
-        if 'workflows' in value:
-            return _recognized_plural(value, raw, result_id, sequential, budget, reserved)
-        _require(set(value) in ({'action', 'workflow'}, {'action', 'workflow', '_manager_self_evaluation'})
-                 and value['action'] == 'workflow_start')
-        if '_manager_self_evaluation' in value:
-            _carrier(value['_manager_self_evaluation'], budget)
+    with budget.record():
         try:
-            command = StartCommand.model_validate(value['workflow']).model_dump(mode='json')
-        except (ValueError, TypeError, UnicodeError) as exc:
-            raise _Unrecognized() from exc
-        _require(_same(value['workflow'], command, budget))
-        pin = command['definition']
-        matches = []
-        for row in sequential.get('workflow_seq_definitions', ()):
-            _step(budget)
-            _reserve(budget, 4096)
-            fields = dict(identity=row['identity'], version=row['version'],
-                definition_digest=row['definition_digest'], source_digest=row['source_digest'],
-                compiler=row['compiler_pin'], validator=row['validator_pin'],
-                interpreter=row['interpreter_pin'], capabilities=row['capability_pin'])
-            if _same(pin, fields, budget):
-                matches.append(row)
-        _require(len(matches) == 1)
-        settings = []
-        for row in sequential.get('workflow_seq_settings', ()):
-            _step(budget)
-            if (row['definition_id'] == matches[0]['id'] and row['definition_identity'] == pin['identity']
-                    and type(row['generation']) is int and row['generation'] == command['settings']['generation']
-                    and row['snapshot_digest'] == command['settings']['snapshot_digest']):
-                snapshot = _json(row['snapshot_bytes'], budget)
-                _require(_same(pin, snapshot['definition'], budget)
-                         and _same(command['bindings'], snapshot['bindings'], budget))
-                settings.append(row)
-        _require(len(settings) == 1)
-        referenced = []
-        for row in sequential.get('workflow_seq_runs', ()):
-            _step(budget)
-            if type(row['source_result_id']) is int and row['source_result_id'] == result_id:
-                referenced.append(row)
-                _require(row['definition_id'] == matches[0]['id'] and row['settings_id'] == settings[0]['id']
-                         and _original(command, row['start_bytes'], len(raw), budget))
-        _require(len(referenced) <= 1)
-        clean = _residual(value, budget, reserved)
-    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError) as exc:
-        # Both callers rethrow their retained first error after False. Keep the
-        # actual failed reservation reachable through that original exception.
-        if original_error is not None and exhausted(exc):
-            original_error.__cause__ = exc
-        return False
-    return clean
+            value = _json(raw, budget)
+            if 'workflows' in value:
+                return _recognized_plural(value, raw, result_id, sequential, budget, reserved)
+            _require(set(value) in ({'action', 'workflow'}, {'action', 'workflow', '_manager_self_evaluation'})
+                     and value['action'] == 'workflow_start')
+            if '_manager_self_evaluation' in value:
+                _carrier(value['_manager_self_evaluation'], budget)
+            try:
+                command = StartCommand.model_validate(value['workflow']).model_dump(mode='json')
+            except (ValueError, TypeError, UnicodeError) as exc:
+                raise _Unrecognized() from exc
+            _require(_same(value['workflow'], command, budget))
+            pin = command['definition']
+            matches = []
+            for row in sequential.get('workflow_seq_definitions', ()):
+                _step(budget)
+                _reserve(budget, 4096)
+                fields = dict(identity=row['identity'], version=row['version'],
+                    definition_digest=row['definition_digest'], source_digest=row['source_digest'],
+                    compiler=row['compiler_pin'], validator=row['validator_pin'],
+                    interpreter=row['interpreter_pin'], capabilities=row['capability_pin'])
+                if _same(pin, fields, budget):
+                    matches.append(row)
+            _require(len(matches) == 1)
+            settings = []
+            for row in sequential.get('workflow_seq_settings', ()):
+                _step(budget)
+                if (row['definition_id'] == matches[0]['id'] and row['definition_identity'] == pin['identity']
+                        and type(row['generation']) is int and row['generation'] == command['settings']['generation']
+                        and row['snapshot_digest'] == command['settings']['snapshot_digest']):
+                    snapshot = _json(row['snapshot_bytes'], budget)
+                    _require(_same(pin, snapshot['definition'], budget)
+                             and _same(command['bindings'], snapshot['bindings'], budget))
+                    settings.append(row)
+            _require(len(settings) == 1)
+            referenced = []
+            for row in sequential.get('workflow_seq_runs', ()):
+                _step(budget)
+                if type(row['source_result_id']) is int and row['source_result_id'] == result_id:
+                    referenced.append(row)
+                    _require(row['definition_id'] == matches[0]['id'] and row['settings_id'] == settings[0]['id']
+                             and _original(command, row['start_bytes'], len(raw), budget))
+            _require(len(referenced) <= 1)
+            clean = _residual(value, budget, reserved)
+        except (ValueError, TypeError, KeyError, UnicodeError, RecursionError) as exc:
+            # Both callers rethrow their retained first error after False. Keep the
+            # actual failed reservation reachable through that original exception.
+            if original_error is not None and exhausted(exc):
+                original_error.__cause__ = exc
+            return False
+        return clean
 
 
 def _recognized_plural(value: dict, raw: object, result_id: int, sequential: dict,
