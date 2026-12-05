@@ -51,6 +51,9 @@ from runtime.remote_access.normalization import NormalizationError, normalize_re
 from runtime.remote_access.policy import PolicyError, RoutePolicyConsumer
 from runtime.remote_access.streams import StreamClosed, StreamRegistry
 from runtime.remote_access.stripping import FramingError, CredentialScanner, reject_remote_credentials, strip_remote_headers
+from runtime.remote_access.thread_uploads import (
+    PROOF_HEADER, UploadRefused, UploadSlot, founder_proof, refusal, upload_route,
+)
 
 
 def _deny(deny_category: str, audit_category: str, reason: str | None = None) -> DeniedOutcome:
@@ -313,6 +316,11 @@ class ConnectorGateway:
     ) -> DeniedOutcome | None:
         try:
             stripped = strip_remote_headers(request.headers)
+            # Identity metadata never escapes. The one file-proof exception is
+            # route-scoped, after exact method/template allow-list admission.
+            kind = upload_route(state.normalized.method, state.normalized.path)
+            stripped = tuple(h for h in stripped if not h.name.startswith("x-happyranch-")
+                             or (kind is not None and h.name == PROOF_HEADER))
         except FramingError as exc:
             return exc.outcome
         state.headers = stripped
@@ -347,6 +355,8 @@ class ConnectorGateway:
         bearer = state.bearer
         if target is None or bearer is None:
             return self._redact(_deny("internal", "internal_error", "internal"))
+        if upload_route(target.method, target.path) is not None:
+            return self._forward_upload(request, ctx, state)
         if guards_attachment(target, request.stream_type):
             return self._forward_attachment(request, ctx, state)
         stream_id = f"connector-{uuid.uuid4().hex[:16]}"
@@ -425,6 +435,53 @@ class ConnectorGateway:
             if handle is not None:
                 _close_partial(handle)
             return self._redact(_forward_failure(exc))
+
+    def _forward_upload(self, request: RemoteRequest, ctx: GatewayContext, state: PipelineState) -> Decision:
+        slot = None
+        exchange = None
+        tracked = None
+        registry_owned = False
+        try:
+            founder_proof(state.headers)
+            kind = upload_route(state.normalized.method, state.normalized.path)
+            source = request.upload_body
+            if source is None or source.kind != kind:
+                raise UploadRefused(400, "invalid_request")
+            slot = UploadSlot(chunk=kind == "chunk")
+            source.framing()  # inclusive declared cap, before any body byte
+            stream_id = f"connector-upload-{uuid.uuid4().hex[:16]}"
+            exchange = ctx.forwarder.open_upload(
+                state.normalized.method, state.normalized.path, state.normalized.query,
+                state.headers, state.bearer, stream_id, source, slot,
+            )
+            admitted = ctx.pinned_admission
+            if admitted is not None and (
+                not admitted.ok or admitted.device_id is None or admitted.authorization_epoch is None
+            ):
+                return self._redact(_deny("identity", "identity_denied", "binding"))
+            registry_owned = True
+            tracked = ctx.stream_registry.open(
+                stream_id, exchange,
+                **({"device_id": admitted.device_id, "epoch": admitted.authorization_epoch}
+                   if admitted is not None else {}),
+            )
+            response = exchange.relay()
+            if tracked.closed:
+                raise StreamClosed(stream_id)
+            return Decision(True, "allowed_request", ALLOWED_DETAIL, response=response)
+        except UploadRefused as exc:
+            return Decision(True, "allowed_request", ALLOWED_DETAIL, response=refusal(exc.status, exc.code))
+        except StreamClosed:
+            return self._redact(_deny("revocation", "revocation_stream_closed", "revoked"))
+        except Exception as exc:
+            return self._redact(_forward_failure(exc))
+        finally:
+            if tracked is not None:
+                tracked.close()
+            elif exchange is not None and not registry_owned:
+                exchange.close()
+            if slot is not None and exchange is None:
+                slot.release()
 
     def _forward_attachment(self, request: RemoteRequest, ctx: GatewayContext, state: PipelineState) -> Decision:
         stream_id = f"connector-{uuid.uuid4().hex[:16]}"
