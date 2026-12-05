@@ -1,7 +1,7 @@
-"""Synchronous upload operation and previous-process recovery owner (P4 A2/A3a).
+"""Synchronous private upload custody, recovery and caller-transaction binding.
 
 PR B authenticates owners and runs EVERY call, including body admission/status,
-on worker threads. A3b owns caller-transaction pin/unpin/bind.
+on worker threads. P5 owns sends, move intents, renames and publication.
 No HTTP, live settings, credential parsing or standard attachment publication.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ import threading
 import time
 import weakref
 from collections import OrderedDict, deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -42,6 +42,7 @@ from runtime.org_secrets.content import REFUSAL_CODE, REFUSAL_MESSAGE
 # True means current mutation authority. False means positively verified
 # historical receipt authority only. Other refusals raise a closed UploadError.
 Revalidate = Callable[[], bool]
+ReferenceCheck = Callable[[sqlite3.Connection, str, str | None], bool]
 _TERMINAL = {"failed", "cancelled", "expired", "bound"}
 
 
@@ -187,11 +188,44 @@ class RecoveryResult:
     pinned: int
 
 
+@dataclass(frozen=True)
+class PinnedFile:
+    operation_id: str
+    attachment_id: str
+    display_name: str
+    content_type: str | None
+    size_bytes: int
+    sha256: str
+    receipt: tuple[int, ...]  # device, inode, length, mtime_ns, ctime_ns
+    source: Path
+
+
+@dataclass(frozen=True, repr=False)
+class UnpinProof:
+    operation_id: str
+    send_id: str
+    revision: int
+    receipt: tuple[int, ...]
+    issuer: object
+
+
+@dataclass(frozen=True)
+class BoundReceipt:
+    operation_id: str
+    attachment_id: str
+    send_id: str
+    thread_id: str
+    message_seq: int
+
+
 class ThreadFileUploads:
     def __init__(self, runtime_root: Path, org_root: Path, db: Any,
-                 configuration: UploadConfiguration, *, clock: Callable[[], float] = time.time) -> None:
+                 configuration: UploadConfiguration, *, clock: Callable[[], float] = time.time,
+                 reference_check: ReferenceCheck | None = None) -> None:
         self.capacity = ThreadFileCapacity(runtime_root, org_root, db)
         self.db, self.configuration, self.clock = db, configuration, clock
+        self.reference_check = reference_check
+        self._unpin_issuer = object()
         self.org_key = str(org_root.absolute())
         self._map_lock = threading.Lock()
         self._ops: dict[str, _Operation] = {}
@@ -210,12 +244,219 @@ class ThreadFileUploads:
         self._recovery = deque(row["operation_id"] for row in rows)
         self._recovery_lock = threading.Lock()
         self._recovery_counts = dict(settled=0, held=0, pinned=0)
+        self._recovery_pins: set[str] = set()
         for row in rows:
             owner = self._owner(row)
             self._ops[row["operation_id"]] = _Operation(row["operation_id"], owner, local=False)
             if row["state"] not in _TERMINAL:
                 with _SLOTS.lock:
                     _SLOTS.live[self._key(row["operation_id"])] = owner.actor_id
+
+    def _binding_caller(self, conn: sqlite3.Connection) -> None:
+        self.capacity._caller(conn)
+        if not self.db._lock._is_owned():
+            raise UploadError(UploadCode.CONFLICT)
+
+    @staticmethod
+    def _receipt(row: dict[str, Any]) -> tuple[int, ...]:
+        return tuple(row[key] for key in ("device", "inode", "extent_bytes", "mtime_ns", "ctime_ns"))
+
+    def _pinned_file(self, row: dict[str, Any]) -> PinnedFile:
+        metadata = json.loads(row["metadata_json"])
+        return PinnedFile(row["operation_id"], row["attachment_id"], metadata["display_name"],
+                          metadata["content_type"], row["size_bytes"], row["sha256"], self._receipt(row),
+                          self.capacity.org_root / "threads" / ".upload-staging" / row["operation_id"] / "ready")
+
+    @staticmethod
+    def _binding_update(conn: sqlite3.Connection, row: dict[str, Any], values: dict[str, Any]) -> None:
+        assignments = ",".join(name + "=?" for name in values)
+        changed = conn.execute("UPDATE thread_file_operations_v1 SET " + assignments +
+                               ",revision=revision+1 WHERE operation_id=? AND revision=?",
+                               (*values.values(), row["operation_id"], row["revision"]))
+        if changed.rowcount != 1:
+            raise UploadError(UploadCode.CONFLICT)
+
+    def _binding_owned(self, row: dict[str, Any], owner: UploadOwner) -> None:
+        if self._owner(row) != owner:
+            raise UploadError(UploadCode.OWNER_MISMATCH)
+        op = self._ops.get(row["operation_id"])
+        if op is None or not op.local:
+            raise UploadError(UploadCode.EXPIRED)
+
+    def _ready_accounted(self, conn: sqlite3.Connection, row: dict[str, Any]) -> None:
+        usage = self.capacity._row(conn, row["operation_id"])
+        if (row["state"] != "ready" or row["cancel_requested"] or row["writer_id"] is not None
+                or row["cleanup_state"] != "none" or row["send_id"] is not None
+                or row["thread_id"] is not None or row["message_seq"] is not None
+                or row["extent_bytes"] != row["store_bytes"] or row["store_bytes"] != row["size_bytes"]
+                or usage["settlement"] != "complete" or usage["released"] or usage["held_bytes"]
+                or usage["reserved_bytes"] or usage["disk_reserved_bytes"] or usage["inode_reserved"]
+                or usage["materialized_bytes"] != row["size_bytes"]
+                or (usage["device"], usage["inode"]) != (row["device"], row["inode"])):
+            raise UploadError(UploadCode.NOT_READY)
+
+    @_closed
+    def pin_in(self, conn: sqlite3.Connection, operation_id: str, owner: UploadOwner,
+               destination: UploadDestination, send_id: str, revalidate: Revalidate) -> PinnedFile:
+        """Caller owns fence, db lock and transaction; rollback the whole send on refusal."""
+        self._binding_caller(conn)
+        _uuid(operation_id)
+        _uuid(send_id)
+        row = self._read(conn, operation_id)
+        self._binding_owned(row, owner)
+        self._live(owner, revalidate)
+        if (row["draft_id"] != destination.draft_id
+                or _json(json.loads(row["destination_json"])) != _json(destination.model_dump(mode="json"))):
+            raise UploadError(UploadCode.CONFLICT)
+        self._ready_accounted(conn, row)
+        if self.clock() >= row["expires_at"]:
+            raise UploadError(UploadCode.EXPIRED)
+        if row["pinned_send_id"] is not None:
+            if row["pinned_send_id"] != send_id:
+                raise UploadError(UploadCode.CONFLICT)
+            return self._pinned_file(row)
+        # No operation-lock wait: finalize has completed every identity-changing
+        # effect before Ready COMMIT; its remaining descriptor close is harmless.
+        stage = StagingFile(self.capacity, operation_id)
+        try:
+            stage.open_ready(self._receipt(row))
+        finally:
+            stage.close()
+        self._live(owner, revalidate)
+        self._binding_update(conn, row, {"pinned_send_id": send_id})
+        return self._pinned_file(row)
+
+    @_closed
+    def prepare_unpin(self, operation_id: str, send_id: str) -> UnpinProof:
+        """Prove return at Ready, hashing only a ctime change, outside all writer custody.
+
+        No live session or local-process ownership is required. P5 serializes
+        its send settlement; unpin_in rejects a stale revision/stat proof.
+        """
+        if (getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned()
+                or self.db._conn.in_transaction):
+            raise UploadError(UploadCode.CONFLICT)
+        _uuid(operation_id)
+        _uuid(send_id)
+        row = self._row(operation_id)
+        if row["state"] != "ready" or row["pinned_send_id"] != send_id:
+            raise UploadError(UploadCode.CONFLICT)
+        stage = StagingFile(self.capacity, operation_id)
+        try:
+            stage.open_returned(self._receipt(row))
+            if stage.receipt != self._receipt(row):
+                size, digest = stage.digest(lambda: None)
+                if size != row["size_bytes"] or digest != row["sha256"]:
+                    raise UploadError(UploadCode.HELD)
+            receipt = stage.receipt
+        finally:
+            stage.close()
+        return UnpinProof(operation_id, send_id, row["revision"], receipt, self._unpin_issuer)
+
+    @_closed
+    def unpin_in(self, conn: sqlite3.Connection, operation_id: str, send_id: str,
+                 *, proof: UnpinProof | None = None) -> None:
+        """Only the holding send may unpin; never hashes or mutates process state."""
+        self._binding_caller(conn)
+        _uuid(operation_id)
+        _uuid(send_id)
+        row = self._read(conn, operation_id)
+        if row["state"] != "ready":
+            raise UploadError(UploadCode.CONFLICT)
+        if row["pinned_send_id"] is None:
+            return
+        if row["pinned_send_id"] != send_id:
+            raise UploadError(UploadCode.CONFLICT)
+        expected = self._receipt(row)
+        if proof is not None:
+            if (type(proof) is not UnpinProof or proof.issuer is not self._unpin_issuer
+                    or (proof.operation_id, proof.send_id, proof.revision) !=
+                       (operation_id, send_id, row["revision"]) or proof.receipt[:4] != expected[:4]):
+                raise UploadError(UploadCode.CONFLICT)
+            expected = proof.receipt
+        stage = StagingFile(self.capacity, operation_id)
+        try:
+            stage.open_ready(expected)
+            info = stage.verify()
+        finally:
+            stage.close()
+        self._binding_update(conn, row, {**self._stat_values(info), "pinned_send_id": None})
+
+    @_closed
+    def bound_in(self, conn: sqlite3.Connection, operation_id: str, owner: UploadOwner,
+                 send_id: str, thread_id: str, message_seq: int) -> BoundReceipt:
+        """After P5's standard inserts, join its atomic message COMMIT, never publish alone."""
+        self._binding_caller(conn)
+        _uuid(operation_id)
+        _uuid(send_id)
+        if type(message_seq) is not int or message_seq < 1:
+            raise UploadError(UploadCode.INVALID_REQUEST)
+        row = self._read(conn, operation_id)
+        if self._owner(row) != owner:
+            raise UploadError(UploadCode.OWNER_MISMATCH)
+        receipt = BoundReceipt(operation_id, row["attachment_id"], send_id, thread_id, message_seq)
+        if row["state"] == "bound":
+            if (row["send_id"], row["thread_id"], row["message_seq"]) != (send_id, thread_id, message_seq):
+                raise UploadError(UploadCode.CONFLICT)
+            return receipt
+        self._binding_owned(row, owner)
+        self._ready_accounted(conn, row)
+        if row["pinned_send_id"] != send_id:
+            raise UploadError(UploadCode.CONFLICT)
+        destination = json.loads(row["destination_json"])
+        if destination["kind"] == "thread" and destination["thread_id"] != thread_id:
+            raise UploadError(UploadCode.CONFLICT)
+        facts = self._pinned_file(row)
+        # Standard projections and the actual message must already exist in
+        # this transaction. P5 owns its send receipt and authority revalidation.
+        common = (thread_id, facts.display_name, facts.size_bytes, facts.content_type, owner.actor_id)
+        scoped = conn.execute("SELECT 1 FROM thread_scoped_attachments WHERE attachment_id=? AND thread_id=? "
+                              "AND display_name=? AND size_bytes=? AND content_type IS ? AND uploaded_by=?",
+                              (facts.attachment_id, *common)).fetchone()
+        message = conn.execute("SELECT 1 FROM thread_message_attachments a JOIN thread_messages m "
+                               "ON m.thread_id=a.thread_id AND m.seq=a.message_seq "
+                               "WHERE a.thread_attachment_id=? AND a.thread_id=? AND a.display_name=? "
+                               "AND a.size_bytes=? AND a.content_type IS ? AND a.uploaded_by=? AND a.message_seq=?",
+                               (facts.attachment_id, *common, message_seq)).fetchone()
+        if scoped is None or message is None:
+            raise UploadError(UploadCode.CONFLICT)
+        info = StagingFile(self.capacity, operation_id).bound_stat(facts.receipt, thread_id, facts.attachment_id)
+        self._binding_update(conn, row, {**self._stat_values(info), "state": "bound", "pinned_send_id": None,
+                                       "send_id": send_id, "thread_id": thread_id, "message_seq": message_seq})
+        return receipt
+
+    def after_commit(self, operation_ids: Iterable[str]) -> None:
+        """Idempotent stored-row bookkeeping after COMMIT, never transaction authority."""
+        if (getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned()
+                or self.db._conn.in_transaction):
+            raise UploadError(UploadCode.CONFLICT)
+        for operation_id in operation_ids:
+            try:
+                row = self._row(operation_id)
+            except UploadError as error:
+                if error.code != UploadCode.NOT_FOUND:
+                    raise
+                # An uncertain Begin may have no committed row. Its original
+                # retirement path, not a publication notification, owns it.
+                continue
+            op = self._ops.get(operation_id)
+            if row["state"] == "bound":
+                if op is not None and op.lock.acquire(blocking=False):
+                    try:
+                        self._close_ready(op)
+                        _SLOTS.release(self._key(operation_id), terminal=True)
+                        self._retire(op)
+                    finally:
+                        op.lock.release()
+            elif (row["state"] == "ready" and row["pinned_send_id"] is None
+                  and op is not None and not op.local and self._recovery_lock.acquire(blocking=False)):
+                try:
+                    if operation_id in self._recovery_pins:
+                        self._recovery_pins.remove(operation_id)
+                        self._recovery_counts["pinned"] -= 1
+                        self._recovery.append(operation_id)
+                finally:
+                    self._recovery_lock.release()
 
     def recover(self, proof: Any, *, max_operations: int = 100,
                 max_seconds: float = 10.0) -> RecoveryResult:
@@ -282,6 +523,8 @@ class ThreadFileUploads:
                 else:
                     self._recovery.popleft()
                     self._recovery_counts[outcome] += 1
+                    if outcome == "pinned":
+                        self._recovery_pins.add(operation_id)
             return result(True, "recovered")
         finally:
             self._recovery_lock.release()
@@ -1010,6 +1253,7 @@ class ThreadFileUploads:
         return self._status(self._row(operation_id), capacity=True)
 
     def _unreferenced(self, conn: sqlite3.Connection, row: dict[str, Any]) -> bool:
+        self._binding_caller(conn)
         if (row["state"] == "bound" or row["pinned_send_id"] is not None or row["send_id"] is not None
                 or row["thread_id"] is not None or row["message_seq"] is not None):
             return False
@@ -1019,11 +1263,18 @@ class ThreadFileUploads:
                               (attachment,)).fetchone()
         message = conn.execute("SELECT 1 FROM thread_message_attachments WHERE thread_attachment_id=? "
                                "OR artifact_name=? LIMIT 1", (attachment, attachment)).fetchone()
-        # A3 owns exact P5 send/bind projections. Their presence is never treated
-        # as absence of references by this earlier slice.
         p5 = conn.execute("SELECT 1 FROM sqlite_schema WHERE name IN "
                           "('thread_message_operations_v1','thread_file_bind_intents_v1')").fetchone()
-        return scoped is None and message is None and p5 is None
+        if scoped is not None or message is not None:
+            return False
+        if self.reference_check is None:
+            return p5 is None
+        try:
+            # Exact False is positive no-reference proof. None/0/unknown fail
+            # closed, as do query errors. P5 understands both of its tables.
+            return self.reference_check(conn, row["operation_id"], attachment) is False
+        except Exception:
+            return False
 
     def _hold(self, op: _Operation) -> None:
         op.retirement_pending = True
@@ -1182,11 +1433,14 @@ class ThreadFileUploads:
 
     @_closed
     def expire_due(self, *, max_operations: int = 100, max_seconds: float = 10.0) -> int:
-        """Bounded live-process expiry; never resumes or settles old-process rows."""
+        """Bounded expiry plus missed post-COMMIT slot return/recovery requeue."""
         if (type(max_operations) is not int or not 1 <= max_operations <= 100
                 or type(max_seconds) not in (int, float) or not 0 < max_seconds <= 10):
             raise UploadError(UploadCode.INVALID_REQUEST)
         stop = time.monotonic() + max_seconds
+        with self._map_lock:
+            completion_ids = tuple(self._ops)
+        self.after_commit(completion_ids)
         with self._map_lock:
             local_ids = tuple(op.operation_id for op in self._ops.values() if op.local)
             pending_ids = tuple(op.operation_id for op in self._ops.values()
@@ -1197,7 +1451,7 @@ class ThreadFileUploads:
         with self.db._lock:
             ids = [r[0] for r in self.db._conn.execute(
                 "SELECT operation_id FROM thread_file_operations_v1 WHERE operation_id IN (" + placeholders + ") AND state NOT IN "
-                "('failed','cancelled','expired','bound','held') AND "
+                "('failed','cancelled','expired','bound','held') AND pinned_send_id IS NULL AND "
                 "(state='cancelling' OR expires_at<=? OR "
                 "(state NOT IN ('finalizing','ready') AND last_byte_at<=?)) ORDER BY expires_at LIMIT ?",
                 (*local_ids, self.clock(), self.clock() - INACTIVITY_SECONDS, max_operations))]

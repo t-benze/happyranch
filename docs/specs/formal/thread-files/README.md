@@ -2,8 +2,8 @@
 
 Status: bounded protocol model for the approved [large attachment
 contract](../../2026-12-04-large-thread-attachments.md). The P4 implementation is
-implemented through A3a in the synchronous domain service. HTTP/startup/tick
-wiring and A3b/P5 publication remain separate. This model is not executable
+implemented through A3b in the synchronous domain service. HTTP/startup/tick
+wiring and P5 publication remain separate. This model is not executable
 filesystem, caller-fence, crash-test or HTTP evidence.
 
 One operation has two chunks, one reservation, one possible attachment, and at
@@ -94,3 +94,20 @@ counterexample. Initial four exit-75 runs exposed an unparenthesized disjunction
 in the new assignment; that was corrected and every config rerun. Exact commands
 and original failures are retained in `output/TASK-20614/tlc-results.json` and
 `tlc-initial-incomplete-results.json`.
+
+A3b (TASK-20618) adds explicit MoveForSend, ReturnForUnpin, ProveReturn and
+Unpin. The new `returnStep` abstracts the Ready path, moved destination,
+returned-but-unproven ctime and refreshed full proof. Unpin can run after
+session authority ends or process death but cannot clear a moved/unproven pin.
+Bind requires the moved location. The concrete service rechecks the frozen
+stat/revision in the caller transaction; the out-of-transaction SHA, uid/mode,
+single-link, SQL projection and lock-order details remain script obligations.
+Two added invariants require unpinned Ready at Ready and bound at destination.
+`unproven-unpin.cfg` independently removes the return/proof guard.
+
+TLC 2.19 / the same pinned jar and Java venue: current exit 0, 1,853 generated /
+920 distinct, depth 22, queue empty, all eight invariants held. Existing three
+negative configs exit 12 with their intended invariants (depths 9, 7 and 8);
+unproven-unpin exit 12 violates `UnpinnedAtReady` at depth 18. Exact argv, exits
+and stream hashes: `dev_agent/output/TASK-20618/tlc-results.json` and `tlc-*.log`
+(task recall). No host/power-loss or unconditional liveness claim follows.
