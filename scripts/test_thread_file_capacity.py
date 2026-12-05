@@ -39,6 +39,14 @@ def configuration(limit: int = 30_000_000, *, policy: str = "refuse_all_new_file
         "private_thread_free_disk_floor_bytes": floor, "large_thread_uploads_enabled": enabled})
 
 
+SHIPPED_POLICY = {
+    "private_thread_storage": {"limit_bytes": 50_000_000_000, "warning_bytes": 40_000_000_000,
+                               "over_limit_policy": "refuse_files_over_10_mib"},
+    "private_thread_free_disk_floor_bytes": 10_000_000_000,
+    "large_thread_uploads_enabled": False,
+}
+
+
 def open_capacity(root: Path, name: str) -> ThreadFileCapacity:
     org = root / "orgs" / name
     conn = sqlite3.connect(org / "happyranch.db", timeout=2, check_same_thread=False)
@@ -265,6 +273,62 @@ class CapacityChecks(unittest.TestCase):
         self.assertEqual(error.detail()["used_bytes"], 5)
         self.assertEqual(error.detail()["reserved_bytes"], 5)
         self.assertEqual(error.detail()["requested_bytes"], 1)
+
+    def test_shipped_decimal_warning_and_org_isolation(self) -> None:
+        config = UploadConfiguration.from_mapping(SHIPPED_POLICY)
+        old = self.a.org_root / "threads" / "synthetic-sparse"
+        for used in (39_999_999_999, 40_000_000_000):
+            with self.subTest(used=used):
+                with old.open("wb") as stream:
+                    stream.truncate(used)  # Logical fixture bytes; no 40 GB disk allocation.
+                self.scan(self.a, restart=True)
+                result = self.a.usage(config)
+                self.assertEqual((result.used_bytes, result.reserved_bytes, result.warning),
+                                 (used, 0, used >= 40_000_000_000))
+                self.assertEqual((self.b.usage(config).used_bytes, self.b.usage(config).warning), (0, False))
+        with old.open("wb") as stream:
+            stream.truncate(39_999_999_999)
+        self.scan(self.a, restart=True)
+        with self.fs(10**12):
+            self.a.reserve("warning-reservation", 1, config, protocol=False)
+        self.assertTrue(self.a.usage(config).warning)
+        self.assertFalse(self.b.usage(config).warning)
+
+    def test_shipped_limit_small_exception_and_exact_total(self) -> None:
+        config = UploadConfiguration.from_mapping(SHIPPED_POLICY)
+        old = self.a.org_root / "threads" / "synthetic-sparse"
+        for size in (10_485_760, 10_485_761):
+            for used in (49_999_999_999, 50_000_000_000, 50_000_000_001,
+                         50_000_000_000 - size - 1, 50_000_000_000 - size, 50_000_000_000 - size + 1):
+                with self.subTest(size=size, used=used), self.fs(10**12):
+                    usage_id = f"boundary:{size}:{used}"
+                    with old.open("wb") as stream:
+                        stream.truncate(used)
+                    self.scan(self.a, restart=True)
+                    if size > 10_485_760 and used + size > 50_000_000_000:
+                        error = self.error(UploadCode.QUOTA, self.a.reserve, usage_id, size, config, protocol=False)
+                        self.assertEqual(error.detail()["used_bytes"], used)
+                        self.assertEqual(error.detail()["limit_bytes"], 50_000_000_000)
+                    else:
+                        result = self.admitted(self.a, usage_id, size, config, protocol=False)
+                        self.assertEqual((result.used_bytes, result.reserved_bytes), (used, size))
+                        self.a.release(usage_id, proof=self.absent(usage_id))
+                    self.assertEqual(self.b.usage(config).used_bytes, 0)
+                    self.assertEqual(old.stat().st_size, used, "admission never deletes existing bytes")
+
+    def test_shipped_floor_equality_shared_filesystem_and_off_switch(self) -> None:
+        config = UploadConfiguration.from_mapping(SHIPPED_POLICY)
+        self.error(UploadCode.DISABLED, self.a.reserve, "off", 10_485_761, config, protocol=True)
+        size = 10_485_761
+        first = ThreadFileCapacity.disk_budget(77, 1)
+        incoming = ThreadFileCapacity.disk_budget(size, 1)
+        with self.fs(10**12):
+            self.b.reserve("outstanding", 77, config, protocol=False)
+        with self.fs(10_000_000_000 + first + incoming):
+            self.admitted(self.a, "floor-equality", size, config, protocol=False)
+        self.a.release("floor-equality", proof=self.absent("floor-equality"))
+        with self.fs(10_000_000_000 + first + incoming - 1):
+            self.error(UploadCode.DISK_UNAVAILABLE, self.a.reserve, "floor-below", size, config, protocol=False)
 
     def test_floor_and_inodes(self) -> None:
         config = configuration(floor=10)
@@ -906,6 +970,10 @@ class CapacityChecks(unittest.TestCase):
             results.append(result)
             self.assertFalse(result.enforced)
             self.error(UploadCode.UNCONFIGURED, self.a.reserve, "new", 100, legacy, protocol=True)
+            self.error(UploadCode.UNCONFIGURED, self.a.reserve, "large-legacy", 10_485_761, legacy, protocol=False)
+            small = self.a.reserve("small-boundary", 10_485_760, legacy, protocol=False)
+            self.assertFalse(small.enforced)
+            self.finish_legacy(small)
         path = self.a.org_root / "threads" / "unenforced"
         path.write_bytes(b"legacy")
         for result in results:

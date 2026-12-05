@@ -55,6 +55,8 @@ def _seed_skeleton(org_root: Path, *, from_example: Path | None) -> None:
         (org_root / "org" / "agents").mkdir()
         (org_root / "org" / "agents" / "_pending").mkdir()
         (org_root / "org" / "teams.yaml").write_text("teams: {}\n")
+    from runtime.orchestrator.org_config import initialize_fresh_thread_file_policy
+    initialize_fresh_thread_file_policy(OrgPaths(org_root))
     # Fresh creation only; existing org attachment never seeds or moves rosters.
     from runtime.orchestrator.teams import TeamsRegistry
     registry = TeamsRegistry.load(org_root)
