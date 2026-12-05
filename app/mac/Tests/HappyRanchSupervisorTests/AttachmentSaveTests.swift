@@ -148,6 +148,15 @@ final class AttachmentSaveTests: XCTestCase {
         try changed.seal(count: 0, consume: { _ in }, valid: { true })
         XCTAssertThrowsError(try changed.publish()); try changed.finish()
         XCTAssertEqual(try Data(contentsOf: arrival), Data("concurrent edit".utf8))
+        // Consent to that exact current file now succeeds, disposes only the
+        // displaced snapshot and leaves no partial/quarantine entries behind.
+        let accepted = try AttachmentDestination(url: arrival)
+        let replacement = try AttachmentFile(accepted); try replacement.probe()
+        try replacement.write(Data("new".utf8), check: {}, didWrite: { _ in })
+        try replacement.seal(count: 3, consume: { _ in }, valid: { true })
+        try replacement.publish(); try replacement.finish()
+        XCTAssertEqual(try Data(contentsOf: arrival), Data("new".utf8))
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: moved.path).contains { $0.hasPrefix(".happyranch-save-") })
     }
 
     func testReaderFaultsStopWithoutReplayAndReleaseSlots() async throws {

@@ -6,7 +6,7 @@ import Network
 /// Ordinary local API traffic keeps its existing URLSession path.
 enum AttachmentLocalHTTP {
     static func request(port: UInt16, target: String, headers: [String: String], token: String, empty: Bool, admission: @escaping @Sendable () -> Bool) -> AppAPITransfer {
-        let transfer = AppAPITransfer(admission: admission)
+        let transfer = AppAPITransfer(attachment: true, admission: admission)
         guard admission() else { transfer.cancel(); return transfer }
         let path = String(target.split(separator: "?", maxSplits: 1)[0])
         guard AttachmentPolicy.privatePath(path), target == path + "?agent=founder" else {
@@ -43,14 +43,16 @@ private final class AttachmentHTTPReceiver: @unchecked Sendable {
     private var parser: AppHTTPResponseParser
     init(_ transfer: AppAPITransfer, empty: Bool) { self.transfer = transfer; parser = AppHTTPResponseParser(attachmentEmpty: empty) }
     func receive(from connection: NWConnection) {
-        guard !transfer.isCancelled else { return }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, complete, error in
+        transfer.whenReadReady { [self] ready in
+            guard ready, !transfer.isCancelled else { return }
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, complete, error in
             guard error == nil else { transfer.finish(AppAPIError.unavailable); return }
             do {
                 for event in try parser.receive(data ?? Data(), eof: complete) { transfer.emit(event) }
                 if parser.complete { transfer.finish() }
                 else { receive(from: connection) }
             } catch { transfer.finish((error as? AttachmentFailure).map { $0 as Error } ?? AppAPIError.invalidResponse) }
+            }
         }
     }
 }

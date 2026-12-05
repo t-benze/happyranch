@@ -1535,7 +1535,7 @@ extension ClientBridge: AppAPITransport {
         request(method: "GET", target: target, headers: headers, body: Data(), attachmentEmpty: empty, admission: admission)
     }
     private func request(method: String, target: String, headers: [String: String], body: Data, attachmentEmpty: Bool?, expectedAttachment: (UUID, String?, UUID?)? = nil, admission: @escaping @Sendable () -> Bool = { true }) -> AppAPITransfer {
-        let transfer = AppAPITransfer(admission: admission)
+        let transfer = AppAPITransfer(attachment: attachmentEmpty != nil, admission: admission)
         guard admission() else { transfer.cancel(); return transfer }
         guard ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].contains(method),
               target.hasPrefix("/api/v1/"), !target.contains("\r"), !target.contains("\n"),
@@ -1584,7 +1584,7 @@ extension ClientBridge: AppAPITransport {
                     transfer.finish(AppAPIError.unavailable); return
                 }
                 var buffer = [CChar](repeating: 0, count: 65536)
-                while !transfer.isCancelled {
+                while transfer.waitForReadCapacity(), !transfer.isCancelled {
                     let count = readManaged(handle, &buffer, Int32(buffer.count))
                     guard count >= 0 else { transfer.finish(AppAPIError.unavailable); return }
                     reader.receive(count == 0 ? Data() : buffer.withUnsafeBytes { Data($0.prefix(Int(count))) }, eof: count == 0)
@@ -1631,11 +1631,13 @@ private final class AppRemoteReader: @unchecked Sendable {
         } catch { transfer.finish((error as? AttachmentFailure).map { $0 as Error } ?? AppAPIError.invalidResponse) }
     }
     func receive(from connection: NWConnection) {
-        guard !transfer.isCancelled else { return }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, complete, error in
+        transfer.whenReadReady { [self] ready in
+            guard ready, !transfer.isCancelled else { return }
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, complete, error in
             if error != nil { transfer.finish(AppAPIError.unavailable); return }
             receive(data ?? Data(), eof: complete)
             if !transfer.isCancelled { receive(from: connection) }
+            }
         }
     }
 }

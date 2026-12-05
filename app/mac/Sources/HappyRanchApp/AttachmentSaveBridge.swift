@@ -66,6 +66,59 @@ private final class AttachmentSaveProgress: @unchecked Sendable {
     }
 }
 
+/// All mutable disk/hash custody is confined to this Save's file queue. The
+/// coordinator holds only Sendable values across awaits, never a descriptor.
+private final class AttachmentSaveDisk: @unchecked Sendable {
+    private let queue = AttachmentFileQueue()
+    private var destination: AttachmentDestination?
+    private var file: AttachmentFile?
+    private var count = 0
+    private var hash = SHA256()
+    func snapshot(_ url: URL, state: AttachmentSaveState) async throws -> (String, Bool) {
+        try await queue.run { [self] in
+            try state.check()
+            destination = try AttachmentDestination(url: url)
+            try state.check()
+            return (destination!.name, destination!.consent != nil)
+        }
+    }
+    func open(state: AttachmentSaveState) async throws {
+        try await queue.run { [self] in
+            try state.check()
+            file = try AttachmentFile(destination!); destination = nil
+            try file!.probe(); try state.check()
+        }
+    }
+    func write(_ data: Data, state: AttachmentSaveState) async throws -> Int {
+        try await queue.run { [self] in
+            try file!.write(data, check: state.check, didWrite: { count += $0 })
+            hash.update(data: data)
+            return count
+        }
+    }
+    func publish(identity: AttachmentSlice, state: AttachmentSaveState) async throws {
+        try await queue.run { [self] in
+            guard count == identity.total,
+                  identity.etag == "\"sha256-" + hash.finalize().map { String(format: "%02x", $0) }.joined() + "\"" else {
+                throw AttachmentFailure.sourceChanged
+            }
+            var diskHash = SHA256()
+            try file!.seal(count: count, check: state.check, consume: { diskHash.update(data: $0) }, valid: {
+                "\"sha256-" + diskHash.finalize().map { String(format: "%02x", $0) }.joined() + "\"" == identity.etag
+            })
+            try state.beginPublish()
+            try file!.publish()
+        }
+    }
+    func finish() async throws -> Int {
+        try await queue.run { [self] in
+            defer { file = nil; destination = nil }
+            try file?.finish()
+            return count
+        }
+    }
+}
+
 @MainActor
 final class AttachmentSaveBridge {
     private var active: (String, AttachmentSaveState, any AttachmentSaveUI)?
@@ -97,10 +150,10 @@ final class AttachmentSaveBridge {
         // Only native values enter the worker. Every UI request is fire-and-
         // forget; the worker waits on a native decision cancelled off MainActor.
         try AttachmentSaveWorkers.shared.start(state) { [weak self] in
-            var count = 0, file: AttachmentFile?, failure: AttachmentFailure?
+            var count = 0, failure: AttachmentFailure?
+            let disk = AttachmentSaveDisk()
             do {
-                var destination: AttachmentDestination?
-                while destination == nil {
+                while true {
                     try state.transition(.panel)
                     let (selectionID, selection): (UUID, AttachmentDecision<URL?>) = state.decision()
                     Task { @MainActor in
@@ -110,12 +163,12 @@ final class AttachmentSaveBridge {
                     let selected = try await selection.wait(); state.removeDecision(selectionID)
                     guard let selected else { throw AttachmentFailure.cancelled }
                     try state.transition(.snapshot)
-                    let snapshot = try AttachmentDestination(url: selected)
+                    let snapshot = try await disk.snapshot(selected, state: state)
                     try state.check()
-                    if snapshot.consent != nil {
+                    if snapshot.1 {
                         try state.transition(.question)
                         let (questionID, question): (UUID, AttachmentDecision<Bool>) = state.decision()
-                        let snapshotName = snapshot.name
+                        let snapshotName = snapshot.0
                         Task { @MainActor in
                             guard state.reason == nil else { return }
                             ui.replace(name: snapshotName, chinese: chinese) { question.settle(.success($0)) }
@@ -124,40 +177,26 @@ final class AttachmentSaveBridge {
                         try state.check()
                         if !accepted { continue }
                     }
-                    destination = snapshot
+                    break
                 }
                 try state.check()
-                let owned = try AttachmentFile(destination!); file = owned; destination = nil
-                try owned.probe(); try state.check()
-                var hash = SHA256()
+                try await disk.open(state: state)
                 repeat {
                     // The slice is released at the end of this scope BEFORE
                     // requesting another one; hashing and writes do not copy it.
                     let data = try await reader.read(offset: count, empty: request.size == 0)
-                    try owned.write(data, check: state.check, didWrite: { count += $0 })
-                    hash.update(data: data)
+                    count = try await disk.write(data, state: state)
                     updates.publish(count, reader.identity!.total)
                 } while count < reader.identity!.total
-                guard count == reader.identity?.total,
-                      reader.identity?.etag == "\"sha256-" + hash.finalize().map { String(format: "%02x", $0) }.joined() + "\"" else {
-                    throw AttachmentFailure.sourceChanged
-                }
-                var diskHash = SHA256()
-                let expectedTag = reader.identity!.etag
-                try owned.seal(count: count, check: state.check, consume: { diskHash.update(data: $0) }, valid: {
-                    "\"sha256-" + diskHash.finalize().map { String(format: "%02x", $0) }.joined() + "\"" == expectedTag
-                })
-                try state.beginPublish()
-                try owned.publish()
+                try await disk.publish(identity: reader.identity!, state: state)
             } catch let error as AttachmentFailure { failure = error }
-            catch { failure = file?.published == true ? .saveUncertain : .saveFailed }
-            do { try file?.finish() }
+            catch { failure = .saveFailed }
+            do { count = try await disk.finish() }
             catch let error as AttachmentFailure {
                 if failure != .filesystemUnsupported && failure != .saveUncertain { failure = error }
             } catch {
                 if failure != .filesystemUnsupported && failure != .saveUncertain { failure = .cleanupUncertain }
             }
-            file = nil // Close the last retained directory before worker completion.
             let result = Self.json(["version": 1, "requestId": request.id,
                 "result": failure == nil ? "saved" : failure == .cancelled ? "cancelled" : "failed",
                 "code": failure.map { $0.rawValue as Any } ?? NSNull(), "bytes": count,

@@ -31,16 +31,49 @@ public extension AppAPITransport {
 /// Credit follows queued events and the current consumer event, rather than
 /// merely counting yields. A stopped consumer cannot accumulate large Data.
 private final class AppAPIByteCredit: @unchecked Sendable {
-    let lock = NSLock()
+    let lock = NSCondition()
+    let limit: Int
+    var items = 0
     var bytes = 0
     var peak = 0
-    func reserve(_ count: Int) -> Bool {
-        lock.withLock {
-            guard count <= 65536, count <= AppAPITransfer.maximumQueuedBytes - bytes else { return false }
-            bytes += count; peak = max(peak, bytes); return true
+    var stopped = false
+    var waiter: (@Sendable (Bool) -> Void)?
+    init(limit: Int) { self.limit = limit }
+    // One raw receive can produce a header and a body event, each <=64 KiB.
+    private var readable: Bool { items <= 30 && bytes <= limit - 131072 }
+    func whenReadable(_ action: @escaping @Sendable (Bool) -> Void) {
+        lock.lock()
+        if stopped || readable {
+            let ready = !stopped; lock.unlock(); action(ready)
+        } else {
+            precondition(waiter == nil); waiter = action; lock.unlock()
         }
     }
-    func release(_ count: Int) { lock.withLock { bytes -= count } }
+    func waitUntilReadable() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        while !stopped && !readable { lock.wait() }
+        return !stopped
+    }
+    func reserve(_ count: Int) -> Bool {
+        lock.withLock {
+            guard !stopped, count <= 65536, count <= limit - bytes else { return false }
+            items += 1; bytes += count; peak = max(peak, bytes); return true
+        }
+    }
+    func release(_ count: Int) {
+        lock.lock()
+        bytes -= count; items -= 1
+        let wake = readable ? waiter : nil
+        if wake != nil { waiter = nil }
+        lock.broadcast(); lock.unlock()
+        wake?(true)
+    }
+    func stop() {
+        lock.lock(); stopped = true
+        let wake = waiter; waiter = nil
+        lock.broadcast(); lock.unlock()
+        wake?(false)
+    }
 }
 private final class AppAPILease: @unchecked Sendable {
     let event: AppAPIEvent
@@ -54,36 +87,53 @@ private final class AppAPILease: @unchecked Sendable {
 public struct AppAPIEvents: AsyncSequence, Sendable {
     public typealias Element = AppAPIEvent
     fileprivate let stream: AsyncThrowingStream<AppAPILease, Error>
+    fileprivate let retainCurrent: Bool
     public struct AsyncIterator: AsyncIteratorProtocol, @unchecked Sendable {
         fileprivate var inner: AsyncThrowingStream<AppAPILease, Error>.Iterator
         private var current: AppAPILease?
-        fileprivate init(_ inner: AsyncThrowingStream<AppAPILease, Error>.Iterator) { self.inner = inner }
+        private let retainCurrent: Bool
+        fileprivate init(_ inner: AsyncThrowingStream<AppAPILease, Error>.Iterator, retainCurrent: Bool) {
+            self.inner = inner; self.retainCurrent = retainCurrent
+        }
         public mutating func next() async throws -> AppAPIEvent? {
             current = nil
-            current = try await inner.next()
-            return current?.event
+            let lease = try await inner.next()
+            if retainCurrent { current = lease }
+            return lease?.event
         }
     }
-    public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(stream.makeAsyncIterator()) }
+    public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(stream.makeAsyncIterator(), retainCurrent: retainCurrent) }
 }
 
 public final class AppAPITransfer: @unchecked Sendable {
-    public static let maximumQueuedBytes = 1024 * 1024
+    public static let maximumQueuedBytes = 2 * 1024 * 1024
+    public static let attachmentQueuedBytes = 1024 * 1024
     public let events: AppAPIEvents
     private let continuation: AsyncThrowingStream<AppAPILease, Error>.Continuation
-    private let credit = AppAPIByteCredit()
+    private let credit: AppAPIByteCredit
+    private let attachment: Bool
     private let lock = NSLock()
     private var ended = false
     private var requestStarted = false
     private var cancellation: (@Sendable () -> Void)?
     private let admission: @Sendable () -> Bool
-    public init(admission: @escaping @Sendable () -> Bool = { true }) {
-        self.admission = admission
+    public init(attachment: Bool = false, admission: @escaping @Sendable () -> Bool = { true }) {
+        self.admission = admission; self.attachment = attachment
+        credit = AppAPIByteCredit(limit: attachment ? Self.attachmentQueuedBytes : Self.maximumQueuedBytes)
         let pair = AsyncThrowingStream<AppAPILease, Error>.makeStream(bufferingPolicy: .bufferingOldest(32))
-        events = AppAPIEvents(stream: pair.stream); continuation = pair.continuation
+        events = AppAPIEvents(stream: pair.stream, retainCurrent: attachment); continuation = pair.continuation
         continuation.onTermination = { [weak self] _ in self?.cancel() }
     }
     public var peakQueuedBytes: Int { credit.lock.withLock { credit.peak } }
+    /// Network.framework readers park their next receive here. No queue or
+    /// cooperative thread is blocked; cancellation wakes a parked callback.
+    public func whenReadReady(_ action: @escaping @Sendable (Bool) -> Void) {
+        if attachment { credit.whenReadable(action) } else { action(!isCancelled) }
+    }
+    /// Only the existing blocking managed-dial worker uses this condition wait.
+    public func waitForReadCapacity() -> Bool {
+        attachment ? credit.waitUntilReadable() : !isCancelled
+    }
     public func onCancel(_ action: @escaping @Sendable () -> Void) {
         let run = lock.withLock { if ended { return true }; cancellation = action; return false }
         if run { action() }
@@ -105,7 +155,7 @@ public final class AppAPITransfer: @unchecked Sendable {
         if case .bytes(let data) = event {
             // Data slices can retain a much larger backing allocation. Force a
             // bounded owned copy so byte credit counts the retained storage.
-            owned = .bytes(data.withUnsafeBytes { Data(bytes: $0.baseAddress, count: $0.count) })
+            owned = .bytes(data.isEmpty ? Data() : data.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) })
         } else { owned = event }
         let lease = AppAPILease(owned, count: count, credit: credit)
         if case .dropped = continuation.yield(lease) { finish(AppAPIError.slowReader) }
@@ -115,6 +165,7 @@ public final class AppAPITransfer: @unchecked Sendable {
             guard !ended else { return nil }; ended = true
             defer { cancellation = nil }; return cancellation
         }
+        credit.stop()
         if let error { continuation.finish(throwing: error) } else { continuation.finish() }
         action?()
     }
@@ -164,7 +215,7 @@ public final class LocalAppAPITransport: AppAPITransport, @unchecked Sendable {
     public func attachmentTarget() -> any AppAPITransport {
         let captured = pinLock.withLock { firstCredential }
         return PinnedAttachmentTransport { [self] target, headers, empty, admission in
-            let transfer = AppAPITransfer(admission: admission)
+            let transfer = AppAPITransfer(attachment: true, admission: admission)
             guard admission(), let captured else { transfer.finish(AttachmentFailure.ownerChanged); return transfer }
             do {
                 guard try credential.credential() == captured else { throw AttachmentFailure.targetChanged }
@@ -238,11 +289,13 @@ private final class AppAPIDelegate: NSObject, URLSessionDataDelegate, @unchecked
         completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard data.count <= 65536, events || data.count <= 128 * 1024 * 1024 - bodyBytes else {
+        guard events || data.count <= 128 * 1024 * 1024 - bodyBytes else {
             transfer.finish(AppAPIError.slowReader); return
         }
         if !events { bodyBytes += data.count }
-        transfer.emit(.bytes(data))
+        for offset in stride(from: 0, to: data.count, by: 65536) {
+            transfer.emit(.bytes(data.subdata(in: offset..<min(offset + 65536, data.count))))
+        }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         // URLSession may have attempted a send after resume, including internal
