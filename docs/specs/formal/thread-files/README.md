@@ -155,7 +155,7 @@ Run with the pinned jar above, separate task-scratch metadirs:
 /usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/send-bind-negative" -config send-bind-unsafe.cfg SendBind
 ```
 
-Author evidence, TASK-20679 (2026-12-05 Asia/Shanghai), existing TLC 2.19 /
+Author evidence, TASK-20691 (2026-12-05 Asia/Shanghai), existing TLC 2.19 /
 Java 21.0.13.1 and jar SHA-256
 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`:
 
@@ -163,6 +163,10 @@ Java 21.0.13.1 and jar SHA-256
 | --- | --- | --- |
 | send-bind | 0 | 1,403 generated / 265 distinct, queue empty, depth 10; six invariants held |
 | send-bind-unsafe | 12 (expected) | AtomicPublication counterexample at depth 4; message and one bound file appear without the atomic receipt |
+
+Authenticated durable job `JOB-11110` reran this unchanged model at
+`0e7d99dedba330bba292050e70cc5962cd680e03`. Exact commands, exits and stream
+hashes are in dev_agent `output/TASK-20691/tlc-results.json` (task recall).
 
 This is a finite ordering abstraction, not a proof of SHA collision resistance,
 SQL/OS implementations, directory identity races, clock fairness or power-loss

@@ -349,15 +349,23 @@ def crash_checks() -> None:
             assert messages == (1 if window == 'after-message-commit' else 0), (window,row)
             assert row['state'] == ('committed' if messages else 'failed'), (window,row)
             file_rows = service.db._conn.execute('SELECT * FROM thread_file_operations_v1').fetchall()
+            expected_paths = set()
             for file_row in file_rows:
                 path = (root/'orgs'/'alpha'/'threads'/row['thread_id']/'attachments'/file_row['attachment_id']) if messages else (
                     root/'orgs'/'alpha'/'threads'/'.upload-staging'/file_row['operation_id']/'ready')
                 assert path.is_file(), (window,path)
+                assert file_row['state'] == ('bound' if messages else 'ready'), (window,dict(file_row))
+                assert file_row['pinned_send_id'] is None, (window,dict(file_row))
+                expected_paths.add(path)
+            actual_paths = {path for path in (root/'orgs'/'alpha'/'threads').rglob('*') if path.is_file()}
+            assert actual_paths == expected_paths, (window, actual_paths, expected_paths)
+            for table in ('thread_scoped_attachments', 'thread_message_attachments'):
+                assert service.db._conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == (2 if messages else 0), window
             print('crash', window, 'PASS', flush=True)
 
 
 async def http_checks(*, large: bool) -> None:
-    from test_thread_file_routes import HTTPVenue, begin, chunk, action, headers, control, INVOCATION
+    from test_thread_file_routes import HTTPVenue, begin, begin_body, chunk, action, headers, control, INVOCATION, FOUNDER, TASK
     with tempfile.TemporaryDirectory(prefix='send-http-') as temporary:
         venue = HTTPVenue(Path(temporary), configs=None)
         async def no_provider(*_: Any) -> None:
@@ -367,6 +375,7 @@ async def http_checks(*, large: bool) -> None:
         workers = patch('runtime.daemon.thread_queue.thread_worker_loop', no_provider)
         workers.start()
         await venue.start()
+        (venue.org.root/'workspaces'/'keeper').mkdir(parents=True, exist_ok=True)
         try:
             size = 1_000_000_000 if large else 17
             op = await begin(venue, size)
@@ -403,8 +412,24 @@ async def http_checks(*, large: bool) -> None:
                 assert refused.status_code==409 and refused.json()['detail']['code']=='org_secret_content_refused',refused.text
             assert venue.org.thread_file_uploads._row(op)['state']=='ready'
             assert venue.org.db.get_shared_artifact('synthetic-legacy.bin') is None
+            # Send a complete request, then discard the response body on the
+            # actual TCP connection. Only status may supply its result identity.
+            before_seq = venue.org.db._conn.execute("SELECT COALESCE(MAX(seq),0) FROM thread_messages WHERE thread_id='THR-1'").fetchone()[0]
+            reader, writer = await asyncio.open_connection('127.0.0.1', venue.settings.daemon_port)
+            encoded = json.dumps(body).encode()
+            bearer = venue.client.headers['authorization']
+            writer.write((f'POST /api/v1/orgs/alpha/threads/THR-1/send HTTP/1.1\r\nHost: localhost\r\nAuthorization: {bearer}\r\nContent-Type: application/json\r\nContent-Length: {len(encoded)}\r\nConnection: close\r\n\r\n').encode() + encoded)
+            await writer.drain()
+            async with asyncio.timeout(30):
+                response_headers = await reader.readuntil(b'\r\n\r\n')
+            assert response_headers.startswith(b'HTTP/1.1 200 '), response_headers.split(b'\r\n',1)[0]
+            writer.close()
+            await writer.wait_closed()
+            status = await venue.client.post(f'/api/v1/orgs/alpha/thread-message-operations/{send_id}/status',json=control(),headers=headers())
+            assert status.status_code==200 and status.json()['state']=='committed',status.text
+            assert (status.json()['thread_id'],status.json()['message_seq'])==('THR-1',before_seq+1),status.text
             first = await venue.client.post('/api/v1/orgs/alpha/threads/THR-1/send',json=body)
-            assert first.status_code == 200,first.text
+            assert first.status_code == 200 and first.json()['message_seq']==status.json()['message_seq'],first.text
             replay = await venue.client.post('/api/v1/orgs/alpha/threads/THR-1/send',json=body)
             assert replay.json() == first.json(),(first.text,replay.text)
             changed = await venue.client.post('/api/v1/orgs/alpha/threads/THR-1/send',json={**body,'body_markdown':'Changed'})
@@ -453,6 +478,36 @@ async def http_checks(*, large: bool) -> None:
                 json={'body_markdown':'Legacy reference','attachments':[{'artifact_name':'legacy-clean.txt'}]})
             assert legacy.status_code==200 and set(legacy.json())=={'thread_id','seq','pending_replies'},legacy.text
             print('HTTP zero-file and legacy-only result compatibility PASS',flush=True)
+            for proof, mode in ((FOUNDER, 'compose'), (TASK, 'compose-as-agent')):
+                metadata = begin_body(1, proof)
+                metadata['destination'] = dict(kind='compose', draft_id=str(uuid4()), recipients=['@founder'])
+                compose_op = await begin(venue, 1, proof, body=metadata)
+                assert (await chunk(venue, compose_op, b'c', proof=proof)).status_code==200
+                checked = await action(venue, compose_op, 'checked', proof, byte_count=1, sha256=hashlib.sha256(b'c').hexdigest())
+                assert checked.status_code==200,checked.text
+                assert (await chunk(venue, compose_op, b'c', phase='store', proof=proof)).status_code==200
+                finalized = await action(venue, compose_op, 'finalize', proof)
+                assert finalized.status_code==200,finalized.text
+                compose_send = str(uuid4())
+                compose_body = dict(subject='Synthetic private compose', recipients=['@founder'], body_markdown='Synthetic compose',
+                    file_commit=dict(version=1,send_id=compose_send,operation_ids=[compose_op]))
+                if proof is TASK:
+                    compose_body.update(composer=TASK['agent_id'], task_id=TASK['task_id'], session_id=TASK['session_id'])
+                compose_url = '/api/v1/orgs/alpha/threads' + ('/compose-as-agent' if proof is TASK else '')
+                composed = await venue.client.post(compose_url, json=compose_body)
+                assert composed.status_code==200,composed.text
+                composed_replay = await venue.client.post(compose_url, json=compose_body)
+                assert composed_replay.status_code==200 and composed_replay.json()==composed.json(),composed_replay.text
+                actual_thread = composed.json()['thread_id']
+                assert venue.org.db.get_thread(actual_thread).subject == compose_body['subject']
+                assert venue.org.db.get_thread(actual_thread).composed_by == ('founder' if proof is FOUNDER else TASK['agent_id'])
+                assert len(venue.org.db.list_thread_scoped_attachments(actual_thread))==1
+                assert venue.org.db._conn.execute('SELECT COUNT(*) FROM thread_messages WHERE thread_id=?',(actual_thread,)).fetchone()[0]==1
+                if proof is TASK:
+                    assert venue.org.sessions.clear_if_active_session(TASK['task_id'], TASK['agent_id'], TASK['session_id'])
+                    receipt = await venue.client.post(f'/api/v1/orgs/alpha/thread-message-operations/{compose_send}/status',json=control(TASK),headers=headers(TASK))
+                    assert receipt.status_code==200 and receipt.json()['thread_id']==actual_thread,receipt.text
+                print('HTTP',mode,'private publication/replay PASS',flush=True)
         finally:
             await venue.close()
             workers.stop()
