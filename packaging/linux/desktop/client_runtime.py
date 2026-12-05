@@ -7,6 +7,25 @@ import socket
 import threading
 import time
 from typing import Callable
+from urllib.parse import unquote, urlsplit
+
+
+ATTACHMENT_PATH = r"/api/v1/orgs/[^/]+/threads/[^/]+/attachments/[^/]+"
+
+
+def attachment_headers(method: str, target: str) -> frozenset[str]:
+    """Additional headers on complete attachment routes only; never authority."""
+    path = unquote(urlsplit(target).path)
+    if ("%" in path or "\\" in path or "//" in path
+            or any(p in (".", "..") for p in path.split("/"))):
+        return frozenset()
+    if method == "GET" and re.fullmatch(ATTACHMENT_PATH, path):
+        return frozenset({"if-range", "x-happyranch-file-proof"})
+    if (method == "GET" and re.fullmatch(r"/api/v1/orgs/[^/]+/thread-file-capabilities", path)
+            or method == "PUT" and re.fullmatch(
+                r"/api/v1/orgs/[^/]+/thread-file-operations/[^/]+/(check|store)/[0-9]+", path)):
+        return frozenset({"x-happyranch-file-proof"})
+    return frozenset()
 
 
 class ClientError(Exception):
@@ -71,7 +90,7 @@ class Wire:
         self.stream.settimeout(remaining)
         self.stream.sendall(data)
 
-    def head(self, *, repeated: bool = False) -> tuple[str, dict[str, str]]:
+    def head(self, *, repeated: bool = False, attachment: bool = False) -> tuple[str, dict[str, str]]:
         raw = self.until(b"\r\n\r\n", 32768)
         self.raw_head = raw
         try:
@@ -83,10 +102,17 @@ class Wire:
             raise ClientError("protocol")
         for line in lines[1:]:
             name, sep, value = line.partition(":")
+            # The shipping connector adds close after retaining upstream close.
+            # Permit only that identical combination on attachment GETs. Framing
+            # and representation identity must never be silently overwritten.
+            close = (attachment and name.lower() == "connection"
+                     and headers.get("connection", "").lower() == value.strip().lower() == "close")
+            unique = {"content-length", "transfer-encoding", "content-type", "connection", "upgrade"}
+            if attachment:
+                unique |= {"etag", "content-range", "content-encoding"}
             if (not sep or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
                     or any(ord(c) < 32 or ord(c) == 127 for c in value)
-                    or name.lower() in headers and (not repeated or name.lower() in
-                        {"content-length", "transfer-encoding", "content-type", "connection", "upgrade"})):
+                    or name.lower() in headers and not close and (not repeated or name.lower() in unique)):
                 raise ClientError("protocol")
             headers[name.lower()] = value.strip()
         if ("content-length" in headers and not re.fullmatch(r"[0-9]{1,12}", headers["content-length"])
@@ -133,13 +159,19 @@ class Wire:
                 size -= len(data)
 
 
-def remote_headers(headers: dict[str, str], credential: str, *, upgrade: bool = False) -> dict[str, str]:
+def remote_headers(headers: dict[str, str], credential: str, *, upgrade: bool = False,
+                   method: str = "", target: str = "") -> dict[str, str]:
     """Native authority/framing policy for the in-process transport."""
     connection = {item.strip().lower() for item in headers.get("connection", "").split(",")}
     stripped = {"authorization", "cookie", "proxy-authorization", "host", "connection",
                 "keep-alive", "upgrade", "te", "trailer", "expect", "forwarded", "via", "x-real-ip"} | connection
     kept = {key: value for key, value in headers.items() if key not in stripped
             and not key.startswith(("x-happyranch-", "x-tailscale-", "tailscale-", "x-tailnet-", "x-forwarded-", "proxy-"))}
+    extras = attachment_headers(method, target)
+    kept.pop("if-range", None)
+    for key in extras:
+        if key in headers and key not in stripped:
+            kept[key] = headers[key]
     # Framing cannot be nominated away by a Connection header.
     for key in ("content-length", "transfer-encoding"):
         if key in headers:
@@ -191,9 +223,12 @@ class RemoteCall:
     cancel = close
 
     def send(self, method: str, target: str, headers: dict[str, str],
-             body: bytes | io.BufferedIOBase, *, deadline: float | None = None) -> RemoteResponse:
+             body: bytes | io.BufferedIOBase, *, deadline: float | None = None,
+             header_timeout: float = 10) -> RemoteResponse:
         bounded = deadline is not None
-        deadline = min(deadline, time.monotonic() + 10) if bounded else time.monotonic() + 10
+        # Only native attachment reads can extend the first-hash header wait.
+        timeout = min(120, max(0.001, header_timeout)) if "if-range" in attachment_headers(method, target) else 10
+        deadline = min(deadline, time.monotonic() + timeout) if bounded else time.monotonic() + timeout
         if (not re.fullmatch(r"[A-Z]+", method) or not target.startswith("/")
                 or target.startswith("//") or "#" in target
                 or any(ord(c) < 33 or ord(c) > 126 for c in target)):
@@ -229,11 +264,16 @@ class RemoteCall:
             credential = self._credential()
         except Exception:
             raise ClientError("unavailable") from None
-        kept = remote_headers(headers, credential)
+        kept = remote_headers(headers, credential, method=method, target=target)
         # Structured bodies are payload bytes, never caller-supplied HTTP framing.
         kept.pop("transfer-encoding", None)
         kept["content-length"] = str(len(body))
         kept["accept-encoding"] = "identity"
+        if time.monotonic() >= deadline:
+            raise ClientError("deadline")
+        with self._lock:
+            if self._closed:
+                raise ClientError("cancelled")
         try:
             stream = self._dial(deadline, self._acquire)
         except Exception:
@@ -250,7 +290,8 @@ class RemoteCall:
                 wire.send(body[offset:offset + 65536])
             # Ignore bounded informational responses, never an unsolicited upgrade.
             for _ in range(8):
-                line, response_headers = wire.head(repeated=True)
+                line, response_headers = wire.head(repeated=True,
+                    attachment="if-range" in attachment_headers(method, target))
                 if not re.fullmatch(r"HTTP/1\.[01] [1-5][0-9]{2}( [ -~]*)?", line):
                     raise ClientError("protocol")
                 status = int(line.split(" ")[1])
@@ -349,6 +390,11 @@ class RemoteResponse:
 
     def close(self) -> None:
         self.call.close()
+
+    def verify_attachment_end(self) -> None:
+        """Connection: close is required by native; detect extra framed bytes."""
+        if self.wire.buffer or self.wire.receive():
+            raise ClientError("protocol")
 
     def __enter__(self) -> RemoteResponse:
         return self
