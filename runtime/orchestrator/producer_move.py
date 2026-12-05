@@ -680,18 +680,18 @@ def native_claim(db, agent_id):
 
 
 async def redeliver_native_jobs(org):
-    import asyncio
-    from runtime.daemon.jobs_runner import register_runner_task
+    from runtime.daemon.jobs_runner import start_registered_job
+    from runtime.infrastructure.async_work import joined_thread
     admission = owner_for(org.db)
     if admission is None:
         return
     for job_id, retained in tuple(admission.deferred_jobs.items()):
         try:
-            owner = admission.reserve('job', job_id)
+            owner = await joined_thread(admission.reserve, 'job', job_id)
         except DeferredTeamMove:
             continue
         if owner is not None:
-            register_runner_task(job_id, asyncio.create_task(retained.callback(owner)),
+            await start_registered_job(job_id, retained.callback,
                 db=org.db, org_slug=org.slug, move_owner=owner)
             if admission.deferred_jobs.get(job_id) is retained:
                 del admission.deferred_jobs[job_id]

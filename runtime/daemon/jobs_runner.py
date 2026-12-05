@@ -386,9 +386,9 @@ def _signal_registered_job(r, reason, sig=signal.SIGTERM):
     return True
 
 
-def _release_registration(r):
+def _release_registration(r, *, current_task=None):
     from runtime.orchestrator.team_move import DeferredTeamMove
-    _validate_registration(r, running_task=True)
+    _validate_registration(r, running_task=True, current_task=current_task)
     if r.tail_failed or any(not pump.done() for pump in r.output_tasks):
         raise DeferredTeamMove('job_output_tail_unfinished')
     r.released = True
@@ -904,7 +904,8 @@ async def run_job(
         # Capture the exact Process before any further fallible native accounting.
         registration.process = proc
         registration.original_group_session = (proc.pid, proc.pid)
-        _validate_registration(registration, running_task=True)
+        await admission_work(_validate_registration, registration,
+            running_task=True, current_task=current_task)
         _INFLIGHT[registration.key] = registration
     if max_runtime_seconds is None:
         # Keep the direct/unbounded launch; only add read-only identity evidence.
@@ -1081,7 +1082,8 @@ async def run_job(
     stderr_head_str = b"".join(stderr_head).decode("utf-8", errors="replace") + head_marker_stderr.decode()
 
     if registration is not None:
-        _validate_registration(registration, running_task=True)
+        await admission_work(_validate_registration, registration,
+            running_task=True, current_task=current_task)
         cause = registration.cause
         if cause is not None:
             if (cause.registration is not registration or cause.process is not proc

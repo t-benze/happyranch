@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from runtime.daemon.event_bus import job_topic
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.task_pause_controls import PauseControlError
 from runtime.models import JobRecord, JobStatus
 from runtime.orchestrator.producer_move import owner_for
@@ -223,7 +224,7 @@ async def notify_settled_job(org: Any, job_id: str, reason: str, *, wake_waiters
     try:
         _require_job_attachment(db, slug)
         if wake_waiters and org.db is db:
-            fire_resume_check_for_job(org, job_id)
+            await joined_thread(fire_resume_check_for_job, org, job_id)
     except Exception:
         logging.getLogger(__name__).exception('Committed job waiter notification unavailable')
 
@@ -306,6 +307,7 @@ async def stop_dead_retained_job(org: Any, record: JobRecord, *, refusal: HTTPEx
     identity = await joined_thread(_retained_job_death_proof, db, home, root, record)
     if identity is None:
         raise refusal
-    reason = _commit_retained_job(org, record, identity, refusal=refusal, automatic=False, attachment=attachment)
+    reason = await joined_thread(_commit_retained_job, org, record, identity,
+        refusal=refusal, automatic=False, attachment=attachment)
     await notify_settled_job(org, record.id, reason)
     return {'ok': True, 'id': record.id}
