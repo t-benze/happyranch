@@ -13,7 +13,10 @@ import re
 import socket
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from runtime.remote_access.thread_uploads import UploadBody, UploadExchange, UploadSlot
 
 from runtime.remote_access.release_verifier import VerificationRefused, VerifierClient
 from runtime.remote_access.audit import scan_secret_shapes
@@ -124,6 +127,11 @@ def assert_no_credential_leak(
 
 class LoopbackForwarder(Protocol):
     target: LoopbackTarget
+
+    def open_upload(
+        self, method: str, path: str, query: str | None, headers: tuple[Header, ...],
+        bearer: str, stream_id: str, source: UploadBody, slot: UploadSlot,
+    ) -> UploadExchange: ...
 
     def forward_once(
         self,
@@ -448,6 +456,41 @@ class HttpLoopbackForwarder:
             )
         finally:
             conn.close()
+
+    def open_upload(
+        self, method: str, path: str, query: str | None, headers: tuple[Header, ...],
+        bearer: str, stream_id: str, source: UploadBody, slot: UploadSlot,
+    ) -> UploadExchange:
+        """Open only the bounded upload exchange; send headers before ingress."""
+        from runtime.remote_access.thread_uploads import UploadExchange
+
+        assert_no_credential_leak(method, path, query, headers, None, bearer)
+        target = path if query is None else f"{path}?{query}"
+        conn = self._connect()
+        try:
+            if conn.sock is None:
+                conn.connect()
+            conn.auto_open = 0  # a refused exchange must never reconnect
+            # The exchange watchdog applies byte inactivity across ingress,
+            # writes and response, rather than getresponse's total wait.
+            conn.sock.settimeout(None)
+            conn.response_class = _AttachmentResponse
+            conn.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
+            for header in headers:
+                if header.name not in {"content-length", "transfer-encoding", "expect"}:
+                    conn.putheader(header.name, header.value)
+            conn.putheader("Host", "127.0.0.1")
+            conn.putheader("Authorization", f"Bearer {bearer}")
+            if source.kind == "capability":
+                conn.putheader("Content-Length", "0")
+            else:
+                conn.putheader("Transfer-Encoding", "chunked")
+            conn.putheader("Connection", "close")
+            conn.endheaders()
+            return UploadExchange(stream_id, conn, source, slot, bearer)
+        except BaseException:
+            conn.close()
+            raise
 
     def open_stream(
         self,

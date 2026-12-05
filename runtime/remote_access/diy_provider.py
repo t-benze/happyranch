@@ -385,6 +385,7 @@ def _without_credential_header(request: RemoteRequest) -> RemoteRequest:
         headers=headers,
         body=request.body,
         stream_type=request.stream_type,
+        upload_body=request.upload_body,
     )
 
 

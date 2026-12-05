@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 
 from runtime.remote_access.models import Decision, Header, RemoteRequest
 from runtime.remote_access.attachment_reads import client_socket
+from runtime.remote_access.thread_uploads import PROOF_HEADER, UploadBody, upload_route
+from runtime.remote_access.normalization import NormalizationError, normalize_request
 
 _DENY_STATUS = 403
 
@@ -114,11 +116,19 @@ def parse_request(handler: BaseHTTPRequestHandler) -> RemoteRequest:
     path, _, query = raw_path.partition("?")
     if not path:
         path = "/"
-    length = int(handler.headers.get("Content-Length") or 0)
+    kind = upload_route(handler.command, path)
+    try:
+        target = normalize_request(RemoteRequest(method=handler.command, path=path, query=query or None))
+        kind = kind or upload_route(target.method, target.path)
+    except NormalizationError:
+        pass  # the gateway owns the existing denial
+
+    length = int(handler.headers.get("Content-Length") or 0) if kind is None else 0
     body = handler.rfile.read(length) if length else None
     headers = [Header(k.lower(), v) for k, v in handler.headers.items()
                if not (isinstance(handler.server, IdentityUnixServer)
                        and k.lower() != "x-happyranch-device-credential"
+                       and not (kind is not None and k.lower() == PROOF_HEADER)
                        and k.lower().startswith(_IDENTITY_PREFIXES))]
     stream_type = "http"
     if handler.headers.get("Upgrade", "").lower() == "websocket":
@@ -132,6 +142,7 @@ def parse_request(handler: BaseHTTPRequestHandler) -> RemoteRequest:
         headers=tuple(headers),
         body=body,
         stream_type=stream_type,
+        upload_body=UploadBody(handler, kind) if kind is not None else None,
     )
 
 
@@ -263,6 +274,10 @@ class BaseConnectorHandler(BaseHTTPRequestHandler):
         token = client_socket.set(self.connection)
         try:
             self.serve_request(request, datetime.now(timezone.utc))
+        except (BrokenPipeError, ConnectionResetError):
+            if request.upload_body is None:
+                raise
+            self.close_connection = True
         finally:
             client_socket.reset(token)
 

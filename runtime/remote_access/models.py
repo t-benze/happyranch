@@ -5,7 +5,11 @@ on these models.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from runtime.remote_access.thread_uploads import UploadBody
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,7 @@ class RemoteRequest:
     headers: tuple[Header, ...] = ()
     body: bytes | None = None
     stream_type: str = "http"
+    upload_body: UploadBody | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
