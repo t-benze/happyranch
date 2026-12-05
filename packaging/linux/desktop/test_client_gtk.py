@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 import hashlib
+import errno
 import io
 import importlib.util
 import json
@@ -709,6 +710,17 @@ class GTKTests(unittest.TestCase):
                     entered, release = threading.Event(), threading.Event()
                     workers, handles = [], []
                     identity, save = transfer.destination_identity, transfer.save
+                    def assert_folder_closed(handle, message):
+                        fd, opened = handle
+                        try:
+                            current = os.fstat(fd)
+                        except OSError as error:
+                            self.assertEqual(error.errno, errno.EBADF)
+                        else:
+                            # GTK/WebKit threads may reuse a closed fd number.
+                            # A leaked snapshot still refers to its original folder.
+                            self.assertNotEqual((current.st_dev, current.st_ino),
+                                                (opened.st_dev, opened.st_ino), message)
                     before = len([r for r in peer.requests if "/attachments/" in r[0]])
                     def shutdown(_application=None):
                         scheme.close()
@@ -720,9 +732,8 @@ class GTKTests(unittest.TestCase):
                         worker.join(2)
                         self.assertFalse(worker.daemon)
                         self.assertFalse(worker.is_alive(), "Save worker must end after GTK quits without another callback")
-                        for fd in handles:
-                            with self.assertRaises(OSError, msg="snapshot folder must close before GTK resumes"):
-                                os.fstat(fd)
+                        for handle in handles:
+                            assert_folder_closed(handle, "snapshot folder must close before GTK resumes")
                         self.assertEqual(len([r for r in peer.requests if "/attachments/" in r[0]]), before)
                         self.assertEqual(destination.read_bytes(), b"consented")
                         self.assertFalse(list(folder.glob(".happyranch-save-*.part")))
@@ -760,7 +771,8 @@ class GTKTests(unittest.TestCase):
                     def snapshot(path, **kwargs):
                         self.assertIsNot(threading.current_thread(), threading.main_thread())
                         if kwargs.get("directory") is not None:
-                            handles.append(kwargs["directory"])
+                            fd = kwargs["directory"]
+                            handles.append((fd, os.fstat(fd)))
                         if Path(path).name != destination.name:
                             return identity(path, **kwargs)
                         if kind == "arrival":
@@ -964,9 +976,8 @@ class GTKTests(unittest.TestCase):
                         context = GLib.MainContext.default()
                         while context.pending():
                             context.iteration(False)
-                        for fd in handles:
-                            with self.assertRaises(OSError, msg="late/declined snapshot folder handle must close"):
-                                os.fstat(fd)
+                        for handle in handles:
+                            assert_folder_closed(handle, "late/declined snapshot folder handle must close")
                         window.destroy()
                         scheme = window = None
                         if closing:

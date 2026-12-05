@@ -260,6 +260,15 @@ only the closed state category above; upstream diagnostics, addresses, byte
 contents and credentials never cross the bridge. Errors close the pipeline;
 Download remains the web fallback for unsupported/unavailable media.
 
+Changed ETag/size or a 200 response to a nonempty range reports `sourceChanged`.
+A received 206 with an incomplete body also reports `sourceChanged`. If a
+connector instead detects the truncated upstream body while collecting it and
+closes before forwarding a response, the native reader observes a lost
+connection and reports `connection`; it cannot infer source identity from
+headers it never received. The controlled connector's collecting forwarder
+exercises this latter path. Both categories stop the player without splicing
+bytes or automatically retrying playback.
+
 Surface coordinates are relative to the **webview viewport** in CSS pixels,
 not document coordinates. P9 sends a fresh viewport rectangle after scroll or
 layout changes and hides it when its viewer is hidden. x/y are −32,768–32,768;

@@ -126,8 +126,11 @@ control-file delta is to append
 `gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good`
 to Depends, before its terminating newline. These provide the generic Gst GI,
 appsrc/conversion/Opus and the parsers/VPx/MP3/Pulse/pixbuf plugins actually used.
-Base/good happen to be transitive WebKit dependencies on this host; Gst GI is
-not guaranteed by the current Depends. No GstApp/GstVideo typelib or gtk3 sink
+On this Ubuntu, `libwebkit2gtk-4.1-0` already Depends on base/good, so the only
+new package a user would receive is `gir1.2-gstreamer-1.0`. Naming base/good
+explicitly is still worthwhile: it declares the player's runtime requirements
+independently of WebKit's transitive dependencies. Gst GI is not guaranteed by
+the current Depends. No GstApp/GstVideo typelib or gtk3 sink
 package is needed by this implementation. A Pulse-compatible desktop audio
 server must also be available; this player never starts or installs one.
 The founder's package decision remains reserved, and shipping activation still
