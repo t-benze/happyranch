@@ -359,6 +359,85 @@ class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
 class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
     """Private holders use events, never elapsed sleeps, to order contention."""
 
+    async def test_health_reads_native_counts_off_loop_and_preserves_idle(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, client):
+                state = client._transport.app.state.daemon
+                state.queue.bind_loop(asyncio.get_running_loop())
+                host = dict(wired=True, backend=dict(healthy=True),
+                    admission=dict(active=0, queue_depth=0, shutdown=False),
+                    residue=dict(admission_blocked=False, survivors_count=0))
+                with patch('runtime.daemon.routes.health.compose_host_sessions_block', return_value=host):
+                    idle = await client.get('/api/v1/health')
+                    self.assertEqual(idle.status_code, 200)
+                    self.assertFalse(idle.json()['update_busy']['busy'], idle.text)
+                    held, contender = threading.Event(), threading.Event()
+                    failures = []
+                    original_acquire = org.db._lock.acquire
+                    loop_thread = threading.current_thread()
+                    holder = None
+                    def acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() is not holder:
+                            contender.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('health waited for Database._lock on its loop')
+                        return original_acquire(*args, **kwargs)
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('health never reached the native read')
+                                state.queue.enqueue(org.slug, 'TASK-2033')
+                        except BaseException as exc:
+                            failures.append(exc)
+                    with patch.object(org.db._lock, 'acquire', side_effect=acquire):
+                        holder = threading.Thread(target=publish, name='health-db-holder', daemon=True)
+                        holder.start()
+                        self.assertTrue(await asyncio.to_thread(held.wait, 3))
+                        response = await client.get('/api/v1/health')
+                        await asyncio.to_thread(holder.join, 3)
+                        self.assertFalse(holder.is_alive())
+                        self.assertFalse(failures, failures)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertTrue(response.json()['update_busy']['busy'], response.text)
+                        self.assertEqual(state.queue._queue.get_nowait(), (org.slug, 'TASK-2033', None))
+                    idle = await client.get('/api/v1/health')
+                    self.assertFalse(idle.json()['update_busy']['busy'], idle.text)
+
+    async def test_sequential_bridge_refuses_held_writer_without_late_effect(self) -> None:
+        from runtime.workflows.sequential_dispatch import SequentialDispatcher
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        with private_org() as (org, _):
+            loop = asyncio.get_running_loop()
+            org.orchestrator._main_loop = loop
+            dispatcher = SequentialDispatcher(org)
+            org.db.insert_task(TaskRecord(id='TASK-2033', brief='synthetic'))
+            applied = threading.Event()
+
+            async def mutation() -> None:
+                with org.db._lock:
+                    org.db.update_task('TASK-2033', note='late loop effect')
+                    applied.set()
+
+            def held_writer() -> tuple[str, bool, str | None]:
+                with org.db._lock:
+                    org.db._conn.execute('BEGIN IMMEDIATE')
+                    try:
+                        try:
+                            dispatcher._on_loop(mutation())
+                        except SequentialRefusal as exc:
+                            return exc.code, org.db._conn.in_transaction, org.db.get_task('TASK-2033').note
+                        raise AssertionError('held writer unexpectedly waited for loop mutation')
+                    finally:
+                        org.db._conn.rollback()
+
+            self.assertEqual(await joined_thread(held_writer), ('sequential_host_unavailable', True, None))
+            # A refusal cannot leave a scheduled mutation behind after release.
+            await asyncio.sleep(0)
+            self.assertFalse(applied.is_set())
+            self.assertIsNone(org.db.get_task('TASK-2033').note)
+
     async def test_attribute_reader_contends_while_db_holder_publishes(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             async with fixture(Path(temp) / 'org') as (org, client):

@@ -5804,8 +5804,13 @@ timeout is necessary when running it against the unfixed base because a blocked
 event loop cannot run an asyncio timeout. No sleeps synchronize these cases.
 The other cases drive real retry-link feedback and its writer reservation,
 definite publication timeout/no late put, bounded queue reservation retirement,
-and propagation of the original insertion error. Required checks stay lint and
-static only. General integration remains SKIPPED (THR-243); no retired Python
+and propagation of the original insertion error. Additional cases drive the
+shipping attribute definitions route while its DB holder publishes, preserve
+idle health observations while keeping timed native reads off-loop, and verify
+sequential bridge refusal under a caller-owned BEGIN IMMEDIATE writer without
+a late SQL effect. Host health is supplied at its existing observation boundary;
+these cases do not certify real host cleanup readiness. Required checks stay
+lint and static only. General integration remains SKIPPED (THR-243); no retired Python
 unit suite or Product E2E is run by this command.
 
 The publication/refusal and retry writer contract is documented in

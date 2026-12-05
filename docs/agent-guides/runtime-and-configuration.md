@@ -4562,7 +4562,16 @@ feedback intact for startup rediscovery; it grants no new claim or late enqueue.
 Existing native failure/close ownership remains in force on publication errors.
 The breaker held-uncommitted check locks inside an awaited worker; its guest
 expiry write uses joined native work so cancellation does not abandon a DB writer.
-The broader route/scheduler offloading audit remains open in the draft fix.
+Attribute access keeps its publisher, roster, session binding, move and DB leases
+in one joined worker callback after acquiring its coroutine gates. Reconciliation,
+root persistence, task enqueue, dream recovery, job terminal writers and guest
+activity reads also relocate their existing protected operations. Update readiness
+keeps loop registries on the loop and joins its timed native reads under the
+original 250ms allowance; snapshot drift remains unknown/BUSY. The sequential
+native-to-loop bridge refuses before scheduling when its caller owns Database._lock,
+including a caller-owned BEGIN IMMEDIATE writer; refusal cannot leave a late loop
+effect behind. The remaining signaling/authority-wrapper loop audit stays open
+in the draft fix; this does not claim every route is free of synchronous DB work.
 See [the finite model](../specs/formal/queue-publication/README.md).
 
 

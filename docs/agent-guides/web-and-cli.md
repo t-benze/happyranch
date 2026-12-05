@@ -4560,10 +4560,13 @@ must not be presented as distinct sessions. `unknown=true` always implies
 `busy=true`. There are no IDs, paths, exception strings or per-row lists.
 Status, active_runtime and optional host_sessions keep their meanings.
 
-The host snapshot is read first. The async route then performs a synchronous,
-no-await read of loop-owned task queue/native-owner sets, runner lifetimes,
-thread/dream/wake/schedule queue ownership and durable job registrations
-(including retained unfinished tails). Existing task preparation, thread
+The host snapshot is read first. The async route reads loop-owned task
+queue/native-owner sets, runner lifetimes, thread/dream/wake/schedule queue
+ownership and durable job registrations (including retained unfinished tails)
+on the loop. Protected native registries and indexed SQL reads run in a joined
+worker under the same timed Database lock. Loop-owned counts and attachment
+inventory are compared before and after native reads; drift returns unknown/BUSY.
+Existing task preparation, thread
 control and native producer/writer registries also count after an async runner
 returns; their ownership is only observed, never changed. Those owners precede
 admission and outlive attempt release/backoff. Task session bindings are read after host
