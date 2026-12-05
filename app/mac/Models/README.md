@@ -8,6 +8,20 @@ Two reads stand for a multi-slice Save. Weak fairness assumes native work that
 is enabled eventually executes. It does not assume any main run-loop callback.
 
 It does not model OS calls, checksums, filesystem identity, memory or real time;
-those require the native tests and qualification. TLC is NOT RUN in the Linux
-P3-A authoring session. Review must assess the model and actual Swift together;
-this text is not model-check evidence or Mac acceptance.
+those require the native tests and qualification. Review must assess the model
+and actual Swift together; a logical result is not Mac acceptance.
+
+## Author result (TASK-20611)
+
+The repository's official pinned TLC v1.7.4/2.19 jar verified SHA-256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
+OpenJDK 21.0.13.1, one worker, fp 0, seed 1, 512 MiB heap, private task temp
+and state directories: exit 0, no error, 182 generated / 112 distinct states,
+depth 15, empty queue. All four invariants and ShutdownEnds were checked.
+Receipt: dev_agent `output/TASK-20611/tlc.txt`.
+
+From this directory, using that verified jar in task scratch:
+
+```sh
+/usr/bin/java -XX:+UseParallelGC -Xmx512m -Djava.io.tmpdir="$TASK_TMP" -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states" -config AttachmentSave.cfg AttachmentSave
+```

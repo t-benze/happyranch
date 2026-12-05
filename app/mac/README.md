@@ -540,8 +540,9 @@ and any fixture/cleanup discrepancy fails the suite. The real user's Keychain
 preferences are never set. No real daemon, helper, signing or production data
 is used. The synthetic local venue uses the
 SwiftPM development tsnet stubs; live managed/DIY traffic needs separate QA.
-The internal qualification entry is explicitly commissioned by MAC-1 and is the
-only test-only app entry added; ordinary app startup never selects it.
+The internal app-scheme qualification entry is explicitly commissioned by MAC-1;
+ordinary app startup never selects it. P3-A's media entry below is separately
+excluded from shipping builds by its compilation definition.
 
 Both commands enable testable imports and use `--no-parallel` for invocation
 attribution. XCTest uses `--enable-xctest --disable-swift-testing`; Swift Testing
@@ -3024,8 +3025,10 @@ Proposed Mac run plan (none authorized/submitted by P3-A):
    failures plus installed-shell/filesystem/full-disk cases. No automatic rerun.
 
 The bounded lifecycle model is `app/mac/Models/AttachmentSave.tla`; the task file
-boundary places it here instead of the generic `docs/specs/formal` location. TLC
-is NOT RUN; its logical invariants are not filesystem or timing proof.
+boundary places it here instead of the generic `docs/specs/formal` location.
+Pinned TLC 2.19 completed with exit 0 (182 generated / 112 distinct states,
+depth 15); the model README records the recipe and receipt. Its logical
+invariants are not filesystem or timing proof.
 
 All Darwin/AppKit/WebKit/URLSession-on-Mac execution, native tests, real dialogs,
 filesystem capability/durability/rollback, 130 MiB generated Save and media/memory
