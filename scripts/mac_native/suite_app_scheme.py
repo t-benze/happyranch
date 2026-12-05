@@ -792,42 +792,73 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
             outputs, codes = [], []
             events = b''
             archive_errors = []
+            save_suite = 'HappyRanchAppTests.AttachmentSaveBridgeTests'
+            has_saves = any(key.startswith(save_suite + '/') for key in inventory['xctest'])
             for library, options in (
                 ('xctest', ['--enable-xctest', '--disable-swift-testing']),
                 ('swift_testing', ['--disable-xctest', '--enable-swift-testing',
                                    '--event-stream-output-path', str(swift_events), '--event-stream-version', '0']),
             ):
-                capture = captures[library]
-                capture['status'] = 'running'
-                raw = b''
-                try:
-                    # Each library gets 570s plus at most 30s of diagnostics.
-                    # Failure/timeout in XCTest cannot suppress Swift Testing.
-                    raw = command('product_' + library, swift + [
-                        '--enable-testable-imports', '--no-parallel', *options],
-                        seconds=570, allow_failure=True, capture=capture)
-                except CommandTimeout as error:
-                    raw = error.output
-                except (TimeoutError, RuntimeError, subprocess.TimeoutExpired):
-                    pass  # Command metadata retains the failure, never PASS.
-                finally:
-                    row = section['commands'][-1]
-                    codes.append(row['exit_code'])
-                    outputs.append(raw)
-                    capture.update(status='captured', command=row)
-                    if library == 'swift_testing':
-                        if swift_events.is_file() and swift_events.stat().st_size <= TEST_OUTPUT_CAP:
-                            events = swift_events.read_bytes()
-                        capture['events'] = archive_stream(events)
+                # Quit fixtures permanently close process-wide Save workers.
+                # Two complementary selections execute every XCTest exactly
+                # once, with the Save suite in its own fresh app lifetime.
+                selections = [('all', [])]
+                if library == 'xctest' and has_saves:
+                    selections = [('saves', ['--filter', save_suite]), ('remaining', ['--skip', save_suite])]
+                library_deadline = time.monotonic() + 570
+                invocations, exits = [], []
+                for selection, filters in selections:
+                    capture = dict(library=library, selection=selection, status='running')
+                    invocations.append(capture)
+                    captures[library].update(status='running', invocations=invocations)
+                    # Persist the next attempt before launching; a killed first
+                    # partition must not conceal the unfinished second one.
                     try:
-                        native['diagnostic_artifacts'][library] = write_diagnostics(artifact_dir, library, capture)
+                        native['diagnostic_artifacts'][library] = write_diagnostics(artifact_dir, library, captures[library])
                     except (OSError, ValueError) as error:
                         archive_errors.append(library + ' archive: ' + type(error).__name__)
+                    raw = b''
+                    name = 'product_' + library + ('_saves' if selection == 'saves' else '')
+                    try:
+                        # Both XCTest partitions share the existing 570s budget.
+                        # Failure/timeout never suppresses the other selection
+                        # or the independent Swift Testing library.
+                        raw = command(name, swift + [
+                            '--enable-testable-imports', '--no-parallel', *options, *filters],
+                            seconds=570 if selection == 'all' else max(0, library_deadline - time.monotonic()),
+                            allow_failure=True, capture=capture)
+                    except CommandTimeout as error:
+                        raw = error.output
+                    except (TimeoutError, RuntimeError, subprocess.TimeoutExpired):
+                        pass  # Command metadata retains the failure, never PASS.
+                    finally:
+                        row = section['commands'][-1]
+                        exits.append(row['exit_code'])
+                        outputs.append(raw)
+                        capture.update(status='captured', command=row)
+                        # Retain legacy latest-command fields as well as every
+                        # partition's independent complete stream archive.
+                        captures[library].update(capture, invocations=invocations)
+                        if library == 'swift_testing':
+                            if swift_events.is_file() and swift_events.stat().st_size <= TEST_OUTPUT_CAP:
+                                events = swift_events.read_bytes()
+                            captures[library]['events'] = archive_stream(events)
+                        try:
+                            native['diagnostic_artifacts'][library] = write_diagnostics(artifact_dir, library, captures[library])
+                        except (OSError, ValueError) as error:
+                            archive_errors.append(library + ' archive: ' + type(error).__name__)
+                library_code = None if None in exits else next((code for code in exits if code), 0)
+                codes.append(library_code)
+                captures[library]['library_exit_code'] = library_code
+                try:
+                    native['diagnostic_artifacts'][library] = write_diagnostics(artifact_dir, library, captures[library])
+                except (OSError, ValueError) as error:
+                    archive_errors.append(library + ' archive: ' + type(error).__name__)
             code = None if None in codes else next((code for code in codes if code), 0)
             native.update(assess_native(b'\n'.join(outputs), events, inventory, code), capture='assessed',
                 event_bytes=len(events), event_sha256=hashlib.sha256(events).hexdigest(), library_exits=codes)
             native['errors'].extend(archive_errors)
-            if any(row.get('command_error') for row in section['commands'] if row['name'] in ('product_xctest', 'product_swift_testing')):
+            if any(row.get('command_error') for row in section['commands'] if row['name'] in ('product_xctest', 'product_xctest_saves', 'product_swift_testing')):
                 native['errors'].append('native library command failed or timed out')
             native['unfinished_cases'] = [row for row in native['cases']
                 if row['status'] == 'INCOMPLETE' or (row.get('starts') and not row.get('ends') and not row.get('outcomes'))]

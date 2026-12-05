@@ -799,9 +799,14 @@ class NativeWorkloadEvidenceTests(unittest.TestCase):
     def test_full_package_workload_enables_both_libraries_and_records_each_case(self) -> None:
         for parameterized, code in ((True, 0), (False, 0), (False, 1), (False, None)):
             raw, records, inventory = native_evidence(parameterized=parameterized)
+            save_suite = 'HappyRanchAppTests.AttachmentSaveBridgeTests'
+            inventory['xctest'].append(save_suite + '/testTwoSaves')
+            save_raw = (f"Test Case '-[{save_suite} testTwoSaves]' started.\n"
+                        f"Test Case '-[{save_suite} testTwoSaves]' passed (0.1 seconds).\n").encode()
             stream = native_stream(records) + (b'{' if code is None else b'')
             with tempfile.TemporaryDirectory(dir=ROOT) as folder:
                 report, calls, images = {}, [], []
+                clock = [0.0]
                 def hdiutil(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
                     images.append(argv)
                     return subprocess.CompletedProcess(argv, 7, b"", b"synthetic create refused")
@@ -812,14 +817,19 @@ class NativeWorkloadEvidenceTests(unittest.TestCase):
                 def command(argv: list[str], *args: object, **kwargs: object) -> tuple[int, bytes]:
                     calls.append((argv, kwargs))
                     if 'test' in argv:
-                        output = raw if '--disable-swift-testing' in argv else b''
+                        output = b''
+                        if '--disable-swift-testing' in argv:
+                            output = save_raw if '--filter' in argv else raw if '--skip' in argv else raw + save_raw
                         if '--event-stream-output-path' in argv:
                             Path(argv[argv.index('--event-stream-output-path') + 1]).write_bytes(stream)
-                        if code is None:
+                        if '--filter' in argv:
+                            clock[0] += 10  # Command boundary consumes the shared library budget.
+                        observed_code = code if '--filter' in argv else 0
+                        if observed_code is None:
                             raise CommandTimeout(output, b'')
-                        return code, output
+                        return observed_code, output
                     return (1, b'') if '--show-bin-path' in argv else (0, b'')
-                with patch.dict('os.environ', {'TMPDIR': folder}), patch(
+                with patch('scripts.mac_native.suite_app_scheme.time.monotonic', side_effect=lambda: clock[0]), patch.dict('os.environ', {'TMPDIR': folder}), patch(
                     'scripts.mac_native.suite_app_scheme._command', side_effect=command
                 ), patch('scripts.mac_native.suite_app_scheme.curl_attempt', side_effect=transfer), patch(
                     'scripts.mac_native.suite_app_scheme.verify_checksum'
@@ -840,32 +850,47 @@ class NativeWorkloadEvidenceTests(unittest.TestCase):
                 self.assertEqual(media.get('qualification', {}).get('decision'), 'undecided')
                 self.assertTrue(media['qualification']['missing_facts'])
                 test_calls = [(argv, kwargs) for argv, kwargs in calls if 'test' in argv]
-                self.assertEqual(len(test_calls), 2, 'separate full-package library invocations, even after timeout')
+                self.assertEqual(len(test_calls), 3, 'fresh Save process, complementary XCTest remainder, independent Swift Testing')
+                self.assertEqual(test_calls[0][0][-2:], ['--filter', save_suite])
+                self.assertEqual(test_calls[1][0][-2:], ['--skip', save_suite])
+                self.assertNotIn('--filter', test_calls[2][0])
+                self.assertNotIn('--skip', test_calls[2][0])
                 for index, (argv, kwargs) in enumerate(test_calls):
-                    self.assertNotIn('--filter', argv)
-                    self.assertNotIn('--skip', argv)
                     for option in ('--enable-testable-imports', '--no-parallel'):
                         self.assertIn(option, argv)
-                    self.assertIn('--enable-xctest' if index == 0 else '--disable-xctest', argv)
-                    self.assertIn('--disable-swift-testing' if index == 0 else '--enable-swift-testing', argv)
+                    self.assertIn('--enable-xctest' if index < 2 else '--disable-xctest', argv)
+                    self.assertIn('--disable-swift-testing' if index < 2 else '--enable-swift-testing', argv)
                     self.assertEqual(argv[argv.index('-c') + 1], 'release')
                     self.assertEqual(kwargs['output_cap'], 16 * 1024 * 1024)
                     self.assertIn('timeout_observer', kwargs)
-                argv = test_calls[1][0]
+                argv = test_calls[2][0]
                 self.assertEqual(argv[argv.index('--event-stream-version') + 1], '0')
                 for row in report['app_scheme']['commands']:
-                    if row['name'] in ('product_xctest', 'product_swift_testing'):
-                        self.assertEqual(row['timeout_seconds'], 570)
+                    if row['name'] in ('product_xctest', 'product_xctest_saves', 'product_swift_testing'):
+                        self.assertGreater(row['timeout_seconds'], 0)
+                        self.assertLessEqual(row['timeout_seconds'], 570)
                         self.assertEqual(row['diagnostic_timeout_seconds'], 30)
+                test_rows = [row for row in report['app_scheme']['commands'] if row['name'].startswith('product_')]
+                self.assertEqual([row['timeout_seconds'] for row in test_rows], [570, 560, 570])
                 result = report['app_scheme']['native_tests']
                 self.assertEqual(result['status'], 'PASS' if code == 0 else 'FAIL')
                 if code == 0:
-                    self.assertEqual([row['status'] for row in result['cases']], ['PASS'] * (3 if parameterized else 2))
+                    self.assertEqual([row['status'] for row in result['cases']], ['PASS'] * (4 if parameterized else 3))
                     if parameterized:
-                        self.assertEqual([row['case'] for row in result['cases'][1:]], [1, 2])
+                        self.assertEqual([row['case'] for row in result['cases'][2:]], [1, 2])
                     else:
-                        self.assertEqual(result['cases'][1]['starts'], 1)
-                        self.assertEqual(result['cases'][1]['ends'], 1)
+                        self.assertEqual(result['cases'][2]['starts'], 1)
+                        self.assertEqual(result['cases'][2]['ends'], 1)
+                saves = next(case for case in result['cases'] if case['id'] == save_suite + '/testTwoSaves')
+                self.assertEqual(saves['starts'], 1)
+                self.assertEqual(saves['outcomes'], ['passed'])
+                artifact = result['diagnostic_artifacts']['xctest']
+                captured = json.loads((Path(folder) / artifact['path']).read_text())
+                self.assertEqual(result['library_exits'], [code, 0])
+                self.assertEqual(captured['library_exit_code'], code)
+                self.assertEqual([row['exit_code'] for row in captured['invocations']], [code, 0])
+                self.assertEqual([row['selection'] for row in captured['invocations']], ['saves', 'remaining'])
+                self.assertEqual([gzip.decompress(base64.b64decode(row['stdout']['data'])) for row in captured['invocations']], [save_raw, raw])
                 archive = result['event_archive']
                 compressed = base64.b64decode(archive['data'], validate=True)
                 self.assertEqual(gzip.decompress(compressed), stream)

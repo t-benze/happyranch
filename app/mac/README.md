@@ -2972,6 +2972,20 @@ reconciliation, local health/credential admission, consented replacement and
 changed-destination rollback. A real facade test removes the viewer DOM and
 unsubscribes progress while Save remains in flight; it asserts saved bytes and
 no delivered progress. Its native panel uses the brief-authorized fake UI adapter.
+Round 5 isolates `AttachmentSaveBridgeTests` in a fresh XCTest process, then
+runs the complementary remainder in another process (`swift test` with
+`--enable-xctest --disable-swift-testing --no-parallel`, first
+`--filter HappyRanchAppTests.AttachmentSaveBridgeTests`, then the matching
+`--skip`). Every inventoried case must still start and pass exactly once; no
+case is omitted. Both selections share the original 570-second XCTest budget,
+and Swift Testing runs independently after either failure. Per-selection
+stdout/stderr, command and timeout diagnostics stay in `mac-native-xctest.json`
+under `invocations`; `library_exit_code` covers both, while legacy top-level
+command/stream fields describe the latest invocation. Production workers remain
+closed after real app termination. The earlier real-quit fixture had closed
+that process-wide registry before the Save suite in run 3. The facade test also
+retains a bounded promise rejection and panel count if it fails before GET.
+
 The app-scheme suite now creates its own 32 MiB HFS+ image under job scratch,
 mounts it there with `hdiutil -nobrowse -noautoopen` and runs a 64 MiB native Save.
 It requires `diskFull` (or truthful `saveUncertain`/`cleanupUncertain`), never Saved,
@@ -3037,6 +3051,26 @@ See Apple's [window ordering](https://developer.apple.com/documentation/appkit/n
 [file read grant](https://developer.apple.com/documentation/webkit/wkwebview/loadfileurl(_:allowingreadaccessto:))
 and WebKit's [autoplay guidance](https://webkit.org/blog/7734/auto-play-policy-changes-for-macos/).
 
+Round 5 additionally sets the public macOS 14
+[`inactiveSchedulingPolicy`](https://developer.apple.com/documentation/webkit/wkpreferences/inactiveschedulingpolicy-swift.property)
+to [`.none`](https://developer.apple.com/documentation/webkit/wkpreferences/inactiveschedulingpolicy-swift.enum/none)
+before creating the qualification view. WebKit's
+[implementation](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/Cocoa/WKPreferences.mm)
+disables background RunningBoard throttling and retains the near-suspended
+assertion for this policy. This controls scheduling; it does not promise visible
+media playback on an occluded desktop. The qualification window also calls
+[`orderFrontRegardless()`](https://developer.apple.com/documentation/appkit/nswindow/orderfrontregardless()),
+which orders it front even while its app is inactive, without making it key.
+The receipt records the requested policy/order operation, reads back the actual
+policy per case, and retains actual document/window visibility, occlusion, key
+and activation. No synthetic visibility override is used. Run 3 reached ready
+state 4 and resolved `play()` in every control/case, but time stayed zero while
+the document was hidden and the window occluded. Whether these public controls
+restore playback on that host remains NOT RUN; continued hidden/occluded
+playback failure stays `HOST_OR_HARNESS_CANNOT_PLAY_MEDIA`, INCONCLUSIVE and
+undecided, never a qualified WKWebView negative. Shipping code and the player
+choice rules are unchanged.
+
 The first 206 supplies at most 64 KiB, then at most 2 MiB, so crossing one second
 of PCM playback requires continuation. Scheme PASS requires all codec controls,
 play/seek/pause cases, WAV continuation at both sizes, initial reads <=8 MiB,
@@ -3091,7 +3125,7 @@ python3 -B -m unittest scripts.mac_native.test_attachment_media_probe scripts.ma
 ```
 
 Mac run plan: THR-413 seq45 authorizes at most six runs across P3-A/P3-B;
-runs 1 and 2 (Jenkins #114/#115) used two, leaving four. Run 2 compiled both
+runs 1/2/3 (Jenkins #114/#115/#116) used three, leaving three. Run 2 compiled both
 production targets but no test ran because an async test called semaphore wait.
 Its three file controls failed without diagnostic causes; the player is still
 undecided. Both owned images mounted, detached and were deleted. The manager

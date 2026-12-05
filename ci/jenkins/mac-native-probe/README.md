@@ -1160,6 +1160,22 @@ one POST, queue-to-executable build selection and the PR ledger remain required.
 The maker performs no Mac build. No S0 allowance is renewed.
 
 
+### P3-A round-5 test process isolation
+
+Run 3 compiled every production/test target. An earlier real-quit fixture
+permanently closed the shared Save worker registry in the XCTest process;
+six bridge tests then threw `appClosed`, and the facade Save never reached GET.
+The suite now runs `AttachmentSaveBridgeTests` with a class filter in a fresh
+process, then the complementary XCTest remainder with that same class excluded.
+Together these still execute the full inventory exactly once. Neither failure
+nor timeout suppresses the remainder or Swift Testing. Both XCTest selections
+share the existing 570-second library budget. The existing
+`mac-native-xctest.json` contains each selection's full command/streams/timeout
+diagnostics in `invocations` and aggregate `library_exit_code`; legacy top-level
+command/stream fields describe the latest selection. Source census and exact
+per-case start/outcome requirements are unchanged. No shipping lifetime or
+assertion was relaxed. Local native execution remains NOT RUN.
+
 ### P3-A attachment media first case
 
 `SUITE=app-scheme` now builds its scratch product with
@@ -1208,11 +1224,19 @@ no-user-gesture setting and file-control directory read grant are retained.
 These address plausible harness causes; run 2's actual cause remains unknown.
 Apple documents that activation is not guaranteed; recorded observations own
 the result. See the linked Apple/WebKit rationale in the Mac README.
+Round 5 sets the public macOS 14 inactive scheduling policy to `.none` before
+creating the qualification view and orders the window front regardless of app
+activation. These disable background process throttling and request window
+ordering; they do not guarantee a visible desktop or advancing media time.
+Requested/read-back policy and actual visibility/occlusion/key/active facts stay
+in the receipt. Continued hidden/occluded playback failure remains a host/harness
+limit, INCONCLUSIVE/undecided. Apple/WebKit sources and limits are linked in the
+Mac README. Shipping behavior and qualification decision rules are unchanged.
 Full rules, buffer accounting, Mac-specific replacement consent and the proposed
 three-run plan are in [the Mac README](../../../app/mac/README.md#p3-a-first-short-206-media-qualification).
 
-THR-413 seq45 authorizes at most six Mac runs across P3-A/P3-B. Runs 1/2
-(Jenkins #114/#115) used two; four remain for manager submission. Run 2 compiled
+THR-413 seq45 authorizes at most six Mac runs across P3-A/P3-B. Runs 1/2/3
+(Jenkins #114/#115/#116) used three; three remain for manager submission. Run 2 compiled
 both production targets but stopped at an async semaphore wait in the test
 target; no native case ran. Its file controls failed without recorded causes,
 so the media choice remains undecided. Owned HFS+/FAT32 images mounted,

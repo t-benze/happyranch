@@ -240,10 +240,11 @@ final class AttachmentSaveBridgeTests: XCTestCase {
         try await scheme.admitDocument()
         let request = try self.request(size: 65536)
         let raw = "{\"version\":1,\"requestId\":\"\(request.id)\",\"targetGeneration\":\"\(scheme.generation)\",\"path\":\"\(request.path)\",\"name\":\"a.bin\",\"sizeBytes\":65536}"
-        _ = try await view.callAsyncJavaScript("window.progressCount=0;window.unsub=happyranchConnection.on('attachment.saveProgress',()=>window.progressCount++);document.body.innerHTML='<div id=viewer></div>';window.saved=null;happyranchConnection.call('attachment.save',raw).then(v=>window.saved=JSON.parse(v));return true;", arguments: ["raw": raw], in: nil, contentWorld: .page)
+        _ = try await view.callAsyncJavaScript("window.progressCount=0;window.unsub=happyranchConnection.on('attachment.saveProgress',()=>window.progressCount++);document.body.innerHTML='<div id=viewer></div>';window.saved=null;window.saveError=null;happyranchConnection.call('attachment.save',raw).then(v=>window.saved=JSON.parse(v)).catch(e=>window.saveError=String(e).slice(0,512));return true;", arguments: ["raw": raw], in: nil, contentWorld: .page)
         let started = Date().addingTimeInterval(5)
         while transport.count == 0, Date() < started { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(transport.count, 1)
+        let startError = try await view.callAsyncJavaScript("return window.saveError;", arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(transport.count, 1, "Save rejection: \(String(describing: startError)); panel choices: \(panel.chooseCount)")
         _ = try await view.callAsyncJavaScript("window.unsub();document.getElementById('viewer').remove();await new Promise(r=>setTimeout(r,0));await happyranchConnection.call('app.status','{}');return true;", arguments: [:], in: nil, contentWorld: .page)
         transport.release.settle(.success(true))
         let ended = Date().addingTimeInterval(5)

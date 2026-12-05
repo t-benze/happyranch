@@ -67,6 +67,9 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
     }
     private func qualify() async throws {
         let configuration = WKWebViewConfiguration()
+        // Public macOS 14 policy: keep the qualification process runnable even
+        // without an active desktop. This does not fabricate page visibility.
+        configuration.preferences.inactiveSchedulingPolicy = .none
         configuration.setURLSchemeHandler(self, forURLScheme: "attachment-probe")
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "mediaProbeIntent")
@@ -83,6 +86,7 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
         window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = view
         window.center(); window.makeKeyAndOrderFront(nil); NSApp.activate()
+        window.orderFrontRegardless()
         do { _ = try await AttachmentMediaFixtures.mp4(in: root); log.write("fixture", ["codec": "h264-aac", "available": true]) }
         catch { log.write("fixture", ["codec": "h264-aac", "available": false]) }
         let loader = AttachmentLoaderFact(log)
@@ -93,7 +97,8 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
         let html = root.appendingPathComponent("probe.html")
         try "<meta charset='utf-8'><video id='media' muted playsinline preload='metadata' style='width:300px;height:180px'></video>".write(to: html, atomically: false, encoding: .utf8)
         // The directory grant includes every file:// codec control beside HTML.
-        log.write("harness", ["controlReadAccess": "fixture directory", "userActionRequired": false])
+        log.write("harness", ["controlReadAccess": "fixture directory", "userActionRequired": false,
+            "inactiveSchedulingPolicy": "none", "orderFrontRegardless": true])
         try await withCheckedThrowingContinuation { continuation in
             navigation = continuation; view.loadFileURL(html, allowingReadAccessTo: root)
         }
@@ -147,6 +152,7 @@ try {
 """#, arguments: ["source": source], in: nil, contentWorld: .page)
             if let values = result as? [String: Any] {
                 var safe: [String: Any] = ["phase": phase, "requests": requests,
+                    "inactiveSchedulingPolicy": view.configuration.preferences.inactiveSchedulingPolicy == .none ? "none" : "other",
                     "windowVisible": window.isVisible, "windowOcclusionVisible": window.occlusionState.contains(.visible),
                     "windowKey": window.isKeyWindow, "appActive": NSApp.isActive]
                 for key in ["status", "stage", "play", "seek", "paused", "mediaError", "errorName", "errorMessage",
