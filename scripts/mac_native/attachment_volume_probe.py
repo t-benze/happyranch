@@ -1,8 +1,11 @@
 """Suite-owned, unprivileged disk images; never mount or detach a user's disk."""
 from __future__ import annotations
 
+import ctypes
 import os
+import platform
 import plistlib
+import stat
 import shutil
 import subprocess
 import tempfile
@@ -56,6 +59,71 @@ def _devices(image: Path, receipt: dict[str, Any]) -> list[str]:
     return sorted(set(devices), key=len)
 
 
+def _statfs(mount: Path) -> dict[str, Any]:
+    # Darwin LP64 sys/mount.h (__DARWIN_STRUCT_STATFS64). Do not call this
+    # through Linux's unrelated statfs ABI; portable tests stub this OS seam.
+    class StatFS(ctypes.Structure):
+        _fields_ = [('f_bsize', ctypes.c_uint32), ('f_iosize', ctypes.c_int32),
+                    *[(name, ctypes.c_uint64) for name in ('f_blocks', 'f_bfree', 'f_bavail', 'f_files', 'f_ffree')],
+                    ('f_fsid', ctypes.c_int32 * 2),
+                    *[(name, ctypes.c_uint32) for name in ('f_owner', 'f_type', 'f_flags', 'f_fssubtype')],
+                    ('f_fstypename', ctypes.c_char * 16), ('f_mntonname', ctypes.c_char * 1024),
+                    ('f_mntfromname', ctypes.c_char * 1024), ('f_reserved', ctypes.c_uint32 * 8)]
+    if platform.system() != 'Darwin':
+        raise RuntimeError('Darwin statfs requires macOS')
+    libc = ctypes.CDLL(None, use_errno=True)
+    function = getattr(libc, 'statfs$INODE64' if platform.machine() == 'x86_64' else 'statfs')
+    function.argtypes = [ctypes.c_char_p, ctypes.POINTER(StatFS)]
+    function.restype = ctypes.c_int
+    value = StatFS()
+    if function(os.fsencode(mount), ctypes.byref(value)):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return dict(f_fstypename=value.f_fstypename.decode(errors='replace'), f_flags=value.f_flags,
+                read_only=bool(value.f_flags & 1), available_bytes=value.f_bavail * value.f_bsize)
+
+
+def _mount_facts(mount: Path) -> dict[str, Any]:
+    facts: dict[str, Any] = dict(effective_uid=os.geteuid(), effective_gid=os.getegid())
+    for key, action in [('mount_stat', lambda: dict(uid=mount.stat().st_uid, gid=mount.stat().st_gid,
+                                                   mode=oct(stat.S_IMODE(mount.stat().st_mode)))),
+                        ('statfs', lambda: _statfs(mount))]:
+        try:
+            facts[key] = action()
+        except (OSError, AttributeError, RuntimeError) as error:
+            facts[key] = dict(errno=getattr(error, 'errno', None), error=type(error).__name__)
+    probe = facts['write_probe'] = dict(created=False, removed=False, errno=0)
+    # Unique, exclusively created own file; a failed open never removes a file.
+    path = mount / '.happyranch-fixture-write-probe'
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        probe['created'] = True
+        os.close(fd)
+        path.unlink()
+        probe['removed'] = True
+    except OSError as error:
+        probe['errno'] = error.errno
+    return facts
+
+
+def _prepare_full_volume(mount: Path, receipt: dict[str, Any]) -> None:
+    # Use actual allocated bytes, not truncate/sparse space. Keep ample room for
+    # preflight and existing.txt, but less than the 64 MiB generated transfer.
+    before = shutil.disk_usage(mount).free
+    receipt['full_volume'] = dict(available_before=before, filler_bytes=0, transfer_bytes=64 * 1024 * 1024)
+    with (mount / 'fixture-filler.bin').open('xb', buffering=0) as stream:
+        for _ in range(128):
+            if shutil.disk_usage(mount).free <= 16 * 1024 * 1024:
+                break
+            stream.write(bytes(1024 * 1024))
+            receipt['full_volume']['filler_bytes'] += 1024 * 1024
+        os.fsync(stream.fileno())
+    free = shutil.disk_usage(mount).free
+    receipt['full_volume']['available_after'] = free
+    if not 4 * 1024 * 1024 <= free <= 16 * 1024 * 1024:
+        raise RuntimeError('APFS fixture must leave 4-16 MiB free before 64 MiB Save')
+
+
 @contextmanager
 def scratch(parent: Path) -> Iterator[Path]:
     root = Path(tempfile.mkdtemp(prefix='app-scheme-', dir=parent)).resolve()
@@ -75,17 +143,26 @@ def volume(root: Path, name: str, filesystem: str, size: str, receipt: dict[str,
     folder = root / name
     folder.mkdir()
     image, mount = folder / 'disk.dmg', folder / 'mount'
-    mount.mkdir()
+    mount.mkdir(mode=0o700)
+    receipt['mount_before_attach'] = dict(uid=mount.stat().st_uid, gid=mount.stat().st_gid, mode=oct(stat.S_IMODE(mount.stat().st_mode)))
     receipt.update(status='NOT RUN', filesystem=filesystem, size=size, cleanup='pending')
     attach_attempted = False
     try:
         _hdiutil(['create', '-size', size, '-fs', filesystem, '-type', 'UDIF',
-                  '-layout', 'NONE', '-volname', 'HRSAVEPROBE', str(image)], receipt)
+                  '-layout', 'GPTSPUD' if filesystem == 'APFS' else 'NONE', '-volname', 'HRSAVEPROBE', str(image)], receipt)
         attach_attempted = True
-        _hdiutil(['attach', '-nobrowse', '-noautoopen', '-owners', 'on', '-mountpoint', str(mount), '-plist', str(image)], receipt)
+        _hdiutil(['attach', '-nobrowse', '-noautoopen', '-readwrite', '-owners', 'off', '-mountpoint', str(mount), '-plist', str(image)], receipt)
         if not os.path.ismount(mount):
             raise RuntimeError('attachment image did not mount at its owned path')
         receipt['status'] = 'mounted'
+        facts = receipt['mount_facts'] = _mount_facts(mount)
+        if facts['statfs'].get('read_only') is not False or not facts['write_probe']['removed']:
+            raise RuntimeError('attachment fixture is not writable; see mount_facts')
+        expected = 'apfs' if filesystem == 'APFS' else 'msdos' if filesystem == 'FAT32' else 'hfs'
+        if facts['statfs'].get('f_fstypename') != expected:
+            raise RuntimeError('attachment fixture filesystem mismatch; see mount_facts')
+        if filesystem == 'APFS':
+            _prepare_full_volume(mount, receipt)
         yield mount
     finally:
         # Reconcile even a timed-out/failed attach by its exact image path.

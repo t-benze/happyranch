@@ -85,9 +85,10 @@ def seek_observations(rows: list[dict[str, Any]], total: int) -> list[dict[str, 
             continue
         number, target = marker.get('seek'), marker.get('target', 0) * total
         stop = next((i for i in range(index + 1, len(rows))
-                     if rows[i].get('event') in ('intent', 'case', 'reached')), len(rows))
+                     if rows[i].get('event') in ('intent', 'case', 'seek_end')), len(rows))
         window = rows[index + 1:stop]
-        reached = stop < len(rows) and rows[stop].get('event') == 'reached' and rows[stop].get('seek') == number
+        reached_row = next((row for row in window if row.get('event') == 'reached' and row.get('seek') == number), {})
+        reached = bool(reached_row)
         cached = any(row.get('event') == 'served' and row['offset'] <= target <= row['end'] for row in rows[:index])
         requested = served = raw_requested = 0
         hit = False
@@ -95,16 +96,23 @@ def seek_observations(rows: list[dict[str, Any]], total: int) -> list[dict[str, 
             if row.get('event') == 'request':
                 requested += row['end'] - row['offset'] + 1
                 raw_requested += row.get('requestedEnd', row['end']) - row['offset'] + 1
+                # Count the first target fetch, including its capped length,
+                # then stop: later buffering must not create a false scan.
+                if row.get('seek') == number and (row['offset'] <= target <= row['end']
+                        or abs(row['offset'] - target) <= total * .05):
+                    hit = True
+                    delivery = next((part for part in window if part.get('event') == 'served'
+                                     and part.get('seek') == number and part.get('offset') == row['offset']
+                                     and part.get('end') == row['end']), {})
+                    served += delivery.get('bytes', 0)
+                    break
             if row.get('event') == 'served':
                 served += row['bytes']
-                # WAV fixture byte/time offsets are linear. Allow 5% for decoder
-                # alignment, but count ALL work before this target delivery.
-                if row.get('seek') == number and row['offset'] >= target - total * .05:
-                    hit = True
         over_budget = requested > 8 * 1024 * 1024 or served > 8 * 1024 * 1024
         observed = total > 8 * 1024 * 1024 and not cached and requested > 0
         status = 'FAIL' if observed and over_budget else 'PASS' if observed and reached and hit else 'INCONCLUSIVE'
         observations.append(dict(step=marker.get('step'), seek=number, target=target, cached=cached, reached=reached,
+            readyState_at_reached=reached_row.get('readyState'), paused_at_reached=reached_row.get('paused'),
             requested_bytes_before_target=requested, served_bytes_before_target=served,
             raw_requested_bytes_before_target=raw_requested, status=status))
     return observations
@@ -116,13 +124,14 @@ def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: in
     cases = {row['phase']: row for row in events if row.get('event') == 'case'}
     diagnostic_keys = ('status', 'stage', 'play', 'errorName', 'errorMessage', 'playPromise', 'playErrorName',
         'playErrorMessage', 'readyState', 'networkState', 'currentTime', 'duration', 'durationState',
-        'mediaError', 'canPlayType', 'muted', 'visibilityState', 'windowVisible', 'windowOcclusionVisible', 'windowKey', 'appActive')
+        'playStartTime', 'playEndTime', 'seekPlayPromise', 'seekPlayErrorName', 'seekPlayErrorMessage', 'mediaError', 'canPlayType', 'muted', 'visibilityState', 'windowVisible', 'windowOcclusionVisible', 'windowKey', 'appActive')
     def diagnostics(case: dict[str, Any]) -> dict[str, Any]:
         return {key: case[key] for key in diagnostic_keys if key in case}
     def harness_failure(case: dict[str, Any]) -> bool:
         return (case.get('playErrorName') == 'NotAllowedError' or case.get('errorName') == 'NotAllowedError'
-                or case.get('visibilityState') == 'hidden' or case.get('windowVisible') is False
-                or case.get('windowOcclusionVisible') is False)
+                or case.get('seekPlayErrorName') == 'NotAllowedError'
+                or case.get('play') is not True and (case.get('visibilityState') == 'hidden'
+                    or case.get('windowVisible') is False or case.get('windowOcclusionVisible') is False))
     controls = {codec: cases.get(codec + ':control', {}).get('status') == 'PASS'
                 and not harness_failure(cases[codec + ':control']) for codec in ('wav', 'mp3', 'h264-aac')}
     control_diagnostics = {codec: diagnostics(cases.get(codec + ':control', {})) for codec in controls}

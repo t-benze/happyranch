@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from scripts.mac_native.attachment_media_probe import assess, fixtures, run, memory_tree, finish_memory
+from scripts.mac_native.attachment_media_probe import assess, fixtures, run, memory_tree, finish_memory, seek_observations
 from scripts.mac_native import attachment_volume_probe
 
 
@@ -46,7 +46,7 @@ class AttachmentMediaReceiptTests(unittest.TestCase):
         body = source.split('let result = try await view.callAsyncJavaScript(#"""', 1)[1].split('"""#', 1)[0]
         script = r'''
 import assert from 'node:assert/strict';
-let clock=0, mode='pass', late;
+let clock=0, mode='pass', late, markers=[], observed=0;
 globalThis.performance={now:()=>clock};
 globalThis.setTimeout=f=>{clock+=1000;queueMicrotask(f);};
 const m={paused:true,seeking:false,currentTime:0,duration:10,readyState:4,networkState:1,error:null,
@@ -61,16 +61,19 @@ const m={paused:true,seeking:false,currentTime:0,duration:10,readyState:4,networ
   this.paused=false;this.currentTime=1.1;return Promise.resolve();
  }};
 globalThis.document={getElementById:()=>m,visibilityState:'visible'};
-globalThis.window={webkit:{messageHandlers:{mediaProbeIntent:{postMessage:async()=>true}}}};
+globalThis.window={webkit:{messageHandlers:{mediaProbeIntent:{postMessage:async row=>{markers.push({...row});if(row.event==='intent')observed=0;if(row.event==='observe')return ++observed>2;return true;}}}}};
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
 const run=new AsyncFunction('source',BODY);
 const rows=[];
 for(mode of ['pass','load','reject','pending','pass','stall','pass']){
- const row=await run('synthetic');rows.push(row);
+ markers=[];const row=await run('synthetic');rows.push(row);
  assert.equal(row.muted,true);assert.equal(row.readyState,4);assert.equal(row.networkState,1);
  assert.deepEqual(row.canPlayType,{'audio/wav':'probably','audio/mpeg':'probably','video/mp4':'maybe',
   'video/mp4; codecs="avc1.42E01E, mp4a.40.2"':'probably'});
- if(mode==='pass'){assert.equal(row.status,'PASS');assert.equal(row.playPromise,'resolved');assert.equal(row.paused,true);assert.equal(row.errorName,'');}
+ if(mode==='pass'){assert.equal(row.status,'PASS');assert.equal(row.playPromise,'resolved');assert.equal(row.paused,true);assert.equal(row.errorName,'');assert.ok(row.playEndTime>row.playStartTime+1);
+  const reached=markers.filter(r=>r.event==='reached');assert.equal(reached.length,2);assert.ok(reached.every(r=>r.paused&&r.readyState===4));
+  assert.equal(markers.filter(r=>r.event==='seek_end').length,2);assert.equal(markers.filter(r=>r.event==='play_after_seek').length,1);assert.equal(row.seekPlayPromise,'resolved');
+  assert.ok(markers.filter(r=>r.event==='observe').every(r=>r.seek===1||r.paused));}
  else {assert.equal(row.status,'FAIL');assert.equal(row.play,false);assert.equal(row.currentTime,0);}
  if(mode==='load'){assert.equal(row.duration,null);assert.equal(row.durationState,'NaN');assert.equal(row.stage,'load');assert.equal(row.playPromise,'not-called');}
  if(mode==='reject'){assert.equal(row.errorName,'NotAllowedError');assert.equal(row.playErrorName,'NotAllowedError');assert.equal(row.playPromise,'rejected');assert.equal(row.errorMessage.length,512);assert.equal(row.playErrorMessage.length,512);}
@@ -83,6 +86,69 @@ console.log(JSON.stringify(rows));
         result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
         self.assertEqual(len(json.loads(result.stdout)), 7)
+
+    def test_run4_hidden_playback_is_observed_but_uncached_seeks_remain_missing(self) -> None:
+        receipt = json.loads((Path(__file__).with_name('fixtures') / 'attachment-media-run4.json').read_text())
+        result = assess(receipt['events'], receipt['samples'], receipt['exit_code'])
+        self.assertEqual(result['decision'], 'undecided')
+        self.assertEqual(result['status'], 'INCONCLUSIVE')
+        self.assertEqual(result['result'], 'MISSING_FACTS')
+        self.assertTrue(all(result['controls'].values()))
+        self.assertEqual(result['host_or_harness_failures'], [])
+        self.assertEqual(result['qualified_negatives'], [])
+        for phase in ('wav:large-a.wav', 'wav:large-b.wav'):
+            self.assertTrue(result['cases'][phase]['play_seek_pause'])
+            self.assertEqual(result['cases'][phase]['diagnostics']['visibilityState'], 'hidden')
+            self.assertIs(result['cases'][phase]['diagnostics']['windowOcclusionVisible'], False)
+            for seek in result['cases'][phase]['seeks']:
+                self.assertEqual(seek['status'], 'INCONCLUSIVE')
+                self.assertEqual(seek['requested_bytes_before_target'], 0)
+                self.assertIn(phase + ':' + seek['step'] + ' uncached seek', result['missing_facts'])
+
+    def test_observed_hidden_playback_qualifies_and_hidden_failure_still_holds(self) -> None:
+        events, samples = evidence()
+        for row in events:
+            if row.get('event') == 'case':
+                row.update(play=True, visibilityState='hidden', windowOcclusionVisible=False)
+        self.assertEqual(assess(events, samples, 0)['status'], 'PASS')
+        for row in events:
+            if row.get('event') == 'case' and row.get('phase') == 'wav:large-b.wav':
+                row.update(status='FAIL', play=False, stage='play')
+        result = assess(events, samples, 0)
+        self.assertEqual(result['status'], 'INCONCLUSIVE')
+        self.assertEqual(result['decision'], 'undecided')
+        self.assertEqual(result['qualified_negatives'], [])
+
+    def test_fetch_after_reached_is_counted_only_until_first_target_fetch(self) -> None:
+        total, unit = 160 * 1024 * 1024, 2 * 1024 * 1024
+        for scanned, expected in ((0, 'PASS'), (3, 'PASS'), (4, 'FAIL')):
+            with self.subTest(scanned=scanned):
+                rows = [dict(event='intent', seek=1, step='seek90', target=.9),
+                        dict(event='reached', seek=1, paused=True, readyState=1),
+                        dict(event='play_after_seek', seek=1, paused=True)]
+                for offset in [unit * n for n in range(scanned)] + [int(total * .9)]:
+                    fields = dict(offset=offset, end=offset + unit - 1, total=total, seek=1)
+                    rows += [dict(fields, event='request'), dict(fields, event='served', bytes=unit)]
+                # Later reads cannot turn a direct target fetch into a scan.
+                rows += [dict(event='request', offset=0, end=total - 1, seek=1),
+                         dict(event='seek_end', seek=1, paused=True, fetchObserved=True)]
+                result = seek_observations(rows, total)[0]
+                self.assertEqual(result['status'], expected)
+                self.assertEqual(result['requested_bytes_before_target'], (scanned + 1) * unit)
+                self.assertEqual(result['readyState_at_reached'], 1)
+                events, samples = evidence()
+                phase = 'wav:large-b.wav'
+                start = next(i for i, row in enumerate(events) if row.get('phase') == phase and row.get('event') == 'intent')
+                end = next(i for i in range(start + 1, len(events)) if events[i].get('event') == 'intent')
+                events[start:end] = [dict(row, phase=phase) for row in rows]
+                classified = assess(events, samples, 0)
+                self.assertEqual(classified['status'], expected)
+                self.assertEqual(classified['decision'], 'bounded scheme' if expected == 'PASS'
+                                 else 'AVPlayer with AVAssetResourceLoaderDelegate')
+        rows = [dict(event='intent', seek=2, step='rapidPausedSeek', target=.8),
+                dict(event='reached', seek=2, paused=True, readyState=4),
+                dict(event='seek_end', seek=2, paused=True, fetchObserved=False)]
+        self.assertEqual(seek_observations(rows, total)[0]['status'], 'INCONCLUSIVE')
 
     def test_control_playback_failures_are_host_or_harness_results_with_diagnostics(self) -> None:
         # Run-2 shapes plus the formerly missing distinction: policy rejection,
@@ -139,6 +205,7 @@ console.log(JSON.stringify(rows));
     def test_policy_or_hidden_window_is_not_a_scheme_negative_after_good_control(self) -> None:
         for phase, detail in ((phase, detail) for phase in ('wav:short', 'wav:control') for detail in (
                 {'playPromise': 'rejected', 'playErrorName': 'NotAllowedError'},
+                {'seekPlayPromise': 'rejected', 'seekPlayErrorName': 'NotAllowedError'},
                 {'visibilityState': 'hidden'}, {'windowVisible': False}, {'windowOcclusionVisible': False})):
             with self.subTest(phase=phase, detail=detail):
                 events, samples = evidence()
@@ -307,6 +374,40 @@ console.log(JSON.stringify(rows));
 
 
 class AttachmentVolumeFixtureTests(unittest.TestCase):
+    def test_mount_diagnostics_record_identity_flags_and_create_remove_errno(self) -> None:
+        import errno
+        with tempfile.TemporaryDirectory() as folder:
+            mount = Path(folder)
+            facts = dict(f_fstypename='msdos', f_flags=0, read_only=False, available_bytes=64 * 1024 * 1024)
+            with patch.object(attachment_volume_probe, '_statfs', return_value=facts):
+                result = attachment_volume_probe._mount_facts(mount)
+                self.assertEqual(result['effective_uid'], os.geteuid())
+                self.assertEqual(result['mount_stat']['uid'], mount.stat().st_uid)
+                self.assertEqual(result['statfs'], facts)
+                self.assertEqual(result['write_probe'], dict(created=True, removed=True, errno=0))
+                self.assertEqual(list(mount.iterdir()), [])
+                with patch.object(attachment_volume_probe.os, 'open', side_effect=PermissionError(errno.EACCES, 'synthetic')):
+                    denied = attachment_volume_probe._mount_facts(mount)
+                self.assertEqual(denied['write_probe'], dict(created=False, removed=False, errno=errno.EACCES))
+
+    def test_full_volume_uses_allocated_filler_and_rejects_unsafe_free_space(self) -> None:
+        from collections import namedtuple
+        usage = namedtuple('usage', 'total used free')
+        unit = 1024 * 1024
+        with tempfile.TemporaryDirectory() as folder:
+            root, receipt = Path(folder), {}
+            with patch.object(attachment_volume_probe.shutil, 'disk_usage', side_effect=[
+                    usage(128*unit, 108*unit, 20*unit), usage(128*unit, 108*unit, 20*unit),
+                    usage(128*unit, 112*unit, 16*unit), usage(128*unit, 112*unit, 16*unit)]):
+                attachment_volume_probe._prepare_full_volume(root, receipt)
+            self.assertEqual((root / 'fixture-filler.bin').stat().st_size, unit)
+            self.assertEqual(receipt['full_volume']['filler_bytes'], unit)
+            self.assertLess(receipt['full_volume']['available_after'], receipt['full_volume']['transfer_bytes'])
+        with tempfile.TemporaryDirectory() as folder, patch.object(attachment_volume_probe.shutil, 'disk_usage',
+                return_value=usage(128*unit, 128*unit, 0)):
+            with self.assertRaisesRegex(RuntimeError, '4-16 MiB'):
+                attachment_volume_probe._prepare_full_volume(Path(folder), {})
+
     def test_owned_images_detach_after_success_attach_failure_and_workload_failure(self) -> None:
         for fault in ('none', 'create', 'attach', 'info', 'workload', 'detach', 'timeout', 'plist'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as folder:
@@ -322,8 +423,10 @@ class AttachmentVolumeFixtureTests(unittest.TestCase):
                     if arguments[0] == 'create':
                         image.write_bytes(b'synthetic image')
                         self.assertEqual(arguments[arguments.index('-type') + 1], 'UDIF')
-                        self.assertEqual(arguments[arguments.index('-layout') + 1], 'NONE')
+                        self.assertEqual(arguments[arguments.index('-layout') + 1], 'GPTSPUD')
                     elif arguments[0] == 'attach':
+                        self.assertEqual(arguments[arguments.index('-owners') + 1], 'off')
+                        self.assertIn('-readwrite', arguments)
                         attached = True  # even a nonzero/timeout may have attached
                     elif arguments[0] == 'info':
                         output = plistlib.dumps([] if fault == 'plist' else {'images': [{'image-path': str(image), 'system-entities': [{'dev-entry': '/dev/disk999'}]}] if attached else []})
@@ -334,11 +437,11 @@ class AttachmentVolumeFixtureTests(unittest.TestCase):
                     code = 7 if arguments[0] == fault else 0
                     return subprocess.CompletedProcess(argv, code, output, b'synthetic failure detail' + b'x' * 9000 if code else b'')
                 receipt = {}
-                with patch.object(attachment_volume_probe.subprocess, 'run', side_effect=hdiutil), patch.object(
+                with patch.object(attachment_volume_probe, '_prepare_full_volume'), patch.object(attachment_volume_probe, '_statfs', return_value=dict(f_fstypename='apfs', read_only=False, f_flags=0)), patch.object(attachment_volume_probe.subprocess, 'run', side_effect=hdiutil), patch.object(
                     attachment_volume_probe.os.path, 'ismount', side_effect=lambda _: attached
                 ):
                     try:
-                        with attachment_volume_probe.volume(root, 'attachment-full-volume', 'HFS+', '32m', receipt):
+                        with attachment_volume_probe.volume(root, 'attachment-full-volume', 'APFS', '128m', receipt):
                             if fault == 'workload':
                                 raise RuntimeError('synthetic native failure')
                     except (AttributeError, ValueError, RuntimeError, subprocess.TimeoutExpired):

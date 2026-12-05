@@ -770,7 +770,7 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
         with ExitStack() as cleanup:
             section['attachment_volumes'] = {'disk_full': {}, 'unsupported': {}}
             for key, name, filesystem, size, variable in (
-                ('disk_full', 'attachment-full-volume', 'HFS+', '32m', 'HAPPYRANCH_ATTACHMENT_FULL_VOLUME'),
+                ('disk_full', 'attachment-full-volume', 'APFS', '128m', 'HAPPYRANCH_ATTACHMENT_FULL_VOLUME'),
                 ('unsupported', 'attachment-unsupported-volume', 'FAT32', '64m', 'HAPPYRANCH_ATTACHMENT_UNSUPPORTED_VOLUME'),
             ):
                 try:

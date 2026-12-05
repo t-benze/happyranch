@@ -1190,8 +1190,12 @@ file-URL controls; short 206 continuation, play, direct 90% seek, rapid paused
 seeks, stalled/abandoned loads; 16/160 MiB process-tree RSS including observed
 WebContent/GPU/Networking XPC PIDs; and a cheap AVAsset resource-loader request.
 Each seek is acknowledged before it starts and has separate ordered request,
-capped-response, served-byte and reached events. Raw requested bounds and bytes
-before target delivery are retained. A prefix scan exceeding 8 MiB fails the
+capped-response, served-byte, reached (readyState/paused) and seek_end events.
+Reached no longer ends byte observation. Each seek gets at most two seconds
+paused observation with preload=auto; seek90 alone may explicitly play for up to
+three more seconds, then pauses before rapid seeks. Rapid seeks never play.
+Metadata preload resets for each case. Raw requested bounds and bytes through
+the first target fetch are retained; later buffering is excluded. A prefix scan exceeding 8 MiB fails the
 uncached seek; a buffered/small/unobserved seek is inconclusive. The short codec
 cases can prove playback, while both large WAVs must prove uncached seeks.
 
@@ -1209,9 +1213,14 @@ qualified negative chooses AVPlayer for P3-B implementation/qualification.
 The additive `result` is `SCHEME_QUALIFIED`, `WKWEBVIEW_QUALIFIED_NEGATIVE`,
 `HOST_OR_HARNESS_CANNOT_PLAY_MEDIA` or `MISSING_FACTS`. Failed file controls
 cannot qualify a sliced-codec negative. Policy rejection or a hidden/occluded
-case also stays INCONCLUSIVE/undecided; a separately qualified negative from
+case without observed playback also stays INCONCLUSIVE/undecided; a separately qualified negative from
 another codec retains its meaning. Controls that played but could not seek
-remain missing facts. Raw control and case diagnostics are retained by the classifier.
+remain missing facts. Successful observed playback qualifies despite hidden or
+occluded window facts, which remain in diagnostics. play=true proves more than
+one second of advancing time; start/end times and bounded play-after-seek
+promise/errors are recorded. Policy rejection in that step remains a host limit. Run-4
+replay remains INCONCLUSIVE/undecided for absent uncached-seek fetches.
+Raw control and case diagnostics are retained by the classifier.
 
 Round 4 records exception name/message (128/512 characters), play-promise
 outcome and rejection, ready/network state, time/duration (null plus original
@@ -1235,8 +1244,8 @@ Mac README. Shipping behavior and qualification decision rules are unchanged.
 Full rules, buffer accounting, Mac-specific replacement consent and the proposed
 three-run plan are in [the Mac README](../../../app/mac/README.md#p3-a-first-short-206-media-qualification).
 
-THR-413 seq45 authorizes at most six Mac runs across P3-A/P3-B. Runs 1/2/3
-(Jenkins #114/#115/#116) used three; three remain for manager submission. Run 2 compiled
+THR-413 seq45 authorizes at most six Mac runs across P3-A/P3-B. Runs 1/2/3/4
+(Jenkins #114/#115/#116/#117) used four; two remain for manager submission. Run 2 compiled
 both production targets but stopped at an async semaphore wait in the test
 target; no native case ran. Its file controls failed without recorded causes,
 so the media choice remains undecided. Owned HFS+/FAT32 images mounted,
@@ -1245,7 +1254,8 @@ fixture decoding, process-tree plateau and real Save are NOT RUN. Portable
 receipt tests do not qualify any of them.
 
 The native workload also creates two small job-owned images with system
-`/usr/bin/hdiutil`: 32 MiB HFS+ for a 64 MiB Save that must fail with `diskFull`
+`/usr/bin/hdiutil`: 128 MiB APFS with bounded allocated filler leaving 4–16 MiB
+free (recorded and checked), for a 64 MiB Save that must fail with `diskFull`
 (or truthful uncertainty), and 64 MiB FAT32 for `filesystemUnsupported` before
 GET. Both preserve an existing sentinel and require no owned partial/overwrite.
 Images and mountpoints live only under suite scratch; attach uses `-nobrowse
@@ -1258,9 +1268,16 @@ suite rather than recursing through a mount. The job's outer EXIT trap still
 removes its scratch; preservation does not extend beyond the suite. These cases
 and all macOS behavior remain NOT RUN.
 
-Images use blank read/write `-type UDIF -layout NONE`, filesystem names `HFS+`
-and `FAT32`, and DOS-safe label `HRSAVEPROBE`. The 64 MiB FAT32 image exceeds
-Apple's 32.5 MiB minimum for forced FAT32. Each create/attach/info/detach receipt
+Images use blank read/write `-type UDIF`, `-layout GPTSPUD -fs APFS`
+for APFS and `-layout NONE -fs FAT32` for FAT, and DOS-safe label `HRSAVEPROBE`. The 64 MiB FAT32 image exceeds
+Apple's 32.5 MiB minimum for forced FAT32. Attach uses `-readwrite -owners off`
+and an owner-private 0700 mountpoint; production filesystem preflight is unchanged.
+After attach, `attachment_volumes` records euid/egid, mountpoint owner/mode,
+Darwin statfs filesystem/read-only flags/free space and create/remove probe errno.
+A read-only/wrong filesystem or failed write probe fails setup with these facts.
+Run 4's FAT EACCES is a fixture permission failure; old ownership facts are absent.
+The APFS image avoids run 4's HFS+ capability refusal before GET. Corrected native
+fixtures are NOT RUN. Each create/attach/info/detach receipt
 records argv, nullable exit code, 30-second timeout and at most 4096 stderr bytes;
 a failed first image does not prevent trying the second. Exact-image info plist
 validation and verified detach still gate deletion. Compiler receipts additionally

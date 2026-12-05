@@ -2875,6 +2875,7 @@ Mac differences from Linux:
   empty siblings before the first GET. There is no weaker rename/overwrite
   fallback. Unsupported filesystems return `filesystemUnsupported`; uncertain
   random siblings may remain rather than deleting an unproven entry.
+  HFS+ (observed) and FAT (expected) destinations are refused before download with `filesystemUnsupported`.
 - Completed bytes are checked against SHA-256 both during transfer and by a
   bounded reread of the destination descriptor. Full completed identity includes
   device, inode, type/mode, single link, size and mtime. It is retained before
@@ -2986,12 +2987,14 @@ closed after real app termination. The earlier real-quit fixture had closed
 that process-wide registry before the Save suite in run 3. The facade test also
 retains a bounded promise rejection and panel count if it fails before GET.
 
-The app-scheme suite now creates its own 32 MiB HFS+ image under job scratch,
+The app-scheme suite creates its own 128 MiB APFS image under job scratch,
 mounts it there with `hdiutil -nobrowse -noautoopen` and runs a 64 MiB native Save.
-It requires `diskFull` (or truthful `saveUncertain`/`cleanupUncertain`), never Saved,
+A bounded, actually written filler leaves 4–16 MiB free (recorded before/after),
+less than the 64 MiB transfer while leaving room for preflight. The native test
+also asserts free space is below the transfer size. It requires `diskFull` (or truthful `saveUncertain`/`cleanupUncertain`), never Saved,
 an unchanged existing file and no owned partial. A second 64 MiB FAT32 image
-checks `filesystemUnsupported`, no GET and no overwrite. Both native fixtures
-remain NOT RUN after run 1 failed image setup; missing fixtures fail the suite while
+checks `filesystemUnsupported`, no GET and no overwrite. Run 4 exposed the old HFS+ preflight refusal and FAT EACCES fixture defects;
+the corrected APFS/FAT fixtures remain NOT RUN; missing fixtures fail the suite while
 the ordinary test libraries still run. Outside this suite, that fixture test
 reports an explicit environmental skip. No sudo, Finder or install is used.
 Cleanup reconciles even a failed attach by exact image path, detaches only its
@@ -3000,9 +3003,18 @@ failure. Failed detach preserves the image/scratch inside the suite and fails
 cleanup; suite scratch deletion never crosses an outstanding mount. The job's
 outer EXIT trap still removes its scratch, so this is not job-level preservation.
 
-Images use blank read/write `-type UDIF -layout NONE`, filesystem names `HFS+`
-and `FAT32`, and DOS-safe label `HRSAVEPROBE`. The 64 MiB FAT32 image exceeds
-Apple's 32.5 MiB minimum for forced FAT32. Each create/attach/info/detach receipt
+Images use blank read/write `-type UDIF`, `-layout GPTSPUD -fs APFS`
+for APFS and `-layout NONE -fs FAT32` for FAT, and DOS-safe label `HRSAVEPROBE`. The 64 MiB FAT32 image exceeds
+Apple's 32.5 MiB minimum for forced FAT32. Attach explicitly requests
+`-readwrite -owners off`; the private mountpoint is created with mode 0700.
+Owners-off avoids enforcing FAT's synthetic ownership against the Jenkins user.
+After attach, `attachment_volumes` records effective uid/gid, mountpoint uid/gid/mode,
+Darwin `statfs` filesystem/flags/read-only/free bytes, and create/remove probe
+outcome/errno. A wrong filesystem, read-only mount or failed probe fails fixture
+setup with these facts retained. The old receipt cannot identify its mounted owner.
+Apple documents [APFS disk image creation](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/ToolsandAPIs/ToolsandAPIs.html);
+the Apple `hdiutil(1)` manual documents UDIF, GPTSPUD, sizes and owners-off.
+Each create/attach/info/detach receipt
 records argv, nullable exit code, 30-second timeout and at most 4096 stderr bytes;
 a failed first image does not prevent trying the second. Exact-image info plist
 validation and verified detach still gate deletion. Compiler receipts additionally
@@ -3089,10 +3101,19 @@ baseline, teardown snapshot and samples remain in the receipt for reassessment.
 Private selectors/classes are entirely inside the qualification compilation gate;
 Linux parsing and stub typechecks do not establish macOS 14 SPI availability.
 
-Each large-WAV seek has its own acknowledged intent, ordered requests/deliveries
-and reached marker. The first 90% seek ends before rapid paused seeks begin.
-Requested and served bytes up to target delivery must each stay <=8 MiB; a
-prefix scan is a qualified negative. Actual raw requested bytes are also kept.
+Each large-WAV seek has an acknowledged intent, ordered requests/deliveries,
+`reached` (including readyState/paused) and `seek_end` marker. Reached alone
+never closes the fetch window. After each seek the probe waits up to two seconds
+while paused for a target fetch; seek90 alone then has an explicitly labelled
+`play_after_seek` of at most three seconds before pausing again (five seconds
+maximum observation). Rapid seeks stay paused and get two seconds; `preload=auto`
+requests data while paused, with metadata preload restored for each new case.
+The first seek ends before rapid paused seeks begin. Count requested capped
+bytes through the first fetch covering or within 5% of the target, and retain
+served/raw requested bytes. More than 8 MiB scanned first is a qualified negative;
+a target fetch within budget passes. No target fetch within the bound and no
+observed over-budget scan is inconclusive. Later buffering cannot turn an already
+direct fetch into a negative.
 A target already covered by prior delivery, a small file or no observed uncached
 request makes that seek INCONCLUSIVE, never an engine negative. Short small-file
 cases still prove codec/slice playback; both large WAV cases must independently
@@ -3110,9 +3131,13 @@ refuses it; this is an API fact, not AVPlayer playback evidence.
 The additive `result` distinguishes `SCHEME_QUALIFIED`,
 `WKWEBVIEW_QUALIFIED_NEGATIVE`, `HOST_OR_HARNESS_CANNOT_PLAY_MEDIA` and
 `MISSING_FACTS`. Observed controls that cannot play, policy rejection or hidden/
-occluded case windows yield the host/harness result with INCONCLUSIVE/undecided,
+occluded windows without observed playback yield the host/harness result with INCONCLUSIVE/undecided,
 unless another codec has an independently qualified negative. Missing controls
-or a control that played but could not seek remain missing facts. No failed
+or a control that played but could not seek remain missing facts.
+Visibility/occlusion remain diagnostics and cannot invalidate actual playback.
+`play: true` requires currentTime to advance by more than one second; the receipt
+also records playStartTime/playEndTime and bounded play-after-seek promise/errors. Run-4 replay still stays undecided because
+its large-WAV seeks observed no new fetch, despite successful hidden playback. No failed
 control qualifies its codec's sliced-media negative.
 
 Portable receipt checks (Python and the existing Node runtime; no Mac evidence).
@@ -3125,7 +3150,7 @@ python3 -B -m unittest scripts.mac_native.test_attachment_media_probe scripts.ma
 ```
 
 Mac run plan: THR-413 seq45 authorizes at most six runs across P3-A/P3-B;
-runs 1/2/3 (Jenkins #114/#115/#116) used three, leaving three. Run 2 compiled both
+runs 1/2/3/4 (Jenkins #114/#115/#116/#117) used four, leaving two. Run 2 compiled both
 production targets but no test ran because an async test called semaphore wait.
 Its three file controls failed without diagnostic causes; the player is still
 undecided. Both owned images mounted, detached and were deleted. The manager

@@ -47,6 +47,8 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
     private var phase = "initial"
     private var requests = 0
     private var seek = 0
+    private var seekTarget = 0.0
+    private var seekFetched = false
     private var processSampler: Task<Void, Never>?
     private var pending: Set<ObjectIdentifier> = []
     private var navigation: CheckedContinuation<Void, Error>?
@@ -124,30 +126,46 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
         log.write("phase", ["phase": phase])
         do {
             let result = try await view.callAsyncJavaScript(#"""
-const m=document.getElementById('media');m.pause();m.muted=true;m.defaultMuted=true;m.src=source;m.load();
+const m=document.getElementById('media');m.pause();m.muted=true;m.defaultMuted=true;m.preload='metadata';m.src=source;m.load();
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const until=async f=>{const end=performance.now()+7000;while(!f()){if(m.error)throw Error('media error '+m.error.code);if(performance.now()>end)throw new DOMException('deadline at '+stage,'TimeoutError');await delay(25);}};
 const bounded=(v,n)=>String(v??'').slice(0,n);
+let playStartTime=0,playEndTime=0,seekPlayPromise='not-called',seekPlayErrorName='',seekPlayErrorMessage='';
 let stage='load',played=false,playPromise='not-called',playErrorName='',playErrorMessage='';
-const diagnostics=()=>({playPromise,playErrorName,playErrorMessage,readyState:m.readyState,networkState:m.networkState,
+const diagnostics=()=>({playStartTime,playEndTime,seekPlayPromise,seekPlayErrorName,seekPlayErrorMessage,playPromise,playErrorName,playErrorMessage,readyState:m.readyState,networkState:m.networkState,
  currentTime:m.currentTime,duration:Number.isFinite(m.duration)?m.duration:null,durationState:String(m.duration),
  mediaError:m.error?.code||0,muted:m.muted,visibilityState:document.visibilityState,
  canPlayType:Object.fromEntries(['audio/wav','audio/mpeg','video/mp4','video/mp4; codecs="avc1.42E01E, mp4a.40.2"'].map(t=>[t,m.canPlayType(t)]))});
 try {
  await until(()=>Number.isFinite(m.duration)&&m.duration>0);
- stage='playPromise';playPromise='pending';
+ stage='playPromise';playPromise='pending';playStartTime=m.currentTime;
  // A never-settling play promise gets its own bounded result. Late settlements
  // touch only this invocation's locals, never a later case's element or state.
  try {Promise.resolve(m.play()).then(()=>{playPromise='resolved';},e=>{playPromise='rejected';playErrorName=bounded(e.name,128);playErrorMessage=bounded(e.message,512);});}
  catch(e) {playPromise='rejected';playErrorName=bounded(e.name,128);playErrorMessage=bounded(e.message,512);throw e;}
  await until(()=>playPromise!=='pending');
  if(playPromise==='rejected')throw new DOMException(playErrorMessage,playErrorName||'Error');
- stage='play';await until(()=>m.currentTime>1);played=true;m.pause();stage='seek90';
+ stage='play';await until(()=>m.currentTime>playStartTime+1);playEndTime=m.currentTime;played=true;m.pause();stage='seek90';
  await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'seek90',seek:1,target:.9});
  const duration=m.duration;m.currentTime=duration*.9;await until(()=>!m.seeking&&m.currentTime>=duration*.89);
- const seek=m.currentTime;stage='rapidPausedSeek';await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'reached',seek:1,paused:m.paused});await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'rapidPausedSeek',seek:2,target:.8});m.currentTime=duration*.1;m.currentTime=duration*.5;m.currentTime=duration*.8;
+ const seek=m.currentTime;
+ const marker=async(event,number,extra={})=>await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event,seek:number,paused:m.paused,readyState:m.readyState,...extra});
+ // Each seek gets 2s paused observation. Only seek90 may then explicitly play
+ // for up to 3s to obtain a fetch; rapid seeks remain paused throughout.
+ const observe=async(number,ms)=>{const end=performance.now()+ms;do{if(await marker('observe',number))return true;await delay(25);}while(performance.now()<end);return false;};
+ await marker('reached',1);m.preload='auto';
+ let fetched=await observe(1,2000);
+ if(!fetched){
+  await marker('play_after_seek',1);seekPlayPromise='pending';
+  const rejected=e=>{seekPlayPromise='rejected';seekPlayErrorName=bounded(e.name,128);seekPlayErrorMessage=bounded(e.message,512);};
+  try{Promise.resolve(m.play()).then(()=>{seekPlayPromise='resolved';},rejected);}catch(e){rejected(e);}
+  fetched=await observe(1,3000);m.pause();
+ }
+ await marker('seek_end',1,{fetchObserved:fetched,boundMs:5000});
+ stage='rapidPausedSeek';await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'rapidPausedSeek',seek:2,target:.8});m.currentTime=duration*.1;m.currentTime=duration*.5;m.currentTime=duration*.8;
  await until(()=>!m.seeking&&m.currentTime>=duration*.79);await delay(250);
- const paused=m.paused;await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'reached',seek:2,paused});m.pause();return {status:'PASS',stage,play:true,seek:seek/duration,paused,errorName:'',errorMessage:'',...diagnostics()};
+ const paused=m.paused;await marker('reached',2);await marker('seek_end',2,{fetchObserved:await observe(2,2000),boundMs:2000});
+ const stayedPaused=paused&&m.paused;m.pause();return {status:'PASS',stage,play:true,seek:seek/duration,paused:stayedPaused,errorName:'',errorMessage:'',...diagnostics()};
 } catch(e) {const result={status:'FAIL',stage,play:played,seek:0,paused:m.paused,errorName:bounded(e.name,128),errorMessage:bounded(e.message,512),...diagnostics()};m.pause();return result;}
 """#, arguments: ["source": source], in: nil, contentWorld: .page)
             if let values = result as? [String: Any] {
@@ -156,7 +174,7 @@ try {
                     "windowVisible": window.isVisible, "windowOcclusionVisible": window.occlusionState.contains(.visible),
                     "windowKey": window.isKeyWindow, "appActive": NSApp.isActive]
                 for key in ["status", "stage", "play", "seek", "paused", "mediaError", "errorName", "errorMessage",
-                            "playPromise", "playErrorName", "playErrorMessage", "readyState", "networkState",
+                            "playPromise", "playErrorName", "playErrorMessage", "playStartTime", "playEndTime", "seekPlayPromise", "seekPlayErrorName", "seekPlayErrorMessage", "readyState", "networkState",
                             "currentTime", "duration", "durationState", "canPlayType", "muted", "visibilityState"] { safe[key] = values[key] }
                 log.write("case", safe)
             } else { log.write("case", ["phase": phase, "status": "INCONCLUSIVE"]) }
@@ -194,12 +212,15 @@ try {
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         guard let row = message.body as? [String: Any], let number = row["seek"] as? Int,
               [1, 2].contains(number), let event = row["event"] as? String,
-              ["intent", "reached"].contains(event) else { replyHandler(nil, "invalid intent"); return }
-        if event == "intent" { seek = number }
+              ["intent", "reached", "observe", "play_after_seek", "seek_end"].contains(event) else { replyHandler(nil, "invalid intent"); return }
+        if event == "observe" { replyHandler(seek == number && seekFetched, nil); return }
+        if event == "intent" {
+            seek = number; seekTarget = row["target"] as? Double ?? 0; seekFetched = false
+        }
         var safe: [String: Any] = ["phase": phase, "seek": number]
-        for key in ["step", "target", "paused"] { safe[key] = row[key] }
+        for key in ["step", "target", "paused", "readyState", "fetchObserved", "boundMs"] { safe[key] = row[key] }
         log.write(event, safe)
-        if event == "reached" { seek = 0 }
+        if event == "seek_end" { seek = 0 }
         replyHandler(true, nil) // JS awaits ordering before changing currentTime.
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { self.navigation?.resume(); self.navigation = nil }
@@ -218,6 +239,9 @@ try {
             let cap: UInt64 = offset < 65536 ? 65536 : 2 * 1024 * 1024
             let end = min(total - 1, min(offset + cap - 1, upper))
             guard end >= offset else { task.didFailWithError(CocoaError(.fileReadUnknown)); return }
+            let target = seekTarget * Double(total)
+            if seek != 0 && (Double(offset) <= target && target <= Double(end)
+                || abs(Double(offset) - target) <= Double(total) * 0.05) { seekFetched = true }
             requests += 1
             let requestID = requests, requestSeek = seek
             log.write("request", ["phase": phase, "request": requestID, "seek": requestSeek,

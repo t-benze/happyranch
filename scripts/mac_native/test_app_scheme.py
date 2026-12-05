@@ -838,7 +838,7 @@ class NativeWorkloadEvidenceTests(unittest.TestCase):
                 ), patch('scripts.mac_native.attachment_volume_probe.subprocess.run', side_effect=hdiutil):
                     with self.assertRaisesRegex(RuntimeError, 'bin_path failed'):
                         run(report, Path(folder))
-                self.assertEqual([argv[argv.index('-fs') + 1] for argv in images], ['HFS+', 'FAT32'])
+                self.assertEqual([argv[argv.index('-fs') + 1] for argv in images], ['APFS', 'FAT32'])
                 volumes = report['app_scheme']['attachment_volumes']
                 for key in ('disk_full', 'unsupported'):
                     self.assertEqual(volumes[key]['commands'][0]['exit_code'], 7)

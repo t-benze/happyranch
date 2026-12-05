@@ -179,6 +179,12 @@ final class AttachmentSaveBridgeTests: XCTestCase {
                 throw XCTSkip("Requires suite-owned hdiutil fixture: " + key)
             }
             let root = URL(fileURLWithPath: path), destination = root.appendingPathComponent("existing.txt")
+            if expected == .diskFull {
+                let attributes = try FileManager.default.attributesOfFileSystem(forPath: path)
+                let free = try XCTUnwrap(attributes[.systemFreeSize] as? NSNumber)
+                XCTAssertLessThan(free.uint64Value, UInt64(total), "Fixture must exhaust space during the transfer")
+                XCTAssertGreaterThan(free.uint64Value, 4 * 1024 * 1024, "Fixture must leave room for preflight")
+            }
             let original = Data("synthetic existing file".utf8)
             try original.write(to: destination, options: .withoutOverwriting)
             let before = Set(try FileManager.default.contentsOfDirectory(atPath: path))
