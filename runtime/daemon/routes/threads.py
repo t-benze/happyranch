@@ -1746,7 +1746,7 @@ async def list_thread_messages_endpoint(
 
 
 @router.get("/threads/{thread_id}/tasks")
-async def list_thread_tasks_endpoint(
+def list_thread_tasks_endpoint(
     slug: str,
     thread_id: str,
     org: OrgDep,

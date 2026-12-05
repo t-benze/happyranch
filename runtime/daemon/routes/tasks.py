@@ -88,7 +88,7 @@ router = APIRouter(dependencies=[require_token()])
 
 @contextmanager
 def _reconciliation_boundary(org: OrgState, *, live: bool = False, version: int = 1):
-    """org.db_lock is held by the async caller; never await under these gates."""
+    """Worker interval under the caller's org.db_lock; no await under these gates."""
     db, sessions = org.db, org.sessions
     store = getattr(db, "_task_pause_store", None)
     scope = selected_scope(version)
@@ -210,24 +210,26 @@ async def preparation_recovery(task_id: str, request: Request, org: OrgDep,
             _repository_require(not chunk, "invalid_request", 422)
         _repository_require(len(request.query_params.multi_items()) <= 1, "invalid_request", 422)
         _repository_require(not set(request.query_params)-{"operation_key"}, "invalid_request", 422)
-        with org.db._memory_collection_read_budget(), org.db.coherent_read_view():
-            view = org.db.repository_preparation_snapshot_uncommitted(task_id)
-            if operation_key is not None:
-                # Exact-key readback after a lost POST response/COMMIT. No
-                # control action, second apply or replacement operation key.
-                rows = org.db._conn.execute("SELECT payload FROM audit_log WHERE task_id=? "
-                    "AND action='repository_preparation_reconciliation' ORDER BY id LIMIT 129", (task_id,)).fetchall()
-                _repository_require(len(rows) <= 128, "evidence_unavailable", 503)
-                found = []
-                for row in rows:
-                    _repository_require(type(row[0]) is str and len(row[0].encode()) <= 16384,
-                        "evidence_unavailable", 503)
-                    saved = _json.loads(row[0])
-                    if saved["command"]["operation_key"] == operation_key:
-                        found.append(org.db.repository_preparation_operation_uncommitted(task_id, saved["command"]))
-                _repository_require(len(found) == 1, "operation_unavailable", 404)
-                return found[0]
-            return view
+        def read():
+            with org.db._memory_collection_read_budget(), org.db.coherent_read_view():
+                view = org.db.repository_preparation_snapshot_uncommitted(task_id)
+                if operation_key is not None:
+                    # Exact-key readback after a lost POST response/COMMIT. No
+                    # control action, second apply or replacement operation key.
+                    rows = org.db._conn.execute("SELECT payload FROM audit_log WHERE task_id=? "
+                        "AND action='repository_preparation_reconciliation' ORDER BY id LIMIT 129", (task_id,)).fetchall()
+                    _repository_require(len(rows) <= 128, "evidence_unavailable", 503)
+                    found = []
+                    for row in rows:
+                        _repository_require(type(row[0]) is str and len(row[0].encode()) <= 16384,
+                            "evidence_unavailable", 503)
+                        saved = _json.loads(row[0])
+                        if saved["command"]["operation_key"] == operation_key:
+                            found.append(org.db.repository_preparation_operation_uncommitted(task_id, saved["command"]))
+                    _repository_require(len(found) == 1, "operation_unavailable", 404)
+                    return found[0]
+                return view
+        return await joined_thread(read)
     except (RepositoryPreparationError, PauseControlError, sqlite3.Error, CensusReadUnavailable,
             ValueError, KeyError, TypeError) as exc:
         raise _preparation_error(exc) from None
@@ -246,9 +248,6 @@ async def reconcile_preparation(task_id: str, request: Request, org: OrgDep):
     import time
     durable_response = None
     commit_attempted = False
-    def committed():
-        nonlocal durable_response
-        durable_response = response
     try:
         _repository_require(0 < len(task_id) <= 256 and task_id.isprintable(), "invalid_request", 422)
         raw = bytearray()
@@ -258,115 +257,121 @@ async def reconcile_preparation(task_id: str, request: Request, org: OrgDep):
         _repository_require(not request.query_params and not request.headers.getlist("X-HappyRanch-Task-Session"),
             "invalid_request", 422)
         body = repository_preparation_command(bytes(raw))
-        deadline = time.monotonic()+30.0
-        def acquire(lock):
-            # Serving routes refuse immediately; no application-lock wait may
-            # occupy this event loop or create a binding -> repository cycle.
-            _repository_require(time.monotonic() < deadline and lock.acquire(blocking=False),
-                "control_unavailable", 503)
-        def before_commit():
-            nonlocal commit_attempted
-            _repository_require(time.monotonic() < deadline, "control_unavailable", 503)
-            if time.monotonic() > org.db._collection_read_deadline:
-                raise CensusReadUnavailable("census_database_deadline")
-            commit_attempted = True
-        with ExitStack() as reading:
-            acquire(org.db._lock)
-            reading.callback(org.db._lock.release)
-            reading.enter_context(org.db._memory_collection_read_budget())
-            reading.enter_context(org.db.coherent_read_view())
-            replay = org.db.repository_preparation_operation_uncommitted(task_id, body)
-            if replay is not None:
-                durable_response = replay
-                return replay if replay["committed"] else JSONResponse(status_code=409, content=replay)
-            view = org.db.repository_preparation_snapshot_uncommitted(task_id, body["invocation_id"], body["attempt_id"])
-            store = getattr(org.db, "_task_pause_store", None)
-            live = None if store is None else store._live.get(body["invocation_id"])
-            root_id = None if store is None else store.root_uncommitted(task_id)["id"]
-            selected = () if live is None else tuple(live._repository_preparations.items())
-            resources = [(key, e, dict(e.repository), e.repo_dir) for key, e in selected]
-            reservation = None if live is None else live.move_reservation
-            _repository_require(not {"active_worker", "active_preparation"}.intersection(view["missing_predicates"]),
-                "active_owner")
-            _repository_require(live is None or not (getattr(live, "_repository_worker_active", False)
-                or getattr(live, "_repository_completion_active", False)), "active_owner")
-        # An absent old owner cannot be recreated. Persist that refusal under
-        # the original task, preserving every journal/result/reservation byte.
-        _repository_require(org.sessions is not None and store is not None
-            and store.db is org.db and store.org_slug == org.slug, "control_unavailable", 503)
-        sessions = org.sessions
-        native_binding = None if live is None else live.repository_preparation_binding()[0]
-        with ExitStack() as stack:
-            validations = []
-            if live is not None:
-                _repository_require(live.refusal_attempt_id == body["attempt_id"], "conflicting_history")
-                ordered = sorted((pin["device"], pin["inode"], key, e, pin, path)
-                    for key, e, pin, path in resources)
-                _repository_require(len({(dev, ino) for dev, ino, *_ in ordered}) == len(ordered),
-                    "conflicting_history")
-                # SAME physical order as the worker, BEFORE binding/root/move/DB.
-                # Busy resource admission is an immediate refusal on this loop.
-                for _, _, _, evidence, pin, path in ordered:
-                    try:
-                        lease = stack.enter_context(_repo_refresh_lease(path,
-                            deadline=deadline, cancel_requested=None,
-                            expected_repository=pin, blocking=False))
-                    except TimeoutError:
-                        raise RepositoryPreparationError("active_owner") from None
-                    lease[1]()
-                    validations.append(lease[1])
-                # The native tracker mutex can be held by the off-loop thread
-                # release worker through COMMIT. Its lookup must also refuse
-                # immediately, before taking the persistent binding gate.
-                binding = _preparation_registry_gate(sessions._lock, sessions._binding_leases,
-                    (task_id, live.agent), threading.Lock, acquire)
-                acquire(binding)
-                stack.callback(binding.release)
-                # Loaded/source and filesystem observations stay outside the
-                # short root/move/DB writer, after resource/binding admission.
-                current_binding, current_db = live.repository_preparation_binding()
-                _repository_require(current_binding == native_binding and current_db is org.db, "stale_state")
-                for validate in validations:
-                    validate()
-            root_gate = _preparation_registry_gate(store._gates_lock, store._gates,
-                root_id, threading.RLock, acquire)
-            for lock in (root_gate, org.orchestrator._team_moves.gate, org.db._lock):
-                acquire(lock)
-                stack.callback(lock.release)
-            _repository_require(time.monotonic() < deadline, "control_unavailable", 503)
-            with org.db._memory_collection_read_budget(publication=True):
-                with _preparation_owned_transaction(org.db, store, task_id, root_id, before_commit, committed):
-                    replay = org.db.repository_preparation_operation_uncommitted(task_id, body)
-                    if replay is not None:
-                        response = replay
-                        return replay if replay["committed"] else JSONResponse(status_code=409, content=replay)
-                    _repository_require(store.root_uncommitted(task_id)["id"] == root_id, "stale_state")
-                    _repository_require(org.sessions is sessions and org.db._task_pause_store is store, "stale_state")
-                    _repository_require(store._live.get(body["invocation_id"]) is live, "stale_state")
-                    if live is not None:
-                        _repository_require(live.refusal_attempt_id == body["attempt_id"]
-                            and tuple(live._repository_preparations.items()) == selected
-                            and live.identity == body["invocation_id"] and live.task.id == task_id
-                            and live.orch is org.orchestrator and live.orch._db is org.db
-                            and live.orch._sessions is sessions
-                            and live.move_reservation is reservation
-                            and live.agent == native_binding["agent"] and live.session_id == native_binding["session_id"]
-                            and all(e.owner is live and e.obligation == key and e.binding == native_binding
-                                and e.repository == pin and e.repo_dir == path for key, e, pin, path in resources), "stale_state")
-                        _repository_require(not live._repository_worker_active
-                            and not getattr(live, "_repository_completion_active", False), "active_owner")
-                    current = org.db.repository_preparation_snapshot_uncommitted(task_id,
-                        body["invocation_id"], body["attempt_id"])
-                    _repository_require(current["state_digest"] == body["expected_state_digest"], "stale_state")
-                    from runtime.daemon.preparation_recovery import settle_preparation
-                    code = settle_preparation(current, live, native_binding)
-                    response = dict(current, committed=code is None, code=code)
-                    org.db.insert_audit_log_uncommitted(task_id, "founder", "repository_preparation_reconciliation",
-                        {"command": body, "response": response})
-            if code is not None:
-                # Refusal audit committed, settlement did not. Keep first cause.
-                return JSONResponse(status_code=409, content=response)
-            return response
+        def reconcile():
+            nonlocal durable_response, commit_attempted
+            def committed():
+                nonlocal durable_response
+                durable_response = response
+            deadline = time.monotonic()+30.0
+            def acquire(lock):
+                # Serving routes refuse immediately; no application-lock wait may
+                # occupy its caller or create a binding -> repository cycle.
+                _repository_require(time.monotonic() < deadline and lock.acquire(blocking=False),
+                    "control_unavailable", 503)
+            def before_commit():
+                nonlocal commit_attempted
+                _repository_require(time.monotonic() < deadline, "control_unavailable", 503)
+                if time.monotonic() > org.db._collection_read_deadline:
+                    raise CensusReadUnavailable("census_database_deadline")
+                commit_attempted = True
+            with ExitStack() as reading:
+                acquire(org.db._lock)
+                reading.callback(org.db._lock.release)
+                reading.enter_context(org.db._memory_collection_read_budget())
+                reading.enter_context(org.db.coherent_read_view())
+                replay = org.db.repository_preparation_operation_uncommitted(task_id, body)
+                if replay is not None:
+                    durable_response = replay
+                    return replay if replay["committed"] else JSONResponse(status_code=409, content=replay)
+                view = org.db.repository_preparation_snapshot_uncommitted(task_id, body["invocation_id"], body["attempt_id"])
+                store = getattr(org.db, "_task_pause_store", None)
+                live = None if store is None else store._live.get(body["invocation_id"])
+                root_id = None if store is None else store.root_uncommitted(task_id)["id"]
+                selected = () if live is None else tuple(live._repository_preparations.items())
+                resources = [(key, e, dict(e.repository), e.repo_dir) for key, e in selected]
+                reservation = None if live is None else live.move_reservation
+                _repository_require(not {"active_worker", "active_preparation"}.intersection(view["missing_predicates"]),
+                    "active_owner")
+                _repository_require(live is None or not (getattr(live, "_repository_worker_active", False)
+                    or getattr(live, "_repository_completion_active", False)), "active_owner")
+            # An absent old owner cannot be recreated. Persist that refusal under
+            # the original task, preserving every journal/result/reservation byte.
+            _repository_require(org.sessions is not None and store is not None
+                and store.db is org.db and store.org_slug == org.slug, "control_unavailable", 503)
+            sessions = org.sessions
+            native_binding = None if live is None else live.repository_preparation_binding()[0]
+            with ExitStack() as stack:
+                validations = []
+                if live is not None:
+                    _repository_require(live.refusal_attempt_id == body["attempt_id"], "conflicting_history")
+                    ordered = sorted((pin["device"], pin["inode"], key, e, pin, path)
+                        for key, e, pin, path in resources)
+                    _repository_require(len({(dev, ino) for dev, ino, *_ in ordered}) == len(ordered),
+                        "conflicting_history")
+                    # SAME physical order as the worker, BEFORE binding/root/move/DB.
+                    # Busy resource admission is an immediate refusal on this loop.
+                    for _, _, _, evidence, pin, path in ordered:
+                        try:
+                            lease = stack.enter_context(_repo_refresh_lease(path,
+                                deadline=deadline, cancel_requested=None,
+                                expected_repository=pin, blocking=False))
+                        except TimeoutError:
+                            raise RepositoryPreparationError("active_owner") from None
+                        lease[1]()
+                        validations.append(lease[1])
+                    # The native tracker mutex can be held by the off-loop thread
+                    # release worker through COMMIT. Its lookup must also refuse
+                    # immediately, before taking the persistent binding gate.
+                    binding = _preparation_registry_gate(sessions._lock, sessions._binding_leases,
+                        (task_id, live.agent), threading.Lock, acquire)
+                    acquire(binding)
+                    stack.callback(binding.release)
+                    # Loaded/source and filesystem observations stay outside the
+                    # short root/move/DB writer, after resource/binding admission.
+                    current_binding, current_db = live.repository_preparation_binding()
+                    _repository_require(current_binding == native_binding and current_db is org.db, "stale_state")
+                    for validate in validations:
+                        validate()
+                root_gate = _preparation_registry_gate(store._gates_lock, store._gates,
+                    root_id, threading.RLock, acquire)
+                for lock in (root_gate, org.orchestrator._team_moves.gate, org.db._lock):
+                    acquire(lock)
+                    stack.callback(lock.release)
+                _repository_require(time.monotonic() < deadline, "control_unavailable", 503)
+                with org.db._memory_collection_read_budget(publication=True):
+                    with _preparation_owned_transaction(org.db, store, task_id, root_id, before_commit, committed):
+                        replay = org.db.repository_preparation_operation_uncommitted(task_id, body)
+                        if replay is not None:
+                            response = replay
+                            return replay if replay["committed"] else JSONResponse(status_code=409, content=replay)
+                        _repository_require(store.root_uncommitted(task_id)["id"] == root_id, "stale_state")
+                        _repository_require(org.sessions is sessions and org.db._task_pause_store is store, "stale_state")
+                        _repository_require(store._live.get(body["invocation_id"]) is live, "stale_state")
+                        if live is not None:
+                            _repository_require(live.refusal_attempt_id == body["attempt_id"]
+                                and tuple(live._repository_preparations.items()) == selected
+                                and live.identity == body["invocation_id"] and live.task.id == task_id
+                                and live.orch is org.orchestrator and live.orch._db is org.db
+                                and live.orch._sessions is sessions
+                                and live.move_reservation is reservation
+                                and live.agent == native_binding["agent"] and live.session_id == native_binding["session_id"]
+                                and all(e.owner is live and e.obligation == key and e.binding == native_binding
+                                    and e.repository == pin and e.repo_dir == path for key, e, pin, path in resources), "stale_state")
+                            _repository_require(not live._repository_worker_active
+                                and not getattr(live, "_repository_completion_active", False), "active_owner")
+                        current = org.db.repository_preparation_snapshot_uncommitted(task_id,
+                            body["invocation_id"], body["attempt_id"])
+                        _repository_require(current["state_digest"] == body["expected_state_digest"], "stale_state")
+                        from runtime.daemon.preparation_recovery import settle_preparation
+                        code = settle_preparation(current, live, native_binding)
+                        response = dict(current, committed=code is None, code=code)
+                        org.db.insert_audit_log_uncommitted(task_id, "founder", "repository_preparation_reconciliation",
+                            {"command": body, "response": response})
+                if code is not None:
+                    # Refusal audit committed, settlement did not. Keep first cause.
+                    return JSONResponse(status_code=409, content=response)
+                return response
+        return await joined_thread(reconcile)
     except (RepositoryPreparationError, PauseControlError, sqlite3.Error, CensusReadUnavailable,
             OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         if durable_response is not None:
@@ -391,14 +396,16 @@ async def reconcile_failed_continuation(task_id: str, request: Request, org: Org
         require(not request.headers.getlist("X-HappyRanch-Task-Session"), "invalid_request", 422)
         body = request_body(raw)
         async with org.db_lock:
-            with _reconciliation_boundary(org) as reader:
-                with org.db.coherent_read_view():
-                    reader.task(task_id)
-            exact_scope(org.slug, task_id, body)
-            with _reconciliation_boundary(org, live=True, version=body["version"]) as reader:
-                # Schema/data validation and root re-resolution belong to the
-                # same writer snapshot, before any uncommitted audit insert.
-                return reader.db.reconcile_failed_continuation(org, task_id, body)
+            def reconcile():
+                with _reconciliation_boundary(org) as reader:
+                    with org.db.coherent_read_view():
+                        reader.task(task_id)
+                exact_scope(org.slug, task_id, body)
+                with _reconciliation_boundary(org, live=True, version=body["version"]) as reader:
+                    # Schema/data validation and root re-resolution belong to the
+                    # same writer snapshot, before any uncommitted audit insert.
+                    return reader.db.reconcile_failed_continuation(org, task_id, body)
+            return await joined_thread(reconcile)
     except (ReconciliationError, _RetryEvidenceRefusal, PauseControlError, sqlite3.Error,
             ValueError, TypeError, KeyError, IndexError, RecursionError) as exc:
         raise _reconciliation_error(exc) from exc
@@ -449,29 +456,31 @@ async def retry_verification(task_id: str, request: Request, org: OrgDep) -> dic
             body = request_body(canonical({k: v for k, v in query.items() if k not in ("mode", "version")} |
                                          {"version": int(query["version"]), "session_id": sid_headers[0], "expected_state_digest": "0" * 64}))
         async with org.db_lock:
-            with _reconciliation_boundary(org) as reader:
-                with org.db.coherent_read_view():
-                    reader.task(task_id)
-            if mode == "preflight":
-                exact_scope(org.slug, task_id, body)
-            elif mode == "receipt":
-                require(org.slug == "happyranch" and task_id in ("TASK-10343", "TASK-13112"), "operation_scope", 403)
-            with _reconciliation_boundary(org, live=mode == "preflight", version=body["version"] if body else 1) as reader:
-                with org.db.coherent_read_view():
-                    if mode == "retry":
+            def reconcile():
+                with _reconciliation_boundary(org) as reader:
+                    with org.db.coherent_read_view():
                         reader.task(task_id)
-                        outcome = org.db.verify_retry_link(task_id, query["target_agent"], query.get("failed_child_id"))
-                        invalid = isinstance(outcome, InvalidLineage)
-                        return {"version": 1, "mode": "retry", "org": org.slug, "parent_id": task_id,
-                                "target_agent": query["target_agent"], "failed_child_id": query.get("failed_child_id"),
-                                "valid": not invalid, "path": [] if invalid else list(outcome.path),
-                                "reason": outcome.reason if invalid else None, "advisory": True}
-                    if mode == "preflight":
-                        return reader.preflight(org, task_id, body)
-                    receipt = reader.receipt(query["operation_key"])
-                    require(receipt["task_id"] == task_id, "operation_scope", 403)
-                    return {"version": 1, "mode": "receipt", "org": org.slug, "historical": True,
-                            "receipt": receipt, "receipt_sha256": digest(receipt)}
+                if mode == "preflight":
+                    exact_scope(org.slug, task_id, body)
+                elif mode == "receipt":
+                    require(org.slug == "happyranch" and task_id in ("TASK-10343", "TASK-13112"), "operation_scope", 403)
+                with _reconciliation_boundary(org, live=mode == "preflight", version=body["version"] if body else 1) as reader:
+                    with org.db.coherent_read_view():
+                        if mode == "retry":
+                            reader.task(task_id)
+                            outcome = org.db.verify_retry_link(task_id, query["target_agent"], query.get("failed_child_id"))
+                            invalid = isinstance(outcome, InvalidLineage)
+                            return {"version": 1, "mode": "retry", "org": org.slug, "parent_id": task_id,
+                                    "target_agent": query["target_agent"], "failed_child_id": query.get("failed_child_id"),
+                                    "valid": not invalid, "path": [] if invalid else list(outcome.path),
+                                    "reason": outcome.reason if invalid else None, "advisory": True}
+                        if mode == "preflight":
+                            return reader.preflight(org, task_id, body)
+                        receipt = reader.receipt(query["operation_key"])
+                        require(receipt["task_id"] == task_id, "operation_scope", 403)
+                        return {"version": 1, "mode": "receipt", "org": org.slug, "historical": True,
+                                "receipt": receipt, "receipt_sha256": digest(receipt)}
+            return await joined_thread(reconcile)
     except (ReconciliationError, _RetryEvidenceRefusal, PauseControlError, sqlite3.Error,
             ValueError, TypeError, KeyError, IndexError, RecursionError) as exc:
         raise _reconciliation_error(exc) from exc
