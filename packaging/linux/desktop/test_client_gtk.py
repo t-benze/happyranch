@@ -474,6 +474,28 @@ class GTKTests(unittest.TestCase):
                 self.pump(lambda: not player.ended and player.time < 1)
                 call("pause")
                 self.assertEqual(player.intent, "paused")
+                # A second seek must interrupt an older held read before Gst's
+                # synchronous seek waits for that streaming callback to return.
+                peer.mode = "wait"
+                peer.release.clear()
+                peer.arrived.clear()
+                call("seek", seconds=0.6, seekSequence=6)
+                self.pump(peer.arrived.is_set)
+                before = len(peer.requests)
+                call("seek", seconds=1.5, seekSequence=7)
+                def replacement_requested() -> bool:
+                    return any(headers.get("range", "").startswith("bytes=48044-")
+                               for _, headers, _ in peer.requests[before:])
+                deadline = time.monotonic() + 1
+                self.pump(lambda: replacement_requested() or time.monotonic() >= deadline)
+                self.assertTrue(replacement_requested(), "newest seek must cancel the held obsolete read")
+                call("pause")
+                peer.mode = "normal"
+                peer.release.set()
+                self.pump(lambda: not player.seeking or player.error is not None)
+                self.assertIsNone(player.error)
+                self.assertEqual(player.intent, "paused")
+                self.assertAlmostEqual(player.time, 1.5, delta=0.15)
                 before = len(peer.requests)
                 call("retire")
                 call("retire")

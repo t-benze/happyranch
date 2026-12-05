@@ -317,7 +317,11 @@ cancel the reader **before** waking the control worker. The worker takes Gst
 to NULL, releases its graph and returns the player slot without any subsequent
 GTK callback. GTK never joins that worker or sets a pipeline to NULL. Widgets
 are detached on GTK, synchronously when close already runs there. Remote
-players survive unrelated local service changes. Decoder seek-data cancels
+players survive unrelated local service changes. The worker also replaces the
+reader before entering Gst's synchronous seek, which can wait for an active
+streaming pull; cancellation cannot wait for the later seek-data callback.
+A cached seek retains a usable pinned replacement even without that callback.
+Decoder seek-data cancels
 the obsolete reader before installing the next pinned reader; an epoch drops
 late read completions before another request or push. Retired state delivery
 is cancelled, and old timers cannot render or emit for a replacement player.

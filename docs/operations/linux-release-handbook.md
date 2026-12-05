@@ -112,6 +112,25 @@ separate and bounded by the supported geometry, not covered by that counter.
 The private PipeWire/null-sink smoke reaches EOS through real pulsesink; it
 proves the output route, **not audible sound**.
 
+Gst seeks can synchronously wait for an in-flight pull. The control worker
+cancels/replaces the obsolete pinned reader before entering that call, then
+seek-data may reposition it again. The existing GTK controls case holds a real
+read, requests a newer seek and verifies the replacement offset arrives before
+the old response is released; completing it preserves paused intent.
+
+TASK-20622 records the six-format real-connector matrix and PCM WAV memory at
+10MB/100MB/1,000,000,000 bytes, including a paused minute and a stalled sink.
+Those receipts include request offsets/bytes, 100ms process-tree samples and
+separate application-buffer counts. They qualify their recorded source head
+only. A later held-read seek fix requires fresh touched acceptance and local CI;
+the open PR and task handoff distinguish completed receipts from pending jobs.
+The three existing lifecycle/remote-runtime/window suite failures remain
+failures. A long same-process retirement probe additionally aborted after many
+window recreations; fresh-state isolation and fatal-stack diagnostics are
+recorded separately and must not erase that failed receipt. Large video
+raw-frame/decoder memory, physical HiDPI/input and reference-machine interaction
+remain unqualified; no shipping gate is enabled by these scoped measurements.
+
 The bounded lifecycle model is kept beside the helper to honor this slice's
 explicit packaging/two-doc scope: `packaging/linux/desktop/AttachmentMedia.tla`
 and `.cfg`. Register/retiring/release map to the process slot, Cancel/Wake/Null

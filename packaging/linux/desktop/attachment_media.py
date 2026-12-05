@@ -657,6 +657,12 @@ class Player:
                     volume = self.level, self.muted
                 if seek is not None:
                     inflight = seek
+                    # Gst's synchronous seek can wait for the streaming pull.
+                    # Interrupt that read before entering Gst, even if its later
+                    # seek-data callback has not run yet. Cached seeks may not
+                    # emit seek-data, so retain a usable pinned replacement.
+                    if not self.seek_data(source, self.offset):
+                        break
                     # KEY_UNIT avoids the MP3 ACCURATE prefix scan. Never use
                     # seek completion as an instruction to resume playback.
                     accepted = self.pipeline.seek_simple(Gst.Format.TIME,
