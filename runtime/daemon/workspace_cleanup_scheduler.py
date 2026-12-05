@@ -1309,7 +1309,8 @@ async def trigger_cleanup(
                     },
                 )
                 return None
-        enqueue(org.slug, task_id)
+        from runtime.infrastructure.async_work import joined_thread
+        await joined_thread(enqueue, org.slug, task_id)
 
         org.db.insert_audit_log(
             task_id=task_id,
