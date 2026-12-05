@@ -3659,8 +3659,31 @@ async def _file_send(request: Request, org: Any, body: Any, *, mode: str,
             raise UploadError(UploadCode.NOT_FOUND)
         destination = UploadDestination.model_validate_json(upload_row['destination_json'])
         compose = mode in ('compose', 'compose-as-agent')
-        recipients = (list(destination.recipients) if prior and prior['state'] == 'committed' else
-            _resolve_message_recipients(org, list(body.recipients), body.body_markdown)) if compose else []
+        recipients = []
+        if compose:
+            if prior and prior['state'] == 'failed' and prior['request_digest'] is None:
+                # A terminal pre-admission receipt compares routing IDs only.
+                # Frozen IDs need no live naming/workspace lookup, and changed
+                # authored mentions must never replace the saved failure.
+                for address in body.recipients:
+                    recipient = FOUNDER_LITERAL if address in ('founder', FOUNDER_LITERAL) else address.removeprefix('@')
+                    if recipient not in destination.recipients:
+                        # Current human names may still denote a frozen ID;
+                        # this is identity comparison, not fresh availability.
+                        try:
+                            subjects, _ = classify_message_addresses(org, [recipient])
+                        except NamingError:
+                            raise UploadError(UploadCode.CONFLICT) from None
+                        subject = subjects[0]
+                        recipient = (FOUNDER_LITERAL if subject.kind == 'founder' else subject.canonical_id) if subject else None
+                    if recipient not in destination.recipients:
+                        raise UploadError(UploadCode.CONFLICT)
+                    if recipient not in recipients:
+                        recipients.append(recipient)
+            elif prior and prior['state'] == 'committed':
+                recipients = list(destination.recipients)
+            else:
+                recipients = _resolve_message_recipients(org, list(body.recipients), body.body_markdown)
         if (compose and (destination.kind != 'compose' or tuple(sorted(recipients)) != tuple(sorted(destination.recipients)))) or (
                 not compose and (destination.kind != 'thread' or destination.thread_id != thread_id)):
             raise UploadError(UploadCode.CONFLICT)

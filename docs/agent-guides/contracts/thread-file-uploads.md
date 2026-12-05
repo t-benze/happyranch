@@ -1,8 +1,9 @@
 # Private thread upload custody
 
 Status: **P4 A1 foundations, A2 operation service, A3a restart recovery and A3b
-caller-transaction pin/unpin/bound, B1 daemon lifecycle and B2 HTTP ingress**.
-B3 connector and P5 send publication remain separate slices.
+caller-transaction pin/unpin/bound, B1 daemon lifecycle, B2 HTTP ingress and P5-A
+send publication**. B3 connector and P5-B legacy/guest writer conversion remain
+separate slices.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. B2 supplies daemon routes and generated wire types; B3
 owns connector admission. A2 remains the synchronous domain service. Existing 10 MiB writers retain their behavior. Large uploads
@@ -658,16 +659,17 @@ Startup order:
    lifespan runtime wiring (and after dynamic add/swap). Startup never awaits
    upload recovery/inventory; another org gets its own worker.
 4. With a proven original startup lock, run
-   `settle_sends_before_recovery(org: OrgState, proof: LockProof) -> None` off-loop.
-   **P5 hook 1:** replace this named no-op with send/move-intent settlement first.
-   **P5 hook 2:** `reference_check_for(org: OrgState) -> ReferenceCheck | None`
-   supplies both-table checks at construction; B1 returns `None`, retaining
-   conservative holds. P5 also owns installation of its tables.
-5. Recover in <=100-operation, one-second cooperative slices, then immediately
-   refresh enabled usage in <=256-entry slices until complete. Hash/disk/SQLite
-   work runs on workers; each pass holds org reader custody until native return.
-6. Expire once a minute, including between long recovery/refresh slices, then
-   refresh. Incomplete cursor progress continues; an unsafe/invalidated epoch
+   `settle_sends_before_recovery(org: OrgState, proof: LockProof) -> int` off-loop.
+   It settles send/move intents and returns the pending send count; continue
+   until zero before upload recovery. `reference_check_for(org: OrgState) -> ReferenceCheck | None`
+   supplies the installed P5 owner's both-table checks at construction. P5 also
+   owns installation of its tables.
+5. Recover in <=100-operation, one-second cooperative slices until pending is
+   zero, then run the expiry/refresh tick. Refresh enabled usage in <=256-entry
+   slices until complete. Hash/disk/SQLite work runs on workers; each pass holds
+   org reader custody until native return.
+6. Expire once a minute after recovery completes, including between long refresh
+   slices, then refresh. Incomplete cursor progress continues; an unsafe/invalidated epoch
    gets one restart per pass, then minute backoff. Repeated errors/no-progress
    recovery defer instead of spinning or losing the loop. These cooperative
    budgets cannot interrupt one blocked filesystem call.

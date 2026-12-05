@@ -480,9 +480,10 @@ async def http_checks(*, large: bool) -> None:
                 json={'body_markdown':'Legacy reference','attachments':[{'artifact_name':'legacy-clean.txt'}]})
             assert legacy.status_code==200 and set(legacy.json())=={'thread_id','seq','pending_replies'},legacy.text
             print('HTTP zero-file and legacy-only result compatibility PASS',flush=True)
+            (venue.org.root/'workspaces'/'other').mkdir(parents=True, exist_ok=True)
             for proof, mode in ((FOUNDER, 'compose'), (TASK, 'compose-as-agent')):
                 metadata = begin_body(1, proof)
-                metadata['destination'] = dict(kind='compose', draft_id=str(uuid4()), recipients=['@founder'])
+                metadata['destination'] = dict(kind='compose', draft_id=str(uuid4()), recipients=['other'])
                 compose_op = await begin(venue, 1, proof, body=metadata)
                 assert (await chunk(venue, compose_op, b'c', proof=proof)).status_code==200
                 checked = await action(venue, compose_op, 'checked', proof, byte_count=1, sha256=hashlib.sha256(b'c').hexdigest())
@@ -491,11 +492,46 @@ async def http_checks(*, large: bool) -> None:
                 finalized = await action(venue, compose_op, 'finalize', proof)
                 assert finalized.status_code==200,finalized.text
                 compose_send = str(uuid4())
-                compose_body = dict(subject='Synthetic private compose', recipients=['@founder'], body_markdown='Synthetic compose',
+                compose_body = dict(subject='Synthetic private compose', recipients=['other'], body_markdown='Synthetic compose',
                     file_commit=dict(version=1,send_id=compose_send,operation_ids=[compose_op]))
                 if proof is TASK:
                     compose_body.update(composer=TASK['agent_id'], task_id=TASK['task_id'], session_id=TASK['session_id'])
                 compose_url = '/api/v1/orgs/alpha/threads' + ('/compose-as-agent' if proof is TASK else '')
+                refused_send = str(uuid4())
+                refused_body = {**compose_body, 'body_markdown':'synthetic-compose-refusal',
+                    'file_commit':{**compose_body['file_commit'], 'send_id':refused_send}}
+                with patch.object(module, 'snapshot_for', lambda _: Snapshot(4,'available',(b'synthetic-compose-refusal',))):
+                    refused = await venue.client.post(compose_url, json=refused_body)
+                assert refused.status_code==409 and refused.json()['detail']['code']=='org_secret_content_refused',refused.text
+                actor = 'founder' if proof is FOUNDER else TASK['agent_id']
+                saved = venue.org.db._thread_message_operations.row(actor, refused_send)
+                assert saved['state']=='failed' and saved['request_digest'] is None
+                assert 'synthetic-compose-refusal' not in json.dumps(saved)
+                before_messages = venue.org.db._conn.execute('SELECT COUNT(*) FROM thread_messages').fetchone()[0]
+                recipient_workspace = venue.org.root/'workspaces'/'other'
+                recipient_workspace.rmdir()
+                # Receipt controls, not current recipient availability or authored
+                # mentions, decide a terminal pre-admission replay in both modes.
+                for text in ('synthetic-compose-refusal', 'Changed authored text @unknown_recipient'):
+                    replay_refusal = await venue.client.post(compose_url, json={**refused_body, 'body_markdown':text})
+                    assert (replay_refusal.status_code,replay_refusal.json())==(refused.status_code,refused.json()), (mode,replay_refusal.text)
+                for changed_controls in (
+                    {'recipients':['@founder']},
+                    {'recipients':['unknown_recipient']},
+                    {'file_commit':{**refused_body['file_commit'], 'operation_ids':[str(uuid4())]}},
+                    {'attachments':[{'artifact_name':'different-control.txt'}]},
+                ):
+                    conflict = await venue.client.post(compose_url, json={**refused_body, **changed_controls})
+                    assert conflict.status_code==409 and conflict.json()['detail']['code']=='operation_conflict',(mode,conflict.text)
+                current = venue.org.db._thread_message_operations.row(actor, refused_send)
+                assert current==saved
+                assert venue.org.thread_file_uploads._row(compose_op)['state']=='ready'
+                assert venue.org.thread_file_uploads._row(compose_op)['pinned_send_id'] is None
+                assert venue.org.db._conn.execute('SELECT COUNT(*) FROM thread_messages').fetchone()[0]==before_messages
+                fresh = await venue.client.post(compose_url, json=compose_body)
+                assert fresh.status_code==422 and fresh.json()['detail']['code']=='invalid_metadata',(mode,fresh.text)
+                recipient_workspace.mkdir()
+                print('HTTP',mode,'terminal refusal survives missing recipient; changed controls conflict; fresh send validates PASS',flush=True)
                 composed = await venue.client.post(compose_url, json=compose_body)
                 assert composed.status_code==200,composed.text
                 composed_replay = await venue.client.post(compose_url, json=compose_body)
