@@ -1180,13 +1180,17 @@ receipt; recovery never guesses ownership or discounts bytes. No automatic
 retry, delivery or legacy send replay is added. Ordinary unconfigured uploads
 still work, without a reservation row or materialization.
 
-Ended-seat cleanup journals configured private-row retirement before removal,
-then releases the exact completed usage only after durable absence. The existing
+Ended-seat cleanup selects accounting from each file's own completed legacy
+allocation, never an unrelated org allocation. It journals accounted private-row
+retirement before removal, then releases the exact completed usage only after
+durable absence. The existing
 `compose_private` custody record uses `p5_guest_cleanup` (not `p5_legacy`) so the
 ended-seat sweep owns its retries, including an absent file after failed sync.
 Posted references remain retained. Cleanup drops only post-commit inherited DB
 custody before taking capacity fence → DB lock; no fsync occurs in publication.
-The unconfigured cleanup interval is unchanged.
+Historical unaccounted rows retain ENOENT-tolerant cleanup, including rollback
+residue whose file is already gone; they cannot strand the seat's other files,
+rows or transit folder. A missing inode never identifies an allocation to release.
 
 Supported focused commands (long selections use durable jobs):
 

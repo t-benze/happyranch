@@ -456,11 +456,7 @@ class ThreadGuestsMixin:
             return
         configured = self._conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_file_usage_v1'").fetchone()
-        if configured and (self._conn.execute(
-                "SELECT 1 FROM thread_file_usage_v1 WHERE kind='reservation' AND usage_id LIKE 'legacy:%' "
-                "AND released=0 AND settlement='complete' LIMIT 1").fetchone() or self._conn.execute(
-                "SELECT 1 FROM shared_artifact_operations WHERE operation='compose_private' "
-                "AND json_extract(metadata_json,'$.p5_guest_cleanup')=1 LIMIT 1").fetchone()):
+        if configured:
             depth = 0
             while self._lock._is_owned():
                 self._lock.release()
@@ -502,7 +498,7 @@ class ThreadGuestsMixin:
                 logging.getLogger(__name__).warning("Guest file cleanup deferred for %s", row["guest_id"])
 
     def _cleanup_accounted_thread_guest_files(self, guest_id: str | None) -> None:
-        """Journal row retirement before unlink; release only durable absence."""
+        """Select custody per file; accounted releases require durable absence."""
         import os
         import stat
         from types import SimpleNamespace
@@ -530,12 +526,46 @@ class ThreadGuestsMixin:
                         "SELECT attachment_id FROM thread_scoped_attachments a WHERE thread_id=? AND uploaded_by=? AND NOT EXISTS "
                         "(SELECT 1 FROM thread_message_attachments m WHERE m.thread_id=a.thread_id AND m.thread_attachment_id=a.attachment_id)",
                         (seat['thread_id'], f"guest:{candidate}")).fetchall()
+                accounted, unaccounted = [], []
                 for upload in uploads:
                     tid, aid = seat['thread_id'], upload['attachment_id']
-                    with source_directory(root / 'threads', (tid, 'attachments', aid)) as directory:
-                        info = os.stat(aid, dir_fd=directory, follow_symlinks=False)
-                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    try:
+                        with source_directory(root / 'threads', (tid, 'attachments', aid)) as directory:
+                            info = os.stat(aid, dir_fd=directory, follow_symlinks=False)
+                    except FileNotFoundError:
+                        info = None
+                    if info is not None and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
                         raise ValueError('unsafe guest upload')
+                    with self._lock:
+                        usages = self._conn.execute(
+                            "SELECT usage_id FROM thread_file_usage_v1 WHERE kind='reservation' AND usage_id LIKE 'legacy:%' "
+                            "AND device=? AND inode=? AND released=0 AND settlement='complete'",
+                            (info.st_dev, info.st_ino)).fetchall() if info is not None else []
+                    if usages:
+                        accounted.append((tid, aid, info))
+                    else:
+                        unaccounted.append((tid, aid))
+                # Historical rollback can restore a row after its unlink
+                # succeeded. Keep the old ENOENT-tolerant batch transaction;
+                # absence supplies no identity for a ledger release.
+                if unaccounted:
+                    with self._lock:
+                        try:
+                            self._conn.execute('BEGIN IMMEDIATE')
+                            for tid, aid in unaccounted:
+                                if (not self._conn.execute(
+                                        'SELECT 1 FROM thread_message_attachments WHERE thread_id=? AND thread_attachment_id=? LIMIT 1',
+                                        (tid, aid)).fetchone() and self._conn.execute(
+                                        'SELECT 1 FROM thread_scoped_attachments WHERE thread_id=? AND attachment_id=? AND uploaded_by=?',
+                                        (tid, aid, f'guest:{candidate}')).fetchone()):
+                                    ThreadGuestFiles(root, seat['app_id'], candidate).delete_upload(tid, aid)
+                                    self._conn.execute('DELETE FROM thread_scoped_attachments WHERE thread_id=? AND attachment_id=?',
+                                        (tid, aid))
+                            self._conn.commit()
+                        except (OSError, ValueError):
+                            self._conn.rollback()
+                            raise
+                for tid, aid, info in accounted:
                     with owner.publication(service) as conn:
                         if conn.execute('SELECT 1 FROM thread_message_attachments WHERE thread_id=? AND thread_attachment_id=? LIMIT 1',
                                 (tid, aid)).fetchone():

@@ -127,6 +127,55 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0], 0)
         self.assertEqual((await self.upload()).status_code, 200)
 
+    async def test_historical_unaccounted_cleanup_after_unrelated_allocation(self) -> None:
+        from runtime.infrastructure.thread_file_capacity import ThreadFileCapacity
+        self.service.configuration = UploadConfiguration()
+        joined = await self.guest()
+        source = Path(joined['out_dir']) / 'historical.txt'
+        for _ in range(2):
+            source.write_bytes(b'abc')
+            result = await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name)
+            self.assertFalse(result['isError'], result)
+        self.assertEqual(self.usage(), [])
+        guest_rows = lambda: [row[0] for row in self.db.execute(
+            "SELECT attachment_id FROM thread_scoped_attachments WHERE uploaded_by='guest:G-1'")]
+        guest_ids = guest_rows()
+        paths = [self.org.root / 'threads' / 'THR-1' / 'attachments' / aid for aid in guest_ids]
+        self.assertEqual(len(paths), 2)
+        original_unlink, attempts = os.unlink, []
+        def unlink(name: object, *args: object, **kwargs: object) -> None:
+            if name in guest_ids and kwargs.get('dir_fd') is not None:
+                attempts.append(name)
+                if len(attempts) == 2:
+                    raise OSError('synthetic second unlink failure')
+            original_unlink(name, *args, **kwargs)
+        with patch.object(os, 'unlink', unlink):
+            self.db.revoke_thread_guest('THR-1', 'G-1')
+        self.assertIs(os.unlink, original_unlink)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(guest_rows(), guest_ids)
+        self.assertEqual(sum(path.exists() for path in paths), 1)
+        self.assertTrue(Path(joined['out_dir']).parent.exists())
+        self.service.configuration = configuration(enabled=False, limit=1024)
+        Fixture.refresh(self.service)
+        self.assertEqual((await self.upload()).status_code, 200)
+        unrelated_usage = self.usage()
+        self.assertEqual(len(unrelated_usage), 1)
+        self.assertEqual(unrelated_usage[0]['settlement'], 'complete')
+        self.assertFalse(unrelated_usage[0]['released'])
+        founder_id = self.db.execute(
+            "SELECT attachment_id FROM thread_scoped_attachments WHERE uploaded_by='founder'").fetchone()[0]
+        with patch.object(ThreadFileCapacity, 'fenced', side_effect=AssertionError('unaccounted cleanup entered capacity fence')):
+            for _ in range(2):
+                self.db.cleanup_ended_thread_guest_files('G-1')
+        self.assertEqual(guest_rows(), [], 'historical ENOENT must not strand remaining ended-seat storage')
+        self.assertFalse(any(path.exists() for path in paths))
+        self.assertFalse(Path(joined['out_dir']).parent.exists())
+        self.assertEqual(self.usage(), unrelated_usage)
+        self.assertEqual((self.org.root / 'threads' / 'THR-1' / 'attachments' / founder_id).read_bytes(), b'abc')
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM shared_artifact_operations WHERE json_extract(metadata_json,'$.p5_guest_cleanup')=1").fetchone()[0], 0)
+
     async def test_guest_cleanup_sync_failure_retries_and_preserves_posted(self) -> None:
         import stat
         from runtime.infrastructure.thread_file_capacity import ThreadFileCapacity
