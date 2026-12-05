@@ -1577,7 +1577,7 @@ async def get_thread_endpoint(
     responders_by_seq = org.db.list_invocations_for_thread_grouped_by_seq(thread_id)
     d = _thread_row_to_dict(t)
     d["participants"] = participants
-    d["guests"] = _guests_with_activity(org, request, thread_id)
+    d["guests"] = await asyncio.to_thread(_guests_with_activity, org, request, thread_id)
     # Pass responders unconditionally: the grouped query returns reply and
     # task_followup invocations keyed by their OWN triggering_seq (every
     # invocation carries its authoritative purpose on the wire — TASK-5553 —
