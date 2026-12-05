@@ -1,16 +1,16 @@
 ------------------------- MODULE UploadCustody -------------------------
 EXTENDS Naturals, FiniteSets
 
-CONSTANT Chunks, UnsafeWrite, UnsafeDelete, UnsafeRelease
+CONSTANT Chunks, UnsafeWrite, UnsafeDelete, UnsafeRelease, UnsafeUnpin
 VARIABLES phase, checked, verified, stored, file, intent, receipt,
           worker, pending, synced, pinned, referenced, uncertain,
           reserved, releases, attachments, authorized, fenced, crashes,
-          deletedUnsafe, releasedUnsafe, cleanupIntent
+          deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep
 
 vars == <<phase, checked, verified, stored, file, intent, receipt,
           worker, pending, synced, pinned, referenced, uncertain,
           reserved, releases, attachments, authorized, fenced, crashes,
-          deletedUnsafe, releasedUnsafe, cleanupIntent>>
+          deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 Terminal == {"failed", "cancelling", "cancelled", "expired"}
 
 Init == /\ phase = "new"
@@ -21,40 +21,41 @@ Init == /\ phase = "new"
         /\ reserved = FALSE /\ releases = 0 /\ attachments = 0
         /\ authorized = TRUE /\ fenced = TRUE /\ crashes = 0
         /\ deletedUnsafe = FALSE /\ releasedUnsafe = FALSE /\ cleanupIntent = FALSE
+        /\ returnStep = "ready"
 
 Begin == /\ fenced /\ authorized /\ phase = "new"
          /\ phase' = "checking" /\ reserved' = TRUE
          /\ UNCHANGED <<checked, verified, stored, file, intent, receipt,
                         worker, pending, synced, pinned, referenced, uncertain,
                         releases, attachments, authorized, fenced, crashes,
-                        deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                        deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Check == /\ fenced /\ authorized /\ phase = "checking" /\ checked < Chunks
          /\ checked' = checked + 1
          /\ UNCHANGED <<phase, verified, stored, file, intent, receipt,
                         worker, pending, synced, pinned, referenced, uncertain,
                         reserved, releases, attachments, authorized, fenced, crashes,
-                        deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                        deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 CleanCommit == /\ fenced /\ authorized /\ phase = "checking" /\ checked = Chunks
                /\ phase' = "storing" /\ intent' = TRUE
                /\ UNCHANGED <<checked, verified, stored, file, receipt, worker,
                               pending, synced, pinned, referenced, uncertain,
                               reserved, releases, attachments, authorized, fenced,
-                              crashes, deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                              crashes, deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Create == /\ fenced /\ authorized /\ phase = "storing" /\ intent /\ file = "absent"
           /\ file' = "unreceipted"
           /\ UNCHANGED <<phase, checked, verified, stored, intent, receipt, worker,
                          pending, synced, pinned, referenced, uncertain, reserved,
                          releases, attachments, authorized, fenced, crashes,
-                         deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                         deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Receipt == /\ fenced /\ phase = "storing" /\ file = "unreceipted"
            /\ file' = "owned" /\ receipt' = TRUE
            /\ UNCHANGED <<phase, checked, verified, stored, intent, worker, pending,
                           synced, pinned, referenced, uncertain, reserved, releases,
-                          attachments, authorized, fenced, crashes, deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                          attachments, authorized, fenced, crashes, deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Verify == /\ fenced /\ authorized /\ phase = "storing" /\ file = "owned"
           /\ ~worker /\ Cardinality(stored) < Chunks
@@ -62,7 +63,7 @@ Verify == /\ fenced /\ authorized /\ phase = "storing" /\ file = "owned"
           /\ verified' = verified \cup {Cardinality(stored) + 1} /\ worker' = TRUE
           /\ UNCHANGED <<phase, checked, stored, file, intent, receipt, synced,
                          pinned, referenced, uncertain, reserved, releases, attachments,
-                         authorized, fenced, crashes, deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                         authorized, fenced, crashes, deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Write == /\ fenced /\ worker /\ file = "owned"
          /\ phase \in {"storing", "cancelling", "expired"}
@@ -71,7 +72,7 @@ Write == /\ fenced /\ worker /\ file = "owned"
          /\ worker' = FALSE
          /\ UNCHANGED <<phase, checked, verified, file, intent, receipt, pending,
                         synced, pinned, referenced, uncertain, reserved, releases,
-                        attachments, authorized, fenced, crashes, deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                        attachments, authorized, fenced, crashes, deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Finalize == /\ fenced /\ authorized /\ phase = "storing" /\ ~worker
             /\ Cardinality(stored) = Chunks /\ file = "owned" /\ ~uncertain
@@ -79,41 +80,76 @@ Finalize == /\ fenced /\ authorized /\ phase = "storing" /\ ~worker
             /\ UNCHANGED <<checked, verified, stored, file, intent, receipt,
                            pending, synced, pinned, referenced, uncertain, reserved,
                            releases, attachments, authorized, fenced, crashes,
-                           deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                           deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Fsync == /\ fenced /\ worker /\ phase = "finalizing" /\ ~synced
          /\ synced' = TRUE
          /\ UNCHANGED <<phase, checked, verified, stored, file, intent, receipt,
                         worker, pending, pinned, referenced, uncertain, reserved,
                         releases, attachments, authorized, fenced, crashes,
-                        deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                        deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Rename == /\ fenced /\ worker /\ phase = "finalizing" /\ synced /\ file = "owned"
           /\ file' = "renamed"
           /\ UNCHANGED <<phase, checked, verified, stored, intent, receipt,
                          worker, pending, synced, pinned, referenced, uncertain,
                          reserved, releases, attachments, authorized, fenced, crashes,
-                         deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                         deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Ready == /\ fenced /\ authorized /\ phase = "finalizing"
          /\ file = "renamed" /\ synced /\ ~uncertain
          /\ phase' = "ready" /\ worker' = FALSE /\ attachments' = attachments + 1
          /\ UNCHANGED <<checked, verified, stored, file, intent, receipt, pending,
                         synced, pinned, referenced, uncertain, reserved, releases,
-                        authorized, fenced, crashes, deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                        authorized, fenced, crashes, deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
-Pin == /\ fenced /\ authorized /\ phase = "ready" /\ ~pinned
+Pin == /\ fenced /\ authorized /\ phase = "ready" /\ ~pinned /\ returnStep = "ready"
        /\ pinned' = TRUE
        /\ UNCHANGED <<phase, checked, verified, stored, file, intent, receipt,
                       worker, pending, synced, referenced, uncertain, reserved,
                       releases, attachments, authorized, fenced, crashes,
-                      deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                      deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
+
+(* P5 owns the move and compensation. ProveReturn abstracts no-follow stat,
+   same inode/length/mtime/uid/mode/single-link and whole SHA when ctime changed.
+   It runs outside writer custody; Unpin rechecks its frozen receipt in the CAS.
+   Neither an ended session nor a previous process prevents compensation. *)
+MoveForSend == /\ fenced /\ phase = "ready" /\ pinned /\ ~uncertain
+               /\ returnStep = "ready" /\ returnStep' = "moved"
+               /\ UNCHANGED <<phase, checked, verified, stored, file, intent, receipt,
+                              worker, pending, synced, pinned, referenced, uncertain,
+                              reserved, releases, attachments, authorized, fenced, crashes,
+                              deletedUnsafe, releasedUnsafe, cleanupIntent>>
+
+ReturnForUnpin == /\ fenced /\ phase = "ready" /\ pinned /\ ~uncertain
+                 /\ returnStep = "moved" /\ returnStep' = "returned"
+                 /\ UNCHANGED <<phase, checked, verified, stored, file, intent, receipt,
+                                worker, pending, synced, pinned, referenced, uncertain,
+                                reserved, releases, attachments, authorized, fenced, crashes,
+                                deletedUnsafe, releasedUnsafe, cleanupIntent>>
+
+ProveReturn == /\ fenced /\ phase = "ready" /\ pinned /\ ~uncertain /\ receipt
+               /\ returnStep = "returned" /\ returnStep' = "proven"
+               /\ UNCHANGED <<phase, checked, verified, stored, file, intent, receipt,
+                              worker, pending, synced, pinned, referenced, uncertain,
+                              reserved, releases, attachments, authorized, fenced, crashes,
+                              deletedUnsafe, releasedUnsafe, cleanupIntent>>
+
+Unpin == /\ fenced /\ phase = "ready" /\ pinned /\ ~uncertain /\ ~referenced
+         /\ (returnStep \in {"ready", "proven"} \/ UnsafeUnpin)
+         /\ pinned' = FALSE
+         /\ returnStep' = IF returnStep = "proven" THEN "ready" ELSE returnStep
+         /\ UNCHANGED <<phase, checked, verified, stored, file, intent, receipt,
+                        worker, pending, synced, referenced, uncertain, reserved,
+                        releases, attachments, authorized, fenced, crashes,
+                        deletedUnsafe, releasedUnsafe, cleanupIntent>>
 
 Bind == /\ fenced /\ authorized /\ phase = "ready" /\ pinned /\ ~uncertain
+        /\ returnStep = "moved"
         /\ phase' = "bound" /\ referenced' = TRUE /\ pinned' = FALSE
         /\ UNCHANGED <<checked, verified, stored, file, intent, receipt, worker,
                        pending, synced, uncertain, reserved, releases, attachments,
-                       authorized, fenced, crashes, deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                       authorized, fenced, crashes, deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Cancel == /\ fenced /\ authorized /\ ~pinned
           /\ phase \in {"checking", "storing", "finalizing", "ready"}
@@ -122,7 +158,7 @@ Cancel == /\ fenced /\ authorized /\ ~pinned
           /\ UNCHANGED <<checked, verified, stored, file, intent, receipt, worker,
                          pending, synced, pinned, referenced, uncertain, reserved,
                          releases, attachments, authorized, fenced, crashes,
-                         deletedUnsafe, releasedUnsafe>>
+                         deletedUnsafe, releasedUnsafe, returnStep>>
 
 Expire == /\ fenced /\ ~pinned
           /\ phase \in {"checking", "storing", "finalizing", "ready"}
@@ -131,21 +167,21 @@ Expire == /\ fenced /\ ~pinned
           /\ UNCHANGED <<checked, verified, stored, file, intent, receipt, worker,
                          pending, synced, pinned, referenced, uncertain, reserved,
                          releases, attachments, authorized, fenced, crashes,
-                         deletedUnsafe, releasedUnsafe>>
+                         deletedUnsafe, releasedUnsafe, returnStep>>
 
 Drain == /\ fenced /\ worker /\ phase \in (Terminal \cup {"held"})
          /\ worker' = FALSE
          /\ UNCHANGED <<phase, checked, verified, stored, file, intent, receipt,
                         pending, synced, pinned, referenced, uncertain, reserved,
                         releases, attachments, authorized, fenced, crashes,
-                        deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                        deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 LoseIdentity == /\ fenced /\ file \in {"owned", "renamed"} /\ ~uncertain
                 /\ uncertain' = TRUE /\ phase' = "held"
                 /\ UNCHANGED <<checked, verified, stored, file, intent, receipt,
                                worker, pending, synced, pinned, referenced, reserved,
                                releases, attachments, authorized, fenced, crashes,
-                               deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                               deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Delete == /\ fenced /\ ~worker /\ ~pinned
           /\ (UnsafeDelete \/ (phase \in Terminal /\ ~referenced /\ ~uncertain /\ receipt))
@@ -155,7 +191,7 @@ Delete == /\ fenced /\ ~worker /\ ~pinned
           /\ UNCHANGED <<phase, checked, verified, stored, intent, receipt,
                          worker, pending, synced, pinned, referenced, uncertain,
                          reserved, releases, attachments, authorized, fenced, crashes,
-                         releasedUnsafe, cleanupIntent>>
+                         releasedUnsafe, cleanupIntent, returnStep>>
 
 Release == /\ fenced /\ ~worker /\ ~pinned /\ ~referenced /\ reserved
            /\ phase \in Terminal
@@ -165,20 +201,20 @@ Release == /\ fenced /\ ~worker /\ ~pinned /\ ~referenced /\ reserved
            /\ phase' = IF phase = "cancelling" THEN "cancelled" ELSE phase
            /\ UNCHANGED <<checked, verified, stored, file, intent, receipt,
                           worker, pending, synced, pinned, referenced, uncertain,
-                          attachments, authorized, fenced, crashes, deletedUnsafe, cleanupIntent>>
+                          attachments, authorized, fenced, crashes, deletedUnsafe, cleanupIntent, returnStep>>
 
 Revoke == /\ authorized /\ authorized' = FALSE
           /\ UNCHANGED <<phase, checked, verified, stored, file, intent, receipt,
                          worker, pending, synced, pinned, referenced, uncertain,
                          reserved, releases, attachments, fenced, crashes,
-                         deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                         deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Crash == /\ fenced /\ crashes = 0 /\ phase # "new"
          /\ fenced' = FALSE /\ crashes' = 1
          /\ UNCHANGED <<phase, checked, verified, stored, file, intent, receipt,
                         worker, pending, synced, pinned, referenced, uncertain,
                         reserved, releases, attachments, authorized,
-                        deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                        deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Recover == /\ ~fenced
            /\ fenced' = TRUE /\ worker' = FALSE
@@ -197,7 +233,7 @@ Recover == /\ ~fenced
                  /\ attachments' = IF recoverReady THEN attachments + 1 ELSE attachments
            /\ UNCHANGED <<checked, verified, stored, file, intent, receipt,
                           pending, synced, pinned, referenced, uncertain, reserved,
-                          releases, authorized, crashes, deletedUnsafe, releasedUnsafe>>
+                          releases, authorized, crashes, deletedUnsafe, releasedUnsafe, returnStep>>
 
 (* A subsequent positive full predicate can resolve a held staging inode.
    A durable cleanup intent also permits held absence settlement after a
@@ -210,7 +246,7 @@ CleanupUncertain == /\ fenced /\ phase \in Terminal /\ cleanupIntent
                     /\ UNCHANGED <<checked, verified, stored, file, intent, receipt,
                                    worker, pending, synced, pinned, referenced, reserved,
                                    releases, attachments, authorized, fenced, crashes,
-                                   deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                                   deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 ReconcileHeld == /\ fenced /\ phase = "held" /\ ~worker
                  /\ ~pinned /\ ~referenced
@@ -220,12 +256,13 @@ ReconcileHeld == /\ fenced /\ phase = "held" /\ ~worker
                  /\ UNCHANGED <<checked, verified, stored, file, intent, receipt,
                                 worker, pending, synced, pinned, referenced, reserved,
                                 releases, attachments, authorized, fenced, crashes,
-                                deletedUnsafe, releasedUnsafe, cleanupIntent>>
+                                deletedUnsafe, releasedUnsafe, cleanupIntent, returnStep>>
 
 Next == Begin \/ Check \/ CleanCommit \/ Create \/ Receipt \/ Verify \/ Write
         \/ Finalize \/ Fsync \/ Rename \/ Ready \/ Pin \/ Bind \/ Cancel \/ Expire
         \/ Drain \/ LoseIdentity \/ Delete \/ Release \/ Revoke \/ Crash \/ Recover
         \/ CleanupUncertain \/ ReconcileHeld
+        \/ MoveForSend \/ ReturnForUnpin \/ ProveReturn \/ Unpin
 
 Spec == Init /\ [][Next]_vars
 NoUncheckedByteStored == stored \subseteq verified
@@ -234,4 +271,6 @@ ReservationReleasedOnceAfterAbsence == releases <= 1 /\ ~releasedUnsafe
 AtMostOneAttachment == attachments <= 1
 BoundKeepsFile == referenced => file # "absent"
 NoFileBeforeCleanCheck == file # "absent" => checked = Chunks
+UnpinnedAtReady == phase = "ready" /\ ~pinned => returnStep = "ready"
+BoundAtDestination == phase = "bound" => returnStep = "moved"
 =============================================================================

@@ -1,7 +1,8 @@
 # Private thread upload custody
 
-Status: **P4 A1 foundations, A2 operation service and A3a restart recovery**.
-A3b pin/unpin/bound calls and PR B HTTP/startup/tick integration remain separate slices.
+Status: **P4 A1 foundations, A2 operation service, A3a restart recovery and A3b
+caller-transaction pin/unpin/bound**. PR B HTTP/startup/tick integration and P5
+send publication remain separate slices.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. HTTP routes, raw-body ingress, connector and API mirrors
 arrive in PR B. A2 is a synchronous domain service, with no HTTP endpoint. Existing 10 MiB writers retain their behavior. Large uploads
@@ -69,7 +70,7 @@ state live in the same usage table, without another quota owner or table.
 The A2 state vocabulary follows the required protocol: `checking → storing → finalizing → ready → bound`;
 `cancelling` drains owned work, `failed`/`cancelled`/`expired` are terminal,
 and `held` retains uncertain custody and accounting. A2 implements durable CAS transitions, 120-second byte inactivity and 24-hour
-custody; status never renews either. Pins and bound transitions arrive in A3b.
+custody; status never renews either. A3b supplies pins and bound transitions below.
 
 ## Custody and restart boundary
 
@@ -120,8 +121,8 @@ Arguments must be 1..100 operations and positive finite seconds <=10, otherwise
 work rotates to the back. Held/pinned rows are examined once per service
 instance, so they cannot starve the rest or spin forever. Changed evidence for a
 held row is reconsidered at the next service construction under fresh proof.
-A3b/P5 will settle their own pins before upload recovery through their separate
-calls; A3a never clears a send pin.
+P5 settles its sends through A3b before upload recovery. Recovery never clears
+a send pin; after_commit/tick can requeue an old unpinned row after P5 settlement.
 
 | Kill window / durable state | A3a result under proven custody |
 | --- | --- |
@@ -215,6 +216,137 @@ Standalone recovery checks:
 rename, then cold-recovers and independently censuses/hashes the bytes, usage and
 slots, reporting time and peak RSS. Run qualification as a durable job. Test-only
 wrappers stop at the real effects; no product kill hook or test-only export.
+
+## A3b: exact P5 transaction interface
+
+Import `PinnedFile`, `UnpinProof`, `BoundReceipt` and `ReferenceCheck` alongside
+`ThreadFileUploads`. All calls are synchronous, off the event loop. These are
+internal custody facts, never HTTP response objects or caller-selected paths.
+
+```python
+ReferenceCheck = Callable[[sqlite3.Connection, str, str | None], bool]
+service.pin_in(conn: sqlite3.Connection, operation_id: str, owner: UploadOwner,
+               destination: UploadDestination, send_id: str,
+               revalidate: Revalidate) -> PinnedFile
+service.prepare_unpin(operation_id: str, send_id: str) -> UnpinProof
+service.unpin_in(conn: sqlite3.Connection, operation_id: str, send_id: str,
+                 *, proof: UnpinProof | None = None) -> None
+service.bound_in(conn: sqlite3.Connection, operation_id: str, owner: UploadOwner,
+                 send_id: str, thread_id: str, message_seq: int) -> BoundReceipt
+service.after_commit(operation_ids: Iterable[str]) -> None
+```
+
+`PinnedFile` is frozen: `operation_id`, `attachment_id`, `display_name`,
+`content_type` (nullable MIME), `size_bytes`, `sha256`, `receipt` (device, inode,
+length, mtime_ns, ctime_ns), and `source` (generated absolute Ready `Path`).
+`BoundReceipt` is frozen: `operation_id`, `attachment_id`, `send_id`, `thread_id`,
+`message_seq`. `UnpinProof` is a frozen, process/service-specific return proof
+with operation/send/revision and the observed Ready receipt; do not serialize,
+persist, expose or construct it from untrusted input. After restart prepare it
+again using the new service. None contains credentials or file bytes.
+
+Every `_in` call requires, in order, `service.capacity.fenced()`, `db._lock`,
+then the caller's open SQLite writer transaction on `db._conn` (normally
+`BEGIN IMMEDIATE`). Missing fence, owned DB lock, transaction or exact connection
+refuses. They never acquire/wait for an operation lock, commit, roll back, hash,
+sync, change counters or mutate process memory. Caller rollback restores every
+row; **roll back the whole transaction on any file refusal**, including the
+first four pins/binds when file five fails. Hold the fence and DB lock until
+COMMIT/ROLLBACK, then release both before `after_commit` or preparation/scanning.
+The operation row revision CAS in this writer interval decides pin vs cancel
+and expiry. Finalize completes all identity changes before Ready COMMIT; its
+closing steps only retire descriptors and cannot invalidate a pin.
+
+Pin requires this process's local or adopted operation, exactly equal immutable
+owner, draft and destination, live revalidation, Ready without cancellation or
+cleanup/writer/binding facts, completed inode accounting, and a future custody
+deadline. A new pin verifies the exact no-follow Ready receipt, 0600, current
+uid and one link. Same send UUID replays the same stored facts (including after
+a move); another send conflicts without changes. P5 must still verify/scan the
+frozen source descriptor and whole SHA under its fresh current secret snapshot.
+A pin is not proof of fresh content or send authority. Pinned status stays Ready;
+cancel refuses without changing its row, expiry excludes pins before its LIMIT
+so they cannot starve other rows, and recovery leaves pins for P5 settlement.
+
+Unpin needs neither live session authority nor local/adopted process ownership.
+Only its holding send can unpin. Already unpinned Ready is an unchanged no-op;
+late old-send calls cannot remove a newer pin, and bound always refuses. A file
+that never moved can use `proof=None`: exact Ready stat is sufficient, no hash.
+After move-back, ctime changes. **Before opening a fence, DB lock or transaction**,
+call `prepare_unpin`; it opens only the generated Ready name, verifies the same
+device/inode/length/mtime, uid, 0600 and single link, and hashes the whole file
+in 64 KiB blocks if ctime differs. Changed bytes or any other mismatch refuses.
+`unpin_in(..., proof=proof)` rechecks revision/send and the complete prepared
+stat at Ready before refreshing the receipt and clearing the pin atomically.
+A changed/missing/unprovable file stays pinned and counted. Preparation never
+renames or updates a row, and its hash holds no writer custody.
+
+Bound requires this process's local/adopted Ready row and this send's pin;
+a thread destination must name the same thread. P5 first inserts the actual
+message, matching standard scoped attachment metadata and message reference in
+the **same** transaction. Bound requires all three to be present, then no-follow
+opens the destination `<org>/threads/<thread_id>/attachments/<attachment_id>`,
+verifies the recorded device/inode/length/mtime, uid, 0600 and single link,
+rechecks the destination directory/path, and proves the Ready slot has no file.
+P5 owns exclusive same-device moves, whole-hash identity and file/both-directory
+sync before this transaction. Bound records the new receipt, send/thread/seq and
+clears the pin once. Identical bound replay returns its stored receipt without
+local memory or new authority; different input conflicts. A pinned file may
+bind after its custody deadline because P5 rechecks authority itself. Bytes stay
+in the existing complete reservation exactly once; no new reservation or quota
+arithmetic occurs.
+
+P5 send order:
+
+1. Serialize the send ID and freeze its 1–5 operation IDs, owner/destination and
+   request. In one short fenced writer transaction pin all files; COMMIT.
+2. Outside all writer custody, select one fresh snapshot and scan frozen
+   metadata/text and every source descriptor; verify receipt/whole SHA.
+3. Revalidate send authority. Write P5's durable send/move intents and COMMIT.
+   Exclusively rename each source to its generated real-thread destination;
+   sync files and both source/destination directory chains outside DB custody.
+4. Revalidate current send gates. In one fenced caller transaction insert
+   thread/message, standard attachment rows/references, P5 send receipt and all
+   `bound_in` calls, plus existing proof/delivery effects; COMMIT everything.
+5. After releasing writer custody call `after_commit(ids)`. It reads stored
+   rows, returns bound live slots and retires checked-file memory through the
+   existing bounded terminal cache. It is idempotent. Missed callbacks are repaired by the minute `expire_due` tick.
+
+On confirmed failure before the message COMMIT, P5 first excludes a committed
+send receipt, compensates every moved inode back to Ready and syncs both chains.
+Prepare each moved-back file outside locks, then in a short fenced transaction
+call all `unpin_in` calls and settle/remove P5's outstanding references; COMMIT,
+then `after_commit`. Never compensate a committed/unknown message. Keep uncertain
+files pinned/counted and report held. A new send ID may retry only after P5's
+old send is confirmed terminal. No automatic send occurs here.
+
+At startup retain the existing proven daemon lifetime/org-access fences,
+construct the service, and let **P5 settle its sends and move intents first**:
+committed messages remain bound; positively uncommitted moves return/prove/unpin
+as above. Only then call `recover(proof)` until pending is zero. If recovery
+already observed an old pinned row, `after_commit` requeues its now-unpinned
+Ready row; a missed notification is also repaired by `expire_due`. Held rows
+are not repeatedly rescanned. P5 owns its two tables/installers, send-ID
+serialization, request digest/receipt, authority/secret checks, exclusive moves,
+durability, compensation and uncertain-send handling; A3b builds none of those.
+
+Supply `reference_check(conn, operation_id, attachment_id)` at construction. It
+runs inside each cleanup writer interval and must query **both** P5 tables for
+any send or move-intent reference to either identity. Return exactly `False`
+only for positive no-reference proof; `True`, `None`, integer zero, errors or
+other uncertainty hold deletion and bytes. If either P5 table exists without a
+checker, deletion holds. With no P5 tables and no checker, the earlier behavior
+remains. The checker cannot override mandatory standard-table, pin or stored
+send/thread/message reference checks. Missing standard queries also hold.
+
+Standalone binding checks and the test-only P5 stand-in:
+`uv run --frozen python scripts/test_thread_file_binding.py -v`.
+`--qualify` actually writes 1,000,000,000 bytes, pins, moves out/back, prepares and
+unpins, checks the whole disk SHA and unchanged usage, and reports preparation,
+inside-transaction/through-COMMIT times and peak traced memory/RSS. Use a durable
+job for qualification. Real SIGKILL/cold-process cases cover pin COMMIT, subset
+and all renames, message COMMIT before notification, move-back before unpin and
+unpin COMMIT before notification; P5 stand-in settlement precedes recovery.
 
 ## Capacity owner: exact A2 / P5 interface
 
@@ -453,9 +585,8 @@ There is no live-config reader, writer wiring or activation in A1/A2.
 A2 owns Begin-to-Ready/cancel/status/live slots/staging and live expiry; A3a adds
 explicit restart recovery and subprocess custody windows. A3b owns P5
 pin/unpin/bound calls. PR B owns HTTP/connector/API docs, startup and tick wiring.
-P5 uses the capacity signatures above when commissioned, and waits for A3b for
-pin/bound transitions. Existing readers
-and writers keep their current behavior. Independent review, scoped QA and
+P5 uses the capacity and A3b pin/unpin/bound signatures above when commissioned.
+Existing readers and writers keep their current behavior. Independent review, scoped QA and
 manager merge remain separate gates.
 
 The [bounded model](../../specs/formal/thread-files/README.md) explores required
@@ -482,7 +613,8 @@ process; a second concurrent instance refuses `operation_conflict`.
 ```python
 Revalidate = Callable[[], bool]
 ThreadFileUploads(runtime_root: Path, org_root: Path, db: Any,
-                  configuration: UploadConfiguration, *, clock: Callable[[], float] = time.time)
+                  configuration: UploadConfiguration, *, clock: Callable[[], float] = time.time,
+                  reference_check: ReferenceCheck | None = None)
 service.begin(operation_id: str, owner: UploadOwner, destination: UploadDestination,
               revalidate: Revalidate, *, display_name: str, content_type: str | None,
               size_bytes: int | None) -> dict[str, Any]  # exact Status
@@ -605,8 +737,9 @@ status then has capacity again. A2 removes its proven held empty UUID directory 
 the surviving parent; normal cancellation does not accumulate inventory entries.
 Unknown orphan directories are never deleted here.
 
-Tick `expire_due` each minute. It handles only operations owned by this service
-process, at most 100 due candidates and a 10-second cooperative own-work/hash
+Tick `expire_due` each minute. It first repairs missed post-COMMIT slot return
+and old-pin recovery requeue from stored rows. Expiry itself handles operations
+owned by this service process, at most 100 due candidates and a 10-second cooperative own-work/hash
 budget. An active worker is asked to drain; its live slot remains occupied until
 it returns. A tick whose cleanup hash budget expires leaves the operation
 `cancelling`, with its file, descriptor, hash position, reservation and live slot
@@ -633,9 +766,9 @@ custody deadline plus cancellation and live authority, without a client byte
 inactivity timeout. Ready retains the same original custody expiry. Historical
 nonterminal rows remain counted and mutation-refused (`operation_expired`); A3
 settles them only through the explicit `recover` call under the existing fences.
-A3a supplies explicit recovery as described above. A3b adds P5 pin/unpin/bound;
-standard-reference checking must be extended when P5's two tables are understood.
-Until then their presence conservatively holds deletion.
+A3 supplies explicit recovery and the P5 transaction interface described above.
+P5 supplies the reference checker for its two tables; their presence without that
+checker conservatively holds deletion.
 
 Additional A1 capacity methods (existing wrappers unchanged):
 
@@ -694,5 +827,7 @@ marked cleanup absence. `cleanupIntent` persists the terminal discriminator;
 `CleanupUncertain` represents a held receipt after removal/close uncertainty.
 The cold-process scripts check concrete directory fsync ordering and failure.
 Host/filesystem crash durability is neither modeled nor experimentally tested.
-Pin/Bind remain abstract future A3b/P5 actions. The finite model still abstracts
+Pin/Bind and the return/prove/Unpin sequence model the A3b/P5 boundary.
+The model README records this revision's eight invariants and four negative
+witnesses. The finite model still abstracts
 hash cursors, cooperative time, inode/tail proof details and process memory.

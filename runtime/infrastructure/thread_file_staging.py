@@ -130,6 +130,54 @@ class StagingFile:
         self.name, self.receipt = "ready", receipt
         self.verify()
 
+    def open_returned(self, receipt: tuple[int, ...]) -> None:
+        """Prepare a returned Ready inode; caller must hash a ctime change.
+
+        This is not cleanup or publication authority. The returned descriptor
+        still has every Ready predicate except the old ctime, and verify/digest
+        pin the new stat throughout the caller's out-of-transaction proof.
+        """
+        with self.directories() as dirs:
+            self.fd = os.open("ready", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                              dir_fd=dirs[-1])
+            for fd in dirs:
+                self.dirs.append(os.dup(fd))
+        self.name = "ready"
+        self.receipt = identity(os.fstat(self.fd))
+        if self.receipt[:4] != receipt[:4]:
+            raise UploadError(UploadCode.HELD)
+        self.verify()
+
+    def bound_stat(self, receipt: tuple[int, ...], thread_id: str,
+                   attachment_id: str) -> os.stat_result:
+        """Observe the renamed inode and absent Ready slot, without hashing."""
+        for component in (thread_id, attachment_id):
+            if (not isinstance(component, str) or not component or component in (".", "..")
+                    or any(c in component for c in ("/", "\\", "\0"))):
+                raise UploadError(UploadCode.INVALID_REQUEST)
+        with self.capacity._directory(thread_id + "/attachments") as directory:
+            parent = os.fstat(directory)
+            if parent.st_dev != self.capacity.device or parent.st_uid != os.getuid():
+                raise UploadError(UploadCode.HELD)
+            fd = os.open(attachment_id, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=directory)
+            try:
+                info = os.fstat(fd)
+                actual = identity(info)
+                # Rename changes ctime; size/mtime and the owned inode cannot.
+                if actual[:4] != receipt[:4] or not self.absent():
+                    raise UploadError(UploadCode.HELD)
+                if identity(os.stat(attachment_id, dir_fd=directory, follow_symlinks=False)) != actual:
+                    raise UploadError(UploadCode.HELD)
+                with self.capacity._directory(thread_id + "/attachments") as current:
+                    now = os.fstat(current)
+                    if ((now.st_dev, now.st_ino) != (parent.st_dev, parent.st_ino)
+                            or identity(os.stat(attachment_id, dir_fd=current, follow_symlinks=False)) != actual):
+                        raise UploadError(UploadCode.HELD)
+                return info
+            finally:
+                os.close(fd)
+
     def open_recovery(self, row: dict[str, Any], *, cleanup: bool) -> bool:
         """Reopen only the generated names; a name never supplies inode proof.
 
