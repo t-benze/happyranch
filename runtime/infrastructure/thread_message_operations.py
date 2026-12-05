@@ -594,6 +594,11 @@ class ThreadMessageOperations:
         service.after_commit(json.loads(row['operation_ids_json']))
         return True
 
+    def pending(self) -> int:
+        """Read-only startup/attach gate; never borrows recovery authority."""
+        with self.db._lock:
+            return self.db._conn.execute("SELECT COUNT(*) FROM thread_message_operations_v1 WHERE state IN ('checking','committing')").fetchone()[0]
+
     def settle(self, service: Any, proof: Any, *, max_seconds: float = 1.0) -> int:
         from runtime.daemon.lifetime_lock import LockProof
         if type(proof) is not LockProof or proof.proven is not True:
@@ -621,5 +626,4 @@ class ThreadMessageOperations:
                     self._discard_work((row['actor_id'], row['send_id']))
                 if time.monotonic() >= deadline:
                     break
-            with self.db._lock:
-                return self.db._conn.execute("SELECT COUNT(*) FROM thread_message_operations_v1 WHERE state IN ('checking','committing')").fetchone()[0]
+            return self.pending()

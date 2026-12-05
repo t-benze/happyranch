@@ -175,8 +175,14 @@ class ThreadFileLifecycle:
                         if self.stopping:
                             return
                     else:
-                        self.recovery_allowed = False
-                        return
+                        pending = await _native(self.org.db._thread_message_operations.pending)
+                        if pending:
+                            self.recovery_allowed = False
+                            logger.warning("Thread send recovery deferred until daemon restart; counted sends=%d", pending)
+                            return
+                        # A later attach may observe an empty send journal,
+                        # but cannot settle a previous owner's unfinished send.
+                        self.settled_sends = True
                 previous = None
                 stalls = 0
                 while self.recovery_allowed and not self.stopping:

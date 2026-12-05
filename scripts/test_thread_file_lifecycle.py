@@ -446,7 +446,10 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await self.venue.start()
                 org = await self.venue.idle()
                 self.assertEqual(inventory.call_count, 0)
-                self.assertIsNone(org.thread_file_uploads.reference_check)
+                self.assertIsNotNone(org.thread_file_uploads.reference_check)
+                self.assertIs(org.thread_file_uploads.reference_check.__self__, org.db._thread_message_operations)
+                with org.db._lock:
+                    self.assertFalse(org.thread_file_uploads.reference_check(org.db._conn, str(uuid4()), None))
                 await self.venue.stop()
         path.unlink()
         with patch.object(ThreadFileCapacity, "inventory", side_effect=AssertionError("missing config walks disk")) as inventory:
@@ -518,6 +521,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(new, alpha)
         self.assertIn("counted rows=1", " ".join(logs.output))
         self.assertIsNone(new._thread_file_startup_proof)
+        self.assertTrue(new._thread_file_lifecycle.settled_sends, "empty send journal must not block a later attach")
         self.assertFalse(new.thread_file_uploads._ops[a["operation_id"]].local)
         self.assertEqual(slots(new), (1, 0, 0))
         with self.assertRaises(UploadError) as refused:

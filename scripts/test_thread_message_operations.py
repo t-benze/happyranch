@@ -164,12 +164,14 @@ class SendChecks(unittest.TestCase):
             self.assertTrue(entered.wait(5))
             try:
                 self.assertEqual(self.s.owner.status(self.f.owner, SEND)['state'], 'checking')
+                self.assertEqual(self.s.owner.pending(), 1)
                 with self.assertRaises(UploadError) as conflict:
                     self.s.send(body='live different')
                 self.assertEqual(conflict.exception.code, UploadCode.CONFLICT)
             finally:
                 released.set()
             self.assertEqual(first.result(timeout=5)['message_seq'], 1)
+            self.assertEqual(self.s.owner.pending(), 0)
 
     def test_wrong_owner_same_send_id_cannot_unpin(self) -> None:
         with self.s.owner.publication(self.s.service) as conn:

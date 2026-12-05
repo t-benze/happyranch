@@ -1133,6 +1133,13 @@ scan, durable intents and atomic receipt publication. `reference_check_for` inst
 it during org initialization; startup settles send intents before upload recovery,
 expiry or usage refresh. No GET/status installs or publishes anything.
 
+A later org attach has no startup recovery proof. It may read an empty send
+journal and retain the existing upload lifecycle behavior; an unfinished
+checking/committing send instead defers the pass and new file sends until a
+proven startup can settle it. This read never settles a send or borrows the
+original startup proof. The reference checker remains installed with uploads off,
+without triggering inventory.
+
 P5-B's single joinable seam is `owner.publication(service,
 materializations=((usage_id, FileAllocation), ...))`: reserve before writing,
 retain the returned `LegacyWriterCustody`, and place message, private rows,
