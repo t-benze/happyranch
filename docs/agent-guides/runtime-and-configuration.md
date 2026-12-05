@@ -4553,6 +4553,21 @@ repairs native lifecycle state. No historical holder identity can be inferred
 from the #1992 stack alone. Periodic reaper DB operations run off the event loop;
 this is not a claim that every route or scheduler is free of synchronous DB work.
 
+Issue #2033 bounds TaskQueue's cross-thread raw publication wait to five seconds.
+Insertion and timeout refusal use the existing queue admission mutex: either
+insertion completes with its real outcome, or timeout records a definite refusal
+and the queued callback cannot insert later. Native generation publishers still
+observe the original insertion result or exception. A submission exception keeps
+its uncertain receipt/reservation; it is not reclassified as a definite refusal.
+`admit_retry_feedback` retains Database._lock and BEGIN IMMEDIATE through the
+synchronous insertion/refusal. A timeout leaves its previously committed PENDING
+feedback intact for startup rediscovery; it grants no new claim or late enqueue.
+Existing native failure/close ownership remains in force on publication errors.
+The breaker held-uncommitted check locks inside an awaited worker; its guest
+expiry write uses joined native work so cancellation does not abandon a DB writer.
+The broader route/scheduler offloading audit remains open in the draft fix.
+See [the finite model](../specs/formal/queue-publication/README.md).
+
 
 ### Nightly root sockets and worktree activity (THR307 seq445)
 
