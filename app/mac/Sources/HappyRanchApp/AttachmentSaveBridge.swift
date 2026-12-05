@@ -89,6 +89,9 @@ private final class AttachmentSaveDisk: @unchecked Sendable {
             try file!.probe(); try state.check()
         }
     }
+    func discardSnapshot() async throws {
+        try await queue.run { [self] in destination = nil }
+    }
     func write(_ data: Data, state: AttachmentSaveState) async throws -> Int {
         try await queue.run { [self] in
             try file!.write(data, check: state.check, didWrite: { count += $0 })
@@ -98,8 +101,9 @@ private final class AttachmentSaveDisk: @unchecked Sendable {
     }
     func publish(identity: AttachmentSlice, state: AttachmentSaveState) async throws {
         try await queue.run { [self] in
+            let downloadedTag = "\"sha256-" + hash.finalize().map { String(format: "%02x", $0) }.joined() + "\""
             guard count == identity.total,
-                  identity.etag == "\"sha256-" + hash.finalize().map { String(format: "%02x", $0) }.joined() + "\"" else {
+                  identity.etag == downloadedTag else {
                 throw AttachmentFailure.sourceChanged
             }
             var diskHash = SHA256()
@@ -175,7 +179,7 @@ final class AttachmentSaveBridge {
                         }
                         let accepted = try await question.wait(); state.removeDecision(questionID)
                         try state.check()
-                        if !accepted { continue }
+                        if !accepted { try await disk.discardSnapshot(); continue }
                     }
                     break
                 }

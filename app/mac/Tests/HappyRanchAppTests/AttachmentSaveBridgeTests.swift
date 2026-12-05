@@ -13,6 +13,7 @@ private final class AttachmentFakePanel: AttachmentSaveUI {
     var hold = false
     var holdQuestion = false
     var questionCount = 0
+    var afterQuestion: (() -> Void)?
     var chooseReply: (@Sendable (URL?) -> Void)?
     func choose(name: String, chinese: Bool, reply: @escaping @Sendable (URL?) -> Void) {
         chooseCount += 1; chooseReply = reply
@@ -20,7 +21,7 @@ private final class AttachmentFakePanel: AttachmentSaveUI {
     }
     func replace(name: String, chinese: Bool, reply: @escaping @Sendable (Bool) -> Void) {
         questionCount += 1
-        if !holdQuestion { reply(consent) }
+        if !holdQuestion { let accepted = consent; afterQuestion?(); reply(accepted) }
     }
     func dismiss() { chooseReply = nil }
 }
@@ -209,5 +210,28 @@ final class AttachmentSaveBridgeTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: destination), Data("original".utf8))
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["existing"])
         }
+    }
+
+    @MainActor
+    func testDecliningReplacementSelectsFreshDestinationWithoutOverwritingOriginal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let existing = root.appendingPathComponent("existing"), other = root.appendingPathComponent("other")
+        try Data("original".utf8).write(to: existing)
+        let bridge = AttachmentSaveBridge(), panel = AttachmentFakePanel(), done = AttachmentDecision<String>()
+        panel.destination = existing; panel.consent = false
+        panel.afterQuestion = { panel.destination = other }
+        defer { panel.afterQuestion = nil }
+        bridge.makeUI = { _ in panel }
+        let source = AttachmentGeneratedTransport(total: 0)
+        try bridge.start(request(size: 0), transport: source, window: nil, chinese: false, current: { true }, progress: { _ in }, reply: { value, _ in done.settle(.success(value as? String ?? "")) })
+        let result = try await done.wait()
+        let object = try JSONSerialization.jsonObject(with: Data(result.utf8)) as! [String: Any]
+        XCTAssertEqual(object["result"] as? String, "saved")
+        XCTAssertEqual(panel.chooseCount, 2); XCTAssertEqual(panel.questionCount, 1)
+        XCTAssertEqual(source.count, 1)
+        XCTAssertEqual(try Data(contentsOf: existing), Data("original".utf8))
+        XCTAssertEqual(try Data(contentsOf: other), Data())
     }
 }
