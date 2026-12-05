@@ -1,7 +1,7 @@
-"""Synchronous, process-local upload operation owner (P4 A2).
+"""Synchronous upload operation and previous-process recovery owner (P4 A2/A3a).
 
 PR B authenticates owners and runs EVERY call, including body admission/status,
-on worker threads. A3 owns restart reconciliation and caller-transaction bind.
+on worker threads. A3b owns caller-transaction pin/unpin/bind.
 No HTTP, live settings, credential parsing or standard attachment publication.
 """
 from __future__ import annotations
@@ -12,11 +12,12 @@ import hashlib
 import json
 import os
 import sqlite3
+import struct
 import sys
 import threading
 import time
 import weakref
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -153,6 +154,10 @@ class _Operation:
     body_received_at: float | None = None
     body: BodyAdmission | None = None
     ready_committed: bool = False
+    recovery_cleanup: bool = False
+    cleanup_chunk_hash: Any = field(default_factory=hashlib.sha256)
+    cleanup_chunk_bytes: int = 0
+    cleanup_chunk_index: int = 0
 
 
 @dataclass(repr=False)
@@ -170,6 +175,16 @@ class BodyAdmission:
     active: bool = True
     consumed: bool = False
     guard: Any = field(default_factory=threading.RLock, repr=False)
+
+
+@dataclass(frozen=True)
+class RecoveryResult:
+    proven: bool
+    reason: str
+    settled: int
+    held: int
+    pending: int
+    pinned: int
 
 
 class ThreadFileUploads:
@@ -192,12 +207,219 @@ class ThreadFileUploads:
                                      "WHERE state NOT IN ('failed','cancelled','expired','bound')")
             columns = [d[0] for d in cursor.description]
             rows = [dict(zip(columns, row)) for row in cursor]
+        self._recovery = deque(row["operation_id"] for row in rows)
+        self._recovery_lock = threading.Lock()
+        self._recovery_counts = dict(settled=0, held=0, pinned=0)
         for row in rows:
             owner = self._owner(row)
             self._ops[row["operation_id"]] = _Operation(row["operation_id"], owner, local=False)
             if row["state"] not in _TERMINAL:
                 with _SLOTS.lock:
                     _SLOTS.live[self._key(row["operation_id"])] = owner.actor_id
+
+    def recover(self, proof: Any, *, max_operations: int = 100,
+                max_seconds: float = 10.0) -> RecoveryResult:
+        """One bounded previous-process pass. Never inventories or admits bytes.
+
+        Counts are cumulative for this constructor's snapshot. Held and pinned
+        entries are examined once per instance, so neither can starve the queue.
+        A paused hash rotates behind other rows and resumes with held custody.
+        """
+        from runtime.daemon.lifetime_lock import LockProof
+        if (type(max_operations) is not int or not 1 <= max_operations <= 100
+                or type(max_seconds) not in (int, float) or not 0 < max_seconds <= 10):
+            raise UploadError(UploadCode.INVALID_REQUEST)
+
+        def result(proven: bool, reason: str) -> RecoveryResult:
+            return RecoveryResult(proven, reason, pending=len(self._recovery), **self._recovery_counts)
+
+        if type(proof) is not LockProof or proof.proven is not True:
+            return result(False, "lock_not_proven")
+        # The owning startup adapter retains these fences throughout this call.
+        # Synthetic/offline DBs need not have an attached runtime org fence.
+        fence = getattr(self.db, "_org_access_fence", None)
+        if fence is not None:
+            try:
+                fence.assert_held()
+            except Exception:
+                return result(False, "org_fence_not_held")
+        if not self._recovery_lock.acquire(blocking=False):
+            return result(True, "recovery_busy")
+        stop = time.monotonic() + max_seconds
+        try:
+            for _ in range(min(max_operations, len(self._recovery))):
+                if time.monotonic() >= stop:
+                    break
+                # Keep the selected row pending until its disposition is
+                # known. Concurrent callers and unexpected errors must not
+                # mistake an in-flight hash for an empty recovery queue.
+                operation_id = self._recovery[0]
+                op = self._ops.get(operation_id)
+                if op is None or op.local:
+                    self._recovery.popleft()
+                    self._recovery_counts["settled"] += 1
+                    continue
+                if not op.lock.acquire(blocking=False):
+                    self._recovery.rotate(-1)
+                    continue
+                try:
+                    if fence is not None:
+                        try:
+                            fence.assert_held()
+                        except Exception:
+                            return result(False, "org_fence_not_held")
+                    outcome = self._recover_one(op, stop)
+                except (OSError, sqlite3.Error, UploadError):
+                    self._hold(op)
+                    try:
+                        outcome = "held" if self._row(operation_id)["state"] == "held" else "pending"
+                    except (OSError, sqlite3.Error, UploadError):
+                        outcome = "pending"
+                finally:
+                    op.lock.release()
+                if outcome == "pending":
+                    self._recovery.rotate(-1)
+                else:
+                    self._recovery.popleft()
+                    self._recovery_counts[outcome] += 1
+            return result(True, "recovered")
+        finally:
+            self._recovery_lock.release()
+
+    @staticmethod
+    def _cleanup_outcome(row: dict[str, Any]) -> str:
+        marker = row["writer_id"]
+        if marker in ("cleanup:failed", "cleanup:expired", "cleanup:cancelled"):
+            return marker.split(":", 1)[1]
+        if row["state"] == "held":
+            raise UploadError(UploadCode.HELD)
+        if row["error_code"] is None:
+            return "cancelled"
+        if row["error_code"] != str(UploadCode.EXPIRED):
+            return "failed"
+        # Pre-A3 operation_expired could mean failed or expired. Do not invent
+        # an outcome for an old ambiguous cancellation COMMIT.
+        raise UploadError(UploadCode.HELD)
+
+    def _recover_one(self, op: _Operation, deadline: float) -> str:
+        row = self._row(op.operation_id)  # operation lock is already held
+        if row["state"] in _TERMINAL:
+            return "settled"
+        if row["pinned_send_id"] is not None:
+            return "pinned"
+        _uuid(op.operation_id)  # Persisted names must still be generated UUID slots.
+        stage = op.staging
+        if stage is None:
+            # A detached descriptor invalidates every process-local hash cursor.
+            op.cleanup_hash = hashlib.sha256()
+            op.cleanup_bytes = op.cleanup_chunk_bytes = op.cleanup_chunk_index = 0
+            op.cleanup_chunk_hash = hashlib.sha256()
+            stage = StagingFile(self.capacity, op.operation_id)
+            op.staging = stage
+            exists = stage.open_recovery(row, cleanup=True)
+            cleanup_held = (row["state"] == "held" and row["cancel_requested"]
+                            and row["writer_id"] in ("cleanup:failed", "cleanup:expired", "cleanup:cancelled"))
+            if not exists and row["inode"] is not None and row["state"] != "cancelling" and not cleanup_held:
+                raise UploadError(UploadCode.HELD)
+        if (row["state"] in ("ready", "finalizing") and stage.fd is not None
+                and stage.name == "ready" and not row["cancel_requested"]):
+            # Ready cannot use the interrupted-write cleanup exception.
+            if stage.receipt is None or stage.receipt[2] != row["size_bytes"]:
+                raise UploadError(UploadCode.HELD)
+            if not self._recovery_digest(op, row, deadline, cleanup=False):
+                return "pending"
+            stage.sync()
+            info = stage.verify()
+            with self._transaction() as conn:
+                current = self._read(conn, op.operation_id)
+                if current != row:
+                    raise UploadError(UploadCode.HELD)
+                if current["state"] != "ready":
+                    # Existing reservation arithmetic, no capacity/config gate.
+                    self.capacity.materialize(conn, op.operation_id, FileAllocation.from_stat(info), complete=True)
+                    self._update(conn, op, {**self._stat_values(info), "state": "ready",
+                                            "writer_id": None, "cleanup_state": "none", "error_code": None})
+            op.written_hash, op.written_bytes = op.cleanup_hash.copy(), op.cleanup_bytes
+            op.ready_committed = True
+            self._close_ready(op)
+            # Keep the original receipt/deadline; an already-expired Ready uses
+            # the same cleanup as ordinary custody expiry before adoption ends.
+            if self.clock() < row["expires_at"]:
+                op.local = True
+                return "settled"
+            op.terminal_target = "expired"
+            row = self._row(op.operation_id)
+        elif row["state"] == "ready":
+            # Ready at part or missing is unexpected, never an absence release.
+            raise UploadError(UploadCode.HELD)
+        elif row["state"] == "cancelling":
+            op.terminal_target = self._cleanup_outcome(row)
+        elif row["state"] == "held" and row["cancel_requested"]:
+            op.terminal_target = self._cleanup_outcome(row)
+        else:
+            op.terminal_target = "failed"
+        if row["state"] != "cancelling":
+            with self._transaction() as conn:
+                current = self._read(conn, op.operation_id)
+                if current["state"] in _TERMINAL or current["pinned_send_id"] is not None:
+                    raise UploadError(UploadCode.HELD)
+                self._update(conn, op, {"state": "cancelling", "cancel_requested": 1,
+                    "cleanup_state": "pending", "writer_id": "cleanup:" + op.terminal_target,
+                    "error_code": str(UploadCode.EXPIRED) if op.terminal_target in ("failed", "expired")
+                    and not current["cancel_requested"] else current["error_code"]})
+        op.recovery_cleanup = True
+        op.cancel.set()
+        self._cleanup(op, deadline=deadline)
+        state = self._row(op.operation_id)["state"]
+        return "settled" if state in _TERMINAL else "held" if state == "held" else "pending"
+
+    def _recovery_digest(self, op: _Operation, row: dict[str, Any], deadline: float | None,
+                         *, cleanup: bool) -> bool:
+        stage = op.staging
+        if stage is None or stage.fd is None:
+            raise UploadError(UploadCode.HELD)
+        stage.verify()
+        advanced = False
+        while True:
+            if advanced and deadline is not None and time.monotonic() >= deadline:
+                return False
+            block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
+            if not block:
+                break
+            if cleanup and op.cleanup_bytes < row["store_bytes"]:
+                # Read boundaries are smaller than protocol chunks. Hash each
+                # fully receipted chunk independently against its clean manifest.
+                start = 0
+                while start < len(block) and op.cleanup_bytes + start < row["store_bytes"]:
+                    offset = op.cleanup_chunk_index * 36
+                    length = struct.unpack_from(">I", row["manifest"], offset)[0]
+                    take = min(len(block) - start, length - op.cleanup_chunk_bytes,
+                               row["store_bytes"] - op.cleanup_bytes - start)
+                    if take <= 0:
+                        raise UploadError(UploadCode.HELD)
+                    op.cleanup_chunk_hash.update(block[start:start + take])
+                    op.cleanup_chunk_bytes += take
+                    start += take
+                    if op.cleanup_chunk_bytes == length:
+                        if op.cleanup_chunk_hash.digest() != row["manifest"][offset + 4:offset + 36]:
+                            raise UploadError(UploadCode.HELD)
+                        op.cleanup_chunk_hash = hashlib.sha256()
+                        op.cleanup_chunk_bytes = 0
+                        op.cleanup_chunk_index += 1
+            op.cleanup_hash.update(block)
+            op.cleanup_bytes += len(block)
+            advanced = True
+        stage.verify()
+        if op.cleanup_bytes != stage.receipt[2]:
+            raise UploadError(UploadCode.HELD)
+        if cleanup:
+            if (op.cleanup_bytes < row["store_bytes"] or op.cleanup_chunk_bytes
+                    or op.cleanup_bytes > min(row["size_bytes"], row["store_bytes"] + CHUNK_BYTES)):
+                raise UploadError(UploadCode.HELD)
+        if not cleanup or op.cleanup_bytes == row["size_bytes"] == row["store_bytes"]:
+            if op.cleanup_bytes != row["size_bytes"] or op.cleanup_hash.hexdigest() != row["sha256"]:
+                raise UploadError(UploadCode.HELD)
+        return True
 
     def _key(self, operation_id: str) -> tuple[str, str]:
         return self.org_key, operation_id
@@ -735,7 +957,7 @@ class ThreadFileUploads:
                 op.terminal_target = "failed"
                 op.cancel.set()
                 self._update(conn, op, {"state": "cancelling", "cancel_requested": 1,
-                                        "cleanup_state": "pending", "error_code": code})
+                                        "cleanup_state": "pending", "error_code": code, "writer_id": "cleanup:failed"})
         except (OSError, sqlite3.Error, UploadError):
             # Durable reservation/create intent still count uncertainty. Cleanup
             # below cannot release without a successful final writer transaction.
@@ -763,7 +985,8 @@ class ThreadFileUploads:
                     raise UploadError(UploadCode.NOT_READY)
                 cancel_effect = True
                 self._update(conn, op, {"state": "cancelling", "cancel_requested": 1,
-                                        "cleanup_state": "pending"})
+                                        "cleanup_state": "pending", "writer_id": row["writer_id"]
+                                        if row["state"] == "cancelling" else "cleanup:cancelled"})
                 op.cancel.set()
             if op.lock.acquire(blocking=False):
                 try:
@@ -821,8 +1044,11 @@ class ThreadFileUploads:
                 if not absent_begin:
                     terminal = self._read(conn, op.operation_id)["state"] in _TERMINAL
                 if not absent_begin and not terminal:
+                    current = self._read(conn, op.operation_id)
+                    outcome = current["writer_id"] if str(current["writer_id"]).startswith("cleanup:") else None
                     self._update(conn, op, {"state": "held", "cleanup_state": "held",
-                                            "writer_id": None, "error_code": str(UploadCode.HELD)})
+                                            "writer_id": outcome, "error_code": current["error_code"]
+                                            if outcome or current["cancel_requested"] else str(UploadCode.HELD)})
                     self.capacity.release_in(conn, op.operation_id, proof=None)
             op.retirement_pending = False
             op.begin_uncertain = False
@@ -891,25 +1117,29 @@ class ThreadFileUploads:
                 if row["inode"] is None:
                     raise UploadError(UploadCode.HELD)
                 stage.verify()
-                advanced = False
-                while True:
-                    # Retain hash progress and custody across ticks. Permit one
-                    # read even if preceding bookkeeping consumed this budget,
-                    # so a disk read slower than a tick still makes progress.
-                    if advanced and deadline is not None and time.monotonic() >= deadline:
+                if op.recovery_cleanup:
+                    if not self._recovery_digest(op, row, deadline, cleanup=True):
                         return
-                    block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
-                    if not block:
-                        break
-                    op.cleanup_hash.update(block)
-                    op.cleanup_bytes += len(block)
-                    advanced = True
-                stage.verify()
-                size, digest = op.cleanup_bytes, op.cleanup_hash.hexdigest()
-                expected = row["sha256"] if row["state"] == "ready" else op.written_hash.hexdigest()
-                expected_size = row["size_bytes"] if row["state"] == "ready" else op.written_bytes
-                if size != expected_size or digest != expected:
-                    raise UploadError(UploadCode.HELD)
+                else:
+                    advanced = False
+                    while True:
+                        # Retain hash progress and custody across ticks. Permit one
+                        # read even if preceding bookkeeping consumed this budget,
+                        # so a disk read slower than a tick still makes progress.
+                        if advanced and deadline is not None and time.monotonic() >= deadline:
+                            return
+                        block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
+                        if not block:
+                            break
+                        op.cleanup_hash.update(block)
+                        op.cleanup_bytes += len(block)
+                        advanced = True
+                    stage.verify()
+                    size, digest = op.cleanup_bytes, op.cleanup_hash.hexdigest()
+                    expected = row["sha256"] if row["state"] == "ready" else op.written_hash.hexdigest()
+                    expected_size = row["size_bytes"] if row["state"] == "ready" else op.written_bytes
+                    if size != expected_size or digest != expected:
+                        raise UploadError(UploadCode.HELD)
                 with self._transaction() as conn:
                     current = self._read(conn, op.operation_id)
                     if not self._unreferenced(conn, current):
@@ -918,6 +1148,10 @@ class ThreadFileUploads:
                     stage.unlink()
                     stage.remove_empty_directory()
                 stage.sync_absence()
+            elif op.recovery_cleanup:
+                if not stage.absent():
+                    raise UploadError(UploadCode.HELD)
+                stage.remove_absent_directory()
             # Retire BEFORE absence/release, in this actual worker. Detach
             # first so error handling cannot close the same numbers again.
             op.staging = None
@@ -999,7 +1233,8 @@ class ThreadFileUploads:
                     if not op.cancel.is_set():
                         op.terminal_target = "expired"
                     self._update(conn, op, {"state": "cancelling", "cancel_requested": 1,
-                                            "cleanup_state": "pending", "error_code": str(UploadCode.EXPIRED)})
+                                            "cleanup_state": "pending", "error_code": str(UploadCode.EXPIRED),
+                                            "writer_id": "cleanup:" + op.terminal_target})
                 op.cancel.set()
             if op.lock.acquire(blocking=False):
                 try:
