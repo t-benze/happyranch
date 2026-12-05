@@ -5808,6 +5808,18 @@ exports the synthetic database only to a new file under task TMPDIR using the
 SQLite backup API. No listener, provider or live home is used. Long selections
 use the jobs boundary; no full schema matrix or live workflow start is implied.
 
+An unselected full run (`bash scripts/test-workflow-schema-load.sh` with no
+arguments) self-provisions the fixture when `WORKFLOW_HISTORY_DAMAGE` is unset:
+`history_accounting` generates 100 finished runs and exports a fresh synthetic
+database inside the runner's private temporary directory under TMPDIR. It then
+sets `WORKFLOW_HISTORY_DAMAGE` for the later `history_damage` and `history_limits`
+cases. The temporary directory is cleaned up when the runner exits. The automatic
+provisioning temporarily overrides `WORKFLOW_HISTORY_STARTS` and
+`WORKFLOW_HISTORY_EXPORT` for that accounting case; its `CASE_SECONDS` output
+includes generation and export time. Explicit selectors (including `--s6b=all`)
+keep their existing fixture requirements, and a caller-supplied
+`WORKFLOW_HISTORY_DAMAGE` is used unchanged.
+
 To append the generated history to an existing read-only-backup copy, supply
 `WORKFLOW_HISTORY_ORG=happyranch` and `WORKFLOW_HISTORY_OVERLAY=/absolute/task/tmp/copy.db`.
 The overlay accepts only a resolved existing file below the current task TMPDIR,

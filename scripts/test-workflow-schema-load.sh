@@ -6324,7 +6324,16 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             damage_cases()
         elif case == 'history_accounting':
             from scripts.workflow_history_growth_cases import run_cases
-            run_cases(s3_fixture)
+            if not sys.argv[1:] and 'WORKFLOW_HISTORY_DAMAGE' not in os.environ:
+                # The later damage/limit cases need all hundred originals.
+                # Keep selector inputs and caller-supplied fixtures unchanged.
+                export = Path(_schema_home.name) / 'history-damage.db'
+                with patch.dict(os.environ, WORKFLOW_HISTORY_STARTS='100',
+                                WORKFLOW_HISTORY_EXPORT=str(export)):
+                    run_cases(s3_fixture)
+                os.environ['WORKFLOW_HISTORY_DAMAGE'] = str(export)
+            else:
+                run_cases(s3_fixture)
         elif case == 'terminal_layout':
             from scripts.workflow_terminal_source_cases import run_cases
             run_cases(s6fixture, s6land, s5page, s6ordinary, s6bfenced, s6bdamage)
