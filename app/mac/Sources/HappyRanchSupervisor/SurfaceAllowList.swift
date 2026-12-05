@@ -287,9 +287,15 @@ public struct SurfaceAllowList: Sendable {
     /// - Parameters:
     ///   - method: The HTTP method (e.g. "GET", "POST").
     ///   - path: The normalized (unprefixed) path without api/orgs prefixes.
-    ///   - rawPath: The original raw path from the request.
+    ///   - rawPath: The original request target; only origin-form without a literal fragment is allowed.
     /// - Returns: `true` if the request is allowed, `false` if it is denied.
     public func isAllowed(method: String, path: String, rawPath: String) -> Bool {
+        // Legitimate clients send origin-form targets. Reject alternate forms
+        // and literal fragments before credential injection: the daemon parser
+        // can discard their authority/fragment and route them to a denied path.
+        guard rawPath.hasPrefix("/"), !rawPath.hasPrefix("//"), !rawPath.contains("#") else {
+            return false
+        }
         // Compare CLI-only secret, workflow and guest families with one-pass
         // denial normalization. Wildcards match one ID only; no extra allows.
         for candidate in [rawPath, path].map(Self.stageDenialCandidate) {

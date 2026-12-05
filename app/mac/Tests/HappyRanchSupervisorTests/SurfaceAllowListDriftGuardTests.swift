@@ -118,7 +118,7 @@ struct SurfaceAllowListDriftGuardTests {
         }
     }
 
-    @Test("CLI secret reads deny equivalent targets while org-secret routes remain allowed")
+    @Test("CLI secret reads deny equivalent and alternate-form targets while org-secret routes remain allowed")
     func cliSecretReadClassification() throws {
         let (included, excluded) = try Self.loadClassification()
         let policy = SurfaceAllowList.default
@@ -165,6 +165,34 @@ struct SurfaceAllowListDriftGuardTests {
                         }
                     }
                 }
+            }
+        }
+
+        // The daemon's HTTP parser drops authority and literal fragments.
+        // Deny the whole alternate-target class, in prefixed and normalized forms.
+        for (method, target) in denied {
+            for form in [target, DaemonPathNormalizer.stripApiPrefix(target)] {
+                for raw in [
+                    "http://localhost\(form)", "https://localhost\(form)",
+                    "http://localhost:28443\(form)", "https://localhost:28443\(form)",
+                    "http://fixture@localhost\(form)", "https://fixture@localhost\(form)",
+                    "http://localhost\(form)?probe=1", "https://localhost\(form)?probe=1",
+                    "\(form)#probe", "\(form)?probe=1#probe", "\(form)#probe?query=1",
+                    "/\(form)",
+                ] {
+                    let path = DaemonPathNormalizer.stripApiPrefix(
+                        raw.hasSuffix("/") ? String(raw.dropLast()) : raw)
+                    #expect(!policy.isAllowed(method: method, path: path, rawPath: raw),
+                            "\(method) \(raw) should be DENIED")
+                }
+            }
+        }
+        // Admission is method-independent, including paths otherwise allowed.
+        for raw in ["", "*", "localhost:28443", "api/v1/health", "//localhost/api/v1/health",
+                    "/api/v1/health#probe", "/api/v1/health?probe=1#fragment"] {
+            for method in ["GET", "POST", "PUT", "DELETE"] {
+                #expect(!policy.isAllowed(method: method, path: DaemonPathNormalizer.stripApiPrefix(raw), rawPath: raw),
+                        "\(method) \(raw) should be DENIED")
             }
         }
     }
