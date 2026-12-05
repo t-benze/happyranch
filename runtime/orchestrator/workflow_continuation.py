@@ -11,6 +11,8 @@ from contextlib import ExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from runtime.infrastructure.async_work import joined_thread
+
 from runtime.workflows.sequential_history import _bytes, _require
 
 
@@ -188,17 +190,19 @@ class WorkflowContinuation:
                 start_token = _start_capture.set(starts)
                 try:
                     yield
-                    with self.db._lock:
-                        for result_id, handoff in cancellations.items():
-                            committed = self.db._conn.execute('SELECT 1 FROM workflow_seq_consumption_receipts WHERE result_id=?', (result_id,)).fetchone()
-                            if committed is not None:
-                                handoff['owners'].committed = True
-                                self._cancel_publications[result_id] = handoff
-                    # A result consumer can run after native COMMIT but before
-                    # this context resumes. Complete its pending Stop here too;
-                    # the shared locked pop lets only one publisher take it.
-                    for result_id in cancellations:
-                        self._publish_cancellation(result_id)
+                    def publish() -> None:
+                        with self.db._lock:
+                            for result_id, handoff in cancellations.items():
+                                committed = self.db._conn.execute('SELECT 1 FROM workflow_seq_consumption_receipts WHERE result_id=?', (result_id,)).fetchone()
+                                if committed is not None:
+                                    handoff['owners'].committed = True
+                                    self._cancel_publications[result_id] = handoff
+                        # A result consumer can run after native COMMIT but before
+                        # this context resumes. Complete its pending Stop here too;
+                        # the shared locked pop lets only one publisher take it.
+                        for result_id in cancellations:
+                            self._publish_cancellation(result_id)
+                    await joined_thread(publish)
                 finally:
                     _control_capture.reset(token)
                     _start_capture.reset(start_token)

@@ -359,6 +359,189 @@ class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
 class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
     """Private holders use events, never elapsed sleeps, to order contention."""
 
+    async def test_named_lock_operations_contend_off_loop_and_keep_results(self) -> None:
+        from runtime.daemon.routes import tasks, threads
+        from runtime.models import ThreadRecord
+        from runtime.orchestrator.run_step import _kill_jobs_for_terminating_task
+        from runtime.orchestrator.workflow_continuation import _control_capture, _start_capture
+        for phase in ('root', 'retry', 'guests', 'postcommit', 'kill'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    queue = TaskQueue()
+                    queue.bind_loop(asyncio.get_running_loop())
+                    task = TaskRecord(id='TASK-2033', brief='synthetic', assigned_agent='worker',
+                        team='retiring', status=TaskStatus.IN_PROGRESS, current_session_id='sess-synthetic')
+                    org.db.insert_task(task)
+                    if phase == 'guests':
+                        org.db.insert_thread(ThreadRecord(id='THR-2033', subject='Synthetic'))
+                        invited = await client.post('/api/v1/orgs/alpha/threads/THR-2033/guests',
+                            json={'app_id': 'codex_desktop'})
+                        self.assertEqual(invited.status_code, 200, invited.text)
+                    held, contender = threading.Event(), threading.Event()
+                    holders, failures = [], []
+                    acquire = org.db._lock.acquire
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('named lock operation never contended')
+                                queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            held.clear()
+                    def start_holder() -> None:
+                        if holders:
+                            return
+                        holder = threading.Thread(target=publish, name='named-lock-holder', daemon=True)
+                        holders.append(holder)
+                        holder.start()
+                        self.assertTrue(held.wait(3))
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() not in holders:
+                            contender.set()
+                        return acquire(*args, **kwargs)
+                    with patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        if phase in ('root', 'retry', 'guests'):
+                            module, name = (tasks, 'persist_root_task') if phase == 'root' else (
+                                (tasks, '_reconciliation_boundary') if phase == 'retry' else (threads, '_guests_with_activity'))
+                            original = getattr(module, name)
+                            def enter(*args: Any, **kwargs: Any) -> Any:
+                                start_holder()
+                                return original(*args, **kwargs)
+                            with patch.object(module, name, side_effect=enter):
+                                if phase == 'root':
+                                    response = await client.post('/api/v1/orgs/alpha/tasks',
+                                        json={'brief': 'Synthetic root', 'team': 'retiring', 'owner': 'manager'})
+                                    self.assertEqual(response.status_code, 200, response.text)
+                                    self.assertEqual(org.db.get_task(response.json()['task_id']).brief, 'Synthetic root')
+                                elif phase == 'retry':
+                                    response = await client.get('/api/v1/orgs/alpha/tasks/TASK-2033/retry-verification',
+                                        params={'mode': 'retry', 'target_agent': 'worker'})
+                                    self.assertEqual(response.status_code, 200, response.text)
+                                    self.assertTrue(response.json()['advisory'])
+                                else:
+                                    response = await client.get('/api/v1/orgs/alpha/threads/THR-2033')
+                                    self.assertEqual(response.status_code, 200, response.text)
+                                    self.assertEqual(response.json()['guests'][0]['read_from_seq'], 0)
+                                    self.assertFalse(response.json()['guests'][0]['listening'])
+                        elif phase == 'postcommit':
+                            async with org.orchestrator._workflow_continuation.callback_admission(task.id, None):
+                                start_holder()
+                            self.assertIsNone(_control_capture.get())
+                            self.assertIsNone(_start_capture.get())
+                        else:
+                            # Opaque process controls are not exercised; the real
+                            # ownership preflight and SQLite backstop still run.
+                            with patch('runtime.daemon.jobs_runner.terminate_jobs_for_task', new_callable=AsyncMock) as drain:
+                                work = _kill_jobs_for_terminating_task(org.orchestrator, task.id,
+                                    recovery_job_ids=('JOB-synthetic',), current_owner=lambda: True)
+                                start_holder()
+                                await work
+                                drain.assert_awaited_once()
+                        for holder in holders:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        self.assertEqual(failures, [])
+                        self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                    self.assertFalse(org.db._conn.in_transaction)
+                    self.assertFalse(org.db_lock.locked())
+
+    async def test_attribute_reader_contends_while_db_holder_publishes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            async with fixture(Path(temp) / 'org') as (org, client):
+                queue = TaskQueue()
+                queue.bind_loop(asyncio.get_running_loop())
+                held, contender, returned = threading.Event(), threading.Event(), threading.Event()
+                failures = []
+                original_acquire = org.db._lock.acquire
+                holder = None
+
+                def acquire(*args: Any, **kwargs: Any) -> bool:
+                    if held.is_set() and threading.current_thread() is not holder:
+                        contender.set()
+                    return original_acquire(*args, **kwargs)
+
+                def publish() -> None:
+                    try:
+                        with org.db._lock:
+                            held.set()
+                            if not contender.wait(3):
+                                raise AssertionError('attribute reader never contended')
+                            queue.enqueue(org.slug, 'TASK-2033')
+                    except BaseException as exc:
+                        failures.append(exc)
+                    finally:
+                        returned.set()
+
+                with patch.object(org.db._lock, 'acquire', side_effect=acquire):
+                    holder = threading.Thread(target=publish, name='attribute-db-holder', daemon=True)
+                    holder.start()
+                    self.assertTrue(await asyncio.to_thread(held.wait, 3))
+                    response = await client.get('/api/v1/orgs/alpha/task-attributes/definitions')
+                    self.assertTrue(await asyncio.to_thread(returned.wait, 3))
+                    holder.join(1)
+                    self.assertFalse(holder.is_alive())
+                    self.assertFalse(failures, failures)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json()['definitions'], [])
+                    self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-2033', None))
+
+    async def test_instill_operations_contend_off_loop_and_keep_memory_receipts(self) -> None:
+        from scripts.verify_knowledge_instill import confirmation, fixture as knowledge_fixture
+        for action in ('submit', 'retry', 'eligibility'):
+            with self.subTest(action=action), knowledge_fixture() as f:
+                original = None
+                if action in ('retry', 'show', 'list'):
+                    original = await f.owner.submit('recipient', confirmation(f))
+                queue = TaskQueue()
+                queue.bind_loop(asyncio.get_running_loop())
+                held, contender = threading.Event(), threading.Event()
+                holders, failures = [], []
+                acquire = f.db._lock.acquire
+                def publish() -> None:
+                    try:
+                        with f.db._lock:
+                            held.set()
+                            if not contender.wait(3):
+                                raise AssertionError('Instill operation never contended')
+                            queue.enqueue(f.org.slug, 'TASK-holder')
+                    except BaseException as exc:
+                        failures.append(exc)
+                def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                    if held.is_set() and threading.current_thread() not in holders:
+                        contender.set()
+                    return acquire(*args, **kwargs)
+                with patch.object(f.db._lock, 'acquire', side_effect=observed_acquire):
+                    holder = threading.Thread(target=publish, name='instill-db-holder', daemon=True)
+                    holders.append(holder)
+                    holder.start()
+                    self.assertTrue(await asyncio.to_thread(held.wait, 3))
+                    if action == 'submit':
+                        result = await f.owner.submit('recipient', confirmation(f))
+                    elif action in ('retry', 'show'):
+                        result = await getattr(f.owner, action)(original.operation_id)
+                    elif action == 'list':
+                        result, = await f.owner.list('recipient')
+                    else:
+                        result = await f.owner.eligibility('recipient', f.archive['archive_id'])
+                    await asyncio.to_thread(holder.join, 3)
+                    self.assertFalse(holder.is_alive())
+                    self.assertEqual(failures, [])
+                    self.assertEqual(queue._queue.get_nowait(), (f.org.slug, 'TASK-holder', None))
+                if action == 'eligibility':
+                    self.assertTrue(result.recipient_eligible)
+                    self.assertEqual(len(f.memory.list_entries()), 0)
+                else:
+                    self.assertEqual((result.state, result.imported, result.failed, result.pending), ('Succeeded', 2, 0, 0))
+                    self.assertEqual(len(f.memory.list_entries()), 2)
+                    if original is not None:
+                        self.assertEqual(result, original)
+                self.assertFalse(f.org.teams_lock.locked())
+                self.assertFalse(f.org.db_lock.locked())
+                self.assertFalse(f.db._conn.in_transaction)
+
     async def test_breaker_contends_while_db_holder_publishes(self) -> None:
         from runtime.daemon import thread_breaker_scheduler as breaker
         with private_org() as (org, queue):
