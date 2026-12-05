@@ -201,7 +201,6 @@ class ThreadFileLifecycle:
                     if stalls >= 3:
                         logger.warning("Thread upload recovery deferred after no progress")
                         return
-                    await self._expire()
                     # Busy operations and repeated no-progress slices cannot
                     # spin. Other orgs each have their own independent worker.
                     await asyncio.sleep(0.05)

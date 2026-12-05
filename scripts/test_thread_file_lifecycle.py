@@ -388,23 +388,37 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
 
     async def test_p5_hook_runs_off_loop_before_recovery_only_with_startup_proof(self) -> None:
+        from runtime.daemon.thread_file_lifecycle import settle_sends_before_recovery
         v = self.venue
+        await v.start()
+        await v.idle()
+        await ready(v)
+        await ready(v)
+        await v.stop()
         events = []
         loop_thread = threading.get_ident()
         original = service_module.ThreadFileUploads.recover
-        def settled(org: Any, proof: Any) -> None:
+        original_expire = service_module.ThreadFileUploads.expire_due
+        def settled(org: Any, proof: Any) -> int:
             self.assertIs(proof, v.lock.proof)
             self.assertNotEqual(threading.get_ident(), loop_thread)
             events.append("settle")
+            return settle_sends_before_recovery(org, proof)
         def recovered(service: Any, proof: Any, **kwargs: Any) -> Any:
             self.assertNotEqual(threading.get_ident(), loop_thread)
             events.append("recover")
+            kwargs['max_operations'] = 1  # real persisted rows require two native slices
             return original(service, proof, **kwargs)
+        def expired(service: Any, **kwargs: Any) -> Any:
+            self.assertNotEqual(threading.get_ident(), loop_thread)
+            events.append("expire")
+            return original_expire(service, **kwargs)
         with patch("runtime.daemon.thread_file_lifecycle.settle_sends_before_recovery", settled), patch.object(
-            service_module.ThreadFileUploads, "recover", recovered):
+            service_module.ThreadFileUploads, "recover", recovered), patch.object(
+            service_module.ThreadFileUploads, "expire_due", expired):
             await v.start()
             await v.idle()
-            self.assertEqual(events[:2], ["settle", "recover"])
+            self.assertEqual(events[:4], ["settle", "recover", "recover", "expire"])
             self.assertEqual(events.count("settle"), 1)
             await v.state.remove_org("alpha")
             await v.state.add_org("alpha")
