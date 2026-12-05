@@ -531,64 +531,67 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
                     conn, table, selected, where='', args=(), ordered=False)))
                 rows = ((row[0], False, *row[1:]) for row in scan)
             for rowid, expected_candidate, *values in rows:
-                if budget is not None and values == [None]:
-                    continue  # Original ordinary discriminator, no Coding spend.
-                data = dict(zip(selected, values, strict=True))
-                if table in sequential:
-                    expected = expected_rows.get(tuple((type(data[key]), data[key]) for key in keys))
-                    if (expected is None or data.keys() != expected.keys()
-                            or any(type(data[key]) is not type(value) or data[key] != value
-                                   for key, value in expected.items())):
-                        raise ValueError('workflow_seq_legacy_row_mismatch')
-                    if budget is not None:
-                        for _ in data:
+                with budget.record() if budget is not None else ExitStack():
+                    if budget is not None and values == [None]:
+                        continue  # Original ordinary discriminator, no Coding spend.
+                    data = dict(zip(selected, values, strict=True))
+                    if table in sequential:
+                        expected = expected_rows.get(tuple((type(data[key]), data[key]) for key in keys))
+                        if (expected is None or data.keys() != expected.keys()
+                                or any(type(data[key]) is not type(value) or data[key] != value
+                                       for key, value in expected.items())):
+                            raise ValueError('workflow_seq_legacy_row_mismatch')
+                        if budget is not None:
+                            for _ in data:
+                                budget.step()
+                        continue
+                    # Dormant immutable capsules receive canonical byte/hash/link
+                    # checks in _validate_source_data, never retired release grammar.
+                    if table in dormant:
+                        continue
+                    if expected_candidate:
+                        raise ValueError('workflow_coding_expected_row_mismatch')
+                    for column, raw in data.items():
+                        if budget is not None:
                             budget.step()
-                    continue
-                # Dormant immutable capsules receive canonical byte/hash/link
-                # checks in _validate_source_data, never retired release grammar.
-                if table in dormant:
-                    continue
-                if expected_candidate:
-                    raise ValueError('workflow_coding_expected_row_mismatch')
-                for column, raw in data.items():
-                    if budget is not None:
-                        budget.step()
-                    if column in scalar:
-                        if _coding_scalar(column, raw):
-                            raise ValueError('workflow_coding_data_unsupported: ' + table + '.' + column)
-                    else:
-                        decision = table == 'task_results' and column == 'decision_json'
-                        candidate = decision and _coding_metadata_candidate(raw, location=table + '.' + column)
-                        _refuse_coding_metadata(raw, location=table + '.' + column, budget=budget,
-                            recognition_budget=enclosing_budget if decision else None,
-                            sequential=sequential if decision else None, result_id=rowid if decision else None)
-                        if decision and candidate and budget is not None:
-                            row, = _bounded_rows(conn, table, _RESULT_COLUMNS, _RESULT_TYPES, budget,
-                                where='id=?', args=(rowid,), maximum=1)
-                            from runtime.workflows.sequential_start_metadata import _reserve
-                            _reserve(budget, 512)
-                            sources[rowid] = dict(zip(_RESULT_COLUMNS, row[:len(_RESULT_COLUMNS)], strict=True))
+                        if column in scalar:
+                            if _coding_scalar(column, raw):
+                                raise ValueError('workflow_coding_data_unsupported: ' + table + '.' + column)
+                        else:
+                            decision = table == 'task_results' and column == 'decision_json'
+                            candidate = decision and _coding_metadata_candidate(raw, location=table + '.' + column)
+                            _refuse_coding_metadata(raw, location=table + '.' + column, budget=budget,
+                                recognition_budget=enclosing_budget if decision else None,
+                                sequential=sequential if decision else None, result_id=rowid if decision else None)
+                            if decision and candidate and budget is not None:
+                                row, = _bounded_rows(conn, table, _RESULT_COLUMNS, _RESULT_TYPES, budget,
+                                    where='id=?', args=(rowid,), maximum=1)
+                                from runtime.workflows.sequential_start_metadata import _reserve
+                                _reserve(budget, 512)
+                                budget.keep(512)
+                                sources[rowid] = dict(zip(_RESULT_COLUMNS, row[:len(_RESULT_COLUMNS)], strict=True))
     if 'audit_log' in tables:
         with closing(conn.execute("SELECT rowid,action,payload FROM audit_log WHERE action IN "
                 "(SELECT action FROM (SELECT DISTINCT action FROM audit_log) WHERE "
                 "substr(lower(action),1,7)='coding_' OR action IN ('completion_report','org_config_write'))")) as audits:
             for row in audits:
-                rowid, action, raw = row
-                if action.lower().startswith('coding_'):
-                    raise ValueError('workflow_coding_data_unsupported: audit_log.action')
-                if not _coding_metadata_candidate(raw, location='audit_log.payload'):
-                    continue
-                if budget is not None:
-                    acquired, = _bounded_rows(conn, 'audit_log', _AUDIT_COLUMNS, _AUDIT_TYPES, budget,
-                        where='id=?', args=(rowid,), maximum=1)
-                    audit = dict(zip(_AUDIT_COLUMNS, acquired[:len(_AUDIT_COLUMNS)], strict=True))
-                    if action == 'completion_report' and _sequential_completion_audit(audit, sources, budget):
-                        from runtime.workflows.sequential_start_metadata import _reserve
-                        _reserve(budget, 40 * sum(len(v) for v in audit.values() if type(v) in (str, bytes)) + 8192)
-                        storage.add('audit_log', audit)
+                with budget.record() if budget is not None else ExitStack():
+                    rowid, action, raw = row
+                    if action.lower().startswith('coding_'):
+                        raise ValueError('workflow_coding_data_unsupported: audit_log.action')
+                    if not _coding_metadata_candidate(raw, location='audit_log.payload'):
                         continue
-                    raw = audit['payload']
-                _refuse_coding_metadata(raw, location='audit_log.payload', budget=budget)
+                    if budget is not None:
+                        acquired, = _bounded_rows(conn, 'audit_log', _AUDIT_COLUMNS, _AUDIT_TYPES, budget,
+                            where='id=?', args=(rowid,), maximum=1)
+                        audit = dict(zip(_AUDIT_COLUMNS, acquired[:len(_AUDIT_COLUMNS)], strict=True))
+                        if action == 'completion_report' and _sequential_completion_audit(audit, sources, budget):
+                            from runtime.workflows.sequential_start_metadata import _reserve
+                            _reserve(budget, 40 * sum(len(v) for v in audit.values() if type(v) in (str, bytes)) + 8192)
+                            storage.add('audit_log', audit, budget=budget)
+                            continue
+                        raw = audit['payload']
+                    _refuse_coding_metadata(raw, location='audit_log.payload', budget=budget)
     return _CodingInventory(budget, None, None, None, storage) if budget is not None else None
 
 

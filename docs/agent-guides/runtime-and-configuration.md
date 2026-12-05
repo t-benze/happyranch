@@ -316,8 +316,11 @@ prerequisite. Nullable submission/request FKs and nonNULL owner checks remain.
 F/E/G/H plus coding keep their document identity; I plus coding retains literal
 J. Complete old F/E/G/H/I/J histories, original import/mapping/settings/run pins,
 INTEGER results, SIDs and UNKNOWN effects stay unchanged. Every cold/metadata/
-recovery/post-write/return/cancellation path retains the same complete readers
-and one original cumulative row/byte/step allowance, with no recursive admission.
+recovery/post-write/return/cancellation path retains its complete readers and
+original cumulative runtime allowances, with no recursive admission. Explicit
+unpublished org-load reads settle transient record/run byte and work reservations;
+acquired rows and escaping objects remain charged, and exhaustion stays sticky.
+Runtime cancellation headroom and all shipped limits remain unchanged.
 Only a successful same-snapshot canonical reserved-family observation makes
 absent E draft/H handoff/I revision exclusions empty; present families retain
 full validation and actual conflict queries. SQL/read/lock errors never mean

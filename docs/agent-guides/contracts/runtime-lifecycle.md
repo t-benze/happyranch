@@ -1804,8 +1804,16 @@ of another task or agent cost one traversal step and are skipped before any byte
 reservation, so unrelated starts do not multiply each audit's byte charge. Native
 self-evaluation and every non-decision member retain their residual marker checks.
 Matched audits still pass full typed row equality; failed matches remain for the
-original discriminator and its first refusal, with all charges retained on the
-same budget. There is no general audit-location exemption or synthesized audit
+original discriminator and its first refusal. During an explicit startup read,
+transient parse/comparison bytes and traversal settle after each record or run;
+raw acquired rows, native sources, compiled definitions/settings, callback caches
+and queued audit keys remain charged. Every record still fits the original
+remaining allowance; exhaustion is sticky and keeps its typed cause through
+settlement. The retained ledger folds only its settled totals into C. Rows, SQL,
+per-value bounds and the original five-second deadline remain cumulative.
+Runtime reads retain cumulative accounting and the existing cancellation reserve;
+startup accounting cannot be requested with a cancellation reservation. There is
+no general audit-location exemption or synthesized audit
 field. Coding returned-only discovery composes `read_org_layout` on its original
 connection/budget with the original legacy fallback, before selecting any returns;
 notification ownership, routing and queues are unchanged. Successful recognition

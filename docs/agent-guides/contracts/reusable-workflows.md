@@ -1311,8 +1311,13 @@ read_sequential_history never borrow it. Actual DML, write rollback, schema/conf
 execution (including cached/cursor/script and restored cookies), observation loss
 or failure invalidates reuse. Require FK ON/deferred FK OFF. A fresh compatible
 caller imports the original retained charges once per fact, while changed targets
-charge their actual work to that same cumulative budget. No reset or widening;
-all associations end with the unpublished load, including BaseException exits.
+charge their actual retained work to that same budget. Explicit startup reads
+settle transient record/run bytes and work, retaining acquired rows, sources,
+compiled pins, callback caches and queued audit keys. Certificates import those
+settled totals once; preexisting caller credit is never reset. Runtime readers
+keep cumulative charging and the unchanged three-run cancellation headroom.
+Exhausted startup ledgers remain unusable and retain the original typed cause.
+No limit is raised; all associations end with the unpublished load, including BaseException exits.
 Full FK and parts 2–7 checks and original L/A/B/C and logical limits remain unchanged.
 This source does not authorize setup, installation, admission or live operation.
 

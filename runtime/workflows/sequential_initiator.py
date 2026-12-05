@@ -487,21 +487,22 @@ def validate_batch_history(conn: sqlite3.Connection, data: dict, runs: dict,
             'initiator_membership_conflict')
         groups.setdefault((run['source_task_id'], run['source_result_id']), []).append(run)
     for (_, result_id), group in groups.items():
-        budget.work(len(group))
-        _require(1 <= len(group) <= 8, 'initiator_batch_bounds')
-        run = group[0]
-        native = _rows(conn, 'task_results', budget, 'id=?', (result_id,))
-        _require(len(native) == 1 and type(native[0]['decision_json']) is str
-            and native[0]['status'] == 'completed' and native[0]['waiting_on_job_ids'] is None,
-            'initiator_batch_result_conflict')
-        value = native_decision(native[0]['decision_json'].encode('utf8'), budget)
-        value.pop('_manager_self_evaluation', None)
-        _require(set(value) in ({'action', 'workflows'}, {'action', 'workflows', 'consume_notifications'})
-            and value['action'] == 'workflow_start' and type(value['workflows']) is list
-            and len(value['workflows']) == len(group), 'initiator_batch_result_conflict')
-        originals = {run['start_bytes'] for run in group}
-        _require(len(originals) == len(group) and {_bytes(item) for item in value['workflows']} == originals,
-            'initiator_batch_result_conflict')
+        with budget.record():
+            budget.work(len(group))
+            _require(1 <= len(group) <= 8, 'initiator_batch_bounds')
+            run = group[0]
+            native = _rows(conn, 'task_results', budget, 'id=?', (result_id,))
+            _require(len(native) == 1 and type(native[0]['decision_json']) is str
+                and native[0]['status'] == 'completed' and native[0]['waiting_on_job_ids'] is None,
+                'initiator_batch_result_conflict')
+            value = native_decision(native[0]['decision_json'].encode('utf8'), budget)
+            value.pop('_manager_self_evaluation', None)
+            _require(set(value) in ({'action', 'workflows'}, {'action', 'workflows', 'consume_notifications'})
+                and value['action'] == 'workflow_start' and type(value['workflows']) is list
+                and len(value['workflows']) == len(group), 'initiator_batch_result_conflict')
+            originals = {run['start_bytes'] for run in group}
+            _require(len(originals) == len(group) and {_bytes(item) for item in value['workflows']} == originals,
+                'initiator_batch_result_conflict')
 
 
 def validate_run_inbox(data: dict, runs: dict, visits: dict, events: dict,
@@ -510,22 +511,29 @@ def validate_run_inbox(data: dict, runs: dict, visits: dict, events: dict,
     members = {row['run_id']: row for row in data['workflow_seq_source_memberships']}
     expected = {}
     for event in events.values():
-        run = runs[event['run_id']]
-        if run['id'] not in members:
-            continue
-        body = _wake_body(run, event, definitions[run['definition_id']], visits, budget)
-        if body:
-            expected[body['notification_id']] = body
+        with budget.record():
+            run = runs[event['run_id']]
+            if run['id'] not in members:
+                continue
+            body = _wake_body(run, event, definitions[run['definition_id']], visits, budget)
+            if body:
+                if budget._settle_records:
+                    size = 24 * len(_bytes(body)) + 512
+                    budget.reserve(size)
+                    budget.keep(size)
+                expected[body['notification_id']] = body
     actual = {}
     for row in data['workflow_seq_inbox']:
-        budget.step()
-        body = _decode(_hashed(row['notification_bytes'], row['notification_digest']), budget)
-        _require(len(row['notification_bytes']) <= 16384 and body == expected.get(row['notification_id'])
-            and row['notification_bytes'] == _bytes(body)
-            and (row['initiator_task_id'], row['initiator_principal'], row['run_id'], row['event_id']) ==
-                (body['initiator_task_id'], body['initiator_agent_id'], body['run_id'], body['event_id']),
-            'initiator_wake_conflict')
-        actual[row['notification_id']] = body
+        with budget.record():
+            budget.step()
+            body = _decode(_hashed(row['notification_bytes'], row['notification_digest']), budget)
+            _require(len(row['notification_bytes']) <= 16384 and body == expected.get(row['notification_id'])
+                and row['notification_bytes'] == _bytes(body)
+                and (row['initiator_task_id'], row['initiator_principal'], row['run_id'], row['event_id']) ==
+                    (body['initiator_task_id'], body['initiator_agent_id'], body['run_id'], body['event_id']),
+                'initiator_wake_conflict')
+            budget.keep(24 * len(row['notification_bytes']) + 512)
+            actual[row['notification_id']] = body
     _require(actual.keys() == expected.keys(), 'initiator_wake_missing')
     return actual
 
@@ -572,25 +580,26 @@ def validate_session_history(conn: sqlite3.Connection, data: dict, actual: dict,
     _require(all(len(ids) <= 32 for ids in pages.values()), 'initiator_page_bounds')
     expected_consumed = set()
     for row in data['workflow_seq_consumption_receipts']:
-        budget.step()
-        decision = _hashed(row['decision_bytes'], row['decision_digest'])
-        value = _decision(conn, row['initiator_task_id'], row['principal'], row['session_id'], row['result_id'], decision, budget)
-        raw = _hashed(row['receipt_bytes'], row['receipt_digest'])
-        _require(len(raw) <= 49152, 'initiator_receipt_bounds')
-        receipt = _decode(raw, budget)
-        _require(set(receipt) == {'format', 'initiator_task_id', 'principal', 'session_id', 'result_id',
-            'consume_notifications', 'effects'} and receipt['format'] == 'workflow-sequential-decision-receipt@2'
-            and type(receipt['effects']) is dict and _bytes(receipt) == raw
-            and all(receipt[key] == row[key] for key in ('initiator_task_id', 'principal', 'session_id', 'result_id'))
-            and row['id'] == _id('receipt', row['initiator_task_id'], row['session_id'], str(row['result_id'])),
-            'initiator_receipt_conflict')
-        ids = receipt['consume_notifications']
-        _require(type(ids) is list and len(ids) <= 32 and all(type(key) is str for key in ids) and len(set(ids)) == len(ids)
-            and ids == value.get('consume_notifications', sorted(pages.get((row['initiator_task_id'], row['session_id']), []))),
-            'initiator_receipt_conflict')
-        for key in ids:
-            _require((row['initiator_task_id'], row['session_id'], key) in deliveries, 'initiator_consume_not_delivered')
-            expected_consumed.add((row['initiator_task_id'], key, row['session_id'], row['id']))
+        with budget.record():
+            budget.step()
+            decision = _hashed(row['decision_bytes'], row['decision_digest'])
+            value = _decision(conn, row['initiator_task_id'], row['principal'], row['session_id'], row['result_id'], decision, budget)
+            raw = _hashed(row['receipt_bytes'], row['receipt_digest'])
+            _require(len(raw) <= 49152, 'initiator_receipt_bounds')
+            receipt = _decode(raw, budget)
+            _require(set(receipt) == {'format', 'initiator_task_id', 'principal', 'session_id', 'result_id',
+                'consume_notifications', 'effects'} and receipt['format'] == 'workflow-sequential-decision-receipt@2'
+                and type(receipt['effects']) is dict and _bytes(receipt) == raw
+                and all(receipt[key] == row[key] for key in ('initiator_task_id', 'principal', 'session_id', 'result_id'))
+                and row['id'] == _id('receipt', row['initiator_task_id'], row['session_id'], str(row['result_id'])),
+                'initiator_receipt_conflict')
+            ids = receipt['consume_notifications']
+            _require(type(ids) is list and len(ids) <= 32 and all(type(key) is str for key in ids) and len(set(ids)) == len(ids)
+                and ids == value.get('consume_notifications', sorted(pages.get((row['initiator_task_id'], row['session_id']), []))),
+                'initiator_receipt_conflict')
+            for key in ids:
+                _require((row['initiator_task_id'], row['session_id'], key) in deliveries, 'initiator_consume_not_delivered')
+                expected_consumed.add((row['initiator_task_id'], key, row['session_id'], row['id']))
     _require({tuple(row[key] for key in ('initiator_task_id', 'notification_id', 'session_id', 'receipt_id'))
         for row in data['workflow_seq_consumed_notifications']} == expected_consumed, 'initiator_consumption_conflict')
     return expected_consumed

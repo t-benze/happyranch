@@ -26,6 +26,8 @@ class ReadExhaustion(ValueError):
 
 def refuse(error: ValueError, allowance: object, dimension: str,
            requested: int | float, remaining: int | float) -> NoReturn:
+    if getattr(allowance, '_settle_records', False) and getattr(allowance, '_record_exhaustion', None) is None:
+        allowance._record_exhaustion = error
     raise error from ReadExhaustion(str(error), allowance, dimension, requested, remaining)
 
 

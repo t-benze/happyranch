@@ -1,0 +1,380 @@
+"""Issue #2027 cases in the existing private schema-shell venue.
+
+The generator uses real admission and cancel writers, without a provider or
+listener. Exported databases are synthetic; overlay never rewrites existing rows.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+from runtime.infrastructure.db.tasks import RetryClaim
+from runtime.models import TaskRecord
+from runtime.orchestrator.orchestrator import completion_report_from_result_row
+from runtime.workflows.coding_authority_history import _Budget, _BYTE_LIMIT
+from runtime.workflows.coding_start_history import _sequential_completion_audit
+from runtime.workflows.sequential_history import _ReadBudget, _bytes, read_sequential_history
+from runtime.workflows.sequential_start_metadata import _reserve
+
+
+def _cost(budget):
+    return dict(bytes=budget.consumed, steps=budget.traversed, rows=budget.accepted_rows,
+                sql=getattr(budget, 'sql_steps', 0))
+
+
+def measure(conn, slug, *, startup=True):
+    """Observe the shipping reader's own ledgers, never serialize native rows."""
+    ledgers = []
+    original = _ReadBudget.__init__
+    def created(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        ledgers.append(self)
+    from runtime.workflows import sequential_run_validation as validation
+    per_run = {'original': [], 'generated': []}
+    validate = validation._generic_admission_history
+    def observed_run(*args, **kwargs):
+        budget = kwargs['budget']
+        opening, opening_rows = budget.traversed, budget.accepted_rows
+        try: return validate(*args, **kwargs)
+        finally:
+            kind = 'generated' if kwargs['run']['source_task_id'].startswith('growth-source-') else 'original'
+            per_run[kind].append((budget.traversed - opening, budget.accepted_rows - opening_rows))
+    retained = _Budget()
+    started = time.monotonic()
+    with patch.object(validation, '_generic_admission_history', observed_run), patch.object(_ReadBudget, '__init__', created):
+        result = read_sequential_history(conn, expected_org_slug=slug, retained_budget=retained,
+                                         **({'startup': True} if startup else {}))
+    return dict(runs=len(result.run_ids), seconds=time.monotonic() - started,
+                retained=_cost(retained), ledgers=[_cost(item) for item in ledgers],
+                run_cost={kind: dict(count=len(values), minimum_steps=min(v[0] for v in values),
+                                    maximum_steps=max(v[0] for v in values), maximum_rows=max(v[1] for v in values))
+                          for kind, values in per_run.items() if values})
+
+
+def ledger_cases():
+    """Original hard record limits, sticky exhaustion and no new runtime credit."""
+    for budget in (_Budget(), _ReadBudget()):
+        initial = _cost(budget)
+        with budget.startup_accounting():
+            for _ in range(100):
+                with budget.record():
+                    _reserve(budget, 1000000)
+                    budget.keep(512)
+                    budget.candidate()
+        assert budget.consumed == 51200 and budget.accepted_rows == 100
+        assert budget.traversed == initial['steps']
+        assert set(vars(budget)) >= {'consumed', 'accepted_rows', 'traversed'}
+        assert '_settle_records' not in vars(budget) and '_record_opening' not in vars(budget)
+        # Runtime still spends every byte; mode never escapes its read.
+        before = budget.consumed
+        with budget.record():
+            _reserve(budget, 123)
+        assert budget.consumed == before + 123
+        with budget.startup_accounting():
+            try:
+                with budget.record():
+                    _reserve(budget, budget.remaining_bytes + 1)
+            except ValueError as exc:
+                from runtime.workflows._read_exhaustion import exhausted
+                assert exhausted(exc)
+                first = exc
+            else:
+                raise AssertionError('oversized record admitted')
+        try:
+            budget.step()
+        except ValueError as exc:
+            assert exc is first, 'settlement replaced the original exhaustion'
+        else:
+            raise AssertionError('exhausted ledger became reusable')
+    # A declined audit reservation must poison even a record that returns False.
+    for consumed in (_BYTE_LIMIT - 64, _BYTE_LIMIT):
+        b = _Budget(consumed=consumed)
+        with b.startup_accounting():
+            try:
+                _sequential_completion_audit(dict(payload=json.dumps(dict(
+                    decision=dict(action='workflow_start', workflows=[])))), {}, b)
+            except ValueError as exc:
+                from runtime.workflows._read_exhaustion import exhausted
+                assert exhausted(exc)
+            else:
+                raise AssertionError('recognition swallowed exhaustion')
+            assert b.consumed == consumed, 'declined reservation changed credit'
+    print('PASS startup per-record bounds, retained charges, sticky exhaustion; runtime cumulative', flush=True)
+
+
+def generate(f, count):
+    """Append finished one-visit @2 runs through real private production writers.
+
+    Each source has a 12-KiB report, a native completion audit, three assignment
+    rows, one pristine visit, admitted/control/finish events and wait-set rows.
+    These are smaller than a real 74-row/5499-step multi-visit run; the emitted
+    curve must not be presented as that worst-case workload.
+    """
+    from runtime.workflows.sequential_start import prepare_generic_batch, admit_batch_uncommitted
+    import asyncio
+    from runtime.daemon.routes.tasks import cancel_task, CancelBody
+    from runtime.workflows.sequential_contracts import GenericLimits
+    floor = 1000000000
+    for table in ('task_results', 'audit_log'):
+        f.conn.execute("UPDATE sqlite_sequence SET seq=? WHERE name=?", (floor, table))
+    f.conn.commit()
+    for n in range(count):
+        task = TaskRecord(id='growth-source-' + str(n), assigned_agent='s3_manager', team='engineering',
+                          task_type='task', status='in_progress', current_session_id='growth-session-' + str(n),
+                          brief='Private issue 2027 generated history')
+        f.db.insert_task(task)
+        command = dict(f.command, operation_key='growth-start-' + str(n))
+        decision = _bytes(dict(action='workflow_start', workflows=[command]))
+        result_id = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,output_summary,decision_json,created_at) '
+            'VALUES(?,?,?,?,?,?,?)', (task.id, task.assigned_agent, task.current_session_id, 'completed',
+                'Synthetic history report. ' * 960, decision.decode(), task.created_at.isoformat())).lastrowid
+        f.conn.commit()
+        source = RetryClaim.from_task(task, result_row_id=result_id)
+        captures = prepare_generic_batch(f.org, decision=decision, source=source)
+        with f.org.workflow_authority.admission_writer(captures[0].authority) as writer:
+            ids, = admit_batch_uncommitted(writer, f.db, org_slug=f.org.slug, source=source, decision=decision,
+                captures=captures, authority=f.org.workflow_authority,
+                remaining=GenericLimits(max_visits=3, max_events=8, max_recoveries=0, node_revisions={}))
+        asyncio.run(cancel_task(task.id, CancelBody(rationale='Private finished history'), f.org))
+        state = f.conn.execute('SELECT state FROM workflow_seq_runs WHERE id=?', (ids.run_id,)).fetchone()[0]
+        assert state == 'finished', state
+        row = dict(f.conn.execute('SELECT * FROM task_results WHERE id=?', (result_id,)).fetchone())
+        f.db.insert_audit_log(task.id, task.assigned_agent, 'completion_report',
+                              completion_report_from_result_row(task.id, row).model_dump())
+        if n + 1 in (4, 25, 100):
+            print('CURVE', n + 1, json.dumps(measure(f.conn, f.org.slug)), flush=True)
+            target = os.environ.get('WORKFLOW_HISTORY_OVERLAY')
+            if target:
+                overlay(Path(target), f.conn, n + 1, f.org.slug)
+    return f
+
+
+def run_cases(fixture):
+    started = time.monotonic()
+    ledger_cases()
+    count = int(os.environ.get('WORKFLOW_HISTORY_STARTS', '4'))
+    assert count in (4, 25, 100)
+    with fixture(slug=os.environ.get('WORKFLOW_HISTORY_ORG', 'scratch'), layout='F') as f:
+        generate(f, count)
+        result = measure(f.conn, f.org.slug)
+        assert result['runs'] == count
+        # Reuse imports only settled totals, once for this original certificate.
+        from runtime.infrastructure.workflow_schema_load import org_load_validation, read_workflow_schema_for_org_load, _current
+        with org_load_validation(f.db, org_slug=f.org.slug):
+            saved = read_workflow_schema_for_org_load(f.conn, expected_org_slug=f.org.slug)
+            owner = _current.get()
+            budget = _Budget()
+            for _ in range(8):
+                assert read_workflow_schema_for_org_load(f.conn, expected_org_slug=f.org.slug, budget=budget) is saved
+            assert (owner.full_runs, owner.hits) == (1, 8), (owner.full_runs, owner.hits)
+            assert _cost(budget)['bytes'] == saved[1].budget.consumed
+        print('PASS generated finished runs and startup reuse one full/eight reused', count, flush=True)
+        export = os.environ.get('WORKFLOW_HISTORY_EXPORT')
+        if export:
+            target = Path(export).resolve()
+            assert target.is_relative_to(Path(os.environ['TMPDIR']).resolve())
+            assert not target.exists()
+            with sqlite3.connect(Path(f.db.db_path).resolve().as_uri() + '?mode=ro', uri=True) as source, sqlite3.connect(target) as dest:
+                source.backup(dest)
+            print('EXPORTED synthetic database', flush=True)
+    print('CASE_SECONDS', round(time.monotonic() - started, 6), flush=True)
+
+
+def overlay(target: Path, generated: sqlite3.Connection, count: int, slug: str):
+    """Append synthetic history to an existing task-private backup, without updates.
+
+    Native INTEGER identities start at 1e9. Any existing different primary-key
+    row refuses the import. Existing rows are never replaced, deleted or edited.
+    """
+    target = target.resolve(strict=True)
+    assert target.is_relative_to(Path(os.environ['TMPDIR']).resolve())
+    source_tasks = {'growth-source-' + str(n) for n in range(count)}
+    run_rows = [dict(row) for row in generated.execute('SELECT * FROM workflow_seq_runs')
+                if row['source_task_id'] in source_tasks]
+    run_ids = {row['id'] for row in run_rows}
+    tasks = source_tasks | {row['carrier_task_id'] for row in run_rows}
+    tasks.update(row['task_id'] for row in generated.execute('SELECT * FROM workflow_seq_visits')
+                 if row['run_id'] in run_ids)
+    tables = ['tasks', 'task_results', 'audit_log', 'workflow_task_ownership', 'task_pause_controls']
+    tables += [row[0] for row in generated.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'workflow_seq_%'")
+               if row[0] != 'workflow_seq_schema_versions']
+    with sqlite3.connect(target) as dest:
+        dest.row_factory = sqlite3.Row
+        dest.execute('PRAGMA foreign_keys=ON')
+        dest.execute('BEGIN')
+        dest.execute('PRAGMA defer_foreign_keys=ON')
+        for table in tables:
+            columns = list(generated.execute('PRAGMA table_info(' + table + ')'))
+            names = [row[1] for row in columns]
+            keys = [row[1] for row in sorted(columns, key=lambda row: row[5]) if row[5]]
+            assert keys
+            for row in generated.execute('SELECT * FROM ' + table):
+                item = dict(row)
+                if table == 'tasks' and item['id'] not in tasks:
+                    continue
+                if table in ('task_results', 'audit_log', 'workflow_task_ownership') and item['task_id'] not in tasks:
+                    continue
+                if table == 'task_pause_controls' and item['root_task_id'] not in tasks:
+                    continue
+                if 'run_id' in item and item['run_id'] not in run_ids:
+                    continue
+                if 'source_task_id' in item and item['source_task_id'] not in source_tasks:
+                    continue
+                if table == 'workflow_seq_runs' and item['id'] not in run_ids:
+                    continue
+                # Pinned synthetic definition/settings operation only; bundled
+                # rows already present in the original backup stay untouched.
+                if table in ('workflow_seq_definitions', 'workflow_seq_settings', 'workflow_seq_settings_operations') and not item['id'].startswith('s3-'):
+                    continue
+                where = ' AND '.join('"' + key + '" IS ?' for key in keys)
+                existing = dest.execute('SELECT * FROM ' + table + ' WHERE ' + where, tuple(item[k] for k in keys)).fetchone()
+                if existing is not None:
+                    assert dict(existing) == item, 'synthetic primary-key collision'
+                    continue
+                dest.execute('INSERT INTO ' + table + '(' + ','.join('"' + name + '"' for name in names)
+                             + ') VALUES(' + ','.join('?' for _ in names) + ')', tuple(item[name] for name in names))
+        assert dest.execute('PRAGMA foreign_key_check').fetchone() is None
+        dest.commit()
+        result = measure(dest, slug)
+    print('OVERLAY_CURVE', count, json.dumps(result), flush=True)
+    return result
+
+
+def damage_cases():
+    """Selected real reader refusals among a synthetic hundred-run inventory."""
+    path = Path(os.environ['WORKFLOW_HISTORY_DAMAGE']).resolve(strict=True)
+    assert path.is_relative_to(Path(os.environ['TMPDIR']).resolve())
+    from runtime.workflows.sequential_refusals import diagnostic
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        slug = conn.execute('SELECT org_slug FROM workflow_seq_runs LIMIT 1').fetchone()[0]
+        for position in (0, 50, 99):
+            task = 'growth-source-' + str(position)
+            result = conn.execute('SELECT id,decision_json FROM task_results WHERE task_id=?', (task,)).fetchone()
+            audit = conn.execute("SELECT id,payload FROM audit_log WHERE task_id=? AND action='completion_report'", (task,)).fetchone()
+            run = conn.execute('SELECT id,start_bytes FROM workflow_seq_runs WHERE source_task_id=?', (task,)).fetchone()
+            for family in ('decision', 'audit', 'sequential'):
+                for damage in ('corrupt', 'mismatch', 'duplicate', 'oversized'):
+                    conn.execute('SAVEPOINT damage')
+                    try:
+                        if family == 'decision':
+                            raw = result['decision_json']
+                            if damage == 'corrupt': raw = raw[:-1]
+                            elif damage == 'duplicate': raw = '{"action":"workflow_start",' + raw[1:]
+                            elif damage == 'oversized': raw = '{"action":"workflow_start","padding":"' + 'x' * 1048576 + '"}'
+                            else:
+                                value = json.loads(raw); value['workflows'][0]['operation_key'] += '-different'; raw = json.dumps(value)
+                            conn.execute('UPDATE task_results SET decision_json=? WHERE id=?', (raw, result['id']))
+                        elif family == 'audit':
+                            raw = audit['payload']
+                            if damage == 'corrupt': raw = raw[:-1]
+                            elif damage == 'duplicate': raw = '{"decision":null,' + raw[1:]
+                            elif damage == 'oversized': raw = '{"decision":{"action":"workflow_start"},"padding":"' + 'x' * 1048576 + '"}'
+                            else:
+                                value = json.loads(raw); value['output_summary'] += 'mismatch'; raw = json.dumps(value)
+                            conn.execute('UPDATE audit_log SET payload=? WHERE id=?', (raw, audit['id']))
+                        else:
+                            raw = run['start_bytes']
+                            if damage == 'corrupt': raw = raw[:-1]
+                            elif damage == 'duplicate': raw = b'{"format":"workflow-sequential-start@2",' + raw[1:]
+                            elif damage == 'oversized': raw += b'x' * 1048576
+                            else: raw = raw.replace(b'Private assignment goal', b'Different assignment goal')
+                            # Same private corruption recipe as s6bdamage: restore
+                            # all canonical triggers BEFORE the reader runs.
+                            triggers = list(conn.execute("SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='workflow_seq_runs'"))
+                            for name, _ in triggers: conn.execute('DROP TRIGGER "' + name + '"')
+                            digest = __import__('hashlib').sha256(raw).hexdigest()
+                            conn.execute('UPDATE workflow_seq_runs SET start_bytes=?,start_digest=? WHERE id=?', (raw, digest, run['id']))
+                            for _, ddl in triggers: conn.execute(ddl)
+                        try:
+                            read_sequential_history(conn, expected_org_slug=slug, startup=True)
+                        except (ValueError, sqlite3.Error) as exc:
+                            cause = diagnostic(exc)
+                            print('REFUSED', family, damage, position,
+                                  cause.cause.value if cause else 'unclassified', flush=True)
+                        else:
+                            raise AssertionError('damaged record accepted: ' + family + '/' + damage)
+                    finally:
+                        conn.execute('ROLLBACK TO damage')
+                        conn.execute('RELEASE damage')
+        assert len(read_sequential_history(conn, expected_org_slug=slug, startup=True).run_ids) == 100
+        print('PASS selected synthetic damage rolled back; all hundred originals readable', flush=True)
+
+
+def caller_limit_cases():
+    from runtime.infrastructure.workflow_coding_schema import _read_retained_coding
+    from runtime.infrastructure.workflow_schema import _sequential_legacy_read
+    from runtime.workflows._read_exhaustion import ReadExhaustion
+    from runtime.workflows.sequential_history import _read_layout, _sql_budget, _reserve_generic_cancellation
+    from runtime.workflows.sequential_retained_absence import read_absent_retained_inventory
+    path = Path(os.environ['WORKFLOW_HISTORY_DAMAGE']).resolve(strict=True)
+    assert path.is_relative_to(Path(os.environ['TMPDIR']).resolve())
+    def dimension(error):
+        pending, seen = [error], set()
+        while pending:
+            item = pending.pop()
+            if id(item) in seen: continue
+            seen.add(id(item))
+            if isinstance(item, ReadExhaustion): return item.dimension
+            pending.extend(x for x in (item.__cause__, item.__context__) if x is not None)
+        return None
+    with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute('BEGIN')
+        slug = conn.execute('SELECT org_slug FROM workflow_seq_runs LIMIT 1').fetchone()[0]
+        read_sequential_history(conn, expected_org_slug=slug, startup=True)
+        _, metadata = _read_layout(conn, _ReadBudget(), _ReadBudget(), _ReadBudget())
+        data = {table: [dict(row) for row in conn.execute('SELECT * FROM ' + table)]
+                for table in metadata if table.startswith('workflow_seq_')}
+        for caller in ('complete', 'absence'):
+            for limit in ('bytes', 'rows', 'deadline'):
+                budget = _Budget(consumed=_BYTE_LIMIT - 64) if limit == 'bytes' else _Budget(accepted_rows=8192 if limit == 'rows' else 0)
+                clock = _ReadBudget(sql_limit=32000000)
+                token = _sequential_legacy_read.set((conn, data))
+                try:
+                    with budget.startup_accounting(), _sql_budget(conn, clock):
+                        if limit == 'deadline': clock.deadline = time.monotonic() - 1
+                        if caller == 'complete':
+                            _read_retained_coding(conn, expected_org_slug=slug, budget=budget)
+                        else:
+                            read_absent_retained_inventory(conn, metadata=metadata, data=data,
+                                task_ids={'unrelated-probe'}, run_ids=set(), instance_ids=set(), result_ids=set(),
+                                budget=budget, clock=clock)
+                except (ValueError, sqlite3.Error) as exc:
+                    assert dimension(exc) == limit, (caller, limit, type(exc).__name__, dimension(exc))
+                    print('PASS caller exhaustion', caller, limit, flush=True)
+                else: raise AssertionError('caller swallowed exhaustion: ' + caller + '/' + limit)
+                finally:
+                    _sequential_legacy_read.reset(token)
+        conn.rollback()
+    with sqlite3.connect(':memory:') as conn:
+        budget = _ReadBudget()
+        try:
+            with budget.startup_accounting(), budget.record(), _sql_budget(conn, budget):
+                conn.execute('WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<1000000) SELECT sum(x) FROM n').fetchone()
+        except (ValueError, sqlite3.Error) as exc:
+            assert dimension(exc) == 'sql'
+        else: raise AssertionError('SQL allowance was ignored')
+        try: budget.step()
+        except ValueError as exc: assert dimension(exc) == 'sql'
+        else: raise AssertionError('SQL-exhausted ledger became reusable')
+        print('PASS unchanged SQL cap and sticky interrupted ledger', flush=True)
+    # Runtime admission still admits at most the original nominal three, and
+    # each unfinished run retains its original cancellation reservation.
+    for count in range(5):
+        budget = _ReadBudget()
+        runs = [dict(engine_version=2, state='running', id='run-' + str(n), source_task_id='source-' + str(n),
+            source_principal='manager', source_session_id='session', carrier_task_id='carrier', active_visit_id=None)
+            for n in range(count)]
+        try:
+            _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=[]), budget)
+        except ValueError as exc:
+            assert count == 4 and dimension(exc) == 'bytes'
+        else:
+            assert count <= 3 and budget.accepted_rows == 32 * count and budget.traversed == 4097 * count
+            assert budget.sql_steps == 65536 * count and budget.consumed >= 16777216 * count
+        print('PASS runtime original cancellation reserve', count, json.dumps(_cost(budget)), flush=True)
