@@ -7,13 +7,74 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
+
+import httpx
 
 from cli import _shared
 from cli import identities
 from cli._shared import _fmt_ts, _ok, resolve_org_slug
 from cli.client.client import OpcClient
+from cli.client.thread_files import (
+    LEGACY_BYTES, MAX_BYTES, ThreadFiles, TransferError, control_for, download, precheck, refusal,
+)
 
 _SAFE_ARTIFACT_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _transfer_error(exc: Exception) -> None:
+    print(f"error: {exc if isinstance(exc, TransferError) else 'file transfer failed; check original operation status'}", file=sys.stderr)
+    raise SystemExit(exc.exit_code if isinstance(exc, TransferError) else 4)
+
+
+def _prepare_private_files(client: OpcClient, slug: str, payload: dict, paths: list[Path],
+                           agent: str, thread_id: str | None, shared: bool) -> bool:
+    """True means files are Ready and a single JSON file_commit send is needed."""
+    if not paths:
+        return False
+    transfer = ThreadFiles(client, slug, control_for(payload, agent=agent, thread_id=thread_id))
+    try:
+        precheck(paths, limit=LEGACY_BYTES if shared else MAX_BYTES)
+        if shared:
+            return False
+        if len(paths) + len(payload.get("attachments") or []) > 5:
+            raise TransferError("too_many_attachments: max_files=5", 2)
+        if payload.get("file_commit") is not None:
+            raise TransferError("--attach cannot be combined with a supplied file_commit", 2)
+        if not transfer.enabled():
+            try:
+                precheck(paths, limit=LEGACY_BYTES)
+            except TransferError as exc:
+                raise TransferError(f"{exc}; large private files require an upgraded daemon with enabled, configured uploads", 2) from None
+            return False
+        destination = {"draft_id": str(uuid4())}
+        if thread_id is not None:
+            destination.update(kind="thread", thread_id=thread_id)
+        else:
+            destination.update(kind="compose", recipients=payload["recipients"])
+        # Generated once for this invocation, before any upload/send effects.
+        send_id = str(uuid4())
+        for path in paths:
+            transfer.upload(path, destination)
+        payload["file_commit"] = dict(version=1, send_id=send_id, operation_ids=list(transfer.operations))
+        return True
+    except KeyboardInterrupt:
+        confirmed = transfer.cancel_all()
+        raise SystemExit(130 if confirmed else 5) from None
+    except (TransferError, httpx.HTTPError, OSError) as exc:
+        transfer.cancel_all()
+        _transfer_error(exc)
+
+
+def _post_thread_message(client: OpcClient, slug: str, path: str, payload: dict,
+                         *, agent: str, thread_id: str | None = None) -> httpx.Response:
+    if not payload.get("file_commit"):
+        return client.post(path, json=payload)
+    try:
+        transfer = ThreadFiles(client, slug, control_for(payload, agent=agent, thread_id=thread_id))
+        return transfer.post_message(path, payload)
+    except (TransferError, httpx.HTTPError) as exc:
+        _transfer_error(exc)
 
 
 def _safe_artifact_basename(path: Path) -> str:
@@ -53,16 +114,21 @@ def _merge_uploaded_attachments(
     if not preflight_done:
         identities.preflight_body(client, slug, payload.get("body_markdown"),
                                   thread_id=thread_id, agent=agent if agent != 'founder' else None)
+    if _prepare_private_files(client, slug, payload, attach_paths or [], agent, thread_id, use_shared_artifacts):
+        return payload
     refs = list(payload.get("attachments") or [])
     for path in attach_paths or []:
         if thread_id is not None and not use_shared_artifacts:
             # Thread-scoped upload (default for reply/send/post-as-agent).
-            info = client.upload_thread_attachment(
-                slug=slug,
-                thread_id=thread_id,
-                local_path=path,
-                agent=agent,
-            )
+            try:
+                info = client.upload_thread_attachment(
+                    slug=slug,
+                    thread_id=thread_id,
+                    local_path=path,
+                    agent=agent,
+                )
+            except httpx.HTTPStatusError as exc:
+                _transfer_error(TransferError(refusal(exc.response), 1))
             refs.append({
                 "attachment_id": info["attachment_id"],
                 "display_name": path.name,
@@ -139,8 +205,9 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
             return
         payload["recipients"] = identities.preflight_body(
             client, slug, payload.get("body_markdown"), recipients=payload["recipients"], agent=payload.get("composer"))
-        if attach_paths:
-            # Thread-scoped multipart upload (TASK-1616).
+        protocol_files = _prepare_private_files(client, slug, payload, attach_paths, payload["composer"], None, use_shared)
+        if attach_paths and not protocol_files:
+            # Legacy multipart path when the capability is off or --shared.
             import mimetypes as _mime
             files = []
             for p in attach_paths:
@@ -152,9 +219,8 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
                 files=files, data=data, params={"shared_uploads":"true"} if use_shared else {},
             )
         else:
-            r = client.post(
-                f"/api/v1/orgs/{slug}/threads/compose-as-agent", json=payload,
-            )
+            r = _post_thread_message(client, slug,
+                f"/api/v1/orgs/{slug}/threads/compose-as-agent", payload, agent=payload["composer"])
         if not _ok(r):
             return
         body = r.json()
@@ -175,8 +241,9 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
 
     payload["recipients"] = identities.preflight_body(
         client, slug, payload.get("body_markdown"), recipients=payload["recipients"])
-    if attach_paths:
-        # Thread-scoped multipart upload (TASK-1616).
+    protocol_files = _prepare_private_files(client, slug, payload, attach_paths, "founder", None, use_shared)
+    if attach_paths and not protocol_files:
+        # Legacy multipart path when the capability is off or --shared.
         import mimetypes as _mime
         files = []
         for p in attach_paths:
@@ -188,7 +255,7 @@ def cmd_threads_compose(args: argparse.Namespace) -> None:
             files=files, data=data, params={"shared_uploads":"true"} if use_shared else {},
         )
     else:
-        r = client.post(f"/api/v1/orgs/{slug}/threads", json=payload)
+        r = _post_thread_message(client, slug, f"/api/v1/orgs/{slug}/threads", payload, agent="founder")
     if not _ok(r):
         return
     body = r.json()
@@ -253,7 +320,8 @@ def cmd_threads_reply(args: argparse.Namespace) -> None:
         thread_id=thread_id,
         use_shared_artifacts=getattr(args, "shared", False),
     )
-    r = client.post(f"/api/v1/orgs/{slug}/threads/{thread_id}/reply", json=body)
+    r = _post_thread_message(client, slug, f"/api/v1/orgs/{slug}/threads/{thread_id}/reply", body,
+                             agent=body.get("speaker", ""), thread_id=thread_id)
     if not _ok(r):
         return
     resp = r.json()
@@ -467,7 +535,8 @@ def cmd_threads_send(args: argparse.Namespace) -> None:
         thread_id=args.thread_id,
         use_shared_artifacts=getattr(args, "shared", False),
     )
-    r = client.post(f"/api/v1/orgs/{slug}/threads/{args.thread_id}/send", json=payload)
+    r = _post_thread_message(client, slug, f"/api/v1/orgs/{slug}/threads/{args.thread_id}/send", payload,
+                             agent=agent, thread_id=args.thread_id)
     if not _ok(r):
         return
     print(_json.dumps(r.json(), indent=2))
@@ -693,16 +762,63 @@ def cmd_threads_attachments_get(args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         sys.exit(2)
-    content = client.get_thread_attachment(
-        slug=slug,
-        thread_id=thread_id,
-        attachment_id=attachment_id,
-        agent=agent,
-        invocation_token=invocation_token,
-    )
     out_path = Path(args.output)
-    out_path.write_bytes(content)
-    print(f"Saved {len(content)}B to {out_path}")
+    try:
+        count = download(client, slug=slug, thread_id=thread_id, attachment_id=attachment_id,
+                         output=out_path, agent=agent, invocation_token=invocation_token)
+    except KeyboardInterrupt:
+        print("download interrupted; no complete file saved", file=sys.stderr)
+        raise SystemExit(130) from None
+    except (TransferError, httpx.HTTPError, OSError) as exc:
+        _transfer_error(exc)
+    print(f"Saved {count}B to {out_path}")
+
+
+def cmd_threads_file_operation(args: argparse.Namespace) -> None:
+    """Control proofs are read from a file, never emitted in progress/receipts."""
+    import json
+    if args.from_file:
+        _shared.require_absolute_payload_path(args.from_file, kind="thread-file-control")
+        try:
+            with Path(args.from_file).open("rb") as source:
+                raw = source.read(65_537)
+            if len(raw) > 65_536:
+                raise ValueError
+            body = json.loads(raw)
+            allowed = {"version", "proof", "destination"} if args.file_action == "upload" else {"version", "proof"}
+            if not isinstance(body, dict) or set(body) - allowed:
+                raise ValueError
+        except (ValueError, OSError):
+            _transfer_error(TransferError("cannot read file control JSON object", 2))
+    elif args.agent == "founder":
+        body = {"version": 1, "proof": {"kind": "founder"}}
+    else:
+        _transfer_error(TransferError("use --from-file with Control JSON, or --agent founder", 2))
+    control = {key: body.get(key) for key in ("version", "proof")}
+    client = OpcClient.from_env()
+    slug = resolve_org_slug(args_org=args.org, available=_shared._fetch_available_orgs(client))
+    transfer = ThreadFiles(client, slug, control)
+    try:
+        if args.file_action == "upload":
+            if not isinstance(body.get("destination"), dict):
+                raise TransferError("upload --from-file must include destination", 2)
+            if not transfer.enabled():
+                raise TransferError("operation uploads unavailable; use --attach for legacy files up to 10485760 bytes", 2)
+            result = transfer.upload(args.file, body["destination"])
+        elif args.file_action == "cancel":
+            transfer.operations = [args.operation_id]
+            result = transfer.cancel(args.operation_id)
+        else:
+            result = transfer.status(args.operation_id, send=args.file_action == "send-status")
+    except KeyboardInterrupt:
+        confirmed = transfer.cancel_all()
+        raise SystemExit(130 if confirmed else 5) from None
+    except (TransferError, httpx.HTTPError, OSError) as exc:
+        transfer.cancel_all()
+        _transfer_error(exc)
+    print(json.dumps(result))
+    if args.file_action == "cancel" and result.get("state") not in ("cancelled", "failed", "expired"):
+        raise SystemExit(5)
 
 
 def cmd_threads_forward(args: argparse.Namespace) -> None:
@@ -791,7 +907,15 @@ def cmd_threads_guests(args: argparse.Namespace) -> None:
 
 
 def register(sub) -> None:
-    p_threads = sub.add_parser("threads", help="Thread operations (compose, reply, decline, dispatch)")
+    transfer_help = ("Private --attach uses two 2 MiB passes when large uploads are enabled (max 1000000000 bytes/file, 5 refs). "
+                     "Old/off servers keep the 10 MiB legacy path; --shared stays 10 MiB. "
+                     "Progress goes to stderr; JSON results/recovery IDs go to stdout. "
+                     "Transfer exits: 0 confirmed success/status read (inspect state), 2 local input/unsupported daemon/limit, "
+                     "3 confirmed server refusal, 4 safe transient failure, 5 uncertain/held (check status; never automatically resend), "
+                     "130 confirmed user cancellation. Legacy commands keep their existing exits. "
+                     "Transfers use 10s connect and 120s read/write inactivity timeouts. "
+                     "Get verifies Content-Length and SHA-256 ETag before atomic save; no Range resume.")
+    p_threads = sub.add_parser("threads", help="Thread operations (compose, reply, decline, dispatch)", epilog=transfer_help)
     p_threads.add_argument("--org", default=None, help="Org slug (or set HAPPYRANCH_ORG_SLUG; auto-inferred when only one org)")
     p_threads.set_defaults(func=cmd_threads_tui)
     threads_sub = p_threads.add_subparsers(dest="threads_command", required=False)
@@ -810,7 +934,7 @@ def register(sub) -> None:
         command.set_defaults(func=cmd_threads_guests)
 
     p_threads_compose = threads_sub.add_parser(
-        "compose", help="Compose a new thread (founder direct or agent-initiated)",
+        "compose", help="Compose a new thread (founder direct or agent-initiated)", epilog=transfer_help,
     )
     p_threads_compose.add_argument("--org", default=None, help="Org slug")
     p_threads_compose.add_argument(
@@ -848,7 +972,7 @@ def register(sub) -> None:
     p_threads_list.add_argument("--limit", type=int, default=50)
     p_threads_list.set_defaults(func=cmd_threads_list)
 
-    p_threads_reply = threads_sub.add_parser("reply", help="Agent callback: post a reply to a thread")
+    p_threads_reply = threads_sub.add_parser("reply", help="Agent callback: post a reply to a thread", epilog=transfer_help)
     p_threads_reply.add_argument("--org", default=None, help="Org slug")
     p_threads_reply.add_argument("--thread-id", dest="thread_id", default=None)
     p_threads_reply.add_argument("--from-file", required=True)
@@ -892,6 +1016,7 @@ def register(sub) -> None:
     p_threads_send = threads_sub.add_parser(
         "send",
         help="Send a follow-up message to a thread (founder or agent-in-task)",
+        epilog=transfer_help,
     )
     p_threads_send.add_argument("--org", default=None, help="Org slug")
     p_threads_send.add_argument("--thread-id", dest="thread_id", required=True)
@@ -963,9 +1088,23 @@ def register(sub) -> None:
     p_threads_attest.set_defaults(func=cmd_threads_attest_abort_predecessor)
 
     p_threads_attachments = threads_sub.add_parser(
-        "attachments", help="Thread-scoped attachment operations",
+        "attachments", help="Thread-scoped attachment operations", epilog=transfer_help,
     )
     att_sub = p_threads_attachments.add_subparsers(dest="att_command", required=True)
+
+    send_status = threads_sub.add_parser("message-status", aliases=["send-status"], help="Reconcile the original private-file send ID", epilog=transfer_help)
+    controls = [(send_status, "send-status")]
+    for action in ("upload", "status", "cancel"):
+        controls.append((att_sub.add_parser(action, help=f"Private file operation: {action}", epilog=transfer_help), action))
+    for command, action in controls:
+        command.add_argument("--org", default=None)
+        command.add_argument("--from-file", help="Absolute Control JSON path (version, proof); upload also requires destination")
+        command.add_argument("--agent", choices=("founder",), help="Founder bearer proof; agents use --from-file")
+        if action == "upload":
+            command.add_argument("--file", type=Path, required=True)
+        else:
+            command.add_argument("operation_id", help="Original send UUID" if action == "send-status" else "Original operation UUID")
+        command.set_defaults(func=cmd_threads_file_operation, file_action=action)
 
     p_att_list = att_sub.add_parser("list", help="List thread-scoped attachments for a thread")
     p_att_list.add_argument("--org", default=None, help="Org slug")
@@ -981,7 +1120,7 @@ def register(sub) -> None:
     )
     p_att_list.set_defaults(func=cmd_threads_attachments_list)
 
-    p_att_get = att_sub.add_parser("get", help="Download a thread-scoped attachment")
+    p_att_get = att_sub.add_parser("get", help="Download and verify a thread-scoped attachment", epilog=transfer_help)
     p_att_get.add_argument("--org", default=None, help="Org slug")
     p_att_get.add_argument("--thread-id", dest="thread_id")
     p_att_get.add_argument("attachment_id", nargs="?")
