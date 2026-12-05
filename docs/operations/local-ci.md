@@ -1536,6 +1536,12 @@ schema entry before reading. In all four phases the explicit I1 full checker
 refuses both with failed/full_integrity_not_ok, while logical wrapper and public
 complete readers agree on the retained result and preserve native transaction
 custody. This records I2's loss of load-time physical-only defect detection.
+The retained inventory includes its accounting ledger. Following PR #2028's
+startup settlement contract, the direct-reader oracle uses startup accounting
+for the first, between-local and between-external phases; the caller-owned
+uncommitted transaction keeps cumulative accounting through the ordinary fallback.
+The complete inventory equality, both physical refusals and transaction checks
+remain required in every phase.
 Uncommitted rollback restores the index/table relationship and requires a fresh
 complete check. Full, `--sequential-reuse` and `--sequential-corruption` include
 these cases. No live database, raw page write or production hook is involved.

@@ -16113,7 +16113,10 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         if phase not in ('between local', 'between uncommitted'):
                             assert db._conn.total_changes == before, 'external fixture changed local counter'
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            db._conn, expected_org_slug='scratch').retained)
+                            db._conn, expected_org_slug='scratch',
+                            # PR #2028 settles the inventory's ledger only for
+                            # eligible startup reads; caller transactions fall back.
+                            startup=name in physical_names and phase != 'between uncommitted').retained)
                         if name in physical_names:
                             # I2 moves physical-only detection to the real I1 checker.
                             # Keep both corruptions and all four timing phases.
