@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from runtime.infrastructure.thread_file_upload_service import ThreadFileUploads
     from runtime.daemon.lifetime_lock import LockProof
     from runtime.daemon.cleanup_diagnostics import _CleanupDiagnostics
     from runtime.daemon.thread_delivery_release_service import _ThreadDeliveryReleaseService
@@ -104,6 +105,7 @@ class DaemonState:
     _attachment_swap_failed: bool = field(init=False, default=False, repr=False)
     _startup_held_orgs: dict[str, OrgState] = field(init=False, default_factory=dict, repr=False)
     _attachment_closes: dict[int, dict] = field(init=False, default_factory=dict, repr=False)
+    _thread_file_requests: dict[int, int] = field(init=False, default_factory=dict, repr=False)
     _org_readers: dict[int, int] = field(init=False, default_factory=dict, repr=False)
     _retiring_orgs: set[int] = field(init=False, default_factory=set, repr=False)
     _attachment_tasks: set[asyncio.Task] = field(init=False, default_factory=set, repr=False)
@@ -195,6 +197,51 @@ class DaemonState:
                     else:
                         del self._org_readers[id(org)]
 
+    @contextmanager
+    def thread_file_request(self, org: OrgState) -> Iterator[ThreadFileUploads]:
+        """B2 admission: retain through ingress AND every joined native worker.
+
+        Existing org reader custody makes remove/swap refuse before close.
+        A stale reference or shutdown refuses before any database access.
+        """
+        with self.capture_orgs((org.slug,), original=org):
+            with self._org_map_lock:
+                if self._runner_shutdown or org._runner_admission_closed:
+                    raise _OrgBusyError("daemon_shutting_down")
+                if org.thread_file_uploads is None:
+                    raise _OrgBusyError("thread_file_service_unavailable")
+                self._thread_file_requests[id(org)] = self._thread_file_requests.get(id(org), 0) + 1
+            try:
+                yield org.thread_file_uploads
+            finally:
+                with self._org_map_lock:
+                    count = self._thread_file_requests[id(org)] - 1
+                    if count:
+                        self._thread_file_requests[id(org)] = count
+                    else:
+                        del self._thread_file_requests[id(org)]
+
+    def start_thread_file_lifecycles(self) -> None:
+        from runtime.daemon.thread_file_lifecycle import ThreadFileLifecycle
+        for org in self.orgs_snapshot().values():
+            if org.thread_file_uploads is not None and org._thread_file_lifecycle is None:
+                org._thread_file_lifecycle = ThreadFileLifecycle(self, org, org._thread_file_startup_proof)
+                org._thread_file_lifecycle.start()
+
+    async def stop_thread_file_lifecycles(self) -> None:
+        orgs = tuple(self._all_orgs_snapshot().values())
+        await asyncio.gather(*(org._thread_file_lifecycle.stop() for org in orgs
+                               if org._thread_file_lifecycle is not None))
+        while True:
+            with self._org_map_lock:
+                if not self._thread_file_requests:
+                    break
+            await asyncio.sleep(0.01)
+        # Calls made directly through the synchronous service also retain its
+        # native lifetime, even without B2's request reader. Close drains them.
+        await asyncio.gather(*(asyncio.to_thread(org.thread_file_uploads.close) for org in orgs
+                               if org.thread_file_uploads is not None))
+
     def _close_attachments(self, orgs: tuple[OrgState, ...]) -> None:
         """Close each original local handle once; retain first/secondary causes."""
         self._begin_attachment_close(orgs)
@@ -240,6 +287,15 @@ class DaemonState:
         with self._org_map_lock:
             if any(self._org_readers.get(id(org), 0) for org in orgs):
                 raise _OrgBusyError("attachment_readers_in_flight")
+            for org in orgs:
+                if org._thread_file_lifecycle is not None:
+                    org._thread_file_lifecycle.assert_idle()
+                if org.thread_file_uploads is not None:
+                    from runtime.infrastructure.thread_file_capacity import UploadError
+                    try:
+                        org.thread_file_uploads.assert_idle()
+                    except UploadError as exc:
+                        raise _OrgBusyError("thread_file_worker_in_flight") from exc
 
     def _begin_attachment_close(self, orgs: tuple[OrgState, ...]) -> None:
         # Admission and the idle observation are atomic, but close is outside
@@ -706,6 +762,7 @@ class DaemonState:
             # completed successfully. A failed/cancelled attachment never starts
             # a refresh; the shielded attachment still owns caller disconnects.
             org.start_dashboard_projection()
+            self.start_thread_file_lifecycles()
             return org
 
     def _load_attachment(self, owner: dict) -> None:
@@ -809,10 +866,25 @@ class DaemonState:
                     self._retiring_orgs.discard(id(current))
 
     async def close_all(self) -> None:
+        # Own the whole close across repeated caller cancellation, including
+        # native upload drains. Only re-raise after all databases are closed.
         self._stop_runner_admission()
+        task = asyncio.create_task(self._close_all())
+        cancellation = None
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError as exc:
+                cancellation = cancellation or exc
+        task.result()
+        if cancellation is not None:
+            raise cancellation
+
+    async def _close_all(self) -> None:
         if self.host_cleanup_recovery is not None:
             await self.host_cleanup_recovery.close()
         await self._drain_attachments()
+        await self.stop_thread_file_lifecycles()
         captured = self._capture_attachments()
         await self._drain_thread_releases()
         self._assert_attachments_unchanged(captured)
