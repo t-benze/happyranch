@@ -570,6 +570,8 @@ async def _compose_shared(
 ) -> dict:
     from runtime.daemon.routes.artifacts import artifact_service, artifact_http_error
     from runtime.infrastructure.shared_artifact_service import SharedArtifactError
+    from runtime.infrastructure.thread_file_capacity import UploadError
+    from runtime.daemon.routes.thread_files import _joined
     await admit_async(org.root, body.subject, body.body_markdown, uploads, private_uploads,
                       [fields(a, 'display_name', 'content_type') for a in attachments])
     async with org.db_lock:
@@ -578,7 +580,7 @@ async def _compose_shared(
             founder_recipients=recipients if speaker == 'founder' else None)
         service = artifact_service(org)
         try:
-            thread_id,seq,arrivals = await asyncio.to_thread(org.db.compose_shared_thread,
+            thread_id,seq,arrivals = await _joined(org.db.compose_shared_thread,
                 thread=ThreadRecord(id='',subject=body.subject.strip(),turn_cap=turn_cap,
                     composed_by=speaker,composed_from_task_id=getattr(body,'task_id',None),
                     forwarded_from_id=getattr(body,'forwarded_from_id',None),
@@ -588,9 +590,11 @@ async def _compose_shared(
                 initial_recipients=recipients,
                 body_markdown=body.body_markdown or None,attachments=attachments,
                 service=service,uploads=uploads,private_store=_attachment_store(org) if private_uploads else None,
-                private_uploads=private_uploads)
+                private_uploads=private_uploads,file_service=org.thread_file_uploads)
         except SharedArtifactError as exc:
             raise artifact_http_error(exc) from exc
+        except UploadError as exc:
+            raise HTTPException(exc.status, detail=exc.detail(), headers={'Cache-Control': 'no-store'}) from None
     for arrival in arrivals:
         if arrival.invocation_token:
             await org.thread_queue.put(ThreadJob(org_slug=slug,invocation_token=arrival.invocation_token))
@@ -719,111 +723,16 @@ async def _compose_thread_multipart(
         private_uploads = [(field.filename or 'attachment',content,getattr(field,'content_type',None))
                            for field,content in zip(file_fields,uploaded_contents)]
         return await _compose_shared(slug,org,body=body,speaker='founder',recipients=raw_recipients,
-            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads)
+            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads,file_service=org.thread_file_uploads)
 
-    async with org.db_lock:
-        body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
-        _validate_message_addresses(org, body.body_markdown, founder_recipients=body.recipients)
-        addressed_agents = [name for name in body.recipients if name != FOUNDER_LITERAL]
-        thread_id = org.db.next_thread_id()
-        org.db.insert_thread(ThreadRecord(
-            id=thread_id, subject=subject, turn_cap=turn_cap,
-            forwarded_from_id=body.forwarded_from_id,
-            forwarded_from_kind=body.forwarded_from_kind,
-        ))
-        for name in body.recipients:
-            if name == FOUNDER_LITERAL:
-                continue
-            org.db.add_thread_participant(thread_id, name, added_by="founder")
-
-        # Store uploaded files in thread-scoped store.
-        thread_attachments: list[ThreadAttachment] = []
-        for file_field, content in zip(file_fields, uploaded_contents):
-            if len(content) > MAX_THREAD_ATTACHMENT_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail={
-                        "code": "attachment_too_large",
-                        "max_bytes": MAX_THREAD_ATTACHMENT_BYTES,
-                    },
-                )
-            display_name = (
-                file_field.filename if hasattr(file_field, "filename") else "attachment"
-            ) or "attachment"
-            _validate_display_name(display_name)
-            content_type = (
-                file_field.content_type
-                if hasattr(file_field, "content_type")
-                else None
-            ) or mimetypes.guess_type(display_name)[0]
-            attachment_id = org.db.next_thread_attachment_id()
-            size_bytes = _attachment_store(org).put(
-                thread_id, attachment_id, content,
-            )
-            org.db.insert_thread_scoped_attachment(
-                attachment_id=attachment_id,
-                thread_id=thread_id,
-                display_name=display_name,
-                size_bytes=size_bytes,
-                content_type=content_type,
-                uploaded_by=uploaded_by,
-            )
-            thread_attachments.append(
-                ThreadAttachment(
-                    artifact_name="",
-                    display_name=display_name,
-                    size_bytes=size_bytes,
-                    content_type=content_type,
-                    uploaded_by=uploaded_by,
-                    thread_attachment_id=attachment_id,
-                )
-            )
-
-        all_attachments = shared_attachments + thread_attachments
-        body_text = _normalize_message_body(body.body_markdown, all_attachments)
-        seq, arrivals = org.db.record_conversational_arrival(
-            thread_id=thread_id, speaker="founder",
-            kind=ThreadMessageKind.MESSAGE,
-            body_markdown=body_text,
-            attachments=all_attachments,
-            recipients=addressed_agents,
-        )
-        org.db.increment_thread_turns_used(thread_id, by=1)
-        AuditLogger(org.db).log_thread_started(
-            thread_id,
-            subject=subject,
-            initial_recipients=body.recipients,
-            forwarded_from_id=body.forwarded_from_id,
-        )
-        AuditLogger(org.db).log_thread_message_sent(
-            thread_id, seq=seq, speaker="founder", kind="message",
-            attachment_names=[
-                a.artifact_name or a.thread_attachment_id or ""
-                for a in all_attachments
-            ],
-        )
-        tokens_to_enqueue: list[str] = [
-            a.invocation_token for a in arrivals if a.invocation_token is not None
-        ]
-
-    for token in tokens_to_enqueue:
-        await org.thread_queue.put(
-            ThreadJob(org_slug=slug, invocation_token=token),
-        )
-
-    await _publish_thread_event(
-        org, slug,
-        thread_id=thread_id, seq=seq, speaker="founder",
-        kind="message",
-        preview=body_text or _attachments_preview(all_attachments),
-        status="open",
-    )
-
-    return {
-        "thread_id": thread_id,
-        "started_at": org.db.get_thread(thread_id).started_at.isoformat(),
-        "pending_replies": [a.agent_name for a in arrivals],
-    }
+    private_uploads = [(field.filename or 'attachment', content,
+                        getattr(field, 'content_type', None) or mimetypes.guess_type(field.filename or 'attachment')[0])
+                       for field, content in zip(file_fields, uploaded_contents)]
+    result = await _compose_shared(slug, org, body=body, speaker='founder', recipients=raw_recipients,
+        turn_cap=turn_cap, attachments=[], private_uploads=private_uploads)
+    result.pop('composed_by')
+    result.pop('composed_from_task_id')
+    return result
 
 
 @router.post("/threads")
@@ -1126,116 +1035,13 @@ async def _compose_agent_thread_multipart(
         private_uploads = [(field.filename or 'attachment',content,getattr(field,'content_type',None))
                            for field,content in zip(file_fields,uploaded_contents)]
         return await _compose_shared(slug,org,body=body,speaker=body.composer,recipients=raw_recipients,
-            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads)
+            turn_cap=turn_cap,attachments=shared_attachments,private_uploads=private_uploads,file_service=org.thread_file_uploads)
 
-    async with org.db_lock:
-        recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
-        _validate_message_addresses(org, body.body_markdown)
-        addressed_agents = [name for name in recipients if name != FOUNDER_LITERAL and name != body.composer]
-        thread_id = org.db.next_thread_id()
-        org.db.insert_thread(ThreadRecord(
-            id=thread_id, subject=subject, turn_cap=turn_cap,
-            composed_by=body.composer,
-            composed_from_task_id=body.task_id,
-        ))
-        org.db.add_thread_participant(thread_id, body.composer, added_by=body.composer)
-        for name in recipients:
-            if name == FOUNDER_LITERAL or name == body.composer:
-                continue
-            org.db.add_thread_participant(thread_id, name, added_by=body.composer)
-
-        # Store uploaded files in thread-scoped store.
-        thread_attachments: list[ThreadAttachment] = []
-        for file_field, content in zip(file_fields, uploaded_contents):
-            if len(content) > MAX_THREAD_ATTACHMENT_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail={
-                        "code": "attachment_too_large",
-                        "max_bytes": MAX_THREAD_ATTACHMENT_BYTES,
-                    },
-                )
-            display_name = (
-                file_field.filename if hasattr(file_field, "filename") else "attachment"
-            ) or "attachment"
-            _validate_display_name(display_name)
-            content_type = (
-                file_field.content_type
-                if hasattr(file_field, "content_type")
-                else None
-            ) or mimetypes.guess_type(display_name)[0]
-            attachment_id = org.db.next_thread_attachment_id()
-            size_bytes = _attachment_store(org).put(
-                thread_id, attachment_id, content,
-            )
-            org.db.insert_thread_scoped_attachment(
-                attachment_id=attachment_id,
-                thread_id=thread_id,
-                display_name=display_name,
-                size_bytes=size_bytes,
-                content_type=content_type,
-                uploaded_by=body.composer,
-            )
-            thread_attachments.append(
-                ThreadAttachment(
-                    artifact_name="",
-                    display_name=display_name,
-                    size_bytes=size_bytes,
-                    content_type=content_type,
-                    uploaded_by=body.composer,
-                    thread_attachment_id=attachment_id,
-                )
-            )
-
-        all_attachments = shared_attachments + thread_attachments
-        body_text = _normalize_message_body(body.body_markdown, all_attachments)
-
-        seq, arrivals = org.db.record_conversational_arrival(
-            thread_id=thread_id, speaker=body.composer,
-            kind=ThreadMessageKind.MESSAGE,
-            body_markdown=body_text,
-            attachments=all_attachments,
-            recipients=addressed_agents,
-        )
-        org.db.increment_thread_turns_used(thread_id, by=1)
-        AuditLogger(org.db).log_thread_started(
-            thread_id,
-            subject=subject,
-            initial_recipients=recipients,
-            forwarded_from_id=None,
-            composed_by=body.composer,
-            composed_from_task_id=body.task_id,
-        )
-        AuditLogger(org.db).log_thread_message_sent(
-            thread_id, seq=seq, speaker=body.composer, kind="message",
-            attachment_names=[
-                a.artifact_name or a.thread_attachment_id or ""
-                for a in all_attachments
-            ],
-        )
-
-        tokens_to_enqueue: list[str] = [
-            a.invocation_token for a in arrivals if a.invocation_token is not None
-        ]
-
-    for tok in tokens_to_enqueue:
-        await org.thread_queue.put(ThreadJob(org_slug=slug, invocation_token=tok))
-
-    await _publish_thread_event(
-        org, slug,
-        thread_id=thread_id, seq=seq, speaker=body.composer,
-        kind="message",
-        preview=body_text or _attachments_preview(all_attachments),
-        status="open",
-    )
-
-    return {
-        "thread_id": thread_id,
-        "started_at": org.db.get_thread(thread_id).started_at.isoformat(),
-        "composed_by": body.composer,
-        "composed_from_task_id": body.task_id,
-        "pending_replies": [a.agent_name for a in arrivals],
-    }
+    private_uploads = [(field.filename or 'attachment', content,
+                        getattr(field, 'content_type', None) or mimetypes.guess_type(field.filename or 'attachment')[0])
+                       for field, content in zip(file_fields, uploaded_contents)]
+    return await _compose_shared(slug, org, body=body, speaker=body.composer, recipients=raw_recipients,
+        turn_cap=turn_cap, attachments=[], private_uploads=private_uploads)
 
 
 @router.post("/threads/compose-as-agent")
@@ -3537,16 +3343,19 @@ async def upload_thread_attachment(
     _validate_display_name(display_name)
     content_type = file.content_type or mimetypes.guess_type(display_name)[0]
 
-    attachment_id = org.db.next_thread_attachment_id()
-    size_bytes = _attachment_store(org).put(thread_id, attachment_id, content)
-    org.db.insert_thread_scoped_attachment(
-        attachment_id=attachment_id,
-        thread_id=thread_id,
-        display_name=display_name,
-        size_bytes=size_bytes,
-        content_type=content_type,
-        uploaded_by=agent,
-    )
+    from runtime.daemon.routes.thread_files import _joined
+    from runtime.infrastructure.thread_file_capacity import UploadError
+
+    def upload() -> tuple[str, int]:
+        with org.db.private_thread_uploads(org.thread_file_uploads,
+                uploads=[(display_name, content, content_type)], speaker=agent, thread_id=thread_id) as (_, written, allocations):
+            with org.db._thread_message_operations.publication(org.thread_file_uploads, materializations=allocations) as conn:
+                attachment = org.db.publish_private_uploads_in(conn, written, agent)[0]
+            return attachment.thread_attachment_id, attachment.size_bytes
+    try:
+        attachment_id, size_bytes = await _joined(upload)
+    except UploadError as exc:
+        raise HTTPException(exc.status, detail=exc.detail(), headers={'Cache-Control': 'no-store'}) from None
 
     return {
         "attachment_id": attachment_id,

@@ -16,7 +16,6 @@ from runtime.models import ThreadAttachment, ThreadMessageKind
 from runtime.infrastructure.thread_guest_files import (
     ThreadGuestFiles, MAX_UNATTACHED_FILES, MAX_UNATTACHED_BYTES,
 )
-from runtime.infrastructure.thread_scoped_attachment_store import ThreadScopedAttachmentStore
 
 APP_LABELS = {"codex_desktop": "Codex desktop", "claude_desktop": "Claude desktop"}
 SEAT_LIFETIMES = {"1h": timedelta(hours=1), "24h": timedelta(hours=24), "7d": timedelta(days=7)}
@@ -378,45 +377,44 @@ class ThreadGuestsMixin:
         # Ownership and unattached state are rechecked inside the arrival transaction.
         return result
 
-    @_synchronized
-    def upload_thread_guest_attachment(self, token: str, file_name: str) -> dict:
+    def upload_thread_guest_attachment(self, token: str, file_name: str, *, file_service: Any = None) -> dict:
         seat = self.authenticate_thread_guest(token)
         files = ThreadGuestFiles(self.db_path.parent, seat["app_id"], seat["guest_id"])
-        store = ThreadScopedAttachmentStore(self.db_path.parent / "threads")
-        aid = None
-        committed = False
-        try:
-            with files.directory("out") as fd:
-                content, identity = files.read_outgoing(fd, file_name)
-                # Recheck after reading bytes, before reserving upload allowance.
-                self.authenticate_thread_guest(token)
-                self._conn.execute("BEGIN IMMEDIATE")
-                count, size = self._conn.execute(
-                    "SELECT COUNT(*),COALESCE(SUM(size_bytes),0) FROM thread_scoped_attachments a "
-                    "WHERE a.thread_id=? AND a.uploaded_by=? AND NOT EXISTS "
-                    "(SELECT 1 FROM thread_message_attachments m WHERE m.thread_id=a.thread_id AND m.thread_attachment_id=a.attachment_id)",
-                    (seat["thread_id"], f"guest:{seat['guest_id']}"),
-                ).fetchone()
-                if count >= MAX_UNATTACHED_FILES or size + len(content) > MAX_UNATTACHED_BYTES:
-                    raise ThreadGuestError(400, "this seat has reached its unattached upload allowance (10 files / 50 MiB)")
-                aid = self.next_thread_attachment_id()
-                store.put(seat["thread_id"], aid, content)
-                self._conn.execute(
-                    "INSERT INTO thread_scoped_attachments(attachment_id,thread_id,display_name,size_bytes,content_type,uploaded_by,created_at) "
-                    "VALUES(?,?,?,?,?,?,?)",
-                    (aid, seat["thread_id"], file_name, len(content), mimetypes.guess_type(file_name)[0],
-                     f"guest:{seat['guest_id']}", datetime.now(timezone.utc).isoformat()),
-                )
-                self._conn.commit()
-                committed = True
-                files.consume(fd, file_name, identity)
-                return {"attachment_id": aid, "size_bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}
-        except BaseException:
-            if not committed:
-                self._conn.rollback()
-                if aid is not None:
-                    files.delete_upload(seat["thread_id"], aid)
-            raise
+        speaker = f"guest:{seat['guest_id']}"
+
+        def allowance() -> None:
+            current = self._joined_thread_guest(token)
+            thread = self._conn.execute('SELECT status FROM threads WHERE id=?', (current['thread_id'],)).fetchone()
+            if (current['guest_id'] != seat['guest_id'] or current['thread_id'] != seat['thread_id']
+                    or datetime.fromisoformat(current['expires_at']) <= datetime.now(timezone.utc)
+                    or thread is None or thread['status'] != 'open'):
+                raise ThreadGuestError(400, 'this guest seat has ended')
+            count, size = self._conn.execute(
+                "SELECT COUNT(*),COALESCE(SUM(size_bytes),0) FROM thread_scoped_attachments a "
+                "WHERE a.thread_id=? AND a.uploaded_by=? AND NOT EXISTS "
+                "(SELECT 1 FROM thread_message_attachments m WHERE m.thread_id=a.thread_id AND m.thread_attachment_id=a.attachment_id)",
+                (seat["thread_id"], speaker),
+            ).fetchone()
+            if count >= MAX_UNATTACHED_FILES or size + len(content) > MAX_UNATTACHED_BYTES:
+                raise ThreadGuestError(400, "this seat has reached its unattached upload allowance (10 files / 50 MiB)")
+
+        with files.directory("out") as fd:
+            content, identity = files.read_outgoing(fd, file_name)
+            self.authenticate_thread_guest(token)
+            with self._lock:
+                allowance()
+            if file_service is None:
+                raise RuntimeError('thread_file_service_required')
+            with self.private_thread_uploads(file_service,
+                    uploads=[(file_name, content, mimetypes.guess_type(file_name)[0])],
+                    speaker=speaker, thread_id=seat['thread_id']) as (_, written, allocations):
+                with self._thread_message_operations.publication(file_service, materializations=allocations) as conn:
+                    allowance()
+                    attachment = self.publish_private_uploads_in(conn, written, speaker)[0]
+            # Consumption failure cannot roll back or remove the committed file.
+            files.consume(fd, file_name, identity)
+            return {"attachment_id": attachment.thread_attachment_id, "size_bytes": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest()}
 
     @_synchronized
     def fetch_thread_guest_attachment(self, token: str, ref: str, service: Any) -> dict:

@@ -21,6 +21,7 @@ from runtime.daemon.routes._org_dep import OrgDep
 from runtime.daemon.thread_queue import ThreadJob
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.db.thread_guests import ThreadGuestError
+from runtime.infrastructure.thread_file_capacity import UploadError
 from runtime.infrastructure.shared_artifact_service import SharedArtifactError
 from runtime.infrastructure.thread_archive import publish_thread_event
 from runtime.identities.schema import NamingError
@@ -164,7 +165,9 @@ async def _call(request: Request, slug: str, name: str, args: dict) -> dict:
                 _validate_display_name(args["file_name"])
             except HTTPException:
                 raise ThreadGuestError(400, "invalid attachment display name") from None
-            return await asyncio.to_thread(org.db.upload_thread_guest_attachment, token, args["file_name"])
+            from runtime.daemon.routes.thread_files import _joined
+            return await _joined(org.db.upload_thread_guest_attachment, token, args["file_name"],
+                                 file_service=org.thread_file_uploads)
         if name == "fetch_attachment":
             from runtime.daemon.routes.artifacts import artifact_service
             return await asyncio.to_thread(org.db.fetch_thread_guest_attachment, token, args["ref"], artifact_service(org))
@@ -174,18 +177,26 @@ async def _call(request: Request, slug: str, name: str, args: dict) -> dict:
             recipients = [p.agent_name for p in org.db.list_thread_participants(tid)]
             attachments = org.db.guest_post_attachments(token, args.get("attachment_ids", []))
             try:
-                seq, arrivals = org.db.record_conversational_arrival(thread_id=tid, speaker=speaker,
-                    kind=ThreadMessageKind.MESSAGE, body_markdown=args["body_markdown"], attachments=attachments,
-                    recipients=recipients, guest_token=token)
+                from runtime.daemon.routes.thread_files import _joined
+                def post() -> tuple:
+                    addresses = org.db.prepare_thread_message(args["body_markdown"])
+                    with org.db._thread_message_operations.publication(org.thread_file_uploads) as conn:
+                        result = org.db.record_conversational_arrival_in(conn, thread_id=tid, speaker=speaker,
+                            kind=ThreadMessageKind.MESSAGE, body_markdown=args["body_markdown"], attachments=attachments,
+                            recipients=recipients, guest_token=token, _addresses=addresses)
+                        conn.execute('UPDATE threads SET turns_used=turns_used+1 WHERE id=?', (tid,))
+                        org.db.insert_audit_log_uncommitted(task_id=tid, agent=speaker, action='thread_message_sent',
+                            payload=dict(seq=result[0],kind='message',attachment_count=len(attachments),
+                                         attachment_names=[a.display_name for a in attachments]))
+                    return result
+                from runtime.infrastructure.thread_message_operations import _observed_publication
+                seq, arrivals = await _joined(_observed_publication, org.db, thread_id=tid, write=post)
             except ThreadGuestError as exc:
                 if exc.code == "this guest seat has ended":
                     # If expiry crossed during naming capture, arrival rolled
                     # back. Persist the ending through its ordinary owner.
                     org.db.authenticate_thread_guest(token)
                 raise
-            org.db.increment_thread_turns_used(tid, by=1)
-            AuditLogger(org.db).log_thread_message_sent(tid, seq=seq, speaker=speaker, kind="message",
-                attachment_names=[a.display_name for a in attachments])
             for arrival in arrivals:
                 if arrival.invocation_token:
                     await org.thread_queue.put(ThreadJob(org_slug=slug, invocation_token=arrival.invocation_token))
@@ -265,7 +276,7 @@ async def guest_mcp(slug: str, request: Request) -> Response:
         except SharedArtifactError as exc:
             # Only the existing availability reason, never arbitrary paths or metadata.
             result = {"content": [{"type": "text", "text": exc.detail["code"]}], "isError": True}
-        except (OSError, ValueError):
+        except (OSError, ValueError, UploadError):
             result = {"content": [{"type": "text", "text": "guest file operation refused"}], "isError": True}
     else:
         return JSONResponse(_rpc_error(mid, -32601, "method not found"), headers=headers)

@@ -1149,7 +1149,31 @@ refs and delivery writes inside the yielded connection. The context takes
 capacity fence → DB lock → BEGIN IMMEDIATE, materializes each original
 reservation, and commits once. No scan/hash/fsync belongs inside it. P5-A Ready
 operations are already accounted and use `bound_in`, never another reservation.
-P5-B conversion of legacy/guest writers remains separate.
+P5-B routes legacy standalone uploads, founder/agent private multipart compose,
+mixed shared/private compose and guest uploads through this same seam. Existing
+private references (including guest post/reply/send) are already accounted and
+never reserve again. Shared uploads retain their separate artifact accounting.
+
+The attachment DB owner reserves before creating directories/files, retains the
+original fallback custody through the joined worker and COMMIT, and uses existing
+`compose_private` custody receipts with a `p5_legacy` metadata marker. These are
+file custody records, not legacy send-idempotency receipts. Numeric attachment
+and compose ID allocation includes pending private receipts. Files have one
+exclusive name, are completely written/fsynced before the row becomes visible,
+and final allocations materialize in the same transaction as private/message,
+reference, delivery and audit rows. No file hash, write or fsync runs inside
+message publication. Guest source consumption follows successful publication.
+
+Proven cold-start send settlement also settles pending P5-B custody in bounded
+slices before upload recovery/inventory. A recorded exact inode without private
+or message references is removed and fsynced before reservation release; a
+reservation interrupted before its custody INSERT cannot have created a file.
+Committed rows/files are preserved even when COMMIT raised after taking effect.
+The narrow create-before-inode-receipt crash window, replacement/link/reference
+uncertainty or failed removal stays held and counted, with an uncertain custody
+receipt; recovery never guesses ownership or discounts bytes. No automatic
+retry, delivery or legacy send replay is added. Ordinary unconfigured uploads
+still work, without a reservation row or materialization.
 
 Supported focused commands (long selections use durable jobs):
 
@@ -1158,6 +1182,7 @@ uv run --frozen python scripts/test_thread_message_operations.py -v
 uv run --frozen python scripts/test_thread_message_operations.py --crashes
 uv run --frozen python scripts/test_thread_message_operations.py --http
 uv run --frozen python scripts/test_thread_message_operations.py --qualify
+uv run --frozen python scripts/test_thread_legacy_publication.py -v
 ```
 
 P5-A also extracts the existing return-proof preparation into

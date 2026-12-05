@@ -5,6 +5,7 @@ from runtime.infrastructure.thread_archive import after_thread_invocations_commi
 import base64
 import binascii
 import json
+import hashlib
 import re
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -247,6 +248,9 @@ class ThreadsMixin:
             reserved = self._conn.execute("SELECT MAX(CAST(SUBSTR(thread_id,5) AS INTEGER)) FROM "
                 "thread_message_operations_v1 WHERE thread_id GLOB 'THR-[0-9]*'").fetchone()[0] or 0
             maximum = max(maximum, reserved)
+        reserved = self._conn.execute("SELECT MAX(CAST(SUBSTR(json_extract(metadata_json,'$.thread_id'),5) AS INTEGER)) "
+            "FROM shared_artifact_operations WHERE operation='compose_private' AND phase NOT IN ('committed','aborted')").fetchone()[0] or 0
+        maximum = max(maximum, reserved)
         n = maximum + 1
         return f"THR-{n:03d}"
 
@@ -283,7 +287,6 @@ class ThreadsMixin:
         if not uncommitted:
             self._conn.commit()
 
-    @_synchronized
     def compose_shared_thread(
         self, *, thread: ThreadRecord, speaker: str, participants: list[str],
         recipients: list[str], initial_recipients: list[str], body_markdown: str | None,
@@ -291,6 +294,76 @@ class ThreadsMixin:
         uploads: list[tuple[str, bytes, str | None]] | None = None,
         private_store: object | None = None,
         private_uploads: list[tuple[str, bytes, str | None]] | None = None,
+        file_service: object | None = None,
+    ) -> tuple[str, int, list]:
+        if private_uploads is not None:
+            return self.compose_private_thread(thread=thread, speaker=speaker, participants=participants,
+                recipients=recipients, initial_recipients=initial_recipients, body_markdown=body_markdown,
+                attachments=attachments, service=service, uploads=private_uploads, file_service=file_service)
+        with self._lock:
+            return self._compose_artifact_thread(thread=thread, speaker=speaker, participants=participants,
+                recipients=recipients, initial_recipients=initial_recipients, body_markdown=body_markdown,
+                attachments=attachments, service=service, uploads=uploads)
+
+    def compose_private_thread(
+        self, *, thread: ThreadRecord, speaker: str, participants: list[str],
+        recipients: list[str], initial_recipients: list[str], body_markdown: str | None,
+        attachments: list[ThreadAttachment], service: object,
+        uploads: list[tuple[str, bytes, str | None]], file_service: object,
+    ) -> tuple[str, int, list]:
+        """Legacy private compose joins private rows, routing and accounting."""
+        from contextlib import ExitStack
+        from runtime.infrastructure.thread_message_operations import _observed_publication
+
+        addresses = self.prepare_thread_message(body_markdown)
+        with ExitStack() as readers:
+            selected = []
+            for attachment in attachments:
+                frozen = service.select_for_bind(attachment.artifact_name, getattr(attachment, 'generation', None))
+                readers.callback(frozen.reader.close)
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: frozen.reader.read(65_536), b''):
+                    digest.update(chunk)
+                frozen.reader.verify()
+                frozen.sha256 = digest.hexdigest()
+                selected.append(frozen)
+            with self.private_thread_uploads(file_service, uploads=uploads, speaker=speaker) as (tid, written, allocations):
+                thread.id = tid
+                def publish() -> tuple[str, int, list]:
+                    with self._thread_message_operations.publication(file_service, materializations=allocations) as conn, service.frozen_bindings(selected):
+                        self.validate_thread_message(addresses)
+                        for frozen in selected:
+                            service.validate_frozen_bind(conn, frozen)
+                        self.insert_thread(thread, uncommitted=True)
+                        stamp = _now().isoformat()
+                        for name in dict.fromkeys(participants):
+                            if name not in ('founder', '@founder'):
+                                conn.execute('INSERT INTO thread_participants(thread_id,agent_name,added_at,added_by) VALUES(?,?,?,?)',
+                                    (tid, name, stamp, speaker))
+                        all_attachments = attachments + self.publish_private_uploads_in(conn, written, speaker)
+                        seq, arrivals = self.record_conversational_arrival_in(conn, thread_id=tid, speaker=speaker,
+                            kind=ThreadMessageKind.MESSAGE, body_markdown=body_markdown, attachments=all_attachments,
+                            recipients=recipients, _addresses=addresses)
+                        conn.execute('UPDATE threads SET turns_used=turns_used+1 WHERE id=?', (tid,))
+                        self.insert_audit_log_uncommitted(task_id=tid, agent=speaker, action='thread_started',
+                            payload=dict(subject=thread.subject, initial_recipients=initial_recipients,
+                                forwarded_from_id=thread.forwarded_from_id, composed_by=speaker,
+                                composed_from_task_id=thread.composed_from_task_id,
+                                composed_from_dream_id=thread.composed_from_dream_id))
+                        self.insert_audit_log_uncommitted(task_id=tid, agent=speaker, action='thread_message_sent',
+                            payload=dict(seq=seq, kind='message', attachment_count=len(all_attachments),
+                                attachment_names=[a.artifact_name or a.thread_attachment_id or '' for a in all_attachments]))
+                        for frozen in selected:
+                            service.validate_frozen_bind(conn, frozen)
+                    attachments[:] = all_attachments
+                    return tid, seq, arrivals
+                return _observed_publication(self, thread_id=tid, write=publish)
+
+    def _compose_artifact_thread(
+        self, *, thread: ThreadRecord, speaker: str, participants: list[str],
+        recipients: list[str], initial_recipients: list[str], body_markdown: str | None,
+        attachments: list[ThreadAttachment], service: object,
+        uploads: list[tuple[str, bytes, str | None]] | None = None,
     ) -> tuple[str, int, list]:
         """New shared compose: allocation, blob admission, attribution and message.
 
@@ -311,13 +384,6 @@ class ThreadsMixin:
             key = prefix+basename[:200-len(prefix)]
             written.append(dict(operation_id=str(uuid4()),name=key,path=service.store.path_for(key),
                 identity=None,private=False,thread_id=thread.id,owner=speaker,filename=filename,content=content,content_type=content_type))
-        first_private = int(self.next_thread_attachment_id().removeprefix('att-')) if private_uploads else 0
-        for index,(filename,content,content_type) in enumerate(private_uploads or []):
-            attachment_id = f'att-{first_private+index:03d}'
-            written.append(dict(operation_id=str(uuid4()),name=f'thread-private:{thread.id}/{attachment_id}',
-                path=private_store.path_for(thread.id,attachment_id),identity=None,private=True,
-                thread_id=thread.id,attachment_id=attachment_id,owner=speaker,filename=filename,
-                content=content,content_type=content_type))
         # A rollback must restore an already durable custody receipt. No nested
         # transaction or intermediate thread COMMIT is used.
         service.reserve_compose_uploads(written)
@@ -346,14 +412,6 @@ class ThreadsMixin:
                         service._finalize_put(conn,operation,row)
                         attachments.append(SharedThreadAttachment(artifact_name=key,display_name=filename,
                             size_bytes=len(content),content_type=content_type,uploaded_by=speaker,generation=row['generation']))
-                    else:
-                        attachment_id,path = owned['attachment_id'],owned['path']
-                        size = private_store.put(thread.id,attachment_id,content)
-                        owned['identity'] = service.private_compose_identity(path)
-                        conn.execute('INSERT INTO thread_scoped_attachments(attachment_id,thread_id,display_name,size_bytes,content_type,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?)',
-                            (attachment_id,thread.id,filename,size,content_type,speaker,stamp))
-                        attachments.append(ThreadAttachment(artifact_name='',display_name=filename,size_bytes=size,
-                            content_type=content_type,uploaded_by=speaker,thread_attachment_id=attachment_id))
                 mentions = self._derive_conversational_mentions(thread.id,speaker,ThreadMessageKind.MESSAGE,
                                                                  body_markdown,addresses=addresses)
                 seq = self._append_thread_message_uncommitted(thread_id=thread.id,speaker=speaker,
@@ -381,7 +439,7 @@ class ThreadsMixin:
             # SQL rollback restores each custody receipt. Unknown or replaced
             # bytes stay held; only captured, still-matching identities unlink.
             try:
-                service.compensate_compose_uploads(written,private_store=private_store)
+                service.compensate_compose_uploads(written,private_store=None)
             except BaseException as cleanup_error:
                 error.add_note(f'compose custody remains pending: {type(cleanup_error).__name__}')
             raise
