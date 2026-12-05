@@ -313,6 +313,12 @@ unsent draft for correction; do not report a successful save or replay it
 automatically. Fixed protocol text and the redaction marker are constants;
 single-character values may also occur incidentally in those constants.
 
+The B2 thread-file operation routes retain this exact refusal envelope and
+no-store header for metadata and streaming file admission. Their request-only
+handlers own strict 64 KiB JSON and bounded raw chunk ingress; they bypass the
+legacy multipart/generic-validation adapter, never the secret matcher. One
+snapshot remains pinned across both passes. See [B2 wire contract](contracts/thread-file-uploads.md#b2-http-routes-and-wire-types).
+
 A refused change may still leave the normal per-change lock bookkeeping
 record, never the content. Authored request content is checked before the
 native-writer reservation. A retained-source refusal inside an existing

@@ -207,7 +207,15 @@
     "DELETE /api/v1/orgs/{slug}/secrets/{name}",
     "POST /api/v1/orgs/{slug}/secrets/key-status",
     "GET /api/v1/orgs/{slug}/secrets/operations/{operation_id}",
-    "GET /api/v1/metrics/receipts"
+    "GET /api/v1/metrics/receipts",
+    "PUT /api/v1/orgs/{slug}/thread-file-operations/{operation_id}",
+    "PUT /api/v1/orgs/{slug}/thread-file-operations/{operation_id}/check/{index}",
+    "POST /api/v1/orgs/{slug}/thread-file-operations/{operation_id}/checked",
+    "PUT /api/v1/orgs/{slug}/thread-file-operations/{operation_id}/store/{index}",
+    "POST /api/v1/orgs/{slug}/thread-file-operations/{operation_id}/finalize",
+    "POST /api/v1/orgs/{slug}/thread-file-operations/{operation_id}/status",
+    "POST /api/v1/orgs/{slug}/thread-file-operations/{operation_id}/cancel",
+    "GET /api/v1/orgs/{slug}/thread-file-capabilities"
   ],
   "excluded": {
     "POST /api/v1/secrets/get": "cli-only audited live-agent secret read (THR-400 seq65)",
