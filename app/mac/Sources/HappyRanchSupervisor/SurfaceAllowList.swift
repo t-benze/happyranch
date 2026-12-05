@@ -5,7 +5,7 @@ import Foundation
 /// Enforces the remote-surface deny gate — **method-aware and route-aware**.
 ///
 /// Remote sessions expose the **normal Web SPA surface only**.
-/// All agent-callback, management, memory-write, thread-mutating, and
+/// All agent-callback, management, memory-write, thread-mutating, CLI secret-read, and
 /// auth-bootstrap/registration-token routes are DENIED on BOTH prefixed
 /// (`/api/v1/...`) and unprefixed forms.
 ///
@@ -73,6 +73,9 @@ public struct SurfaceAllowList: Sendable {
         // ── Exact-match routes (no template placeholders) ──────────────────
         // These are denied for specific methods only.
         let exactDenies: [(String, String)] = [
+            // CLI-only live-agent secret reads (route classification, THR-400 seq65).
+            ("POST", "/secrets/get"),
+            ("POST", "/secrets/list"),
             // Agent self-service
             ("POST", "/agents/manage"),
             // Thread agent callback
@@ -284,14 +287,21 @@ public struct SurfaceAllowList: Sendable {
     /// - Parameters:
     ///   - method: The HTTP method (e.g. "GET", "POST").
     ///   - path: The normalized (unprefixed) path without api/orgs prefixes.
-    ///   - rawPath: The original raw path from the request.
+    ///   - rawPath: The original request target; only origin-form without a literal fragment is allowed.
     /// - Returns: `true` if the request is allowed, `false` if it is denied.
     public func isAllowed(method: String, path: String, rawPath: String) -> Bool {
-        // Compare both candidates with the same one-pass denial normalization
-        // as the other CLI-only workflow families. Wildcards match one ID only.
+        // Legitimate clients send origin-form targets. Reject alternate forms
+        // and literal fragments before credential injection: the daemon parser
+        // can discard their authority/fragment and route them to a denied path.
+        guard rawPath.hasPrefix("/"), !rawPath.hasPrefix("//"), !rawPath.contains("#") else {
+            return false
+        }
+        // Compare CLI-only secret, workflow and guest families with one-pass
+        // denial normalization. Wildcards match one ID only; no extra allows.
         for candidate in [rawPath, path].map(Self.stageDenialCandidate) {
             if method == "POST",
-               ["/guests/mcp", "/workflows/sequential/cancel-close-never-launched"].contains(candidate),
+               ["/secrets/get", "/secrets/list", "/guests/mcp",
+                "/workflows/sequential/cancel-close-never-launched"].contains(candidate),
                deniedMethods.contains("POST \(candidate)") {
                 return false
             }
