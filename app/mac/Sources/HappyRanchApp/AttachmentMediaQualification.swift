@@ -56,7 +56,7 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
         do {
             let log = try AttachmentProbeLog(URL(fileURLWithPath: arguments[2]))
             let probe = AttachmentMediaQualification(root: URL(fileURLWithPath: arguments[1]), log: log)
-            _ = NSApplication.shared; NSApp.setActivationPolicy(.accessory)
+            _ = NSApplication.shared; NSApp.setActivationPolicy(.regular)
             DispatchQueue.global().asyncAfter(deadline: .now() + 170) { log.write("watchdog"); _exit(124) }
             Task { @MainActor in
                 do { try await probe.qualify(); log.write("complete"); _exit(0) }
@@ -81,7 +81,8 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
         }
         defer { processSampler?.cancel() }
         window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.contentView = view; window.orderFront(nil)
+        window.contentView = view
+        window.center(); window.makeKeyAndOrderFront(nil); NSApp.activate()
         do { _ = try await AttachmentMediaFixtures.mp4(in: root); log.write("fixture", ["codec": "h264-aac", "available": true]) }
         catch { log.write("fixture", ["codec": "h264-aac", "available": false]) }
         let loader = AttachmentLoaderFact(log)
@@ -90,7 +91,9 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
         let load = Task { try? await asset.load(.isPlayable) }
         try await Task.sleep(for: .milliseconds(300)); load.cancel(); asset.cancelLoading()
         let html = root.appendingPathComponent("probe.html")
-        try "<meta charset='utf-8'><video id='media' muted preload='metadata' style='width:300px'></video>".write(to: html, atomically: false, encoding: .utf8)
+        try "<meta charset='utf-8'><video id='media' muted playsinline preload='metadata' style='width:300px;height:180px'></video>".write(to: html, atomically: false, encoding: .utf8)
+        // The directory grant includes every file:// codec control beside HTML.
+        log.write("harness", ["controlReadAccess": "fixture directory", "userActionRequired": false])
         try await withCheckedThrowingContinuation { continuation in
             navigation = continuation; view.loadFileURL(html, allowingReadAccessTo: root)
         }
@@ -116,26 +119,46 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
         log.write("phase", ["phase": phase])
         do {
             let result = try await view.callAsyncJavaScript(#"""
-const m=document.getElementById('media');m.pause();m.src=source;m.load();
+const m=document.getElementById('media');m.pause();m.muted=true;m.defaultMuted=true;m.src=source;m.load();
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
-const until=async f=>{const end=performance.now()+7000;while(!f()){if(m.error)throw Error('codec');if(performance.now()>end)throw Error('deadline');await delay(25);}};
-let stage='load',played=false;
+const until=async f=>{const end=performance.now()+7000;while(!f()){if(m.error)throw Error('media error '+m.error.code);if(performance.now()>end)throw new DOMException('deadline at '+stage,'TimeoutError');await delay(25);}};
+const bounded=(v,n)=>String(v??'').slice(0,n);
+let stage='load',played=false,playPromise='not-called',playErrorName='',playErrorMessage='';
+const diagnostics=()=>({playPromise,playErrorName,playErrorMessage,readyState:m.readyState,networkState:m.networkState,
+ currentTime:m.currentTime,duration:Number.isFinite(m.duration)?m.duration:null,durationState:String(m.duration),
+ mediaError:m.error?.code||0,muted:m.muted,visibilityState:document.visibilityState,
+ canPlayType:Object.fromEntries(['audio/wav','audio/mpeg','video/mp4','video/mp4; codecs="avc1.42E01E, mp4a.40.2"'].map(t=>[t,m.canPlayType(t)]))});
 try {
  await until(()=>Number.isFinite(m.duration)&&m.duration>0);
- stage='play';await m.play();await until(()=>m.currentTime>1);played=true;m.pause();stage='seek90';
+ stage='playPromise';playPromise='pending';
+ // A never-settling play promise gets its own bounded result. Late settlements
+ // touch only this invocation's locals, never a later case's element or state.
+ try {Promise.resolve(m.play()).then(()=>{playPromise='resolved';},e=>{playPromise='rejected';playErrorName=bounded(e.name,128);playErrorMessage=bounded(e.message,512);});}
+ catch(e) {playPromise='rejected';playErrorName=bounded(e.name,128);playErrorMessage=bounded(e.message,512);throw e;}
+ await until(()=>playPromise!=='pending');
+ if(playPromise==='rejected')throw new DOMException(playErrorMessage,playErrorName||'Error');
+ stage='play';await until(()=>m.currentTime>1);played=true;m.pause();stage='seek90';
  await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'seek90',seek:1,target:.9});
  const duration=m.duration;m.currentTime=duration*.9;await until(()=>!m.seeking&&m.currentTime>=duration*.89);
  const seek=m.currentTime;stage='rapidPausedSeek';await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'reached',seek:1,paused:m.paused});await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'intent',step:'rapidPausedSeek',seek:2,target:.8});m.currentTime=duration*.1;m.currentTime=duration*.5;m.currentTime=duration*.8;
  await until(()=>!m.seeking&&m.currentTime>=duration*.79);await delay(250);
- const paused=m.paused;await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'reached',seek:2,paused});m.pause();return {status:'PASS',stage,play:true,seek:seek/duration,paused};
-} catch(e) {m.pause();return {status:'FAIL',stage,play:played,seek:0,paused:m.paused,mediaError:m.error?.code||0};}
+ const paused=m.paused;await window.webkit.messageHandlers.mediaProbeIntent.postMessage({event:'reached',seek:2,paused});m.pause();return {status:'PASS',stage,play:true,seek:seek/duration,paused,errorName:'',errorMessage:'',...diagnostics()};
+} catch(e) {const result={status:'FAIL',stage,play:played,seek:0,paused:m.paused,errorName:bounded(e.name,128),errorMessage:bounded(e.message,512),...diagnostics()};m.pause();return result;}
 """#, arguments: ["source": source], in: nil, contentWorld: .page)
             if let values = result as? [String: Any] {
-                var safe: [String: Any] = ["phase": phase, "requests": requests]
-                for key in ["status", "stage", "play", "seek", "paused", "mediaError"] { safe[key] = values[key] }
+                var safe: [String: Any] = ["phase": phase, "requests": requests,
+                    "windowVisible": window.isVisible, "windowOcclusionVisible": window.occlusionState.contains(.visible),
+                    "windowKey": window.isKeyWindow, "appActive": NSApp.isActive]
+                for key in ["status", "stage", "play", "seek", "paused", "mediaError", "errorName", "errorMessage",
+                            "playPromise", "playErrorName", "playErrorMessage", "readyState", "networkState",
+                            "currentTime", "duration", "durationState", "canPlayType", "muted", "visibilityState"] { safe[key] = values[key] }
                 log.write("case", safe)
             } else { log.write("case", ["phase": phase, "status": "INCONCLUSIVE"]) }
-        } catch { log.write("case", ["phase": phase, "status": "INCONCLUSIVE"]) }
+        } catch {
+            let failure = error as NSError
+            log.write("case", ["phase": phase, "status": "INCONCLUSIVE", "errorName": String(failure.domain.prefix(128)),
+                "errorMessage": String(failure.localizedDescription.prefix(512)), "errorCode": failure.code])
+        }
         _ = try? await view.callAsyncJavaScript("const m=document.getElementById('media');m.pause();m.removeAttribute('src');m.load();", arguments: [:], in: nil, contentWorld: .page)
     }
     // These checked SPI getters exist in WebKit's own MiniBrowser. Never use

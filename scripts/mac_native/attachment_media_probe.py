@@ -114,7 +114,22 @@ def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: in
     """Only observed codec-qualified negatives choose fallback; gaps stay undecided."""
     complete = code == 0 and any(row.get('event') == 'complete' for row in events)
     cases = {row['phase']: row for row in events if row.get('event') == 'case'}
-    controls = {codec: cases.get(codec + ':control', {}).get('status') == 'PASS' for codec in ('wav', 'mp3', 'h264-aac')}
+    diagnostic_keys = ('status', 'stage', 'play', 'errorName', 'errorMessage', 'playPromise', 'playErrorName',
+        'playErrorMessage', 'readyState', 'networkState', 'currentTime', 'duration', 'durationState',
+        'mediaError', 'canPlayType', 'muted', 'visibilityState', 'windowVisible', 'windowOcclusionVisible', 'windowKey', 'appActive')
+    def diagnostics(case: dict[str, Any]) -> dict[str, Any]:
+        return {key: case[key] for key in diagnostic_keys if key in case}
+    def harness_failure(case: dict[str, Any]) -> bool:
+        return (case.get('playErrorName') == 'NotAllowedError' or case.get('errorName') == 'NotAllowedError'
+                or case.get('visibilityState') == 'hidden' or case.get('windowVisible') is False
+                or case.get('windowOcclusionVisible') is False)
+    controls = {codec: cases.get(codec + ':control', {}).get('status') == 'PASS'
+                and not harness_failure(cases[codec + ':control']) for codec in ('wav', 'mp3', 'h264-aac')}
+    control_diagnostics = {codec: diagnostics(cases.get(codec + ':control', {})) for codec in controls}
+    host_failures = [codec + ':control' for codec in controls
+        if harness_failure(cases.get(codec + ':control', {}))
+        or cases.get(codec + ':control', {}).get('status') == 'FAIL'
+        and cases[codec + ':control'].get('play') is False]
     outcomes, missing = {}, []
     negatives = []
     for phase in ('wav:short', 'mp3:short', 'h264-aac:short', 'wav:large-a.wav', 'wav:large-b.wav'):
@@ -126,28 +141,32 @@ def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: in
         continuation = any(row['offset'] >= 65536 and any(part.get('event') == 'slice' and part.get('offset') == row['offset'] and part.get('end') == row['end'] for part in rows[:first]) for row in rows[:first] if row.get('event') == 'served')
         seeks = seek_observations(rows, total)
         case = cases.get(phase, {})
+        harness = harness_failure(case)
+        if harness:
+            host_failures.append(phase)
+            missing.append(phase + ':playback policy or visibility')
         playback = case.get('status') == 'PASS' and case.get('play') is True and case.get('seek', 0) >= .89 and case.get('paused') is True
         bounded = bool(slices) and all(0 < row['end'] - row['offset'] + 1 <= 2 * 1024 * 1024 for row in slices)
         large = phase.startswith('wav:large')
         direct = len(seeks) == 2 and all(row['status'] == 'PASS' for row in seeks)
         outcomes[phase] = dict(play_seek_pause=playback, initial_bytes=initial, direct_seek=direct,
-                               continuation=continuation, slices_bounded=bounded, seeks=seeks)
+                               continuation=continuation, slices_bounded=bounded, seeks=seeks, diagnostics=diagnostics(case))
         if not playback:
             failed_step = case.get('stage')
             unobserved_seek_failure = failed_step in ('seek90', 'rapidPausedSeek') and not any(
                 row['step'] == failed_step and row['status'] in ('PASS', 'FAIL') for row in seeks)
-            if case.get('status') in ('PASS', 'FAIL') and not unobserved_seek_failure and controls[phase.split(':')[0]]:
+            if case.get('status') in ('PASS', 'FAIL') and not harness and not unobserved_seek_failure and controls[phase.split(':')[0]]:
                 negatives.append(phase + ':play/seek/pause')
             else:
                 missing.append(phase + ':play/seek/pause')
         if not slices:
             missing.append(phase + ':slice observations')
-        elif controls[phase.split(':')[0]] and (not bounded or initial > 8 * 1024 * 1024 or large and not continuation):
+        elif not harness and controls[phase.split(':')[0]] and (not bounded or initial > 8 * 1024 * 1024 or large and not continuation):
             negatives.append(phase + ':slice/initial/continuation bound')
         if large:
             for step in ('seek90', 'rapidPausedSeek'):
                 observation = next((row for row in seeks if row['step'] == step), {})
-                if observation.get('status') == 'FAIL' and controls['wav']:
+                if observation.get('status') == 'FAIL' and not harness and controls['wav']:
                     negatives.append(phase + ':' + step + ' scanned prefix')
                 elif observation.get('status') != 'PASS':
                     missing.append(phase + ':' + step + ' uncached seek')
@@ -180,9 +199,12 @@ def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: in
     qualified_negative = complete and bool(negatives)
     scheme = complete and not missing and not negatives
     return dict(status='PASS' if scheme else 'FAIL' if qualified_negative else 'INCONCLUSIVE',
+        result='SCHEME_QUALIFIED' if scheme else 'WKWEBVIEW_QUALIFIED_NEGATIVE' if qualified_negative
+               else 'HOST_OR_HARNESS_CANNOT_PLAY_MEDIA' if host_failures else 'MISSING_FACTS',
         decision='bounded scheme' if scheme else 'AVPlayer with AVAssetResourceLoaderDelegate' if qualified_negative else 'undecided',
         decision_limit='Only a qualified negative selects AVPlayer; P3-B must implement and qualify the selected player.',
         missing_facts=missing, qualified_negatives=negatives, complete=complete, controls=controls, cases=outcomes,
+        control_diagnostics=control_diagnostics, host_or_harness_failures=host_failures,
         abandoned=abandoned, memory=memory, av_loader=[row for row in events if row.get('event') == 'av_loader'])
 
 

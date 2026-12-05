@@ -3,6 +3,10 @@ import Foundation
 @testable import HappyRanchSupervisor
 
 final class AttachmentTransportCreditTests: XCTestCase {
+    private func waitForNativeEntry(_ entered: DispatchSemaphore) -> DispatchTimeoutResult {
+        entered.wait(timeout: .now() + 1)
+    }
+
     func testSlowConsumerSavesFullSliceWithBoundedCredit() async throws {
         let transfer = AppAPITransfer(attachment: true)
         defer { transfer.cancel() }
@@ -97,7 +101,7 @@ final class AttachmentTransportCreditTests: XCTestCase {
             try await blockedDisk.run { entered.signal(); release.wait() }
         }
         defer { release.signal() }
-        XCTAssertEqual(entered.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(waitForNativeEntry(entered), .success)
         let state = AttachmentSaveState()
         let (_, decision): (UUID, AttachmentDecision<Bool>) = state.decision()
         let timeout = Task.detached { try await Task.sleep(for: .milliseconds(10)); state.cancel() }

@@ -75,6 +75,14 @@ private final class AttachmentHealthServer: @unchecked Sendable {
 }
 
 final class AttachmentLocalTargetTests: XCTestCase {
+    // Intentionally block without pumping a UI loop, outside an async context.
+    // A broken shutdown must fail after two seconds rather than hang the test.
+    private func shutdownWithoutRunLoop(_ workers: AttachmentSaveWorkers) -> DispatchTimeoutResult {
+        let joined = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { workers.shutdownAndWait(); joined.signal() }
+        return joined.wait(timeout: .now() + 2)
+    }
+
     func testBlockedCredentialLookupCancelReplacementAndCloseReleaseReadSlotsBeforeLookupReturns() async throws {
         for reason in [AttachmentFailure.cancelled, .targetChanged, .appClosed] {
             let server = try AttachmentHealthServer(), credential = AttachmentRotatingCredential()
@@ -93,9 +101,7 @@ final class AttachmentLocalTargetTests: XCTestCase {
             // Lookup is still blocked. Shutdown cannot rely on MainActor or on
             // this semaphore being released; the worker must unwind first.
             if reason == .appClosed {
-                let joined = DispatchSemaphore(value: 0)
-                DispatchQueue.global().async { workers.shutdownAndWait(); joined.signal() }
-                let outcome = joined.wait(timeout: .now() + 2)
+                let outcome = shutdownWithoutRunLoop(workers)
                 XCTAssertEqual(outcome, .success)
                 if outcome == .timedOut { credential.unblock() } // retain failure, let fixture unwind
             } else { state.cancel(reason) }

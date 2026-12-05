@@ -1160,7 +1160,7 @@ one POST, queue-to-executable build selection and the PR ledger remain required.
 The maker performs no Mac build. No S0 allowance is renewed.
 
 
-### P3-A attachment media first case (not yet run)
+### P3-A attachment media first case
 
 `SUITE=app-scheme` now builds its scratch product with
 `-DATTACHMENT_MEDIA_QUALIFICATION` and runs `--qualify-attachment-media` before
@@ -1190,12 +1190,33 @@ Only complete positive codec/control/seek/pause/bound/memory/abandonment evidenc
 selects the bounded scheme. A qualified negative is FAIL; absent controls or
 unattributed WebKit XPC memory is INCONCLUSIVE. INCONCLUSIVE leaves the choice undecided and lists missing facts. Only a
 qualified negative chooses AVPlayer for P3-B implementation/qualification.
+The additive `result` is `SCHEME_QUALIFIED`, `WKWEBVIEW_QUALIFIED_NEGATIVE`,
+`HOST_OR_HARNESS_CANNOT_PLAY_MEDIA` or `MISSING_FACTS`. Failed file controls
+cannot qualify a sliced-codec negative. Policy rejection or a hidden/occluded
+case also stays INCONCLUSIVE/undecided; a separately qualified negative from
+another codec retains its meaning. Controls that played but could not seek
+remain missing facts. Raw control and case diagnostics are retained by the classifier.
+
+Round 4 records exception name/message (128/512 characters), play-promise
+outcome and rejection, ready/network state, time/duration (null plus original
+state when nonfinite), every fixture MIME's `canPlayType`, muted state,
+document visibility and native window visibility/occlusion/key/application state.
+The promise and clock observations each have bounded seven-second deadlines.
+The probe requests regular activation, centers/orders its key window front,
+uses visible inline media and explicitly mutes each source. Its existing
+no-user-gesture setting and file-control directory read grant are retained.
+These address plausible harness causes; run 2's actual cause remains unknown.
+Apple documents that activation is not guaranteed; recorded observations own
+the result. See the linked Apple/WebKit rationale in the Mac README.
 Full rules, buffer accounting, Mac-specific replacement consent and the proposed
 three-run plan are in [the Mac README](../../../app/mac/README.md#p3-a-first-short-206-media-qualification).
 
-THR-413 seq45 authorizes at most six Mac runs across P3-A/P3-B. Run 1
-(Jenkins #114) used one and failed HappyRanchApp compilation before the test
-targets compiled; five remain for manager submission. Native test execution,
+THR-413 seq45 authorizes at most six Mac runs across P3-A/P3-B. Runs 1/2
+(Jenkins #114/#115) used two; four remain for manager submission. Run 2 compiled
+both production targets but stopped at an async semaphore wait in the test
+target; no native case ran. Its file controls failed without recorded causes,
+so the media choice remains undecided. Owned HFS+/FAT32 images mounted,
+detached and were deleted. This correction runs no Mac workload. Native test execution,
 fixture decoding, process-tree plateau and real Save are NOT RUN. Portable
 receipt tests do not qualify any of them.
 

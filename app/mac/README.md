@@ -3017,6 +3017,26 @@ system encoders. Each codec has a full file-URL control. A failed control means
 codec/fixture/venue is inconclusive about slices, never a sliced-media failure.
 MP3 fixture decodability and MP4 generation are NOT RUN on this Linux host.
 
+Round 4 diagnostics retain bounded exception name (128 characters), message
+(512 characters), the `play()` promise outcome (`not-called`, `pending`,
+`resolved`, `rejected`) and its rejection, ready/network state, current time,
+finite duration or null plus its original state, and `canPlayType` for every
+fixture MIME (including the H.264/AAC codec string). Snapshots precede failure
+cleanup, so `paused` describes the failed observation. A pending play promise
+has a seven-second deadline; late settlements change only that case's locals.
+The classifier retains these fields for each control and scheme case.
+
+The qualification-only app requests regular activation, centers and makes its
+window key/front, and records actual visibility, occlusion, key and active state.
+Activation is a request, not proof of visibility. The existing `loadFileURL`
+directory read grant already covers sibling controls and stays unchanged. Each
+source explicitly sets muted/defaultMuted and uses a visible inline element;
+metadata preload and the no-user-gesture configuration stay enabled.
+These remove plausible harness causes, not establish run 2's missing cause.
+See Apple's [window ordering](https://developer.apple.com/documentation/appkit/nswindow/makekeyandorderfront(_:)),
+[file read grant](https://developer.apple.com/documentation/webkit/wkwebview/loadfileurl(_:allowingreadaccessto:))
+and WebKit's [autoplay guidance](https://webkit.org/blog/7734/auto-play-policy-changes-for-macos/).
+
 The first 206 supplies at most 64 KiB, then at most 2 MiB, so crossing one second
 of PCM playback requires continuation. Scheme PASS requires all codec controls,
 play/seek/pause cases, WAV continuation at both sizes, initial reads <=8 MiB,
@@ -3053,14 +3073,29 @@ the current classifier so a later review can reassess the same run. The same pro
 AVAsset resource-loader offset/length/all-to-end request, then deliberately
 refuses it; this is an API fact, not AVPlayer playback evidence.
 
-Portable receipt checks (no Mac evidence):
+The additive `result` distinguishes `SCHEME_QUALIFIED`,
+`WKWEBVIEW_QUALIFIED_NEGATIVE`, `HOST_OR_HARNESS_CANNOT_PLAY_MEDIA` and
+`MISSING_FACTS`. Observed controls that cannot play, policy rejection or hidden/
+occluded case windows yield the host/harness result with INCONCLUSIVE/undecided,
+unless another codec has an independently qualified negative. Missing controls
+or a control that played but could not seek remain missing facts. No failed
+control qualifies its codec's sliced-media negative.
+
+Portable receipt checks (Python and the existing Node runtime; no Mac evidence).
+The embedded case JS runs against a synthetic browser boundary for ordinary
+sequences, rejection/timeout diagnostics and late play settlements across source
+replacement. This does not execute native media:
 
 ```sh
 python3 -B -m unittest scripts.mac_native.test_attachment_media_probe scripts.mac_native.test_app_scheme -q
 ```
 
 Mac run plan: THR-413 seq45 authorizes at most six runs across P3-A/P3-B;
-run 1 (Jenkins #114) used one, leaving five. The manager submits the runs.
+runs 1 and 2 (Jenkins #114/#115) used two, leaving four. Run 2 compiled both
+production targets but no test ran because an async test called semaphore wait.
+Its three file controls failed without diagnostic causes; the player is still
+undecided. Both owned images mounted, detached and were deleted. The manager
+submits further runs; this correction executes none.
 
 1. Reviewed P3-A head, `SUITE=app-scheme`: first media decision/own receipt,
    product compilation, then every XCTest/Swift Testing case and existing

@@ -38,6 +38,121 @@ def evidence() -> tuple[list[dict], list[dict]]:
 
 
 class AttachmentMediaReceiptTests(unittest.TestCase):
+    def test_case_javascript_sequences_and_late_play_settlements_keep_diagnostics(self) -> None:
+        # Execute the actual embedded case body. This browser boundary double
+        # proves diagnostics/order only, never native decoding or WebKit policy.
+        source = (Path(__file__).resolve().parents[2] /
+                  'app/mac/Sources/HappyRanchApp/AttachmentMediaQualification.swift').read_text()
+        body = source.split('let result = try await view.callAsyncJavaScript(#"""', 1)[1].split('"""#', 1)[0]
+        script = r'''
+import assert from 'node:assert/strict';
+let clock=0, mode='pass', late;
+globalThis.performance={now:()=>clock};
+globalThis.setTimeout=f=>{clock+=1000;queueMicrotask(f);};
+const m={paused:true,seeking:false,currentTime:0,duration:10,readyState:4,networkState:1,error:null,
+ pause(){this.paused=true;},load(){},canPlayType(t){return t==='video/mp4'?'maybe':'probably';},
+ set src(s){this.currentTime=0;this.duration=mode==='load'?NaN:10;},
+ play(){
+  if(mode==='pending')return new Promise((resolve,reject)=>{late={resolve,reject};});
+  if(mode==='reject')return Promise.reject(new DOMException('x'.repeat(600),'NotAllowedError'));
+  if(mode==='stall')return Promise.resolve();
+  // A prior timed-out promise may resolve/reject as the next source starts.
+  if(late){late.reject(new DOMException('old source','AbortError'));late=undefined;}
+  this.paused=false;this.currentTime=1.1;return Promise.resolve();
+ }};
+globalThis.document={getElementById:()=>m,visibilityState:'visible'};
+globalThis.window={webkit:{messageHandlers:{mediaProbeIntent:{postMessage:async()=>true}}}};
+const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+const run=new AsyncFunction('source',BODY);
+const rows=[];
+for(mode of ['pass','load','reject','pending','pass','stall','pass']){
+ const row=await run('synthetic');rows.push(row);
+ assert.equal(row.muted,true);assert.equal(row.readyState,4);assert.equal(row.networkState,1);
+ assert.deepEqual(row.canPlayType,{'audio/wav':'probably','audio/mpeg':'probably','video/mp4':'maybe',
+  'video/mp4; codecs="avc1.42E01E, mp4a.40.2"':'probably'});
+ if(mode==='pass'){assert.equal(row.status,'PASS');assert.equal(row.playPromise,'resolved');assert.equal(row.paused,true);assert.equal(row.errorName,'');}
+ else {assert.equal(row.status,'FAIL');assert.equal(row.play,false);assert.equal(row.currentTime,0);}
+ if(mode==='load'){assert.equal(row.duration,null);assert.equal(row.durationState,'NaN');assert.equal(row.stage,'load');assert.equal(row.playPromise,'not-called');}
+ if(mode==='reject'){assert.equal(row.errorName,'NotAllowedError');assert.equal(row.playErrorName,'NotAllowedError');assert.equal(row.playPromise,'rejected');assert.equal(row.errorMessage.length,512);assert.equal(row.playErrorMessage.length,512);}
+ if(mode==='pending'){assert.equal(row.playPromise,'pending');assert.equal(row.stage,'playPromise');assert.equal(row.errorName,'TimeoutError');}
+ if(mode==='stall'){assert.equal(row.playPromise,'resolved');assert.equal(row.stage,'play');assert.equal(row.errorName,'TimeoutError');}
+}
+assert.equal(rows[3].playPromise,'pending','late rejection cannot rewrite the old snapshot');
+console.log(JSON.stringify(rows));
+'''.replace('BODY', json.dumps(body))
+        result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+        self.assertEqual(len(json.loads(result.stdout)), 7)
+
+    def test_control_playback_failures_are_host_or_harness_results_with_diagnostics(self) -> None:
+        # Run-2 shapes plus the formerly missing distinction: policy rejection,
+        # pending promise, and a resolved promise with a clock that never moves.
+        for stage, promise, name in (('load', 'not-called', 'TimeoutError'),
+                                     ('playPromise', 'rejected', 'NotAllowedError'),
+                                     ('playPromise', 'pending', 'TimeoutError'),
+                                     ('play', 'resolved', 'TimeoutError')):
+            with self.subTest(stage=stage, promise=promise):
+                events, samples = evidence()
+                details = dict(stage=stage, play=False, playPromise=promise, errorName=name,
+                    errorMessage='synthetic bounded cause', playErrorName=name if promise == 'rejected' else '',
+                    playErrorMessage='synthetic policy' if promise == 'rejected' else '',
+                    readyState=1, networkState=2, currentTime=0, duration=None if stage == 'load' else 10,
+                    durationState='NaN' if stage == 'load' else '10', mediaError=0,
+                    canPlayType={'audio/wav': 'probably', 'audio/mpeg': 'maybe', 'video/mp4': ''})
+                for row in events:
+                    if row.get('phase', '').endswith(':control'):
+                        row.update(status='FAIL', **details)
+                result = assess(events, samples, 0)
+                self.assertEqual(result['status'], 'INCONCLUSIVE')
+                self.assertEqual(result.get('result'), 'HOST_OR_HARNESS_CANNOT_PLAY_MEDIA')
+                self.assertEqual(result['decision'], 'undecided')
+                self.assertEqual(result['qualified_negatives'], [])
+                self.assertEqual(result['control_diagnostics']['wav'], dict(status='FAIL', **details))
+
+    def test_classifier_keeps_missing_controls_and_qualified_negatives_distinct(self) -> None:
+        events, samples = evidence()
+        self.assertEqual(assess(events, samples, 0).get('result'), 'SCHEME_QUALIFIED')
+        missing = [row for row in events if row.get('phase') != 'wav:control']
+        self.assertEqual(assess(missing, samples, 0).get('result'), 'MISSING_FACTS')
+        # This control played successfully but failed seeking; it does not prove
+        # this host cannot play, and it still cannot qualify the sliced codec.
+        for row in events:
+            if row.get('phase') == 'wav:control':
+                row.update(status='FAIL', play=True, stage='seek90')
+        self.assertEqual(assess(events, samples, 0).get('result'), 'MISSING_FACTS')
+        for row in events:
+            if row.get('phase') == 'wav:control':
+                row.update(status='PASS')
+            if row.get('phase') == 'wav:short' and row.get('event') == 'case':
+                row.update(status='FAIL', stage='play', play=False, playPromise='resolved',
+                           errorName='TimeoutError', errorMessage='clock stalled', currentTime=0)
+        result = assess(events, samples, 0)
+        self.assertEqual(result.get('result'), 'WKWEBVIEW_QUALIFIED_NEGATIVE')
+        self.assertEqual(result['decision'], 'AVPlayer with AVAssetResourceLoaderDelegate')
+        self.assertEqual(result['cases']['wav:short']['diagnostics']['playPromise'], 'resolved')
+        # A different failed codec control cannot erase an observed WAV negative.
+        for row in events:
+            if row.get('phase') == 'mp3:control':
+                row.update(status='FAIL', play=False, stage='load')
+        self.assertEqual(assess(events, samples, 0).get('result'), 'WKWEBVIEW_QUALIFIED_NEGATIVE')
+
+    def test_policy_or_hidden_window_is_not_a_scheme_negative_after_good_control(self) -> None:
+        for phase, detail in ((phase, detail) for phase in ('wav:short', 'wav:control') for detail in (
+                {'playPromise': 'rejected', 'playErrorName': 'NotAllowedError'},
+                {'visibilityState': 'hidden'}, {'windowVisible': False}, {'windowOcclusionVisible': False})):
+            with self.subTest(phase=phase, detail=detail):
+                events, samples = evidence()
+                for row in events:
+                    if row.get('event') == 'case' and row.get('phase') == phase:
+                        row.update(status='FAIL', stage='play', play=False, **detail)
+                result = assess(events, samples, 0)
+                self.assertEqual(result['status'], 'INCONCLUSIVE')
+                self.assertEqual(result.get('result'), 'HOST_OR_HARNESS_CANNOT_PLAY_MEDIA')
+                self.assertEqual(result['decision'], 'undecided')
+                self.assertEqual(result['qualified_negatives'], [])
+                self.assertIn('wav:codec control' if phase.endswith(':control')
+                              else phase + ':playback policy or visibility', result['missing_facts'])
+
     def test_missing_controls_pause_continuation_or_memory_cannot_select_scheme(self) -> None:
         events, samples = evidence()
         self.assertEqual(assess(events, samples, 0)['decision'], 'bounded scheme')
