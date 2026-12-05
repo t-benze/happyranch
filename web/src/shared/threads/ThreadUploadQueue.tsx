@@ -192,7 +192,7 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
           {view.bar && (
             // Native <progress>: no `value` = indeterminate (U04/U05/U13).
             <progress
-              className="bg-surface-sunken mt-1.5 block h-1.5 w-full appearance-none overflow-hidden rounded [&::-moz-progress-bar]:bg-info [&::-webkit-progress-bar]:bg-surface-sunken [&::-webkit-progress-value]:bg-info"
+              className="bg-surface-sunken mt-1.5 block h-1.5 w-full appearance-none overflow-hidden rounded-sm [&::-moz-progress-bar]:bg-info [&::-webkit-progress-bar]:bg-surface-sunken [&::-webkit-progress-value]:bg-info"
               aria-label={t('threads.uploadQueue.progressAria', { name: row.name })}
               max={100}
               {...(view.bar === 'det' && pct !== null ? { value: Math.floor(pct * 100) } : {})}
