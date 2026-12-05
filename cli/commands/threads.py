@@ -298,7 +298,20 @@ def cmd_threads_dispatch(args: argparse.Namespace) -> None:
     client = OpcClient.from_env()
     slug = resolve_org_slug(args_org=args.org, available=_shared._fetch_available_orgs(client))
     thread_id = args.thread_id or body.get("thread_id", "")
-    r = client.post(f"/api/v1/orgs/{slug}/threads/{thread_id}/dispatch", json=body)
+    from cli.commands.task_attributes import creation_values, _local_error, transport_failure
+    import httpx
+    try:
+        if getattr(args, "attr", None):
+            existing = body.get("attributes", {})
+            if not isinstance(existing, dict):
+                _local_error("attributes", "expected_object")
+            supplied = creation_values(client, f"/api/v1/orgs/{slug}", args.attr, None)
+            for key in supplied.keys() & existing.keys():
+                _local_error(key, "duplicate_key")
+            body["attributes"] = {**existing, **supplied}
+        r = client.post(f"/api/v1/orgs/{slug}/threads/{thread_id}/dispatch", json=body)
+    except httpx.HTTPError:
+        transport_failure()
     if not _ok(r):
         return
     resp = r.json()
@@ -856,6 +869,8 @@ def register(sub) -> None:
     p_threads_dispatch.add_argument("--org", default=None, help="Org slug")
     p_threads_dispatch.add_argument("--thread-id", dest="thread_id", default=None)
     p_threads_dispatch.add_argument("--from-file", required=True)
+    p_threads_dispatch.add_argument("--attr", action="append", default=None, metavar="KEY=VALUE",
+                                    help="Initial attribute; repeat distinct keys, including across file/flags")
     from cli.commands.tasks import task_selection_arguments
     task_selection_arguments(p_threads_dispatch)
     p_threads_dispatch.set_defaults(func=cmd_threads_dispatch)

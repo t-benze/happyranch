@@ -3936,8 +3936,16 @@
       "GET": {
         "params": [
           [
+            "agent",
+            "query"
+          ],
+          [
             "authorization",
             "header"
+          ],
+          [
+            "invocation_token",
+            "query"
           ],
           [
             "session_id",
@@ -3950,6 +3958,10 @@
           [
             "task_id",
             "path"
+          ],
+          [
+            "thread_id",
+            "query"
           ]
         ],
         "responses": [
@@ -3965,8 +3977,16 @@
       "PUT": {
         "params": [
           [
+            "agent",
+            "query"
+          ],
+          [
             "authorization",
             "header"
+          ],
+          [
+            "invocation_token",
+            "query"
           ],
           [
             "session_id",
@@ -3979,6 +3999,10 @@
           [
             "task_id",
             "path"
+          ],
+          [
+            "thread_id",
+            "query"
           ]
         ],
         "responses": [
@@ -3996,11 +4020,19 @@
       "GET": {
         "params": [
           [
+            "agent",
+            "query"
+          ],
+          [
             "authorization",
             "header"
           ],
           [
             "definition_id",
+            "query"
+          ],
+          [
+            "invocation_token",
             "query"
           ],
           [
@@ -4014,6 +4046,10 @@
           [
             "task_id",
             "path"
+          ],
+          [
+            "thread_id",
+            "query"
           ]
         ],
         "responses": [

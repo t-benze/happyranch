@@ -99,11 +99,15 @@ def transport_failure() -> None:
 
 
 def cmd_attributes(args: argparse.Namespace) -> None:
+    proof = {key: getattr(args, key, None) for key in ("thread_id", "invocation_token", "agent")}
+    has_thread_proof = any(value is not None for value in proof.values())
+    if has_thread_proof and (args.session_id is not None or not all(proof.values())):
+        _local_error("query", "exclusive_complete_thread_proof_required")
     try:
         client = OpcClient.from_env()
         slug = _shared.resolve_org_slug(args_org=args.org, available=_shared._fetch_available_orgs(client))
         base = f"/api/v1/orgs/{quote(slug, safe='')}"
-        query = session_query(args.session_id)
+        query = proof if has_thread_proof else session_query(args.session_id)
         action = args.attribute_action
         if action == "list":
             if args.include_archived:
@@ -158,6 +162,9 @@ def register(sub: argparse._SubParsersAction) -> None:
         elif verb == "show":
             command.add_argument("selector", metavar="KEY_OR_ID")
         else:
+            command.add_argument("--thread-id", default=None, help="Thread turn proof; requires --invocation-token and --as-agent")
+            command.add_argument("--invocation-token", default=None, help="Pending invocation token; exclusive with --session-id")
+            command.add_argument("--as-agent", dest="agent", default=None, help="Permanent agent ID bound to the invocation")
             command.add_argument("task_id")
             if verb in ("set", "clear"):
                 command.add_argument("key")

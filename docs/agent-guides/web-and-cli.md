@@ -6520,14 +6520,23 @@ mutation. Current server definitions remain authoritative. Absent attributes
 and `{}` record positive empty admission; explicit null/non-object input
 refuses. Any invalid field refuses the whole create with field-keyed reasons
 and no task row. There is no inheritance, automatic scoring or default value.
-Delegate/fanout/then and other producers remain outside PR3.
+Delegate/fanout/then also support their own initial maps; thread dispatch accepts
+`attributes` in its `--from-file` JSON and repeatable `--attr KEY=VALUE` with
+the same parser as `run`. Distinct keys merge; duplicates across file/flags
+refuse. No attribute keys are special.
 
 Task, ownership, attachment links, initial values, admission/history and success
 audits commit jointly before enqueue. Original estimates remain immutable when
 later set/clear commands append events. Set/clear use a fresh read's definition
 version and value revision, send once and exit nonzero on refusal or uncertainty.
 No conflict or lost reply is automatically replayed. Read back before issuing a
-new command. Session proof is forwarded unchanged to PR2 routes and never
+new command. In a thread turn, get/set/clear/history use all of
+`--thread-id THR-ID --invocation-token TOKEN --as-agent PERMANENT_AGENT_ID`
+instead of `--session-id`. The API receives query `thread_id`, `invocation_token`,
+`agent`. Partial/mixed proof refuses with 422. The pending token is validated
+without consumption, the same owner/owning-manager roster authority applies,
+and history records the agent; bearer remains required. Existing history rows
+are not rewritten. Session proof is forwarded unchanged to PR2 routes and never
 retried as Founder. Definition writes remain Founder-only; task edit authority
 is unchanged. A plain create retains its existing trusted Founder attribution;
 its optional SID is for discovery and introduces no new create authority.
