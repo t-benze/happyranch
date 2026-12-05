@@ -2924,6 +2924,24 @@ Built-in tokens follow the shared grammar above; approved custom input-v2 declar
 
 Positive integers only. `<= 0` or non-int raises at parse time. The `agent_name` argument is unused but kept for call-site symmetry. Legacy `session_timeout_seconds` in agent frontmatter is silently ignored.
 
+## Thread upload file settings (P4 B1)
+
+The org's `org/config.yaml` has three file-only top-level keys:
+`private_thread_storage`, `private_thread_free_disk_floor_bytes`, and
+`large_thread_uploads_enabled`. All must be explicitly present and strictly
+valid. Missing, partial, invalid or unreadable upload settings leave the service
+unconfigured, without preventing org attachment. Invalid values produce a
+content-free warning. Read once when the org loads; edits apply on its next load.
+These keys have no settings API/page, environment override, provisioned capacity
+or floor, or `org_settings` seed. Other settings saves preserve them.
+Unconfigured/off orgs perform no upload inventory walk.
+
+**Do not set them on a real org before P5 wires every old private writer and P10
+activates the policy.** No policy values or activation ship in B1. See the
+[upload lifecycle contract](contracts/thread-file-uploads.md#b1-daemon-lifecycle-and-file-only-settings)
+for storage shape, actual lock-proof recovery, two P5 hooks, the later-loaded-org
+limit, off-loop minute refresh/expiry and joined close order.
+
 ## Org Settings Storage (THR-095)
 
 The 5 settings-API-writable operational knobs — `dreaming`, `threads`, `session_timeout_seconds`,
