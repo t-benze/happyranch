@@ -54,6 +54,7 @@ import { isDesktopShell } from '@/features/desktop-dialogs/desktopShell';
 import { DesktopHeader } from '@/features/desktop-dialogs/DesktopHeader';
 import { OwnerGateProvider } from '@/shared/owners';
 import { ThreadsPage } from '@/features/threads/ThreadsPage';
+import { useAttachmentOrgOwner } from '@/features/threads/AttachmentViewer';
 import { TodosPage } from '@/features/todos/TodosPage';
 import { PROTOTYPES_DISABLED, prototypeRoutes } from '@/prototypes';
 import { features } from '@/config/features';
@@ -113,6 +114,19 @@ function AppShellErrorBoundary({
   );
 }
 
+/**
+ * Large-file transfer owner: lives in the shell, so it sees every org page and
+ * every org-less route (`/`, `/onboarding`, `/settings`, not found).
+ */
+function AttachmentOrgOwner(): null {
+  // THR-413 P9: leaving an org (for another org or an org-less route)
+  // retires its large-file Downloads (also preparing ones) and media, even
+  // with no viewer mounted.
+  const routeOrg = useMatch('/orgs/:slug/*')?.params.slug ?? null;
+  useAttachmentOrgOwner(routeOrg);
+  return null;
+}
+
 function OrgLayout(): JSX.Element {
   return (
     <OrgProvider>
@@ -131,6 +145,8 @@ function AppShell(): JSX.Element {
   const settingsRoute = orgSettingsRoute || recoverySettingsRoute;
   return (
     <div className="flex h-full flex-col">
+      {/* First child: its layout effect retires before the pages' effects run. */}
+      <AttachmentOrgOwner />
       {/* THR-387 seq146: desktop only (native v2 bridge). The whole window is
           the web view; this header replaces the native header bar. Browser
           mode renders nothing here. */}

@@ -57,7 +57,10 @@ export type TransportAvailability =
  *   cannot see the browser write its file, so this is never "Saved".
  * - `saved`: completion was observed (native adapters only).
  * - `failed`: ended before anything was handed over.
- * - `interrupted`: ended after the start; the browser shows a failed download.
+ * - `interrupted`: ended after the start. Chrome shows a failed download, but
+ *   when the browser kills the worker Firefox can list the cut file as
+ *   completed under its final name, so the UI must say the file is incomplete
+ *   and should be deleted.
  * - `cancelled`: {@link AttachmentDownload.cancel} stopped it.
  * - `unknown`: contact was lost and the outcome cannot be established.
  */
