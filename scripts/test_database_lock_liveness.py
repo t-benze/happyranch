@@ -82,6 +82,82 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_settings_native_read_and_write_preserve_receipt_and_replay(self) -> None:
+        from runtime.workflows import sequential_release, sequential_settings
+        from runtime.workflows.sequential_views import ProjectionRefusal
+        for writing in (False, True):
+            with self.subTest(writing=writing), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, _):
+                    compiled, = sequential_release.generic_start_catalog('release/happyranch/draft-review@1')
+                    command = sequential_settings.GenericSettingsCommand(format='workflow-sequential-settings-put@2',
+                        operation_key='liveness-settings', expected_generation=0,
+                        definition=compiled.pin, limits=compiled.definition.limits)
+                    queue = TaskQueue()
+                    queue.bind_loop(asyncio.get_running_loop())
+                    held, contender = threading.Event(), threading.Event()
+                    holders, failures = [], []
+                    acquire = org.db._lock.acquire
+                    native = sequential_settings.native_writer
+                    gate = org.db_lock
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('settings operation never contended')
+                                queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                    def start_holder() -> None:
+                        holder = threading.Thread(target=publish, name='settings-db-holder', daemon=True)
+                        holders.append(holder)
+                        holder.start()
+                        self.assertTrue(held.wait(3))
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() not in holders:
+                            contender.set()
+                        return acquire(*args, **kwargs)
+                    @asynccontextmanager
+                    async def observed_gate():
+                        async with gate:
+                            if not writing:
+                                start_holder()
+                            yield
+                    @contextmanager
+                    def observed_writer(*args: Any, **kwargs: Any):
+                        start_holder()
+                        with native(*args, **kwargs) as writer:
+                            yield writer
+                    with patch.object(org, 'db_lock', new=observed_gate()), \
+                            patch.object(sequential_settings, 'native_writer', new=observed_writer), \
+                            patch.object(org.db._lock, 'acquire', side_effect=observed_acquire):
+                        if writing:
+                            receipt = await sequential_settings.settings_operation(org, key=command.operation_key,
+                                command=command, kind=command.format, revalidate=lambda: None)
+                            self.assertEqual(receipt.command, command)
+                            self.assertEqual(receipt.receipt.generation, 1)
+                            self.assertEqual(receipt.original.snapshot.admission, 'Disabled')
+                        else:
+                            with self.assertRaises(ProjectionRefusal) as refusal:
+                                await sequential_settings.settings_operation(org, key=command.operation_key,
+                                    command=None, kind=command.format, revalidate=lambda: None)
+                            self.assertEqual((refusal.exception.status, refusal.exception.code),
+                                (404, 'sequential_settings_operation_not_found'))
+                        for holder in holders:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        self.assertEqual(failures, [])
+                        self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                    if writing:
+                        for replay_command in (command, None):
+                            replay = await sequential_settings.settings_operation(org, key=command.operation_key,
+                                command=replay_command, kind=command.format, revalidate=lambda: None)
+                            self.assertEqual(replay.model_dump_json(), receipt.model_dump_json())
+                        self.assertEqual(org.db.execute('SELECT COUNT(*) FROM workflow_seq_settings_operations').fetchone()[0], 1)
+                        self.assertEqual(org.db.execute('SELECT generation FROM workflow_seq_settings').fetchall()[0][0], 1)
+                    self.assertFalse(org.db._conn.in_transaction)
+                    self.assertFalse(gate.locked())
+
     async def test_job_stop_signaling_contends_off_loop_and_keeps_cause(self) -> None:
         from runtime.daemon import jobs_runner
         from runtime.daemon.routes import jobs

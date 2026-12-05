@@ -4585,6 +4585,9 @@ writer each join their complete original operation before advancing startup;
 this does not claim full live startup acceptance. The remaining authority-wrapper
 loop audit stays open in the draft fix; this does not claim every route is free
 of synchronous DB work.
+Sequential settings likewise join authority capture and the whole existing
+replay/read/write operation under its original coroutine gates, deadline,
+native reservation and admission writer; saved receipt bytes remain replayable.
 See [the finite model](../specs/formal/queue-publication/README.md).
 
 

@@ -9,6 +9,7 @@ from typing import Annotated, Any, Callable, Literal
 
 from pydantic import BeforeValidator, Field, StrictInt, WithJsonSchema, field_serializer
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.workflow_schema_load import sequential_storage_present
 from runtime.orchestrator.producer_move import native_writer
 from runtime.workflows.sequential_contracts import (
@@ -227,77 +228,79 @@ async def settings_operation(org: Any, *, key: str, command: SetupCommand | None
     deadline = time.monotonic() + 5.0
     budget = _ReadBudget(deadline=deadline)
     authority = org.workflow_authority
-    capture = authority.capture_admission()
+    capture = await joined_thread(authority.capture_admission)
     async with authority._async_writer_lock, org.teams_lock, org.db_lock:
-        # Exact replay and read-only recovery never acquire a durable write lease.
-        with ExitStack() as fences:
-            for name in capture.profile_names:
-                fences.enter_context(authority._profile_coordinator.profile_read(name))
-            fences.enter_context(authority._publisher_lock)
-            fences.enter_context(org.db._lock)
-            conn = org.db._conn
-            if conn.in_transaction:
-                raise ProjectionRefusal('sequential_reader_transaction')
-            conn.execute('BEGIN')
-            try:
-                revalidate()
-                if command is None and conn.execute(
-                        'SELECT 1 FROM workflow_seq_settings_operations WHERE org_slug=? AND principal=? AND operation_key=?',
-                        (org.slug, PRINCIPAL, key)).fetchone() is None:
-                    raise ProjectionRefusal('sequential_settings_operation_not_found', 404)
-                with _sql_budget(conn, budget):
-                    receipt = _inspect(conn, org, capture, budget, deadline, key, command, kind)
-                    if receipt is not None:
-                        budget.reserve(96 * len(_bytes(receipt.model_dump(mode='json'))) + 4096)
+        def execute_native():
+            # Exact replay and read-only recovery never acquire a durable write lease.
+            with ExitStack() as fences:
+                for name in capture.profile_names:
+                    fences.enter_context(authority._profile_coordinator.profile_read(name))
+                fences.enter_context(authority._publisher_lock)
+                fences.enter_context(org.db._lock)
+                conn = org.db._conn
+                if conn.in_transaction:
+                    raise ProjectionRefusal('sequential_reader_transaction')
+                conn.execute('BEGIN')
+                try:
                     revalidate()
-            finally:
-                conn.rollback()
-        if receipt is not None:
-            return receipt
-        assert command is not None
-        # Recheck all saved ownership, original key/body and current CAS after
-        # entering the supported writer; a concurrent publication cannot slip in.
-        try:
-            with native_writer(org.db, publisher='org_settings'):
-                with authority.admission_writer(capture) as conn:
-                    revalidate()
+                    if command is None and conn.execute(
+                            'SELECT 1 FROM workflow_seq_settings_operations WHERE org_slug=? AND principal=? AND operation_key=?',
+                            (org.slug, PRINCIPAL, key)).fetchone() is None:
+                        raise ProjectionRefusal('sequential_settings_operation_not_found', 404)
                     with _sql_budget(conn, budget):
                         receipt = _inspect(conn, org, capture, budget, deadline, key, command, kind)
-                    with _sql_budget(conn, budget):
-                        if receipt is None:
-                            definition, snapshot, generation = _selection(conn, org, command, capture, budget)
-                            raw = _bytes(snapshot.model_dump(mode='json'))
-                            digest = hashlib.sha256(raw).hexdigest()
-                            setting_id = _identity('settings', org.slug, PRINCIPAL, key)
-                            operation_id = _identity('settings-operation', org.slug, PRINCIPAL, key)
-                            request = _bytes(dict(format=('workflow-sequential-admission-operation-storage@1'
-                                if isinstance(command, AdmissionCommand) else 'workflow-sequential-settings-operation-storage@1'),
-                                operation_key=key, principal=PRINCIPAL, settings_id=setting_id,
-                                expected_generation=generation, snapshot_digest=digest))
-                            stored_receipt = _bytes(dict(format='workflow-sequential-settings-receipt-storage@1',
-                                operation_id=operation_id, settings_id=setting_id,
-                                generation=generation + 1, snapshot_digest=digest))
-                            conn.execute('INSERT INTO workflow_seq_settings '
-                                '(id,org_slug,definition_id,definition_identity,generation,snapshot_bytes,snapshot_digest) '
-                                'VALUES (?,?,?,?,?,?,?)', (setting_id, org.slug, definition['id'],
-                                    command.definition.identity, generation + 1, raw, digest))
-                            conn.execute('INSERT INTO workflow_seq_settings_operations '
-                                '(id,org_slug,principal,operation_key,request_bytes,request_digest,settings_id,receipt_bytes,receipt_digest) '
-                                'VALUES (?,?,?,?,?,?,?,?,?)', (operation_id, org.slug, PRINCIPAL, key, request,
-                                    hashlib.sha256(request).hexdigest(), setting_id, stored_receipt,
-                                    hashlib.sha256(stored_receipt).hexdigest()))
-                            read_write_history(conn, expected_org_slug=org.slug, deadline=deadline,
-                                settings_ids=frozenset((setting_id,)))
-                            with _sql_budget(conn, budget):
-                                receipt = _original(conn, org, key, budget)
-                    with _sql_budget(conn, budget):
-                        if receipt is None:
-                            raise ProjectionRefusal('sequential_settings_receipt_unverified')
-                        budget.reserve(96 * len(_bytes(receipt.model_dump(mode='json'))) + 4096)
-                        _current_authority(conn, authority, capture, budget)
+                        if receipt is not None:
+                            budget.reserve(96 * len(_bytes(receipt.model_dump(mode='json'))) + 4096)
                         revalidate()
-        except ProjectionRefusal as exc:
-            raise ProjectionRefusal('sequential_settings_publication_uncertain') from exc
-        # COMMIT/lease-release failures propagate: never report an invented receipt.
-        budget.check()
-        return receipt
+                finally:
+                    conn.rollback()
+            if receipt is not None:
+                return receipt
+            assert command is not None
+            # Recheck all saved ownership, original key/body and current CAS after
+            # entering the supported writer; a concurrent publication cannot slip in.
+            try:
+                with native_writer(org.db, publisher='org_settings'):
+                    with authority.admission_writer(capture) as conn:
+                        revalidate()
+                        with _sql_budget(conn, budget):
+                            receipt = _inspect(conn, org, capture, budget, deadline, key, command, kind)
+                        with _sql_budget(conn, budget):
+                            if receipt is None:
+                                definition, snapshot, generation = _selection(conn, org, command, capture, budget)
+                                raw = _bytes(snapshot.model_dump(mode='json'))
+                                digest = hashlib.sha256(raw).hexdigest()
+                                setting_id = _identity('settings', org.slug, PRINCIPAL, key)
+                                operation_id = _identity('settings-operation', org.slug, PRINCIPAL, key)
+                                request = _bytes(dict(format=('workflow-sequential-admission-operation-storage@1'
+                                    if isinstance(command, AdmissionCommand) else 'workflow-sequential-settings-operation-storage@1'),
+                                    operation_key=key, principal=PRINCIPAL, settings_id=setting_id,
+                                    expected_generation=generation, snapshot_digest=digest))
+                                stored_receipt = _bytes(dict(format='workflow-sequential-settings-receipt-storage@1',
+                                    operation_id=operation_id, settings_id=setting_id,
+                                    generation=generation + 1, snapshot_digest=digest))
+                                conn.execute('INSERT INTO workflow_seq_settings '
+                                    '(id,org_slug,definition_id,definition_identity,generation,snapshot_bytes,snapshot_digest) '
+                                    'VALUES (?,?,?,?,?,?,?)', (setting_id, org.slug, definition['id'],
+                                        command.definition.identity, generation + 1, raw, digest))
+                                conn.execute('INSERT INTO workflow_seq_settings_operations '
+                                    '(id,org_slug,principal,operation_key,request_bytes,request_digest,settings_id,receipt_bytes,receipt_digest) '
+                                    'VALUES (?,?,?,?,?,?,?,?,?)', (operation_id, org.slug, PRINCIPAL, key, request,
+                                        hashlib.sha256(request).hexdigest(), setting_id, stored_receipt,
+                                        hashlib.sha256(stored_receipt).hexdigest()))
+                                read_write_history(conn, expected_org_slug=org.slug, deadline=deadline,
+                                    settings_ids=frozenset((setting_id,)))
+                                with _sql_budget(conn, budget):
+                                    receipt = _original(conn, org, key, budget)
+                        with _sql_budget(conn, budget):
+                            if receipt is None:
+                                raise ProjectionRefusal('sequential_settings_receipt_unverified')
+                            budget.reserve(96 * len(_bytes(receipt.model_dump(mode='json'))) + 4096)
+                            _current_authority(conn, authority, capture, budget)
+                            revalidate()
+            except ProjectionRefusal as exc:
+                raise ProjectionRefusal('sequential_settings_publication_uncertain') from exc
+            # COMMIT/lease-release failures propagate: never report an invented receipt.
+            budget.check()
+            return receipt
+        return await joined_thread(execute_native)
