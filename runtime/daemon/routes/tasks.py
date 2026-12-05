@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from runtime.org_secrets.content import admit, admit_async, completion_content, decision_attachments
 
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.memory_collection import CensusReadUnavailable
 from runtime.infrastructure.db.authority_v2_admission import omitted_completion_replay_matches
 
@@ -867,14 +868,14 @@ async def submit_task(body: SubmitTask, org: OrgDep, request: Request) -> dict:
                         },
                     )
             else:
-                task = persist_root_task(org, body, admit_attributes=True)
+                task = await joined_thread(persist_root_task, org, body, admit_attributes=True)
                 task_id = task.id
     except AttributeValidationError as exc:
         raise HTTPException(422, detail={"code": "attribute_validation_failed", "errors": exc.errors}) from exc
     except (AttributeStoreError, sqlite3.Error) as exc:
         raise HTTPException(503, detail={"code": "attribute_storage_unavailable"}) from exc
 
-    enqueue_task(state, org.slug, task_id)
+    await joined_thread(enqueue_task, state, org.slug, task_id)
     return {"task_id": task_id, "team": team, "assigned_agent": assigned}
 
 
@@ -1993,7 +1994,7 @@ async def resolve_escalation_in_process(
                 if org.db.thread_invocation_resolved_task(thread_invocation.id, task_id):
                     successor_id = org.db.thread_resolution_successor(thread_invocation.id, task_id)
                     try:
-                        _enqueue_pending_thread_successor(org, state, successor_id)
+                        await joined_thread(_enqueue_pending_thread_successor, org, state, successor_id)
                     finally:
                         _kill_jobs_for_terminating_task(org.orchestrator, task_id)
                     return {"new_status": TaskStatus.SUPERSEDED.value, "replayed": True}
@@ -2112,7 +2113,7 @@ async def resolve_escalation_in_process(
                             uncommitted=True,
                         )
             try:
-                _enqueue_pending_thread_successor(org, state, successor_id)
+                await joined_thread(_enqueue_pending_thread_successor, org, state, successor_id)
             finally:
                 _kill_jobs_for_terminating_task(org.orchestrator, task_id)
             if replayed:
@@ -2147,7 +2148,7 @@ async def resolve_escalation_in_process(
         # Re-enqueue self. The manager's next step sees the rationale via the
         # escalation-resolved prompt header.
         if state.queue is not None:
-            enqueue_task(state, org.slug, task_id)
+            await joined_thread(enqueue_task, state, org.slug, task_id)
         return new_status.value
     except BaseException:
         root_tail_failed = True
@@ -2689,7 +2690,7 @@ async def revisit_from_notification(
                         )
                         family_closed.append(family_task.id)
 
-        enqueue_task(state, org.slug, new_id)
+        await joined_thread(enqueue_task, state, org.slug, new_id)
 
         # Preserve parent-wake: the superseded predecessor just reached a terminal,
         # so a delegated parent (if any) must learn its branch is done. Mirrors the

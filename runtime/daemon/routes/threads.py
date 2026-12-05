@@ -22,6 +22,7 @@ from runtime.daemon.routes._org_dep import OrgDep, OrgStreamDep, _stream_org_eve
 from runtime.daemon.runner import enqueue_task
 from runtime.daemon.state import DaemonState
 from runtime.daemon.thread_queue import ThreadJob
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.db.tasks import TaskThreadOriginUnavailable
 from runtime.infrastructure.db.threads import ThreadResolutionError
 from runtime.infrastructure.db.thread_guests import ThreadGuestError
@@ -2154,7 +2155,7 @@ async def dispatch_from_thread_endpoint(
             replay = org.db.get_thread_dispatch(body.invocation_token, request_digest)
             if replay is not None:
                 from runtime.daemon.routes.tasks import _enqueue_pending_thread_successor
-                _enqueue_pending_thread_successor(org, state, replay["task_id"])
+                await joined_thread(_enqueue_pending_thread_successor, org, state, replay["task_id"])
                 return {**replay, **_task_selection_view(org.db.get_task(replay["task_id"]), org), "dispatched_from_thread_id": thread_id,
                         "superseded_task_id": resolves or None, "replayed": True}
 
@@ -2185,7 +2186,7 @@ async def dispatch_from_thread_endpoint(
                 raise HTTPException(status_code=409, detail={"code": result["code"]})
             if result["replayed"]:
                 from runtime.daemon.routes.tasks import _enqueue_pending_thread_successor
-                _enqueue_pending_thread_successor(org, state, result["task_id"])
+                await joined_thread(_enqueue_pending_thread_successor, org, state, result["task_id"])
                 return {key: result[key] for key in (
                     "task_id", "team", "assigned_agent", "system_message_seq",
                 )} | {**_task_selection_view(org.db.get_task(result["task_id"]), org), "dispatched_from_thread_id": thread_id, "replayed": True}
@@ -2258,14 +2259,14 @@ async def dispatch_from_thread_endpoint(
 
             if result["replayed"]:
                 from runtime.daemon.routes.tasks import _enqueue_pending_thread_successor
-                _enqueue_pending_thread_successor(org, state, result["task_id"])
+                await joined_thread(_enqueue_pending_thread_successor, org, state, result["task_id"])
                 return {key: result[key] for key in (
                     "task_id", "team", "assigned_agent", "system_message_seq",
                 )} | {**_task_selection_view(org.db.get_task(result["task_id"]), org), "dispatched_from_thread_id": thread_id,
                      "superseded_task_id": resolves or None, "replayed": True}
 
         try:
-            state.queue.enqueue_if_absent(
+            await joined_thread(state.queue.enqueue_if_absent,
                 slug, task_id, publisher=lambda: enqueue_task(state, slug, task_id),
             )
         finally:
