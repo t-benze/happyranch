@@ -36,6 +36,13 @@ public final class AttachmentSaveState: @unchecked Sendable {
         return (id, decision)
     }
     public func removeDecision(_ id: UUID) { _ = lock.withLock { waits.removeValue(forKey: id) } }
+    fileprivate func retryPause() async throws {
+        let (id, decision): (UUID, AttachmentDecision<Bool>) = self.decision()
+        defer { removeDecision(id) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { decision.settle(.success(true)) }
+        _ = try await decision.wait()
+        try check()
+    }
     public func cancel(_ reason: AttachmentFailure = .cancelled) {
         let actions: ([@Sendable (AttachmentFailure) -> Void], AppAPITransfer?, Task<Void, Never>?) = lock.withLock {
             guard stopped == nil else { return ([], nil, nil) }
@@ -153,7 +160,7 @@ public final class AttachmentRangeReader: @unchecked Sendable {
                 if let deadline = try retry.next(status: status, headers: fields, body: data, now: now()) {
                     retryDeadline = deadline
                     try state.transition(.retryWait)
-                    try await Task.sleep(for: .seconds(1))
+                    try await state.retryPause()
                     continue
                 }
                 throw AttachmentFailure.invalidResponse

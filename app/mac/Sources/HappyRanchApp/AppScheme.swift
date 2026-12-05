@@ -209,7 +209,8 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
     private var connectionEventSequence = 0
     private var subscriptions: Set<String> = []
     private let attachmentSaveEnabled: Bool
-    private let attachmentSaves = AttachmentSaveBridge()
+    // The native panel/question adapter is replaceable in display-free tests.
+    let attachmentSaves = AttachmentSaveBridge()
     private var targetID: String?
     private var candidate: [String: Any]?
     var candidateSnapshot: (() -> [String: Any]?)?

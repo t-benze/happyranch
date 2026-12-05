@@ -144,8 +144,50 @@ final class AttachmentTransportCreditTests: XCTestCase {
         do { for try await _ in transfer.events { XCTFail("Unpinned target cannot send") }; XCTFail("Missing health pin must fail") }
         catch { XCTAssertEqual(error as? AttachmentFailure, .ownerChanged) }
     }
+
+    func testCancelDuringRealRetryWaitWakesWithoutAnInstalledWorker() async throws {
+        for status in [429, 503] {
+            for reason in [AttachmentFailure.cancelled, .targetChanged, .appClosed] {
+                let state = AttachmentSaveState(), source = AttachmentBusyTransport(status)
+                let reader = try AttachmentRangeReader(transport: source, path: "/api/v1/orgs/test/threads/t/attachments/a", state: state)
+                let result = AttachmentDecision<AttachmentFailure>()
+                let reading = Task.detached {
+                    do { _ = try await reader.read(offset: 0); result.settle(.success(.saveFailed)) }
+                    catch { result.settle(.success(error as? AttachmentFailure ?? .saveFailed)) }
+                }
+                let deadline = Date().addingTimeInterval(1)
+                while state.phase != .retryWait, Date() < deadline { try await Task.sleep(for: .milliseconds(1)) }
+                XCTAssertEqual(state.phase, .retryWait)
+                state.cancel(reason)
+                let safety = Task.detached {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if !Task.isCancelled { result.settle(.success(.connectionLost)) }
+                }
+                let actual = try await result.wait(); safety.cancel()
+                XCTAssertEqual(actual, reason, "Cancellation must wake backoff directly, before its one-second timer")
+                await reading.value
+                XCTAssertEqual(source.count, 1); XCTAssertEqual(AttachmentReadSlots.shared.active, 0)
+            }
+        }
+    }
 }
 
-private struct AttachmentUnexpectedCredential: DaemonCredentialProvider {
+private final class AttachmentUnexpectedCredential: DaemonCredentialProvider, Sendable {
     func credential() throws -> String { XCTFail("No credential may be read before health admission"); throw AttachmentFailure.authenticationRequired }
+}
+
+private final class AttachmentBusyTransport: AppAPITransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests = 0
+    private let status: Int
+    init(_ status: Int) { self.status = status }
+    var count: Int { lock.withLock { requests } }
+    func appRequest(method: String, target: String, headers: [String: String], body: Data) -> AppAPITransfer {
+        lock.withLock { requests += 1 }
+        let transfer = AppAPITransfer()
+        let code = status == 429 ? "attachment_stream_busy" : "attachment_reads_busy"
+        transfer.emit(.response(status, ["retry-after": "1"]))
+        transfer.emit(.bytes(Data(("{\"error\":\"" + code + "\"}").utf8))); transfer.finish()
+        return transfer
+    }
 }

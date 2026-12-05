@@ -1,5 +1,7 @@
 import XCTest
 import CryptoKit
+import WebKit
+import Darwin
 import HappyRanchSupervisor
 @testable import HappyRanchApp
 
@@ -9,12 +11,17 @@ private final class AttachmentFakePanel: AttachmentSaveUI {
     var chooseCount = 0
     var consent = true
     var hold = false
+    var holdQuestion = false
+    var questionCount = 0
     var chooseReply: (@Sendable (URL?) -> Void)?
     func choose(name: String, chinese: Bool, reply: @escaping @Sendable (URL?) -> Void) {
         chooseCount += 1; chooseReply = reply
         if !hold { reply(destination) }
     }
-    func replace(name: String, chinese: Bool, reply: @escaping @Sendable (Bool) -> Void) { reply(consent) }
+    func replace(name: String, chinese: Bool, reply: @escaping @Sendable (Bool) -> Void) {
+        questionCount += 1
+        if !holdQuestion { reply(consent) }
+    }
     func dismiss() { chooseReply = nil }
 }
 
@@ -22,9 +29,11 @@ private final class AttachmentGeneratedTransport: AppAPITransport, @unchecked Se
     let total: Int
     let tag: String
     let lock = NSLock()
+    let release = AttachmentDecision<Bool>()
+    let hold: Bool
     var requests: [[String: String]] = []
-    init(total: Int) {
-        self.total = total
+    init(total: Int, hold: Bool = false) {
+        self.total = total; self.hold = hold
         var hash = SHA256()
         var remaining = total
         while remaining > 0 {
@@ -34,17 +43,25 @@ private final class AttachmentGeneratedTransport: AppAPITransport, @unchecked Se
     }
     var count: Int { lock.withLock { requests.count } }
     func appRequest(method: String, target: String, headers: [String: String], body: Data) -> AppAPITransfer {
-        let transfer = AppAPITransfer()
+        let transfer = AppAPITransfer(attachment: target != "/api/v1/health")
+        if target == "/api/v1/health" {
+            transfer.emit(.response(200, [:]))
+            transfer.emit(.bytes(Data(#"{"api_contract":{"current":1,"min_client":1}}"#.utf8)))
+            transfer.finish(); return transfer
+        }
         lock.withLock { requests.append(headers) }
         let start = headers["Range"].flatMap { Int($0.dropFirst(6).split(separator: "-")[0]) } ?? 0
         let length = min(AttachmentPolicy.sliceBytes, total - start)
         transfer.emit(.response(total == 0 ? 200 : 206, total == 0 ? ["etag": tag, "content-length": "0"] :
             ["etag": tag, "content-length": String(length), "content-range": "bytes \(start)-\(start + length - 1)/\(total)"]))
-        Task.detached {
+        Task.detached { [self] in
+            if hold { _ = try? await release.wait() }
             for offset in stride(from: 0, to: length, by: 65536) {
-                if transfer.isCancelled { return }
+                let ready = await withCheckedContinuation { continuation in
+                    transfer.whenReadReady { continuation.resume(returning: $0) }
+                }
+                if !ready || transfer.isCancelled { return }
                 transfer.emit(.bytes(Data(repeating: 0, count: min(65536, length - offset))))
-                try? await Task.sleep(for: .milliseconds(1))
             }
             transfer.finish()
         }
@@ -75,6 +92,7 @@ final class AttachmentSaveBridgeTests: XCTestCase {
         bridge.makeUI = { _ in panel }
         for (index, size) in [0, 0, 130 * 1024 * 1024].enumerated() {
             panel.destination = root.appendingPathComponent("附件-\(index).bin")
+            if index == 1 { try Data("consented existing file".utf8).write(to: panel.destination!) }
             let transport = AttachmentGeneratedTransport(total: size)
             let done = AttachmentDecision<String>()
             try bridge.start(request(size: size), transport: transport, window: nil, chinese: true, current: { true }, progress: { _ in }, reply: { value, error in
@@ -90,6 +108,7 @@ final class AttachmentSaveBridgeTests: XCTestCase {
             XCTAssertNil(headers.first?["If-Range"])
             for header in headers.dropFirst() { XCTAssertEqual(header["If-Range"], transport.tag) }
         }
+        XCTAssertEqual(panel.questionCount, 1)
     }
     @MainActor
     func testSecondSaveBusyCancelThenImmediateSave() async throws {
@@ -112,5 +131,83 @@ final class AttachmentSaveBridgeTests: XCTestCase {
             XCTAssertEqual(object["result"] as? String, "cancelled")
         }
         XCTAssertEqual(transport.count, 0)
+    }
+
+    @MainActor
+    func testViewerRemovalAndProgressUnsubscribeKeepFacadeSaveRunning() async throws {
+        let physical = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(physical) }
+        let root = URL(fileURLWithFileSystemRepresentation: physical, isDirectory: true, relativeTo: nil)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assets = root.appendingPathComponent("web", isDirectory: true)
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: assets.appendingPathComponent("index.html"))
+        try Data(#"{"version":1,"entry":"index.html","resources":[{"path":"index.html","bytes":5,"sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}]}"#.utf8)
+            .write(to: assets.appendingPathComponent("resource-manifest.json"))
+        let policy = root.appendingPathComponent("policy.json")
+        try Data(#"{"version":1,"entries":[{"method":"PUT","path_template":"/api/v1/config","class":"config"}]}"#.utf8).write(to: policy)
+        let transport = AttachmentGeneratedTransport(total: 65536, hold: true)
+        defer { transport.release.settle(.success(true)) }
+        let scheme = try AppScheme(root: assets, transport: transport, remote: false, policyURL: policy, attachmentSaveEnabled: true)
+        defer { scheme.close() }
+        let panel = AttachmentFakePanel(); panel.destination = root.appendingPathComponent("saved.bin")
+        scheme.attachmentSaves.makeUI = { _ in panel }
+        let configuration = WKWebViewConfiguration(); scheme.configure(configuration)
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        scheme.documentDidStart(); scheme.attach(view, load: URL(string: AppSchemeRoute.origin + "/")!)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if (try? await view.callAsyncJavaScript("return typeof window.__hrAppContext === 'string';", arguments: [:], in: nil, contentWorld: .page)) as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await scheme.admitDocument()
+        let request = try self.request(size: 65536)
+        let raw = "{\"version\":1,\"requestId\":\"\(request.id)\",\"targetGeneration\":\"\(scheme.generation)\",\"path\":\"\(request.path)\",\"name\":\"a.bin\",\"sizeBytes\":65536}"
+        _ = try await view.callAsyncJavaScript("window.progressCount=0;window.unsub=happyranchConnection.on('attachment.saveProgress',()=>window.progressCount++);document.body.innerHTML='<div id=viewer></div>';window.saved=null;happyranchConnection.call('attachment.save',raw).then(v=>window.saved=JSON.parse(v));return true;", arguments: ["raw": raw], in: nil, contentWorld: .page)
+        let started = Date().addingTimeInterval(5)
+        while transport.count == 0, Date() < started { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(transport.count, 1)
+        _ = try await view.callAsyncJavaScript("window.unsub();document.getElementById('viewer').remove();await new Promise(r=>setTimeout(r,0));await happyranchConnection.call('app.status','{}');return true;", arguments: [:], in: nil, contentWorld: .page)
+        transport.release.settle(.success(true))
+        let ended = Date().addingTimeInterval(5)
+        var result: [String: Any]?
+        while result == nil, Date() < ended {
+            result = try await view.callAsyncJavaScript("return window.saved;", arguments: [:], in: nil, contentWorld: .page) as? [String: Any]
+            if result == nil { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        XCTAssertEqual(result?["result"] as? String, "saved")
+        XCTAssertEqual(try Data(contentsOf: panel.destination!), Data(repeating: 0, count: 65536))
+        let delivered = try await view.callAsyncJavaScript("return window.progressCount;", arguments: [:], in: nil, contentWorld: .page) as? Int
+        XCTAssertEqual(delivered, 0, "Unsubscribe must suppress queued native progress while Save finishes")
+    }
+
+    @MainActor
+    func testTargetRetirementInPanelAndQuestionSendsNoGETAndPreservesDestination() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appendingPathComponent("existing")
+        try Data("original".utf8).write(to: destination)
+        for question in [false, true] {
+            let bridge = AttachmentSaveBridge(), panel = AttachmentFakePanel()
+            panel.destination = destination; panel.hold = !question; panel.holdQuestion = question
+            bridge.makeUI = { _ in panel }
+            let source = AttachmentGeneratedTransport(total: 0), done = AttachmentDecision<String>()
+            try bridge.start(request(size: 0), transport: source, window: nil, chinese: false, current: { true }, progress: { _ in }, reply: { value, _ in done.settle(.success(value as? String ?? "")) })
+            let deadline = Date().addingTimeInterval(2)
+            while (question ? panel.questionCount == 0 : panel.chooseCount == 0), Date() < deadline {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            XCTAssertEqual(question ? panel.questionCount : panel.chooseCount, 1)
+            bridge.retire(.targetChanged)
+            let result = try await done.wait()
+            let object = try JSONSerialization.jsonObject(with: Data(result.utf8)) as! [String: Any]
+            XCTAssertEqual(object["code"] as? String, "targetChanged")
+            XCTAssertEqual(source.count, 0)
+            XCTAssertEqual(try Data(contentsOf: destination), Data("original".utf8))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["existing"])
+        }
     }
 }

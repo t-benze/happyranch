@@ -2893,15 +2893,31 @@ Mac differences from Linux:
   Cancel/committed target replacement/local service change/navigation/close end
   it; candidate changes and viewer close do not. Every decision wait is settled
   directly by cancellation before optional UI dismissal. No worker awaits a
-  MainActor hop. Application termination cancels all workers before joining
+  MainActor hop. Filesystem snapshot/open/probe/write/rehash/sync/publish/cleanup
+  run on one dedicated serial Dispatch queue per Save; the async coordinator
+  never runs those blocking calls on Swift's cooperative executor. A stalled
+  disk does not occupy the executor needed for timeouts, other Saves or native
+  cancellation. Application termination cancels all workers before joining
   their native completion group; publishing that already won finishes disk
-  reconciliation. Panel/question adapters are fakeable without display.
+  reconciliation. An outstanding kernel filesystem call must return before its
+  original worker can close its descriptors; shutdown does not abandon custody.
+  Panel/question adapters are fakeable without display.
 
 The first complete 206 fixes size and exact SHA-256 ETag; later slices send
 If-Range. Maximum slice is 2 MiB; known empty alone uses zero-byte 200; no HEAD.
 The reader captures its selected transport, including remote credential/attempt
 identity and the local credential from its first authenticated health response.
 Credential rotation refuses the Save; it never adopts a restarted service token.
+Ordinary document startup stays `target_starting` until selected-transport health
+admission completes; Save before then rejects with bridge `stateChanged`.
+`localServiceWillChange` retires old Saves with terminal `targetChanged` and
+sets `localInterrupted`; Save during restart rejects `stateChanged`. The new
+transport is health-probed before `localServiceDidChange` can publish ready.
+At the raw reader boundary, a target captured before any health pin fails
+`ownerChanged` without a credential lookup or GET. A token differing from its
+captured pin fails `targetChanged`; credential lookup failure and HTTP 401 give
+`authenticationRequired`. A later health call cannot upgrade an already captured
+target. These closed failures never replay to the new service.
 The final send admission also checks cancellation and the absolute retry deadline. It never retries on another target. Headers allow If-Range only for
 private attachment GET and file proof only for private attachment/capability GET
 and operation check/store PUT. No idempotency header is invented.
@@ -2913,16 +2929,42 @@ late busy replies have already spent the retry deadline. 502 does not loop.
 Four process-wide reader slots refuse a fifth immediately and release before
 backoff. Ordinary 128 MiB response, 64 MiB request and SSE policies remain.
 
-Application buffer accounting: each yielded event is at most 64 KiB; 32 queued
-items plus the currently consumed event share **1 MiB of byte credit** (including
-header strings), with peak credit exposed by `AppAPITransfer`. Overflow/dropped
-items fail the transfer. A Save holds at most one 2 MiB assembled slice (reserved once to avoid growth copies); raw
-receive/parser/event construction has bounded 64 KiB pieces (under 512 KiB of
-simultaneous copies); disk reread has a 64 KiB buffer and 64 KiB Data. This is
-under 4 MiB of controlled live bytes per Save, leaving margin inside 8 MiB.
+Application buffer accounting: each yielded event is at most 64 KiB. Ordinary
+traffic retains 32 queued items and **2 MiB queued byte credit**, releasing credit
+when dequeued; its current consumer may separately hold one 64 KiB piece.
+Scoped attachments count both queued and currently consumed events in **1 MiB**,
+including header strings. Local/DIY Network.framework readers park their next
+receive until there is room for two events/128 KiB (one receive's maximum header
+and body output); the managed blocking reader waits on the same byte/item
+condition. Dequeue releases credit; cancel/app close directly wake callback and
+condition waiters. No main run loop or later UI callback is required. Retry wait
+also uses a cancellable native decision, independent of an installed Save task.
+Overflow/dropped events remain a final failure guard and ordinary traffic keeps
+that failure behavior. Peak credit is exposed by `AppAPITransfer`.
+
+A Save holds one reserved 2 MiB assembled slice. The queue/current event budget
+is 1 MiB; raw receive, managed C buffer, parser pending storage, parser event
+and forced owned event copy together allow a conservative 512 KiB. Disk reread
+uses a 64 KiB array plus 64 KiB Data; hashing/writing the slice borrows its Data
+storage. Even conservatively counting assembly and reread at once gives 3.625 MiB
+of application byte storage per Save, leaving 4.375 MiB inside the 8 MiB limit.
 Remote PUT sends header and existing body separately rather than copying a 2 MiB
 body into a second encoded request. Framework allocation/RSS and Mac URLSession
 behavior still require native measurement; static accounting is not that proof.
+
+P3-A coverage additions include a full 2 MiB slice emitted in 4 KiB pieces to a
+deliberately slow file consumer, the ordinary 32×64 KiB allowance, direct wake of
+both credit waits, cancellation/target/document/app retirement in every native
+prepublication state, real reader retry-wait cancellation, publishing-winner
+reconciliation, local health/credential admission, consented replacement and
+changed-destination rollback. A real facade test removes the viewer DOM and
+unsubscribes progress while Save remains in flight; it asserts saved bytes and
+no delivered progress. Its native panel uses the brief-authorized fake UI adapter.
+Disk-full handling is implemented but remains a manual QA case on an authorized
+capacity-limited destination: exhaust it during write and sync, assert terminal
+`diskFull` (or truthful cleanup/durability uncertainty), no Saved result, unchanged
+pre-existing file and deletion only of proven owned partials. No real full-disk
+or deterministic ENOSPC fault execution is claimed here.
 
 ### P3-A: first short-206 media qualification
 
