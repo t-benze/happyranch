@@ -299,6 +299,101 @@ class GTKTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(predicate(), "GTK/WebKit result did not arrive")
 
+    def test_native_attachment_media_controls_and_retirement(self):
+        """Real facade, scheme, reader and Pulse output; use a PRIVATE audio bus."""
+        import wave
+        import app_scheme_webkit as native
+        from test_app_scheme import AttachmentTests
+        peer = AttachmentTests()
+        peer.setUp()
+        self.addCleanup(peer.doCleanups)
+        content = io.BytesIO()
+        with wave.open(content, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\x00\x10" * 48000)
+        peer.data = content.getvalue()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / "bundle"
+            bundle.mkdir()
+            (bundle / "index.html").write_text("<!doctype html><title>Native media</title><p>Private player</p>")
+            scheme = native.AppScheme(bundle, peer.server.server_port, root / "web", attachment_media=True)
+            window = Gtk.ApplicationWindow(application=self.app)
+            window.add(scheme.container)
+            window.show_all()
+            try:
+                def evaluate(source):
+                    values = []
+                    def done(view, result, _data):
+                        try:
+                            values.append(json.loads(view.call_async_javascript_function_finish(result).to_json(0)))
+                        except GLib.Error as exc:
+                            values.append(exc)
+                    scheme.view.call_async_javascript_function(source, -1, None, None, None, None, done, None)
+                    self.pump(lambda: bool(values))
+                    if isinstance(values[0], Exception):
+                        raise values[0]
+                    return values[0]
+                def call(action, **args):
+                    data = dict(version=1, handle=player.handle, **args)
+                    return evaluate("return JSON.parse(await happyranchConnection.call(" + json.dumps("attachment.media." + action)
+                                    + "," + json.dumps(json.dumps(data)) + ")); ")
+                scheme.view.load_uri(native.ORIGIN + "/")
+                self.pump(lambda: scheme.bridge_token is not None)
+                self.assertTrue(scheme.status()["attachment_media"]["available"])
+                args = dict(version=1, path="/api/v1/orgs/test/threads/THR-1/attachments/file", sizeBytes=len(peer.data),
+                            expectedETag='"sha256-' + hashlib.sha256(peer.data).hexdigest() + '"', targetGeneration=scheme.generation)
+                registered = evaluate("window.states=[];happyranchConnection.on('attachment.media.state',raw=>states.push(JSON.parse(raw)));"
+                    "return JSON.parse(await happyranchConnection.call('attachment.media.register'," + json.dumps(json.dumps(args)) + "));")
+                player = scheme.attachment_media.active
+                self.assertEqual(registered["handle"], player.handle)
+                self.assertEqual(registered["intent"], "paused")
+                call("volume", level=0.25, muted=True)
+                self.pump(lambda: player.error is not None or not player.preparing)
+                self.assertIsNone(player.error)
+                self.assertAlmostEqual(player.duration, 3, places=1)
+                self.assertEqual(player.intent, "paused")
+                for seq, seconds in ((1, 0.3), (2, 1.5), (3, 2.7)):
+                    call("seek", seconds=seconds, seekSequence=seq)
+                    self.pump(lambda: player.error is not None or not player.seeking)
+                    self.assertIsNone(player.error)
+                    self.assertEqual(player.intent, "paused")
+                    self.assertAlmostEqual(player.time, seconds, delta=0.15)
+                # Overlapping seek/seek/pause in one page turn, plus a stale ID.
+                evaluate("await Promise.all(["
+                    "happyranchConnection.call('attachment.media.seek',JSON.stringify({version:1,handle:" + json.dumps(player.handle) + ",seconds:0.6,seekSequence:4})),"
+                    "happyranchConnection.call('attachment.media.seek',JSON.stringify({version:1,handle:" + json.dumps(player.handle) + ",seconds:2.1,seekSequence:5})),"
+                    "happyranchConnection.call('attachment.media.pause',JSON.stringify({version:1,handle:" + json.dumps(player.handle) + "}))]);return true;")
+                self.pump(lambda: not player.seeking)
+                self.assertEqual(player.intent, "paused")
+                self.assertAlmostEqual(player.time, 2.1, delta=0.15)
+                call("seek", seconds=0, seekSequence=4)
+                self.assertEqual(player.seek_sequence, 5)
+                call("volume", level=0.5, muted=False)
+                call("play")
+                self.pump(lambda: player.error is not None or player.ended)
+                self.assertIsNone(player.error)
+                call("play")
+                self.pump(lambda: not player.ended and player.time < 1)
+                call("pause")
+                self.assertEqual(player.intent, "paused")
+                before = len(peer.requests)
+                call("retire")
+                call("retire")
+                self.pump(player.done.is_set)
+                self.assertIsNone(player.image)
+                self.assertEqual(len(peer.requests), before)
+                self.assertLessEqual(player.application_peak, 8388608)
+                self.assertLessEqual(player.metadata_bytes, 8388608)
+                self.assertTrue(evaluate("return states.length > 0 && states.every(s=>s.handle===" + json.dumps(player.handle) + ");"))
+            finally:
+                scheme.close()
+                if scheme.attachment_media.active is not None:
+                    self.assertTrue(scheme.attachment_media.active.done.wait(2), "worker ends without GTK callbacks")
+                window.destroy()
+
     def test_native_attachment_save_dialog_bridge_and_retirement(self):
         from app_scheme_webkit import AppScheme, LocalDaemon, ORIGIN
         from test_app_scheme import AttachmentTests

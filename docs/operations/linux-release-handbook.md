@@ -61,6 +61,74 @@ Remote attachment GETs normalize the connector's repeated identical `Connection:
 conflicting close/framing and duplicate representation headers are refused. Ordinary routes
 keep their existing parser and 128 MiB response cap.
 
+### Gated native attachment media (P2-B)
+
+The [attachment bridge v1 media contract](../specs/linux-attachment-bridge-v1.md#media-v1--opt-in-native-gstreamer-player)
+contains exact commands, state, placement and error schemas. The independent
+`AppScheme(..., attachment_media=True)` capability defaults false; no launcher
+enables it. `scheme.container` is the native overlay only when enabled. No web
+viewer or media controls ship in this slice. Save stays independently gated.
+Missing Gst bindings/typelibs/elements report unavailable without importing Gst
+on the disabled path. Runtime audio output failure is a closed unavailable state.
+
+Use private displays, buses, profiles and audio runtimes only. The supported
+venue remains the direct GTK/WebKit suite with a controlled attachment upstream,
+plus the scheme/adapter/events/window suites. Do not use the retired Python unit
+suite or Product E2E for this work. New focused commands (private Pulse-compatible
+output is required for the GTK case; it must never use the operator's audio bus):
+
+```sh
+GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_app_events.py EventTests.test_attachment_media_gate_and_closed_arguments -v
+GSETTINGS_BACKEND=memory /usr/bin/python3 -B packaging/linux/desktop/test_client_gtk.py GTKTests.test_native_attachment_media_controls_and_retirement -v
+```
+
+Installed-parts STEP 0 (TASK-20612) used separately encoded real 30fps VP8/Opus
+WebM and VP9/Opus MP4, twelve seconds each at 720p and 1080p. Gdkpixbufsink/GTK
+showed 359–360 of 360 decoded frames, 29.94–30.03fps, 2.37–12.39ms p95 GTK
+callback latency. App CPU was 38–51% of one core; Broadway 26–52%; the private
+headless Firefox frontend 33–45%. Peak app RSS was 132–175MiB. Whole-tree RSS
+was 2.2–2.3GiB, mostly the Broadway frontend; it must not be presented as the
+native preview's incremental memory. Xvfb is absent. These synthetic ball
+fixtures/GTK callbacks establish a scoped sink result, not arbitrary-complexity
+video or full product interaction/memory acceptance. The installed appsink
+alternative also worked in the preceding 720p smoke. No measurement establishes
+a need for `gstreamer1.0-gtk3`; the player uses installed gdkpixbufsink.
+
+Supported graphs: WAV PCM, MP3 (mpg123), WebM/MP4 containing VP8/VP9 and Opus,
+subject to the explicit track and dimension limits in the interface contract.
+H.264/AAC and subtitle tracks are unsupported and must offer Download. The
+30fps sink measurements do not qualify VBR MP3, large/tail-moov product seeks,
+the real connector, paused-minute/stall memory or 30+30 cleanup cycles. Those
+remain acceptance work until their exact-head receipts say otherwise.
+
+Application buffers are capped at 8MiB with 64KiB reader slices, exact decoder
+pulls up to 2MiB, one process-wide player (retiring included), bounded appsrc and
+compressed queues, no byte-bearing JS and no HEAD. Raw/decoder/GTK memory is
+separate and bounded by the supported geometry, not covered by that counter.
+The private PipeWire/null-sink smoke reaches EOS through real pulsesink; it
+proves the output route, **not audible sound**.
+
+The bounded lifecycle model is kept beside the helper to honor this slice's
+explicit packaging/two-doc scope: `packaging/linux/desktop/AttachmentMedia.tla`
+and `.cfg`. Register/retiring/release map to the process slot, Cancel/Wake/Null
+to reader cancellation and the control worker, and Complete to observations that
+never change intent. Pinned TLC2.19 checks 438 generated / 129 distinct states
+(exit 0), including paused completion and cancellation-before-wake/NULL. This is
+a finite design model, not proof of Gst/GTK execution.
+
+**Package remainder:** no package is installed and `build-deb.sh` is unchanged.
+For a declared self-contained Gst dependency contract, the proposed exact
+control-file delta is to append
+`gir1.2-gstreamer-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good`
+to Depends, before its terminating newline. These provide the generic Gst GI,
+appsrc/conversion/Opus and the parsers/VPx/MP3/Pulse/pixbuf plugins actually used.
+Base/good happen to be transitive WebKit dependencies on this host; Gst GI is
+not guaranteed by the current Depends. No GstApp/GstVideo typelib or gtk3 sink
+package is needed by this implementation. A Pulse-compatible desktop audio
+server must also be available; this player never starts or installs one.
+The founder's package decision remains reserved, and shipping activation still
+requires full product acceptance. Static CI is not that acceptance.
+
 Focused checks use the existing direct desktop venues, not retired pytest:
 
 ```sh

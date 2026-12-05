@@ -212,7 +212,8 @@ cp "$WORK/source/packaging/linux/desktop/app_startup_selection.py" "$PAYLOAD/sha
 cp "$WORK/source/packaging/linux/desktop/app_scheme.py" \
     "$WORK/source/packaging/linux/desktop/app_scheme_webkit.py" "$PAYLOAD/share/happyranch/desktop/"
 cp "$WORK/source/packaging/linux/desktop/attachment_transfer.py" \
-    "$WORK/source/packaging/linux/desktop/attachment_save.py" "$PAYLOAD/share/happyranch/desktop/"
+    "$WORK/source/packaging/linux/desktop/attachment_save.py" \
+    "$WORK/source/packaging/linux/desktop/attachment_media.py" "$PAYLOAD/share/happyranch/desktop/"
 cp "$WORK/source/packaging/linux/desktop/connection_contract.py" \
     "$WORK/source/packaging/linux/desktop/connection_cli.py" \
     "$WORK/source/packaging/linux/desktop/client_cli.py" \

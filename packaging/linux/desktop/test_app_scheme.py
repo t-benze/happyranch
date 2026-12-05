@@ -375,6 +375,25 @@ class AttachmentTests(unittest.TestCase):
         with self.assertRaises(SchemeError):
             app_scheme.request_headers({"x-happyranch-file-proof": "bad\r\nheader"}, "PUT", path)
 
+    def test_media_reader_expected_identity_on_first_slice(self):
+        tag = '"sha256-' + hashlib.sha256(self.data).hexdigest() + '"'
+        for remote in (False, True):
+            for total, expected_tag, valid in ((len(self.data), tag, True),
+                    (len(self.data) - 1, tag, False), (len(self.data), '"sha256-' + "f" * 64 + '"', False)):
+                with self.subTest(remote=remote, size=total, valid=valid):
+                    reader = attachments.RangeReader(self.target(remote),
+                        "/api/v1/orgs/test/threads/THR-1/attachments/file", current=lambda: True,
+                        owner_lock=self.lock, expected=(total, expected_tag))
+                    self.assertIsNone(reader.etag, "expected identity is not a validated response")
+                    if valid:
+                        self.assertEqual(reader.read(3, 16), b"a" * 16)
+                        self.assertEqual((reader.total, reader.etag), (total, tag))
+                    else:
+                        with self.assertRaisesRegex(attachments.AttachmentError, "^sourceChanged$"):
+                            reader.read(3, 16)
+                        self.assertIsNone(reader.etag)
+                    self.assertEqual(self.requests[-1][1].get("if-range"), expected_tag)
+
     def test_random_offsets_if_range_and_exact_slice_boundaries(self):
         for remote in (False, True):
             reader = self.reader(remote)
