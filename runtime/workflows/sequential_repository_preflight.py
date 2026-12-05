@@ -6,6 +6,8 @@ subject/hold COMMIT; U4c mounts the own-current task-session transport.
 """
 from __future__ import annotations
 
+from runtime.infrastructure.async_work import joined_thread
+
 import hashlib
 import os
 import sqlite3
@@ -163,42 +165,44 @@ class SequentialRepositoryPreflight:
             async with self.org.workflow_authority._async_writer_lock:
                 async with self.org.teams_lock:
                     async with self.org.db_lock:
-                        with self.org.workflow_authority.admission_writer(capture) as conn:
-                            with _sql_budget(conn, budget):
-                                run, visit, compiled = dispatcher._entry(conn, task_id, budget=budget)
-                                task = _native_task(conn, task_id)
-                                store = getattr(self.org.db, '_task_pause_store', None)
-                                live = [] if store is None else [inv for inv in store._live.values()
-                                    if inv.owner == 'sequential' and inv.workflow_dispatcher is dispatcher
-                                    and (inv.task.id, inv.agent, inv.session_id) == (task_id, principal, session_id)]
-                                if (len(live) != 1 or live[0].orch is not self.org.orchestrator
-                                        or live[0].orch._paths.root != self.org.root
-                                        or run['state'] not in (('active', 'held') if allow_held else ('active',))
-                                        or run['active_visit_id'] != visit['id']
-                                        or visit['selected'] != 1
-                                        or visit['state'] != ('held' if run['state'] == 'held' else 'running')
-                                        or (visit['principal'], visit['session_id']) != (principal, session_id)
-                                        or task['status'] != 'in_progress' or visit['result_id'] is not None
-                                        or _discover_result(conn, visit) is not None
-                                        or _cancelled(conn, run, visit)):
-                                    raise SequentialRefusal('sequential_repository_session_unavailable')
-                                start = _parse(run['start_bytes'], parse_start, budget)
-                                bound = _bound_agents(compiled, start, capture)
-                                node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
-                                if (node.output_contract.type != 'code-change@1'
-                                        or bound[node.role]['name'] != principal):
-                                    raise SequentialRefusal('sequential_repository_session_unavailable')
-                                origin = bound[node.role]['repos'].get(request.repo_key)
-                                budget.work(len(bound) + len(live))
-                                context = dict(org_slug=self.org.slug, run_id=run['id'], visit_id=visit['id'],
-                                    task_id=task_id, principal=principal, session_id=session_id,
-                                    definition_digest=compiled.pin.definition_digest, start_digest=run['start_digest'],
-                                    authority_generation=capture.ready.generation,
-                                    authority_digest=capture.ready.snapshot_digest)
-                                if consume is not None:
-                                    consume(conn, run, visit, compiled, budget, context, origin)
-                                budget.check()
-                                return context, origin
+                        def select_native() -> Any:
+                            with self.org.workflow_authority.admission_writer(capture) as conn:
+                                with _sql_budget(conn, budget):
+                                    run, visit, compiled = dispatcher._entry(conn, task_id, budget=budget)
+                                    task = _native_task(conn, task_id)
+                                    store = getattr(self.org.db, '_task_pause_store', None)
+                                    live = [] if store is None else [inv for inv in store._live.values()
+                                        if inv.owner == 'sequential' and inv.workflow_dispatcher is dispatcher
+                                        and (inv.task.id, inv.agent, inv.session_id) == (task_id, principal, session_id)]
+                                    if (len(live) != 1 or live[0].orch is not self.org.orchestrator
+                                            or live[0].orch._paths.root != self.org.root
+                                            or run['state'] not in (('active', 'held') if allow_held else ('active',))
+                                            or run['active_visit_id'] != visit['id']
+                                            or visit['selected'] != 1
+                                            or visit['state'] != ('held' if run['state'] == 'held' else 'running')
+                                            or (visit['principal'], visit['session_id']) != (principal, session_id)
+                                            or task['status'] != 'in_progress' or visit['result_id'] is not None
+                                            or _discover_result(conn, visit) is not None
+                                            or _cancelled(conn, run, visit)):
+                                        raise SequentialRefusal('sequential_repository_session_unavailable')
+                                    start = _parse(run['start_bytes'], parse_start, budget)
+                                    bound = _bound_agents(compiled, start, capture)
+                                    node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
+                                    if (node.output_contract.type != 'code-change@1'
+                                            or bound[node.role]['name'] != principal):
+                                        raise SequentialRefusal('sequential_repository_session_unavailable')
+                                    origin = bound[node.role]['repos'].get(request.repo_key)
+                                    budget.work(len(bound) + len(live))
+                                    context = dict(org_slug=self.org.slug, run_id=run['id'], visit_id=visit['id'],
+                                        task_id=task_id, principal=principal, session_id=session_id,
+                                        definition_digest=compiled.pin.definition_digest, start_digest=run['start_digest'],
+                                        authority_generation=capture.ready.generation,
+                                        authority_digest=capture.ready.snapshot_digest)
+                                    if consume is not None:
+                                        consume(conn, run, visit, compiled, budget, context, origin)
+                                    budget.check()
+                                    return context, origin
+                        return await joined_thread(select_native)
         return dispatcher._on_loop(select())
 
     def resolve(self, *, task_id: str, principal: str, session_id: str,

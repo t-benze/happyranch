@@ -4598,6 +4598,10 @@ ContextVar bindings remain local to the coroutine and propagate to its worker.
 Selected and mixed cancellation join complete native writers, and the explicit
 never-launched close operation joins its original profile/publisher/DB fence.
 Its five-second deadline and immediate busy refusal remain unchanged.
+Sequential launch admission, result advance/hold/refusal writers and node
+rendering join their complete native operation under the original coroutine
+gates. Final selection, repository selection and start callback/replay reads
+retain their original session leases, shared allowances and admission COMMIT.
 
 See [the finite model](../specs/formal/queue-publication/README.md).
 

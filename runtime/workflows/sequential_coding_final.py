@@ -6,6 +6,8 @@ boundary. Returned metadata is transient, not an effect lease or access proof.
 """
 from __future__ import annotations
 
+from runtime.infrastructure.async_work import joined_thread
+
 import hashlib
 import sqlite3
 from typing import Any
@@ -193,12 +195,14 @@ class SequentialCodingFinalSelection:
                 async with org.workflow_authority._async_writer_lock:
                     async with org.teams_lock:
                         async with org.db_lock:
-                            with org.sessions._get_binding_lease(task_id, principal):
-                                with org.workflow_authority.admission_writer(capture) as conn:
-                                    return select_final_uncommitted(conn, org=org,
-                                        dispatcher=org.workflow_sequential_dispatch, task_id=task_id,
-                                        principal=principal, session_id=session_id, change=change,
-                                        capture=capture, budget=budget)
+                            def select_native() -> Any:
+                                with org.sessions._get_binding_lease(task_id, principal):
+                                    with org.workflow_authority.admission_writer(capture) as conn:
+                                        return select_final_uncommitted(conn, org=org,
+                                            dispatcher=org.workflow_sequential_dispatch, task_id=task_id,
+                                            principal=principal, session_id=session_id, change=change,
+                                            capture=capture, budget=budget)
+                            return await joined_thread(select_native)
             result = org.workflow_sequential_dispatch._on_loop(select())
             budget.check()  # Include admission COMMIT/lease release before exposure.
             return result

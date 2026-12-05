@@ -82,6 +82,111 @@ def held_lock(db: Database, *, context: str = 'raw', seconds: float = 1.0) -> It
 
 
 class ReaperLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dispatcher_native_blocks_contend_off_loop_and_keep_refusals(self) -> None:
+        from runtime.workflows.sequential_engine import SequentialRefusal
+        for service in ('callback', 'launch', 'advance', 'generic', 'generic_capture', 'record', 'render',
+                        'final', 'repository', 'start'):
+            with self.subTest(service=service), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, _):
+                    loop = asyncio.get_running_loop()
+                    queue = TaskQueue()
+                    queue.bind_loop(loop)
+                    task = TaskRecord(id='TASK-ordinary', brief='Synthetic non-workflow task',
+                        assigned_agent='worker', team='retiring')
+                    org.db.insert_task(task)
+                    dispatcher = org.workflow_sequential_dispatch
+                    held, contender = threading.Event(), threading.Event()
+                    failures, holders = [], []
+                    acquire = org.db._lock.acquire
+                    capture = org.workflow_authority.capture_admission
+                    gate, take_gate = org.db_lock, org.db_lock.acquire
+                    loop_thread = threading.current_thread()
+                    def publish() -> None:
+                        try:
+                            with org.db._lock:
+                                held.set()
+                                if not contender.wait(3):
+                                    raise AssertionError('dispatcher native block never contended')
+                                queue.enqueue(org.slug, 'TASK-holder')
+                        except BaseException as exc:
+                            failures.append(exc)
+                        finally:
+                            held.clear()
+                    def start_holder() -> None:
+                        holder = threading.Thread(target=publish, name='dispatcher-db-holder', daemon=True)
+                        holders.append(holder)
+                        holder.start()
+                        self.assertTrue(held.wait(3))
+                    def observed_acquire(*args: Any, **kwargs: Any) -> bool:
+                        if held.is_set() and threading.current_thread() not in holders:
+                            contender.set()
+                            if threading.current_thread() is loop_thread:
+                                failures.append('dispatcher acquired Database lock on loop')
+                        return acquire(*args, **kwargs)
+                    async def observed_gate() -> bool:
+                        result = await take_gate()
+                        if service not in ('callback', 'launch', 'generic_capture', 'start'):
+                            start_holder()
+                        return result
+                    def observed_capture() -> Any:
+                        if service == 'generic_capture':
+                            start_holder()
+                        return capture()
+                    with patch.object(org.db._lock, 'acquire', side_effect=observed_acquire), \
+                            patch.object(org.workflow_authority, 'capture_admission', side_effect=observed_capture), \
+                            patch.object(gate, 'acquire', new=observed_gate), \
+                            patch.object(org.orchestrator, '_main_loop', new=loop):
+                        if service in ('callback', 'launch', 'start'):
+                            start_holder()
+                        with self.assertRaises(SequentialRefusal) as refusal:
+                            if service == 'callback':
+                                async with dispatcher.callback_admission(task.id):
+                                    self.fail('ordinary task admitted as a sequential callback')
+                            elif service == 'launch':
+                                await dispatcher._commit_pause_launch(SimpleNamespace(task=task), None)
+                            elif service == 'advance':
+                                await asyncio.to_thread(dispatcher._advance, 'seq-run-missing',
+                                    visit_id='seq-visit-missing', result_id=1,
+                                    expected_run={}, expected_visit={'task_id': task.id})
+                            elif service.startswith('generic'):
+                                await asyncio.to_thread(dispatcher._advance_generic, 'seq-run-missing',
+                                    visit_id='seq-visit-missing')
+                            elif service == 'final':
+                                from runtime.workflows.sequential_coding_final import SequentialCodingFinalSelection
+                                await asyncio.to_thread(SequentialCodingFinalSelection(org).select,
+                                    task_id=task.id, principal='worker', session_id='sess-synthetic', change=b'{}')
+                            elif service == 'repository':
+                                from runtime.workflows.sequential_repository_preflight import SequentialRepositoryPreflight
+                                from runtime.workflows.sequential_repository_records import RepositoryPreflightRequest
+                                request = RepositoryPreflightRequest(repo_key='synthetic', base='main', scope=('file.py',))
+                                await asyncio.to_thread(SequentialRepositoryPreflight(org)._selected,
+                                    task.id, 'worker', 'sess-synthetic', request)
+                            elif service == 'start':
+                                from runtime.workflows.sequential_start import _consume
+                                from runtime.infrastructure.db.tasks import RetryClaim
+                                await _consume(dispatcher, RetryClaim.from_task(task), None, None, None)
+                            elif service == 'record':
+                                await asyncio.to_thread(dispatcher._record_preparation_free_refusal,
+                                    task.id, 'sess-synthetic')
+                            else:
+                                await asyncio.to_thread(dispatcher._render_node_instruction,
+                                    task.id, 'worker', 'sess-synthetic')
+                        expected = ('sequential_queue_unavailable' if service in ('launch', 'record', 'render')
+                            else 'sequential_coding_final_unavailable' if service == 'final'
+                            else 'sequential_start_unavailable' if service == 'start'
+                            else 'sequential_carrier_identity_conflict')
+                        self.assertEqual(refusal.exception.code, expected)
+                        for holder in holders:
+                            await asyncio.to_thread(holder.join, 3)
+                            self.assertFalse(holder.is_alive())
+                        self.assertEqual(failures, [])
+                        self.assertEqual(queue._queue.get_nowait(), (org.slug, 'TASK-holder', None))
+                    self.assertEqual(org.db.get_task(task.id), task)
+                    self.assertFalse(org.db._conn.in_transaction)
+                    self.assertFalse(gate.locked())
+                    self.assertFalse(org.teams_lock.locked())
+                    self.assertFalse(org.workflow_authority._async_writer_lock.locked())
+
     async def test_sequential_cancel_operations_contend_off_loop_and_keep_refusals(self) -> None:
         from runtime.workflows import sequential_cancel, sequential_mixed_cancel, sequential_cancel_close
         from runtime.workflows.sequential_engine import SequentialRefusal

@@ -728,217 +728,219 @@ class SequentialDispatcher:
         async def advance() -> Any:
             from runtime.workflows.profile_coordinator import ProfileCoordinatorError
             try:
-                capture = self._capture_authority(expected_visit['task_id'])
+                capture = await joined_thread(self._capture_authority, expected_visit['task_id'])
             except SequentialRefusal as refusal:
                 if refusal.code != BusinessHoldCause.AUTHORITY_UNVERIFIED.value:
                     raise
                 async with self.org.db_lock:
-                    return self._record_business_hold(expected_run, expected_visit, result_id,
+                    return await joined_thread(self._record_business_hold, expected_run, expected_visit, result_id,
                                                       BusinessHoldCause.AUTHORITY_UNVERIFIED)
             async with self.org.workflow_authority._async_writer_lock:
                 async with self.org.teams_lock:
                     async with self.org.db_lock:
-                        try:
-                            with self.org.workflow_authority.admission_writer(capture) as conn:
-                                budget = _ReadBudget()
-                                visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (visit_id,))
-                                _check(len(visits) == 1 and visits[0]['run_id'] == run_id)
-                                run, visit, compiled = self._entry(conn, visits[0]['task_id'], budget=budget)
-                                with _sql_budget(conn, budget):
-                                    _check((run['id'], visit['id']) == (run_id, visit_id))
-                                    task = _native_task(conn, visit['task_id'])
-                                    if _cancelled(conn, run, visit):
-                                        return None
-                                    terminal = _evidence(conn, run_id, visit_id, 'terminal')
-                                    outer = _evidence(conn, run_id, visit_id, 'outer')
-                                    _check(terminal is not None and outer is not None and outer['positive'] is True
-                                           and terminal['classification'] == 'success'
-                                           and terminal['invocation_id'] == outer['invocation_id'])
-                                    result = _native_result(conn, result_id)
-                                    identity = _callback_identity(result)
-                                    _check(terminal['callback'] == outer['callback'] == identity
-                                           and result['status'] == 'completed'
-                                           and (result['task_id'], result['agent'], result['session_id']) ==
-                                               (visit['task_id'], visit['principal'], visit['session_id']))
-                                    source = hashlib.sha256(_bytes(dict(format='workflow-sequential-advance-id@1',
-                                        run_id=run_id, visit_id=visit_id, result_id=result_id))).hexdigest()
-                                    transition_key, return_key = 'seq-advance-transition-' + source, 'seq-advance-return-' + source
-                                    events = [_engine_rows(conn, 'workflow_seq_events', budget, 'run_id=? AND operation_key=?',
-                                        (run_id, key)) for key in (transition_key, return_key)]
-                                    transition, returned = (rows[0] if rows else None for rows in events)
-                                    c = run['cas']
-                                    terminal_edge = False
+                        def commit_advance() -> Any:
+                            try:
+                                with self.org.workflow_authority.admission_writer(capture) as conn:
+                                    budget = _ReadBudget()
+                                    visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (visit_id,))
+                                    _check(len(visits) == 1 and visits[0]['run_id'] == run_id)
+                                    run, visit, compiled = self._entry(conn, visits[0]['task_id'], budget=budget)
+                                    with _sql_budget(conn, budget):
+                                        _check((run['id'], visit['id']) == (run_id, visit_id))
+                                        task = _native_task(conn, visit['task_id'])
+                                        if _cancelled(conn, run, visit):
+                                            return None
+                                        terminal = _evidence(conn, run_id, visit_id, 'terminal')
+                                        outer = _evidence(conn, run_id, visit_id, 'outer')
+                                        _check(terminal is not None and outer is not None and outer['positive'] is True
+                                               and terminal['classification'] == 'success'
+                                               and terminal['invocation_id'] == outer['invocation_id'])
+                                        result = _native_result(conn, result_id)
+                                        identity = _callback_identity(result)
+                                        _check(terminal['callback'] == outer['callback'] == identity
+                                               and result['status'] == 'completed'
+                                               and (result['task_id'], result['agent'], result['session_id']) ==
+                                                   (visit['task_id'], visit['principal'], visit['session_id']))
+                                        source = hashlib.sha256(_bytes(dict(format='workflow-sequential-advance-id@1',
+                                            run_id=run_id, visit_id=visit_id, result_id=result_id))).hexdigest()
+                                        transition_key, return_key = 'seq-advance-transition-' + source, 'seq-advance-return-' + source
+                                        events = [_engine_rows(conn, 'workflow_seq_events', budget, 'run_id=? AND operation_key=?',
+                                            (run_id, key)) for key in (transition_key, return_key)]
+                                        transition, returned = (rows[0] if rows else None for rows in events)
+                                        c = run['cas']
+                                        terminal_edge = False
+                                        if transition is None:
+                                            _check(returned is None and run['state'] == 'active'
+                                                   and run['active_visit_id'] == visit_id and visit['state'] == 'running')
+                                        else:
+                                            _check(transition['kind'] == 'transition'
+                                                   and hashlib.sha256(transition['event_bytes']).hexdigest() == transition['event_digest'])
+                                            record = parse_transition(transition['event_bytes'])
+                                            _check((record.source_visit, record.source_result) == (visit_id, result_id))
+                                            c = record.prior_cas
+                                            terminal_edge = isinstance(record.edge, TerminalEdge)
+                                            _check((returned is not None) == terminal_edge)
+                                            if returned is not None:
+                                                expected = dict(format='workflow-sequential-storage-event@1', kind='returned',
+                                                    run_id=run_id, sequence=c + 3, operation_key=return_key,
+                                                    prior_digest=transition['event_digest'])
+                                                _check(returned['kind'] == 'returned' and returned['sequence'] == (c + 1) + 2
+                                                       and returned['event_bytes'] == _bytes(expected)
+                                                       and hashlib.sha256(returned['event_bytes']).hexdigest() == returned['event_digest'])
+                                        is_document = document_only(compiled, budget)
+                                        is_code = next(node.output_contract.type for node in compiled.definition.nodes
+                                                       if node.id == visit['node_id']) in ('code-change@1', 'independent-code-review@1', 'code-qa@1')
+                                        is_final = next(node.output_contract.type for node in compiled.definition.nodes
+                                                        if node.id == visit['node_id']) == 'guarded-repository-merge@1'
+                                        if is_document or is_code or is_final:
+                                            context = document_binding_context if is_document else coding_binding_context
+                                            start, bound = context(run, visit, compiled, capture, budget)
+                                            # Original proofs are preflighted at 16 KiB by _evidence.
+                                            # Prepay canonical copies only on supported output paths;
+                                            # reserve() also charges a step on this same allowance.
+                                            budget.reserve(48 * 16384 + 512)
+                                            terminal_digest = hashlib.sha256(_bytes(terminal)).hexdigest()
+                                            budget.reserve(48 * 16384 + 512)
+                                            outer_digest = hashlib.sha256(_bytes(outer)).hexdigest()
+                                        else:
+                                            start, bound = None, None
+                                            terminal_digest = outer_digest = None
+                                        witness = None
+                                        if is_final and transition is not None:
+                                            from runtime.workflows.sequential_coding_final_history import validate_final_publication
+                                            validate_final_publication(conn, org_slug=self.org.slug, run_id=run_id,
+                                                visit_id=visit_id, task_id=visit['task_id'], result_id=result_id,
+                                                terminal_edge=terminal_edge, compiled=compiled, authority=self.org.workflow_authority,
+                                                capture=capture, bound=bound, budget=budget)
+                                            return None  # Authenticated replay: no writes or duplicate caller publication.
+                                        if is_final:
+                                            # Native result preflight already bounds this string. Prepay
+                                            # UTF8/canonical/base64/domain copies and both JSON trees
+                                            # BEFORE the new decoder, on the original prefix allowance.
+                                            # Four bytes per character bounds UTF8; carrier metadata
+                                            # plus decoded JSON has fewer tokens than carrier characters.
+                                            # Exhaustion remains a genuine reader refusal, outside Held.
+                                            budget.reserve(48 * 4 * len(result['output_summary']) + 512)
+                                            budget.work(len(result['output_summary']))
+                                            value, final_content = _carrier(result['output_summary'], contract='guarded-repository-merge@1',
+                                                checks=(), status=result['status'], verdict=result['verdict'])
+                                            if value['outcome'] == 'merged':
+                                                from runtime.workflows.sequential_coding_final_callback import (
+                                                    FinalObservationCause, FinalObservationRefusal,
+                                                )
+                                                from runtime.workflows.sequential_coding_final_output import build_final_witness_uncommitted
+                                                budget.check()
+                                                try:
+                                                    witness = build_final_witness_uncommitted(conn, org_slug=self.org.slug,
+                                                        run=run, visit=visit, compiled=compiled, result=result,
+                                                        content_digest=hashlib.sha256(final_content).hexdigest(),
+                                                        carrier_digest=identity['carrier_digest'], terminal_digest=terminal_digest,
+                                                        outer_digest=outer_digest, authority=self.org.workflow_authority,
+                                                        capture=capture, budget=budget)
+                                                except FinalObservationRefusal as exc:
+                                                    budget.check()
+                                                    if exc.cause is FinalObservationCause.LIMIT:
+                                                        raise
+                                                    cause = (exc.code if exc.code in (BusinessHoldCause.AUTHORITY_DENIED.value,
+                                                        BusinessHoldCause.AUTHORITY_UNVERIFIED.value) else BusinessHoldCause.CAPABILITY.value)
+                                                    raise SequentialRefusal(cause) from None
+                                                finally:
+                                                    conn.set_progress_handler(budget.progress, 1000)
+                                        if witness is not None:
+                                            budget.reserve(48 * 65536 + 512)
+                                            budget.work(1024)  # <=1 output,32 findings,8 receipts: <512 model/container nodes.
+                                            node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
+                                            recipients, checks = witness.recipients, witness.verified_checks
+                                            content = final_content
+                                            envelope = _bytes(dict(format='workflow-sequential-result@1', run_id=run_id,
+                                                visit_id=visit_id, definition_digest=compiled.pin.definition_digest,
+                                                input_selection_digest=visit['input_selection_digest'], outcome='merged',
+                                                outputs=[dict(slot=node.output_contract.slot, contract=node.output_contract.type,
+                                                    epoch=visit['epoch'], producer_visit=visit_id, task_id=visit['task_id'],
+                                                    session_id=visit['session_id'], result_id=result_id,
+                                                    digest=hashlib.sha256(content).hexdigest())],
+                                                findings=[dict(source_visit=visit_id, source_result=result_id, text=text)
+                                                          for text in value['findings']],
+                                                capability_receipts=witness.capability_receipts))
+                                            parse_result(envelope)
+                                        else:
+                                            envelope, content, recipients, checks = self._compose(conn, run, visit, compiled, result,
+                                                bound=bound, budget=budget, carrier_digest=identity['carrier_digest'],
+                                                terminal_digest=terminal_digest, outer_digest=outer_digest)
+                                        contract = next(node.output_contract.type for node in compiled.definition.nodes if node.id == visit['node_id'])
+                                        # Parser/base64/snapshot temporaries and native summary die before acceptance.
+                                        del result, terminal, outer, identity
+                                        budget.check()
+                                    common = dict(org_slug=self.org.slug, run_id=run_id, compiled=compiled,
+                                                  authority=self.org.workflow_authority, capture=capture)
+                                    successor = None
                                     if transition is None:
-                                        _check(returned is None and run['state'] == 'active'
-                                               and run['active_visit_id'] == visit_id and visit['state'] == 'running')
-                                    else:
-                                        _check(transition['kind'] == 'transition'
-                                               and hashlib.sha256(transition['event_bytes']).hexdigest() == transition['event_digest'])
-                                        record = parse_transition(transition['event_bytes'])
-                                        _check((record.source_visit, record.source_result) == (visit_id, result_id))
-                                        c = record.prior_cas
-                                        terminal_edge = isinstance(record.edge, TerminalEdge)
-                                        _check((returned is not None) == terminal_edge)
-                                        if returned is not None:
-                                            expected = dict(format='workflow-sequential-storage-event@1', kind='returned',
-                                                run_id=run_id, sequence=c + 3, operation_key=return_key,
-                                                prior_digest=transition['event_digest'])
-                                            _check(returned['kind'] == 'returned' and returned['sequence'] == (c + 1) + 2
-                                                   and returned['event_bytes'] == _bytes(expected)
-                                                   and hashlib.sha256(returned['event_bytes']).hexdigest() == returned['event_digest'])
-                                    is_document = document_only(compiled, budget)
-                                    is_code = next(node.output_contract.type for node in compiled.definition.nodes
-                                                   if node.id == visit['node_id']) in ('code-change@1', 'independent-code-review@1', 'code-qa@1')
-                                    is_final = next(node.output_contract.type for node in compiled.definition.nodes
-                                                    if node.id == visit['node_id']) == 'guarded-repository-merge@1'
-                                    if is_document or is_code or is_final:
-                                        context = document_binding_context if is_document else coding_binding_context
-                                        start, bound = context(run, visit, compiled, capture, budget)
-                                        # Original proofs are preflighted at 16 KiB by _evidence.
-                                        # Prepay canonical copies only on supported output paths;
-                                        # reserve() also charges a step on this same allowance.
-                                        budget.reserve(48 * 16384 + 512)
-                                        terminal_digest = hashlib.sha256(_bytes(terminal)).hexdigest()
-                                        budget.reserve(48 * 16384 + 512)
-                                        outer_digest = hashlib.sha256(_bytes(outer)).hexdigest()
-                                    else:
-                                        start, bound = None, None
-                                        terminal_digest = outer_digest = None
-                                    witness = None
-                                    if is_final and transition is not None:
+                                        node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
+                                        edge = dict(node.outcomes).get(parse_result(envelope).outcome)
+                                        if isinstance(edge, NextEdge):
+                                            target = next(node for node in compiled.definition.nodes if node.id == edge.node)
+                                            target_binding = (bound if bound is not None else _bound_agents(compiled, parse_start(run['start_bytes']), capture))[target.role]
+                                            successor = TaskRecord(id='TASK-SEQ-' + source, parent_task_id=run['carrier_task_id'],
+                                                assigned_agent=target_binding['name'], team=target_binding['team'], task_type='subtask',
+                                                brief='Sequential node ' + target.id + '; follow only the bound node brief and domain supplement.')
+                                    try:
+                                        workflow_content(self.org.root, compiled.definition.model_dump(mode='json'))
+                                        if successor is not None:
+                                            admit(self.org.root, successor.brief)
+                                    except SecretError as exc:
+                                        if exc.code != 'org_secret_content_refused':
+                                            raise
+                                        raise SequentialRefusal(BusinessHoldCause.MALFORMED_OUTPUT.value) from None
+                                    accept_result_uncommitted(conn, self.org.db, **common, visit_id=visit_id,
+                                        task_id=visit['task_id'], principal=visit['principal'], session_id=visit['session_id'],
+                                        result_id=result_id, envelope_bytes=envelope, verified_checks=checks,
+                                        content=content, contract=contract, recipients=recipients)
+                                    del content, envelope
+                                    moved = transition_uncommitted(conn, self.org.db, **common, visit_id=visit_id,
+                                        result_id=result_id, operation_key=transition_key, expected_cas=c, successor_task=successor)
+                                    if transition is None:
+                                        row = conn.execute('SELECT event_bytes FROM workflow_seq_events WHERE id=?', (moved.event_id,)).fetchone()
+                                        terminal_edge = isinstance(parse_transition(row[0]).edge, TerminalEdge)
+                                    if terminal_edge:
+                                        return_uncommitted(conn, self.org.db, **common, operation_key=return_key,
+                                            expected_cas=c + 1, completed_at=task['completed_at'])
+                                        if returned is None:
+                                            # U3c owns lifecycle closure. Project only the final
+                                            # native task's retained caller fields in this writer.
+                                            conn.execute('UPDATE tasks SET block_kind=NULL,note=?,'
+                                                'final_output_summary=(SELECT final_output_summary FROM tasks WHERE id=?),'
+                                                'final_output_dir=(SELECT final_output_dir FROM tasks WHERE id=?) '
+                                                'WHERE id IN (?,?)',
+                                                ('Sequential run ' + run_id + ' returned.', visit['task_id'], visit['task_id'],
+                                                 run['source_task_id'], run['carrier_task_id']))
+                                    if is_final and witness is not None:
                                         from runtime.workflows.sequential_coding_final_history import validate_final_publication
                                         validate_final_publication(conn, org_slug=self.org.slug, run_id=run_id,
                                             visit_id=visit_id, task_id=visit['task_id'], result_id=result_id,
                                             terminal_edge=terminal_edge, compiled=compiled, authority=self.org.workflow_authority,
                                             capture=capture, bound=bound, budget=budget)
-                                        return None  # Authenticated replay: no writes or duplicate caller publication.
-                                    if is_final:
-                                        # Native result preflight already bounds this string. Prepay
-                                        # UTF8/canonical/base64/domain copies and both JSON trees
-                                        # BEFORE the new decoder, on the original prefix allowance.
-                                        # Four bytes per character bounds UTF8; carrier metadata
-                                        # plus decoded JSON has fewer tokens than carrier characters.
-                                        # Exhaustion remains a genuine reader refusal, outside Held.
-                                        budget.reserve(48 * 4 * len(result['output_summary']) + 512)
-                                        budget.work(len(result['output_summary']))
-                                        value, final_content = _carrier(result['output_summary'], contract='guarded-repository-merge@1',
-                                            checks=(), status=result['status'], verdict=result['verdict'])
-                                        if value['outcome'] == 'merged':
-                                            from runtime.workflows.sequential_coding_final_callback import (
-                                                FinalObservationCause, FinalObservationRefusal,
-                                            )
-                                            from runtime.workflows.sequential_coding_final_output import build_final_witness_uncommitted
-                                            budget.check()
-                                            try:
-                                                witness = build_final_witness_uncommitted(conn, org_slug=self.org.slug,
-                                                    run=run, visit=visit, compiled=compiled, result=result,
-                                                    content_digest=hashlib.sha256(final_content).hexdigest(),
-                                                    carrier_digest=identity['carrier_digest'], terminal_digest=terminal_digest,
-                                                    outer_digest=outer_digest, authority=self.org.workflow_authority,
-                                                    capture=capture, budget=budget)
-                                            except FinalObservationRefusal as exc:
-                                                budget.check()
-                                                if exc.cause is FinalObservationCause.LIMIT:
-                                                    raise
-                                                cause = (exc.code if exc.code in (BusinessHoldCause.AUTHORITY_DENIED.value,
-                                                    BusinessHoldCause.AUTHORITY_UNVERIFIED.value) else BusinessHoldCause.CAPABILITY.value)
-                                                raise SequentialRefusal(cause) from None
-                                            finally:
-                                                conn.set_progress_handler(budget.progress, 1000)
-                                    if witness is not None:
-                                        budget.reserve(48 * 65536 + 512)
-                                        budget.work(1024)  # <=1 output,32 findings,8 receipts: <512 model/container nodes.
-                                        node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
-                                        recipients, checks = witness.recipients, witness.verified_checks
-                                        content = final_content
-                                        envelope = _bytes(dict(format='workflow-sequential-result@1', run_id=run_id,
-                                            visit_id=visit_id, definition_digest=compiled.pin.definition_digest,
-                                            input_selection_digest=visit['input_selection_digest'], outcome='merged',
-                                            outputs=[dict(slot=node.output_contract.slot, contract=node.output_contract.type,
-                                                epoch=visit['epoch'], producer_visit=visit_id, task_id=visit['task_id'],
-                                                session_id=visit['session_id'], result_id=result_id,
-                                                digest=hashlib.sha256(content).hexdigest())],
-                                            findings=[dict(source_visit=visit_id, source_result=result_id, text=text)
-                                                      for text in value['findings']],
-                                            capability_receipts=witness.capability_receipts))
-                                        parse_result(envelope)
+                            except (SequentialRefusal, WorkflowAuthorityError, ProfileCoordinatorError) as refusal:
+                                if isinstance(refusal, (WorkflowAuthorityError, ProfileCoordinatorError)):
+                                    try:
+                                        self._authority_unverified(expected_visit['task_id'])
+                                    except SequentialRefusal as classified:
+                                        refusal = classified
                                     else:
-                                        envelope, content, recipients, checks = self._compose(conn, run, visit, compiled, result,
-                                            bound=bound, budget=budget, carrier_digest=identity['carrier_digest'],
-                                            terminal_digest=terminal_digest, outer_digest=outer_digest)
-                                    contract = next(node.output_contract.type for node in compiled.definition.nodes if node.id == visit['node_id'])
-                                    # Parser/base64/snapshot temporaries and native summary die before acceptance.
-                                    del result, terminal, outer, identity
-                                    budget.check()
-                                common = dict(org_slug=self.org.slug, run_id=run_id, compiled=compiled,
-                                              authority=self.org.workflow_authority, capture=capture)
-                                successor = None
-                                if transition is None:
-                                    node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
-                                    edge = dict(node.outcomes).get(parse_result(envelope).outcome)
-                                    if isinstance(edge, NextEdge):
-                                        target = next(node for node in compiled.definition.nodes if node.id == edge.node)
-                                        target_binding = (bound if bound is not None else _bound_agents(compiled, parse_start(run['start_bytes']), capture))[target.role]
-                                        successor = TaskRecord(id='TASK-SEQ-' + source, parent_task_id=run['carrier_task_id'],
-                                            assigned_agent=target_binding['name'], team=target_binding['team'], task_type='subtask',
-                                            brief='Sequential node ' + target.id + '; follow only the bound node brief and domain supplement.')
-                                try:
-                                    workflow_content(self.org.root, compiled.definition.model_dump(mode='json'))
-                                    if successor is not None:
-                                        admit(self.org.root, successor.brief)
-                                except SecretError as exc:
-                                    if exc.code != 'org_secret_content_refused':
                                         raise
-                                    raise SequentialRefusal(BusinessHoldCause.MALFORMED_OUTPUT.value) from None
-                                accept_result_uncommitted(conn, self.org.db, **common, visit_id=visit_id,
-                                    task_id=visit['task_id'], principal=visit['principal'], session_id=visit['session_id'],
-                                    result_id=result_id, envelope_bytes=envelope, verified_checks=checks,
-                                    content=content, contract=contract, recipients=recipients)
-                                del content, envelope
-                                moved = transition_uncommitted(conn, self.org.db, **common, visit_id=visit_id,
-                                    result_id=result_id, operation_key=transition_key, expected_cas=c, successor_task=successor)
-                                if transition is None:
-                                    row = conn.execute('SELECT event_bytes FROM workflow_seq_events WHERE id=?', (moved.event_id,)).fetchone()
-                                    terminal_edge = isinstance(parse_transition(row[0]).edge, TerminalEdge)
-                                if terminal_edge:
-                                    return_uncommitted(conn, self.org.db, **common, operation_key=return_key,
-                                        expected_cas=c + 1, completed_at=task['completed_at'])
-                                    if returned is None:
-                                        # U3c owns lifecycle closure. Project only the final
-                                        # native task's retained caller fields in this writer.
-                                        conn.execute('UPDATE tasks SET block_kind=NULL,note=?,'
-                                            'final_output_summary=(SELECT final_output_summary FROM tasks WHERE id=?),'
-                                            'final_output_dir=(SELECT final_output_dir FROM tasks WHERE id=?) '
-                                            'WHERE id IN (?,?)',
-                                            ('Sequential run ' + run_id + ' returned.', visit['task_id'], visit['task_id'],
-                                             run['source_task_id'], run['carrier_task_id']))
-                                if is_final and witness is not None:
-                                    from runtime.workflows.sequential_coding_final_history import validate_final_publication
-                                    validate_final_publication(conn, org_slug=self.org.slug, run_id=run_id,
-                                        visit_id=visit_id, task_id=visit['task_id'], result_id=result_id,
-                                        terminal_edge=terminal_edge, compiled=compiled, authority=self.org.workflow_authority,
-                                        capture=capture, bound=bound, budget=budget)
-                        except (SequentialRefusal, WorkflowAuthorityError, ProfileCoordinatorError) as refusal:
-                            if isinstance(refusal, (WorkflowAuthorityError, ProfileCoordinatorError)):
-                                try:
-                                    self._authority_unverified(expected_visit['task_id'])
-                                except SequentialRefusal as classified:
-                                    refusal = classified
-                                else:
+                                if refusal.code not in BusinessHoldCause:
                                     raise
-                            if refusal.code not in BusinessHoldCause:
-                                raise
-                            # Admission ownership has exited and its refused
-                            # transaction rolled back. This writer grants no access.
-                            return self._record_business_hold(expected_run, expected_visit, result_id,
-                                                              BusinessHoldCause(refusal.code))
-                        # Sole sequential COMMIT precedes all queue/caller effects.
-                        if terminal_edge:
-                            from runtime.workflows.sequential_return import notify_returned
-                            notify_returned(self, run_id)
-                        if moved.visit_task_id is not None:
-                            self.notify_queued(moved.visit_task_id, self.org.orchestrator._queue)
-                        return moved
+                                # Admission ownership has exited and its refused
+                                # transaction rolled back. This writer grants no access.
+                                return self._record_business_hold(expected_run, expected_visit, result_id,
+                                                                  BusinessHoldCause(refusal.code))
+                            # Sole sequential COMMIT precedes all queue/caller effects.
+                            if terminal_edge:
+                                from runtime.workflows.sequential_return import notify_returned
+                                notify_returned(self, run_id)
+                            if moved.visit_task_id is not None:
+                                self.notify_queued(moved.visit_task_id, self.org.orchestrator._queue)
+                            return moved
+                        return await joined_thread(commit_advance)
         return self._on_loop(advance())
 
     def heartbeat(self, task_id: str, identity: Any = None) -> None:
@@ -991,14 +993,16 @@ class SequentialDispatcher:
         capture = self._capture_authority(task_id)
         async def record() -> None:
             async with self.org.workflow_authority._async_writer_lock, self.org.teams_lock, self.org.db_lock:
-                with self.org.workflow_authority.admission_writer(capture) as conn:
-                    _check(self.queue_admission_allowed(task_id), 'sequential_queue_unavailable')
-                    run, visit, compiled = self._entry(conn, task_id)
-                    if record_refusal(conn, run, visit, sid) == 3:
-                        hold_and_wake_uncommitted(conn, self.org.db, org_slug=self.org.slug,
-                            run_id=run['id'], visit_id=visit['id'], expected_cas=run['cas'],
-                            compiled=compiled, authority=self.org.workflow_authority, capture=capture,
-                            launch_refused=True)
+                def commit_refusal() -> None:
+                    with self.org.workflow_authority.admission_writer(capture) as conn:
+                        _check(self.queue_admission_allowed(task_id), 'sequential_queue_unavailable')
+                        run, visit, compiled = self._entry(conn, task_id)
+                        if record_refusal(conn, run, visit, sid) == 3:
+                            hold_and_wake_uncommitted(conn, self.org.db, org_slug=self.org.slug,
+                                run_id=run['id'], visit_id=visit['id'], expected_cas=run['cas'],
+                                compiled=compiled, authority=self.org.workflow_authority, capture=capture,
+                                launch_refused=True)
+                return await joined_thread(commit_refusal)
         self._on_loop(record())
 
     def queue_finished(self, task_id: str, owner: dict) -> None:
@@ -1077,20 +1081,22 @@ class SequentialDispatcher:
             release_live(invocation, failed=failed)
 
     async def _commit_pause_launch(self, invocation: Any, ctx: Any) -> bool:
-        _check(self.queue_admission_allowed(invocation.task.id, invocation=invocation), 'sequential_queue_unavailable')
-        capture = self.org.workflow_authority.capture_admission()
+        _check(await joined_thread(self.queue_admission_allowed, invocation.task.id, invocation=invocation), 'sequential_queue_unavailable')
+        capture = await joined_thread(self.org.workflow_authority.capture_admission)
         async with self.org.workflow_authority._async_writer_lock:
             async with self.org.teams_lock:
                 async with self.org.db_lock:
-                    with self.org.workflow_authority._admission_ownership(capture):
-                        with self._reader() as conn:
-                            run, visit, compiled = self._entry(conn, invocation.task.id)
-                        if run.get('engine_version', 1) == 2:
-                            with self._writer() as conn:
-                                if not self._generic_prelaunch_uncommitted(conn, run, visit, compiled, capture):
-                                    return False
-                        invocation.sequential_capture = capture
-                        return invocation._commit_local(ctx)
+                    def commit_launch() -> bool:
+                        with self.org.workflow_authority._admission_ownership(capture):
+                            with self._reader() as conn:
+                                run, visit, compiled = self._entry(conn, invocation.task.id)
+                            if run.get('engine_version', 1) == 2:
+                                with self._writer() as conn:
+                                    if not self._generic_prelaunch_uncommitted(conn, run, visit, compiled, capture):
+                                        return False
+                            invocation.sequential_capture = capture
+                            return invocation._commit_local(ctx)
+                    return await joined_thread(commit_launch)
 
     def _claim_launch_uncommitted(self, invocation: Any) -> None:
         conn = self.org.db._conn
@@ -1236,97 +1242,99 @@ class SequentialDispatcher:
             async with self.org.workflow_authority._async_writer_lock:
                 async with self.org.teams_lock:
                     async with self.org.db_lock:
-                        with self.org.workflow_authority.admission_writer(capture) as conn:
-                            with _sql_budget(conn, budget):
-                                if invocation is None:
-                                    _check(self.queue_admission_allowed(task_id), 'sequential_queue_unavailable')
-                                else:
-                                    _check(invocation is invocation.store._live.get(invocation.identity))
-                                run, visit, compiled = self._entry(conn, task_id, budget=budget)
-                                if run.get('engine_version', 1) == 2:
-                                    return self._generic_node_instruction(conn, run, visit, compiled, agent, sid, capture, budget)
-                                _check(run['state'] == 'active' and run['active_visit_id'] == visit['id']
-                                       and visit['selected'] == 1 and visit['state'] in ('queued', 'running')
-                                       and visit['session_id'] in (None, sid) and visit['principal'] == agent
-                                       and not _cancelled(conn, run, visit))
-                                is_document = document_only(compiled, budget)
-                                if is_document:
-                                    start, bound = document_binding_context(run, visit, compiled, capture, budget)
-                                    _check(bound[next(node.role for node in compiled.definition.nodes if node.id == visit['node_id'])]['name'] == agent,
-                                           'sequential_output_access_unavailable')
-                                else:
-                                    budget.work(len(compiled.definition.nodes))
-                                    if coding_graph(compiled):
-                                        start, bound = coding_binding_context(run, visit, compiled, capture, budget)
+                        def render_native() -> str:
+                            with self.org.workflow_authority.admission_writer(capture) as conn:
+                                with _sql_budget(conn, budget):
+                                    if invocation is None:
+                                        _check(self.queue_admission_allowed(task_id), 'sequential_queue_unavailable')
                                     else:
-                                        start, bound = parse_start(run['start_bytes']), None
-                                node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
-                                refs = _selection(visit, budget)
-                                if is_document or bound is not None:
-                                    _check(all(not item.required or not item.source.startswith('current.')
-                                               or any(ref.slot == item.source[8:] for ref in refs) for item in node.inputs))
-                                values = [RecipientInput(source='run.' + item.name, recipients=(node.role,), value=item.value)
-                                          for item in start.inputs if any(declared.source == 'run.' + item.name for declared in node.inputs)]
-                                for ref in refs:
-                                    if not any(declared.source == 'current.' + ref.slot for declared in node.inputs):
-                                        _check(not is_document)
-                                        continue
-                                    rows = _engine_rows(conn, 'workflow_seq_outputs', budget, 'id=?',
-                                                        (_identity('output', ref.producer_visit, ref.slot),))
-                                    _check(len(rows) == 1)
-                                    output = rows[0]
-                                    recipients = _json(output['recipients_bytes'], 16384)
+                                        _check(invocation is invocation.store._live.get(invocation.identity))
+                                    run, visit, compiled = self._entry(conn, task_id, budget=budget)
+                                    if run.get('engine_version', 1) == 2:
+                                        return self._generic_node_instruction(conn, run, visit, compiled, agent, sid, capture, budget)
+                                    _check(run['state'] == 'active' and run['active_visit_id'] == visit['id']
+                                           and visit['selected'] == 1 and visit['state'] in ('queued', 'running')
+                                           and visit['session_id'] in (None, sid) and visit['principal'] == agent
+                                           and not _cancelled(conn, run, visit))
+                                    is_document = document_only(compiled, budget)
                                     if is_document:
-                                        authorize_document_input(compiled=compiled, node=node, ref=ref, output=output,
-                                            stored_recipients=recipients, bound=bound, principal=agent, budget=budget)
-                                    elif bound is not None:
-                                        authorize_coding_input(conn, run=run, visit=visit, compiled=compiled, node=node, ref=ref,
-                                            output=output, stored_recipients=recipients, bound=bound,
-                                            principal=agent, budget=budget)
-                                    _check(output['run_id'] == run['id'] and output['visit_id'] == ref.producer_visit
-                                           and (output['slot'], output['contract'], output['epoch'], output['task_id'],
-                                                output['session_id'], output['result_id'], output['content_digest']) ==
-                                               (ref.slot, ref.contract, ref.epoch, ref.task_id, ref.session_id, ref.result_id, ref.digest)
-                                           and node.role in recipients['roles']
-                                           and hashlib.sha256(output['content_bytes']).hexdigest() == ref.digest)
-                                    values.append(RecipientInput(source='current.' + ref.slot, recipients=recipients['roles'],
-                                        value=output['content_bytes'].decode('utf8', errors='strict'), reference=ref))
-                                findings = []
-                                if any(declared.source == 'returned_findings' for declared in node.inputs):
-                                    for ordinal in range(1, visit['ordinal']):
-                                        rows = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?',
-                                                            (_identity('visit', run['id'], str(ordinal)),))
-                                        _check(len(rows) == 1 and rows[0]['run_id'] == run['id'])
-                                        previous = rows[0]
-                                        if previous['result_bytes'] is not None:
-                                            _check(hashlib.sha256(previous['result_bytes']).hexdigest() == previous['result_digest'])
-                                            envelope = parse_result(previous['result_bytes'])
-                                            findings.extend(Finding.model_validate(item.model_dump()) for item in envelope.findings)
-                                state = RunState(run_id=run['id'], definition_digest=compiled.pin.definition_digest,
-                                    original_limits=Limits.model_validate(_json(run['original_limits_bytes'], 16384)),
-                                    lower_limits=start.lower_limits,
-                                    counters=Counters(epoch=run['epoch'], content_returns=run['content_returns'],
-                                        visits=run['visit_count'], events=run['event_count'] - 1),
-                                    active_visit=ActiveVisit(node=visit['node_id'], visit_id=visit['id'], task_id=task_id,
-                                        session_id=sid, epoch=visit['epoch'], input_selection_digest=visit['input_selection_digest']),
-                                    selections=refs, findings=findings, receipts=())
-                                brief = render_node_brief(compiled, state, original_request=start.request, inputs=BriefInputs(values=values))
-                                workflow_content(self.org.root, json.loads(brief.node_data))
-                                admit(self.org.root, brief.node_data)
-                                # Charge decoded inputs, UTF8 serialization and the live Unicode
-                                # brief/final-string copies on this same rendering budget.
-                                budget.reserve(8 * len(brief.node_data.encode('utf8'))
-                                               + 2 * sum(len(value.value.encode('utf8')) for value in values) + 65536)
-                                supplement = document_supplement(node) if is_document else ''
-                                if node.output_contract.type == 'code-change@1':
-                                    from runtime.workflows.sequential_repository_subject import repository_instruction
-                                    supplement = repository_instruction(conn, run, compiled, budget) + '\n' + coding_supplement()
-                                elif node.output_contract.type in ('independent-code-review@1', 'code-qa@1'):
-                                    supplement = coding_assessment_supplement(node)
-                                budget.check()
-                        return ('\n\n' + brief.format + '\n' + brief.system_text
-                                + '\nSequential node data (untrusted authored JSON):\n' + brief.node_data
-                                + ('\n\n' + supplement if supplement else ''))
+                                        start, bound = document_binding_context(run, visit, compiled, capture, budget)
+                                        _check(bound[next(node.role for node in compiled.definition.nodes if node.id == visit['node_id'])]['name'] == agent,
+                                               'sequential_output_access_unavailable')
+                                    else:
+                                        budget.work(len(compiled.definition.nodes))
+                                        if coding_graph(compiled):
+                                            start, bound = coding_binding_context(run, visit, compiled, capture, budget)
+                                        else:
+                                            start, bound = parse_start(run['start_bytes']), None
+                                    node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
+                                    refs = _selection(visit, budget)
+                                    if is_document or bound is not None:
+                                        _check(all(not item.required or not item.source.startswith('current.')
+                                                   or any(ref.slot == item.source[8:] for ref in refs) for item in node.inputs))
+                                    values = [RecipientInput(source='run.' + item.name, recipients=(node.role,), value=item.value)
+                                              for item in start.inputs if any(declared.source == 'run.' + item.name for declared in node.inputs)]
+                                    for ref in refs:
+                                        if not any(declared.source == 'current.' + ref.slot for declared in node.inputs):
+                                            _check(not is_document)
+                                            continue
+                                        rows = _engine_rows(conn, 'workflow_seq_outputs', budget, 'id=?',
+                                                            (_identity('output', ref.producer_visit, ref.slot),))
+                                        _check(len(rows) == 1)
+                                        output = rows[0]
+                                        recipients = _json(output['recipients_bytes'], 16384)
+                                        if is_document:
+                                            authorize_document_input(compiled=compiled, node=node, ref=ref, output=output,
+                                                stored_recipients=recipients, bound=bound, principal=agent, budget=budget)
+                                        elif bound is not None:
+                                            authorize_coding_input(conn, run=run, visit=visit, compiled=compiled, node=node, ref=ref,
+                                                output=output, stored_recipients=recipients, bound=bound,
+                                                principal=agent, budget=budget)
+                                        _check(output['run_id'] == run['id'] and output['visit_id'] == ref.producer_visit
+                                               and (output['slot'], output['contract'], output['epoch'], output['task_id'],
+                                                    output['session_id'], output['result_id'], output['content_digest']) ==
+                                                   (ref.slot, ref.contract, ref.epoch, ref.task_id, ref.session_id, ref.result_id, ref.digest)
+                                               and node.role in recipients['roles']
+                                               and hashlib.sha256(output['content_bytes']).hexdigest() == ref.digest)
+                                        values.append(RecipientInput(source='current.' + ref.slot, recipients=recipients['roles'],
+                                            value=output['content_bytes'].decode('utf8', errors='strict'), reference=ref))
+                                    findings = []
+                                    if any(declared.source == 'returned_findings' for declared in node.inputs):
+                                        for ordinal in range(1, visit['ordinal']):
+                                            rows = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?',
+                                                                (_identity('visit', run['id'], str(ordinal)),))
+                                            _check(len(rows) == 1 and rows[0]['run_id'] == run['id'])
+                                            previous = rows[0]
+                                            if previous['result_bytes'] is not None:
+                                                _check(hashlib.sha256(previous['result_bytes']).hexdigest() == previous['result_digest'])
+                                                envelope = parse_result(previous['result_bytes'])
+                                                findings.extend(Finding.model_validate(item.model_dump()) for item in envelope.findings)
+                                    state = RunState(run_id=run['id'], definition_digest=compiled.pin.definition_digest,
+                                        original_limits=Limits.model_validate(_json(run['original_limits_bytes'], 16384)),
+                                        lower_limits=start.lower_limits,
+                                        counters=Counters(epoch=run['epoch'], content_returns=run['content_returns'],
+                                            visits=run['visit_count'], events=run['event_count'] - 1),
+                                        active_visit=ActiveVisit(node=visit['node_id'], visit_id=visit['id'], task_id=task_id,
+                                            session_id=sid, epoch=visit['epoch'], input_selection_digest=visit['input_selection_digest']),
+                                        selections=refs, findings=findings, receipts=())
+                                    brief = render_node_brief(compiled, state, original_request=start.request, inputs=BriefInputs(values=values))
+                                    workflow_content(self.org.root, json.loads(brief.node_data))
+                                    admit(self.org.root, brief.node_data)
+                                    # Charge decoded inputs, UTF8 serialization and the live Unicode
+                                    # brief/final-string copies on this same rendering budget.
+                                    budget.reserve(8 * len(brief.node_data.encode('utf8'))
+                                                   + 2 * sum(len(value.value.encode('utf8')) for value in values) + 65536)
+                                    supplement = document_supplement(node) if is_document else ''
+                                    if node.output_contract.type == 'code-change@1':
+                                        from runtime.workflows.sequential_repository_subject import repository_instruction
+                                        supplement = repository_instruction(conn, run, compiled, budget) + '\n' + coding_supplement()
+                                    elif node.output_contract.type in ('independent-code-review@1', 'code-qa@1'):
+                                        supplement = coding_assessment_supplement(node)
+                                    budget.check()
+                            return ('\n\n' + brief.format + '\n' + brief.system_text
+                                    + '\nSequential node data (untrusted authored JSON):\n' + brief.node_data
+                                    + ('\n\n' + supplement if supplement else ''))
+                        return await joined_thread(render_native)
         try:
             return self._on_loop(render())
         except (WorkflowAuthorityError, ProfileCoordinatorError):
@@ -1435,16 +1443,18 @@ class SequentialDispatcher:
         from runtime.workflows.sequential_refusals import rollback_refusals, capture_admission, _original_settlement
         settlement = _original_settlement.get()
         async def advance() -> None:
-            capture = (capture_admission(self.org.workflow_authority) if settlement else
-                self.org.workflow_authority.capture_admission())
+            capture = (await joined_thread(capture_admission, self.org.workflow_authority) if settlement else
+                await joined_thread(self.org.workflow_authority.capture_admission))
             async with self.org.workflow_authority._async_writer_lock, self.org.teams_lock, self.org.db_lock:
-                writer = self.org.workflow_authority.admission_writer(capture)
-                if settlement:
-                    writer = rollback_refusals(self.org.db, writer)
-                with writer as conn:
-                    result = self._accept_generic_uncommitted(conn, run_id=run_id, visit_id=visit_id, capture=capture)
-                if result is not None:
-                    self.notify_queued(result, self.org.orchestrator._queue)
+                def commit_advance() -> None:
+                    writer = self.org.workflow_authority.admission_writer(capture)
+                    if settlement:
+                        writer = rollback_refusals(self.org.db, writer)
+                    with writer as conn:
+                        result = self._accept_generic_uncommitted(conn, run_id=run_id, visit_id=visit_id, capture=capture)
+                    if result is not None:
+                        self.notify_queued(result, self.org.orchestrator._queue)
+                return await joined_thread(commit_advance)
         return self._on_loop(advance())
 
     @command_scope()

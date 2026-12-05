@@ -1,6 +1,8 @@
 """Result-owned sequential admission; source settlement and publication are separate."""
 from __future__ import annotations
 
+from runtime.infrastructure.async_work import joined_thread
+
 from runtime.org_secrets.content import admit, workflow_content
 from runtime.org_secrets.names import SecretError
 
@@ -373,22 +375,27 @@ async def _consume(dispatcher: Any, claim: RetryClaim, decision: NextStep,
                    report: CompletionReport, invocation: Any) -> AdmissionIds:
     org = dispatcher.org
     budget = _ReadBudget()
-    with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-        command = _callback(conn, org, claim, decision, report, budget)
-        replay = _admitted_replay(conn, org, claim, command, budget)
-        if replay is not None:
-            return replay
-    capture = org.workflow_authority.capture_admission()
-    revise_limit = _policy(org, claim)
+    def discover() -> tuple[Any, Any]:
+        with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+            command = _callback(conn, org, claim, decision, report, budget)
+            replay = _admitted_replay(conn, org, claim, command, budget)
+        return command, replay
+    command, replay = await joined_thread(discover)
+    if replay is not None:
+        return replay
+    capture = await joined_thread(org.workflow_authority.capture_admission)
+    revise_limit = await joined_thread(_policy, org, claim)
     async with org.workflow_authority._async_writer_lock:
         async with org.teams_lock:
             async with org.db_lock:
                 # Re-read file-backed policy after lock waits, BEFORE the writer.
-                _check(_policy(org, claim) == revise_limit)
-                release = _fresh_start(org, command)
-                with org.workflow_authority.admission_writer(capture) as conn:
-                    return start_in_writer(conn, org=org, claim=claim, decision=decision, report=report,
-                        invocation=invocation, capture=capture, revise_limit=revise_limit, release=release)
+                def commit_start() -> AdmissionIds:
+                    _check(_policy(org, claim) == revise_limit)
+                    release = _fresh_start(org, command)
+                    with org.workflow_authority.admission_writer(capture) as conn:
+                        return start_in_writer(conn, org=org, claim=claim, decision=decision, report=report,
+                            invocation=invocation, capture=capture, revise_limit=revise_limit, release=release)
+                return await joined_thread(commit_start)
 
 
 def consume_start(dispatcher: Any, claim: RetryClaim, decision: NextStep,
